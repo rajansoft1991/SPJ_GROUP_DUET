@@ -99,6 +99,7 @@ func (h *Handler) partyRoutes(r chi.Router) {
 		r.Post("/", h.createParty)
 		r.Put("/{partyID}", h.updateParty)
 		r.Get("/{partyID}/history", h.partyHistory)
+		h.partyAttachmentRoutes(r)
 		r.Post("/{partyID}/gstins", h.addPartyGSTIN)
 		r.Put("/{partyID}/gstins/{gstinID}", h.updatePartyGSTIN)
 		r.Post("/{partyID}/approve", func(w http.ResponseWriter, r *http.Request) { h.decideParty(w, r, "approve") })

@@ -196,6 +196,10 @@ func issueErr(err error) error {
 	if errors.As(err, &ov) {
 		return forbidden(ov.Error())
 	}
+	var why stock.ReasonError
+	if errors.As(err, &why) {
+		return invalid(map[string]string{"negativeStockReason": why.Error()})
+	}
 	return err
 }
 

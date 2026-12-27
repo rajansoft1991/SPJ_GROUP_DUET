@@ -279,6 +279,18 @@ func TestStockIntegrityDates(t *testing.T) {
 		t.Fatalf("refuse changed stock or ledger: qty %d/%d moves %d/%d ledger %d/%d", beforeQty, afterQty, beforeMoves, afterMoves, ledgerBefore, ledgerAfter)
 	}
 
+	prod := uuid.New()
+	exec(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock)
+		VALUES ($1, $2, 'STKPROD', 'Synthetic product', 'goods', '7306', 18, 'NOS', 'approved', true)`, prod, g)
+	exec(`UPDATE items SET product_id = $2 WHERE id = $1`, item, prod)
+	st, b = call(t, cl, ts.URL, "PUT", base+"/admin/company/negative-stock-allowed", map[string]any{"enabled": true}, nil)
+	if st != 204 {
+		t.Fatalf("company flag: %d %s", st, b)
+	}
+	st, b = call(t, cl, ts.URL, "PUT", base+"/admin/branches/"+branch+"/negative-stock-allowed", map[string]any{"enabled": true}, nil)
+	if st != 204 {
+		t.Fatalf("branch flag: %d %s", st, b)
+	}
 	st, b = call(t, cl, ts.URL, "PUT", base+"/admin/company/negative-stock", map[string]any{
 		"exemptions": []map[string]string{{"branchId": branch, "typeId": typ.String()}},
 	}, nil)
@@ -295,7 +307,7 @@ func TestStockIntegrityDates(t *testing.T) {
 		t.Fatalf("clear exemption: %d %s", st, b)
 	}
 	id, ver = invoice(yesterday, "1")
-	st, b = call(t, cl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true}, nil)
+	st, b = call(t, cl, ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"version": ver, "overrideNegativeStock": true, "negativeStockReason": "Backdated count"}, nil)
 	if st != 200 {
 		t.Fatalf("override backdated sale: %d %s", st, b)
 	}

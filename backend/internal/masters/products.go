@@ -68,7 +68,8 @@ type Product struct {
 	// DUET-FIX 14: Stop Billing holds new bills of this product in every company of the group.
 	StopBilling       bool    `json:"stopBilling"`
 	StopBillingReason *string `json:"stopBillingReason"`
-	// Duet D2.4: stock settings (all off by default) and how many manufacturers the product names.
+	// AllowNegativeStock and AllowLooseSale are the group product gates of the stock contract (#122).
+	// Duet D2.4 adds Manufacturer Required and how many manufacturers the product names.
 	// An empty Unit means the base unit is not confirmed yet.
 	AllowNegativeStock   bool `json:"allowNegativeStock"`
 	AllowLooseSale       bool `json:"allowLooseSale"`
@@ -85,6 +86,8 @@ func (h *Handler) productRoutes(r chi.Router, groupOnly bool) {
 		r.Put("/{productID}", h.updateProduct)
 		r.Get("/{productID}/history", h.productHistory)
 		r.Put("/{productID}/billing", h.setProductBilling)
+		r.Put("/{productID}/negative-stock", h.setProductNegativeStock)
+		r.Put("/{productID}/loose-sale", h.setProductLooseSale)
 		h.productStockRoutes(r)
 		h.productUnitRoutes(r)
 		h.productCodeRoutes(r)

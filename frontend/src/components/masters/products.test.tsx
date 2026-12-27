@@ -301,10 +301,10 @@ describe("Products", () => {
     expect(server.mutations()[0].body).toMatchObject({ productGroupId: "g2", productSubGroupId: "s1", unit: "" });
   });
 
-  it("D2.4: stock settings need a reason and send only the switches", async () => {
+  it("D2.4: each stock setting goes to its own contract endpoint, with the reason", async () => {
     server.on("GET", /\/masters\/products\?/, list(EDIT, [product({ allowNegativeStock: false, allowLooseSale: false, manufacturerRequired: false })]));
     server.on("GET", /\/products\/p-CEM\/manufacturers$/, { manufacturers: [], manufacturerRequired: false, unit: "KGS", canEdit: true });
-    server.on("PUT", /\/products\/p-CEM\/stock-rules$/, product({ allowLooseSale: true }));
+    server.on("PUT", /\/products\/p-CEM\/loose-sale$/, { id: "p-CEM", allowLooseSale: true });
     show({ "master.product": ["VIEW", "CREATE", "EDIT"] });
     await userEvent.click(await screen.findByRole("button", { name: "Stock settings of CEM-PPC" }));
     const dialog = screen.getByRole("dialog");
@@ -313,6 +313,7 @@ describe("Products", () => {
     await userEvent.type(within(dialog).getByLabelText("Reason"), "Counter sale");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
-    expect(server.mutations()[0].body).toEqual({ allowNegativeStock: false, allowLooseSale: true, manufacturerRequired: false, reason: "Counter sale" });
+    expect(server.mutations()[0].path).toMatch(/\/products\/p-CEM\/loose-sale$/);
+    expect(server.mutations()[0].body).toEqual({ allowLooseSale: true, reason: "Counter sale" });
   });
 });

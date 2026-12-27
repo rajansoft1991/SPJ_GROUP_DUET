@@ -15,7 +15,7 @@ import (
 )
 
 // TestReferenceCatalogues is the Duet D2.2 proof for the group's shared reference catalogues
-// (migration 00091): one record per group across companies and the group route, parent rules,
+// (migration 00097): one record per group across companies and the group route, parent rules,
 // GST state code and PIN checks, upper-case codes kept as text, race-safe duplicate codes,
 // look-alike names reported and saved only on confirmation, renamed names kept as aliases,
 // optimistic versions, disable and reactivate, recycle and collision-safe restore, CSV export as

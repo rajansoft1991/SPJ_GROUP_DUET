@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { errorMessage } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { downloadFile } from "@/lib/documents";
 import { useMasters, useMastersCall } from "@/lib/masters";
 import type { RefEntry } from "@/lib/refcat";
@@ -31,15 +31,14 @@ type Contact = {
   id: string; purpose: string; name: string; designation: string | null; mobile1: string; mobile2: string | null; mobile3: string | null; mobile4: string | null;
   whatsapp: string | null; landline: string | null; countryCode: string; email: string | null; version: number;
 };
-type Attachment = { id: string; kind: string; title: string; reference: string | null; mime: string; size: number; createdAt: string; createdBy: string | null };
+type Attachment = { id: string; fileName: string; contentType: string; byteSize: number; expiresAt: string };
 type Details = {
   identity: { website: string | null; tan: string | null; panCheck: string; panCheckSource: string | null; panCheckDate: string | null };
-  addresses: Address[]; contacts: Contact[]; attachments: Attachment[]; can: { edit: boolean; download: boolean };
+  addresses: Address[]; contacts: Contact[]; can: { edit: boolean; download: boolean };
 };
 type Party = { id: string; code: string; legalName: string; version: number };
 
 const PURPOSES = ["billing", "delivery", "office", "registered", "other"];
-const KINDS: [string, string][] = [["photo", "Photo"], ["pan_card", "PAN card"], ["gst_certificate", "GST certificate"], ["cancelled_cheque", "Cancelled cheque"], ["trade_licence", "Trade licence"], ["agreement", "Agreement"], ["other", "Other"]];
 
 export function PartyDetailsDialog({ party, onClose }: { party: Party; onClose: () => void }) {
   const q = useMasters<Details>(`parties/${party.id}/details`);
@@ -57,7 +56,7 @@ export function PartyDetailsDialog({ party, onClose }: { party: Party; onClose: 
               {tab === "addresses" && <Addresses party={party} list={d.addresses} edit={d.can.edit} />}
               {tab === "contacts" && <Contacts party={party} list={d.contacts} edit={d.can.edit} />}
               {tab === "identity" && <Identity party={party} id={d.identity} edit={d.can.edit} />}
-              {tab === "documents" && <Documents party={party} list={d.attachments} edit={d.can.edit} download={d.can.download} />}
+              {tab === "documents" && <Documents party={party} edit={d.can.edit} download={d.can.download} />}
             </>
           )}
         </Loaded>
@@ -262,48 +261,40 @@ function Identity({ party, id, edit }: { party: Party; id: Details["identity"]; 
   );
 }
 
-function Documents({ party, list, edit, download }: { party: Party; list: Attachment[]; edit: boolean; download: boolean }) {
-  const { call, refresh } = useMastersCall();
+// Photos and papers use the shared identity attachments contract (#122): JPEG, PNG or PDF, at most
+// 100 KB, raw Aadhaar refused by the server, a download link that lapses after 30 days.
+function Documents({ party, edit, download }: { party: Party; edit: boolean; download: boolean }) {
   const { base } = useMasterScope();
-  const [kind, setKind] = useState("photo");
-  const [title, setTitle] = useState("");
-  const [reference, setReference] = useState("");
+  const list = useMasters<{ attachments: Attachment[] }>(`parties/${party.id}/attachments`);
   const [problem, setProblem] = useState<string | null>(null);
   const upload = useMutation({
     mutationFn: async (file: File) => {
       if (file.size > 100 * 1024) throw new Error("A file can be at most 100 KB.");
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let bin = "";
-      bytes.forEach((b) => (bin += String.fromCharCode(b)));
-      return call(`parties/${party.id}/attachments`, "POST", { kind, title: title || file.name, reference: reference || null, content: btoa(bin) });
+      return api(`${base}/parties/${party.id}/attachments?filename=${encodeURIComponent(file.name)}`, { method: "POST", rawBody: file });
     },
-    onSuccess: () => { setTitle(""); setReference(""); setProblem(null); refresh(); },
-    onError: (e) => setProblem(errorMessage(e)),
+    onSuccess: () => { setProblem(null); list.refetch(); },
+    onError: (e) => setProblem(e instanceof Error && e.message.startsWith("A file") ? e.message : errorMessage(e)),
   });
   const open = (a: Attachment) =>
     downloadFile(`${base}/parties/${party.id}/attachments/${a.id}`, null).catch((e) => toast.error(errorMessage(e)));
+  const files = list.data?.attachments ?? [];
   return (
     <div className="space-y-3">
-      {list.length === 0 && <p className="text-sm text-muted-foreground">No document yet.</p>}
-      {list.map((a) => (
+      {list.isSuccess && files.length === 0 && <p className="text-sm text-muted-foreground">No document yet.</p>}
+      {files.map((a) => (
         <Card key={a.id} className="flex items-center justify-between gap-2 p-3 text-sm">
           <div>
-            <span className="font-medium">{a.title}</span> <Badge tone="neutral">{KINDS.find((k) => k[0] === a.kind)?.[1] ?? a.kind}</Badge>
-            <div className="text-[0.8125rem] text-muted-foreground">{a.reference ?? ""} · {Math.ceil(a.size / 1024)} KB</div>
+            <span className="font-medium">{a.fileName}</span>
+            <div className="text-[0.8125rem] text-muted-foreground">{Math.ceil(a.byteSize / 1024)} KB · link valid until {new Date(a.expiresAt).toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" })}</div>
           </div>
           {download && <Button variant="ghost" size="sm" onClick={() => open(a)}>Download</Button>}
         </Card>
       ))}
       {edit && (
-        <Card className="grid gap-3 p-3 sm:grid-cols-2">
-          {problem && <Alert tone="error" className="sm:col-span-2">{problem}</Alert>}
-          <Field label="Kind" htmlFor="doc-kind">
-            <Select id="doc-kind" value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
-          </Field>
-          <Field label="Title" htmlFor="doc-title"><Input id="doc-title" value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
-          <Field label="Document number" htmlFor="doc-ref" hint="Shown masked. Aadhaar is not collected."><Input id="doc-ref" value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
-          <Field label="File (JPEG, PNG, WebP or PDF, at most 100 KB)" htmlFor="doc-file">
-            <Input id="doc-file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => e.target.files?.[0] && upload.mutate(e.target.files[0])} />
+        <Card className="p-3">
+          {problem && <Alert tone="error" className="mb-3">{problem}</Alert>}
+          <Field label="File (JPEG, PNG or PDF, at most 100 KB)" htmlFor="doc-file" hint="Aadhaar is not collected.">
+            <Input id="doc-file" type="file" accept="image/jpeg,image/png,application/pdf" onChange={(e) => e.target.files?.[0] && upload.mutate(e.target.files[0])} />
           </Field>
         </Card>
       )}

@@ -1,18 +1,18 @@
 -- Duet D2.4: Product settings for stock and selection (final UAT assignment, D2 part 4).
 --   * A product's base unit may be left unset until it is confirmed; a product without one cannot
 --     get a company item. Once items use it, it is locked as before.
---   * Allow Negative Stock (product, company and branch), Allow Loose Sale and Manufacturer Required
---     are explicit switches, all off by default. Every change keeps a reason in the audit log.
---     They are settings only: the stock check at posting is Cursor's contract and reads them there.
+--   * Allow Negative Stock (product, company and branch) and Allow Loose Sale are the stock
+--     contract's own columns (00091 and 00095, #122); they are set only through that contract's
+--     endpoints and checks. Here a new product starts with Allow Loose Sale = No, the approved
+--     default. Existing products keep their value: turning it off for them needs zero loose stock,
+--     which the contract checks product by product.
+--   * Manufacturer Required is an explicit switch, off by default, changed with a reason.
 --   * A product may name several manufacturers, each with the packs it is sold in. The issuing
 --     company is never a manufacturer by default.
 -- +goose Up
 ALTER TABLE products ALTER COLUMN unit_code DROP NOT NULL;
-ALTER TABLE products ADD COLUMN allow_negative_stock boolean NOT NULL DEFAULT false,
-                     ADD COLUMN allow_loose_sale boolean NOT NULL DEFAULT false,
-                     ADD COLUMN manufacturer_required boolean NOT NULL DEFAULT false;
-ALTER TABLE companies ADD COLUMN allow_negative_stock boolean NOT NULL DEFAULT false;
-ALTER TABLE branches ADD COLUMN allow_negative_stock boolean NOT NULL DEFAULT false;
+ALTER TABLE products ALTER COLUMN allow_loose_sale SET DEFAULT false;
+ALTER TABLE products ADD COLUMN manufacturer_required boolean NOT NULL DEFAULT false;
 
 CREATE TABLE product_manufacturers (
   group_id        uuid NOT NULL REFERENCES company_groups(id),
@@ -77,7 +77,6 @@ DROP TRIGGER d24_unit_kept ON products;
 DROP FUNCTION d24_refuse_unit_unset();
 DROP TABLE product_manufacturer_packs;
 DROP TABLE product_manufacturers;
-ALTER TABLE branches DROP COLUMN allow_negative_stock;
-ALTER TABLE companies DROP COLUMN allow_negative_stock;
-ALTER TABLE products DROP COLUMN manufacturer_required, DROP COLUMN allow_loose_sale, DROP COLUMN allow_negative_stock;
+ALTER TABLE products DROP COLUMN manufacturer_required;
+ALTER TABLE products ALTER COLUMN allow_loose_sale SET DEFAULT true;
 ALTER TABLE products ALTER COLUMN unit_code SET NOT NULL;

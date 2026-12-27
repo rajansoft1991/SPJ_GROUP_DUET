@@ -1,7 +1,7 @@
 package masters
 
 // Duet D2.3 (UAT assignment of 26 December 2026): a group Party's addresses, contacts, identity
-// extras and private attachments (migration 00092). Changing any of them changes the Party for every
+// extras (migration 00098). Changing any of them changes the Party for every
 // company of the group, so it needs the right to edit parties given at the group; a user without it
 // may still read them with View. Rules kept here so the form and an import agree:
 //
@@ -12,15 +12,9 @@ package masters
 //   - PAN, GSTIN and TAN are upper case and format-checked; an outside check (verified or failed)
 //     needs its source and date and is never inferred from the format
 //   - geography comes from the group catalogue: each chosen level must sit under the one above it
-//   - an attachment is at most 100 KB, its type read from its bytes (JPEG, PNG, WebP or PDF), shown
-//     with a masked reference, downloaded only with View and Download on parties; raw Aadhaar is not
-//     collected
+//   - photos and papers go through the shared identity attachments contract (#122)
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -136,9 +130,6 @@ func (h *Handler) partyContactRoutes(r chi.Router) {
 	r.Put("/{partyID}/addresses/{addressID}", h.saveAddress)
 	r.Post("/{partyID}/contacts", h.saveContact)
 	r.Put("/{partyID}/contacts/{contactID}", h.saveContact)
-	r.Post("/{partyID}/attachments", h.addAttachment)
-	r.With(authz.ProtectDownload).Get("/{partyID}/attachments/{attachmentID}", h.downloadAttachment)
-	r.Delete("/{partyID}/attachments/{attachmentID}", h.removeAttachment)
 }
 
 func partyID(r *http.Request) (uuid.UUID, bool) {
@@ -775,211 +766,8 @@ func contactsOf(q *req, tx pgx.Tx, pid uuid.UUID) ([]Contact, error) {
 	})
 }
 
-// ---- Attachments ----
-
-// Attachment is one private file of a Party, without its bytes.
-type Attachment struct {
-	ID        uuid.UUID `json:"id"`
-	Kind      string    `json:"kind"`
-	Title     string    `json:"title"`
-	Reference *string   `json:"reference"` // masked: only the last four characters shown
-	MIME      string    `json:"mime"`
-	Size      int       `json:"size"`
-	CreatedAt time.Time `json:"createdAt"`
-	CreatedBy *string   `json:"createdBy"`
-}
-
-// MaxAttachment is the largest photo or document a Party may hold.
-const MaxAttachment = 100 * 1024
-
-// sniff names the type of a file from its first bytes, or "" when it is not an allowed type.
-func sniff(b []byte) string {
-	switch {
-	case bytes.HasPrefix(b, []byte{0xFF, 0xD8, 0xFF}):
-		return "image/jpeg"
-	case bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")):
-		return "image/png"
-	case len(b) > 12 && bytes.Equal(b[0:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")):
-		return "image/webp"
-	case bytes.HasPrefix(b, []byte("%PDF-")):
-		return "application/pdf"
-	}
-	return ""
-}
-
-// MaskReference keeps the last four characters of a document number.
-func MaskReference(s *string) *string {
-	if s == nil {
-		return nil
-	}
-	r := []rune(*s)
-	if len(r) <= 4 {
-		m := strings.Repeat("•", len(r))
-		return &m
-	}
-	m := strings.Repeat("•", len(r)-4) + string(r[len(r)-4:])
-	return &m
-}
-
-func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request) {
-	pid, ok := partyID(r)
-	if !ok {
-		httpx.Fail(w, http.StatusNotFound, "not_found", "This party was not found.")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 200*1024)
-	var in struct {
-		Kind      string  `json:"kind"`
-		Title     string  `json:"title"`
-		Reference *string `json:"reference"`
-		Content   string  `json:"content"` // base64
-	}
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	f := fieldErrors{}
-	switch in.Kind {
-	case "photo", "pan_card", "gst_certificate", "cancelled_cheque", "trade_licence", "agreement", "other":
-	case "aadhaar":
-		f["kind"] = "Aadhaar copies are not collected."
-	default:
-		f["kind"] = "Choose the kind of document."
-	}
-	in.Title = strings.Join(strings.Fields(in.Title), " ")
-	if in.Title == "" || utf8.RuneCountInString(in.Title) > 80 {
-		f["title"] = "Enter a title of up to 80 characters."
-	}
-	ref := optText(in.Reference, 40, "reference", f)
-	if ref != nil && aadhaarLike.MatchString(*ref) {
-		f["reference"] = "This looks like an Aadhaar number, which is not collected."
-	}
-	data, err := base64.StdEncoding.DecodeString(in.Content)
-	mime := ""
-	switch {
-	case err != nil || len(data) == 0:
-		f["content"] = "Choose a file."
-	case len(data) > MaxAttachment:
-		f["content"] = "A file can be at most 100 KB."
-	default:
-		if mime = sniff(data); mime == "" {
-			f["content"] = "Use a JPEG, PNG or WebP photo or a PDF."
-		}
-	}
-	if len(f) > 0 {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
-		return
-	}
-	sum := sha256.Sum256(data)
-	q := begin(r)
-	var out Attachment
-	err = h.tx(q, func(tx pgx.Tx) error {
-		p, err := editParty(q, tx, pid)
-		if err != nil {
-			return err
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO party_attachments (id, group_id, party_id, kind, title, reference, mime, size_bytes, sha256, content, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, id, q.group, pid, in.Kind, in.Title, ref, mime, len(data), hex.EncodeToString(sum[:]), data, q.p.UserID); err != nil {
-			return err
-		}
-		q.auditParty(tx, "attachment_added", pid.String(), map[string]any{"code": p.Code, "kind": in.Kind, "title": in.Title, "bytes": len(data)})
-		out = Attachment{ID: id, Kind: in.Kind, Title: in.Title, Reference: MaskReference(ref), MIME: mime, Size: len(data), CreatedAt: time.Now()}
-		return nil
-	})
-	if err != nil {
-		replyParty(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusCreated, out)
-}
-
-func attachmentsOf(q *req, tx pgx.Tx, pid uuid.UUID) ([]Attachment, error) {
-	rows, err := tx.Query(q.ctx, `SELECT a.id, a.kind, a.title, a.reference, a.mime, a.size_bytes, a.created_at, u.full_name
-		FROM party_attachments a LEFT JOIN users u ON u.id = a.created_by WHERE a.party_id = $1 AND a.removed_at IS NULL ORDER BY a.created_at`, pid)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Attachment, error) {
-		var a Attachment
-		err := r.Scan(&a.ID, &a.Kind, &a.Title, &a.Reference, &a.MIME, &a.Size, &a.CreatedAt, &a.CreatedBy)
-		a.Reference = MaskReference(a.Reference)
-		return a, err
-	})
-}
-
-func (h *Handler) downloadAttachment(w http.ResponseWriter, r *http.Request) {
-	pid, ok1 := partyID(r)
-	aid, err := uuid.Parse(chi.URLParam(r, "attachmentID"))
-	if !ok1 || err != nil {
-		httpx.Fail(w, http.StatusNotFound, "not_found", "This file was not found.")
-		return
-	}
-	q := begin(r)
-	if !q.perms.Can(ResParty, authz.Download) {
-		httpx.Fail(w, http.StatusForbidden, "forbidden", "Opening a party's documents needs the right to download from parties.")
-		return
-	}
-	var mime, title string
-	var data []byte
-	err = h.tx(q, func(tx pgx.Tx) error {
-		if _, err := getParty(q, tx, pid, false); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(q.ctx, `SELECT mime, title, content FROM party_attachments WHERE id = $1 AND party_id = $2 AND removed_at IS NULL`, aid, pid).
-			Scan(&mime, &title, &data); err != nil {
-			return err
-		}
-		q.auditParty(tx, "attachment_opened", pid.String(), map[string]any{"attachment": aid.String()})
-		return nil
-	})
-	if err != nil {
-		replyParty(w, r, err)
-		return
-	}
-	ext := map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf"}[mime]
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`inline; filename="party-document-%s.%s"`, aid.String()[:8], ext))
-	_, _ = w.Write(data)
-}
-
-func (h *Handler) removeAttachment(w http.ResponseWriter, r *http.Request) {
-	pid, ok1 := partyID(r)
-	aid, err := uuid.Parse(chi.URLParam(r, "attachmentID"))
-	if !ok1 || err != nil {
-		httpx.Fail(w, http.StatusNotFound, "not_found", "This file was not found.")
-		return
-	}
-	q := begin(r)
-	err = h.tx(q, func(tx pgx.Tx) error {
-		p, err := editParty(q, tx, pid)
-		if err != nil {
-			return err
-		}
-		tag, err := tx.Exec(q.ctx, `UPDATE party_attachments SET removed_at = now(), removed_by = $3 WHERE id = $1 AND party_id = $2 AND removed_at IS NULL`, aid, pid, q.p.UserID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
-		}
-		q.auditParty(tx, "attachment_removed", pid.String(), map[string]any{"code": p.Code, "attachment": aid.String()})
-		return nil
-	})
-	if err != nil {
-		replyParty(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// partyDetails returns the D2.3 parts of a Party: identity extras, addresses, contacts and the list
-// of attachments (masked references, no bytes).
+// partyDetails returns the D2.3 parts of a Party: identity extras, addresses and contacts. Its photos
+// and papers are the shared identity attachments contract (/attachments, #122).
 func (h *Handler) partyDetails(w http.ResponseWriter, r *http.Request) {
 	pid, ok := partyID(r)
 	if !ok {
@@ -990,7 +778,6 @@ func (h *Handler) partyDetails(w http.ResponseWriter, r *http.Request) {
 	var extras PartyExtras
 	var addresses []Address
 	var contacts []Contact
-	var files []Attachment
 	var can rights
 	err := h.tx(q, func(tx pgx.Tx) error {
 		if _, err := getParty(q, tx, pid, false); err != nil {
@@ -1007,9 +794,6 @@ func (h *Handler) partyDetails(w http.ResponseWriter, r *http.Request) {
 		if contacts, err = contactsOf(q, tx, pid); err != nil {
 			return err
 		}
-		if files, err = attachmentsOf(q, tx, pid); err != nil {
-			return err
-		}
 		can, err = q.rightsOn(tx, ResParty)
 		return err
 	})
@@ -1023,9 +807,6 @@ func (h *Handler) partyDetails(w http.ResponseWriter, r *http.Request) {
 	if contacts == nil {
 		contacts = []Contact{}
 	}
-	if files == nil {
-		files = []Attachment{}
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"identity": extras, "addresses": addresses, "contacts": contacts, "attachments": files,
+	httpx.JSON(w, http.StatusOK, map[string]any{"identity": extras, "addresses": addresses, "contacts": contacts,
 		"can": map[string]bool{"edit": can.Edit, "download": q.perms.Can(ResParty, authz.Download)}})
 }

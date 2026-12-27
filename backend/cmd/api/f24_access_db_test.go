@@ -311,13 +311,19 @@ func (f *f24Fixture) seed() {
 			"invoiceDate": today, "dueDate": today, "reference": mark, "notes": mark,
 			"lines": []map[string]any{{"itemId": item, "description": mark, "hsn": "7306", "unit": "NOS", "quantity": "1", "rate": rate, "gstRate": "0"}}}, nil)
 		id := must(st, b, "invoice "+mark)
-		st, b = call(t, admin, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"overrideNegativeStock": true}, nil)
+		st, b = call(t, admin, f.ts.URL, "POST", base+"/sales/invoices/"+id+"/approve", map[string]any{"overrideNegativeStock": true, "negativeStockReason": "Synthetic fixture"}, nil)
 		must(st, b, "approve "+mark)
 		return id
 	}
 	itemA, custA := masters(f.ca, "A")
 	f.itemA, f.custA = itemA, custA
 	itemB, custB := masters(f.cb, "B")
+	prod := uuid.New()
+	f.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock)
+		VALUES ($1, $2, 'F24PROD', 'Synthetic product', 'goods', '7306', 18, 'NOS', 'approved', true)`, prod, f.group)
+	f.run(`UPDATE items SET product_id = $1 WHERE id IN ($2, $3)`, prod, itemA, itemB)
+	f.run(`UPDATE companies SET allow_negative_stock = true WHERE id IN ($1, $2)`, f.ca, f.cb)
+	f.run(`UPDATE branches SET allow_negative_stock = true WHERE company_id IN ($1, $2)`, f.ca, f.cb)
 	f.own = invoice(f.ca, f.caMain, itemA, custA, f24Own, "100")
 	f.foreign["CA/SIDE invoice"] = invoice(f.ca, f.caSide, itemA, custA, "F24MARKSIDE", "61937")
 	f.foreign["CB invoice"] = invoice(f.cb, f.cbMain, itemB, custB, "F24MARKCB", "52846")

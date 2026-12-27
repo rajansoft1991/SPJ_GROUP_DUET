@@ -14,27 +14,24 @@ import (
 	"spjerp/internal/httpx"
 )
 
-// Duet D2.4: a group product's stock switches and its manufacturers with their packs.
+// Duet D2.4: a group product's Manufacturer Required switch and its manufacturers with their packs.
 //
-// Allow Negative Stock, Allow Loose Sale and Manufacturer Required are off by default. Changing one
-// needs the right to edit products at the group and a reason, and is audited. They are settings:
-// whether a stock line may go below zero, open a pack or leave the manufacturer blank is decided at
-// posting by Cursor's stock contract, which reads them. Loose stock does not exist yet, so turning
-// Allow Loose Sale off has no loose balance to check; that check joins the contract with the first
-// loose bucket.
+// Allow Negative Stock and Allow Loose Sale are not set here: they belong to the stock contract
+// (PUT /negative-stock and /loose-sale, #122), which alone checks loose stock and the company and
+// branch gates. This endpoint takes only Manufacturer Required, so it cannot change either of them.
+// Manufacturer Required is off by default; changing it needs the right to edit products at the
+// group and a reason, and is audited.
 //
 // A product names any number of manufacturers, each with the packs it comes in. A manufacturer that
 // stops being offered is made inactive, never deleted, so stock and documents keep naming it.
 
 func (h *Handler) productStockRoutes(r chi.Router) {
-	r.Put("/{productID}/stock-rules", h.setProductStockRules)
+	r.Put("/{productID}/manufacturer-required", h.setManufacturerRequired)
 	r.Get("/{productID}/manufacturers", h.productManufacturers)
 	r.Put("/{productID}/manufacturers", h.setProductManufacturers)
 }
 
-type stockRulesInput struct {
-	AllowNegativeStock   *bool  `json:"allowNegativeStock"`
-	AllowLooseSale       *bool  `json:"allowLooseSale"`
+type manufacturerRuleInput struct {
 	ManufacturerRequired *bool  `json:"manufacturerRequired"`
 	Reason               string `json:"reason"`
 }
@@ -59,16 +56,20 @@ func (q *req) canEditProducts(tx pgx.Tx, why string) error {
 	return nil
 }
 
-func (h *Handler) setProductStockRules(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) setManufacturerRequired(w http.ResponseWriter, r *http.Request) {
 	pid, ok := productID(w, r)
 	if !ok {
 		return
 	}
-	var in stockRulesInput
+	var in manufacturerRuleInput
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
+	if in.ManufacturerRequired == nil {
+		replyProduct(w, r, fieldErrors{"manufacturerRequired": "Choose whether a manufacturer is required."})
+		return
+	}
 	q := begin(r)
 	var out Product
 	err := h.tx(q, func(tx pgx.Tx) error {
@@ -76,39 +77,22 @@ func (h *Handler) setProductStockRules(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if err := q.canEditProducts(tx, "A product's stock setting"); err != nil {
+		if err := q.canEditProducts(tx, "Manufacturer Required"); err != nil {
 			return err
 		}
-		changes := map[string]any{}
-		set := func(field string, cur bool, next *bool) bool {
-			if next == nil || *next == cur {
-				return cur
-			}
-			changes[field] = map[string]any{"from": cur, "to": *next}
-			return *next
-		}
-		neg := set("allowNegativeStock", p.AllowNegativeStock, in.AllowNegativeStock)
-		loose := set("allowLooseSale", p.AllowLooseSale, in.AllowLooseSale)
-		maker := set("manufacturerRequired", p.ManufacturerRequired, in.ManufacturerRequired)
-		if len(changes) == 0 {
+		if *in.ManufacturerRequired == p.ManufacturerRequired {
 			out = p
 			return nil
 		}
 		if in.Reason == "" {
 			return fieldErrors{"reason": "Say why this setting changes."}
 		}
-		if loose && p.Kind == "service" {
-			return fieldErrors{"allowLooseSale": "A service has no packs to open."}
-		}
-		if neg && p.Kind == "service" {
-			return fieldErrors{"allowNegativeStock": "A service keeps no stock."}
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE products SET allow_negative_stock = $2, allow_loose_sale = $3, manufacturer_required = $4,
-			updated_by = $5, updated_at = now() WHERE id = $1`, pid, neg, loose, maker, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE products SET manufacturer_required = $2, updated_by = $3, updated_at = now() WHERE id = $1`,
+			pid, *in.ManufacturerRequired, q.p.UserID); err != nil {
 			return err
 		}
-		changes["code"], changes["reason"] = p.Code, in.Reason
-		q.auditProduct(tx, "stock_rules_changed", pid.String(), changes)
+		q.auditProduct(tx, "manufacturer_required_changed", pid.String(), map[string]any{"code": p.Code, "reason": in.Reason,
+			"manufacturerRequired": map[string]any{"from": p.ManufacturerRequired, "to": *in.ManufacturerRequired}})
 		out, err = getProduct(q.ctx, tx, q.group, pid, false)
 		return err
 	})

@@ -1,6 +1,6 @@
 -- +goose Up
 -- Duet D2.3 (UAT assignment of 26 December 2026): a group Party's addresses, contacts, identity
--- extras and private attachments. Everything here belongs to the Party in its Group of Companies;
+-- extras. Everything here belongs to the Party in its Group of Companies;
 -- company accounts, terms and balances stay where they are. A document keeps the address it printed
 -- (its own snapshot); changing an address here never rewrites a saved document.
 
@@ -87,32 +87,13 @@ CREATE TABLE party_contacts (
 );
 CREATE INDEX party_contacts_party ON party_contacts (party_id, purpose);
 
--- Photos and documents of a Party: private, at most 100 KB each, content type checked from the
--- bytes, a masked reference shown in lists. Raw Aadhaar is not collected.
-CREATE TABLE party_attachments (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  group_id    uuid NOT NULL,
-  party_id    uuid NOT NULL,
-  kind        text NOT NULL CHECK (kind IN ('photo', 'pan_card', 'gst_certificate', 'cancelled_cheque', 'trade_licence', 'agreement', 'other')),
-  title       text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 80),
-  reference   text CHECK (reference IS NULL OR char_length(reference) BETWEEN 1 AND 40),
-  mime        text NOT NULL CHECK (mime IN ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')),
-  size_bytes  int NOT NULL CHECK (size_bytes BETWEEN 1 AND 102400),
-  sha256      text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  content     bytea NOT NULL,
-  created_by  uuid REFERENCES users(id),
-  created_at  timestamptz NOT NULL DEFAULT now(),
-  removed_at  timestamptz,
-  removed_by  uuid REFERENCES users(id),
-  FOREIGN KEY (group_id, party_id) REFERENCES parties (group_id, id)
-);
-CREATE INDEX party_attachments_party ON party_attachments (party_id) WHERE removed_at IS NULL;
+-- Photos and documents of a Party use the shared identity attachments contract (00094, #122).
 
 -- +goose StatementBegin
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['party_addresses', 'party_contacts', 'party_attachments'] LOOP
+  FOREACH t IN ARRAY ARRAY['party_addresses', 'party_contacts'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY group_isolation ON %I
@@ -136,7 +117,6 @@ DELETE FROM role_permissions WHERE resource_id = (SELECT id FROM resources WHERE
   AND action_id = (SELECT id FROM actions WHERE code = 'DOWNLOAD');
 DELETE FROM resource_actions WHERE resource_id = (SELECT id FROM resources WHERE code = 'master.party')
   AND action_id = (SELECT id FROM actions WHERE code = 'DOWNLOAD');
-DROP TABLE party_attachments;
 DROP TABLE party_contacts;
 DROP TABLE party_addresses;
 ALTER TABLE party_gstins DROP CONSTRAINT party_gstins_check_evidence, DROP COLUMN gstin_check_date, DROP COLUMN gstin_check_source, DROP COLUMN gstin_check;

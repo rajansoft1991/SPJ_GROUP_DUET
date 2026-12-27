@@ -18,7 +18,7 @@ import (
 	"spjerp/internal/httpx"
 )
 
-// Duet D2.6: group common income and expense ledgers (migration 00095). A ledger is defined once
+// Duet D2.6: group common income and expense ledgers (migration 00101). A ledger is defined once
 // for the group; a common one is open everywhere by default and an optional one stays closed until
 // a company opens it. A company narrows it for itself or for chosen branches with a reason; the
 // company's choice wins over any branch, a chosen list never takes in a later branch, and open or

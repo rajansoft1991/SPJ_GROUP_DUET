@@ -1,7 +1,7 @@
 package masters
 
 // Duet D2.2 (UAT assignment of 26 December 2026): the group's shared reference catalogues, one
-// table (reference_entries, migration 00091) and one set of rules. Each catalogue belongs to the
+// table (reference_entries, migration 00097) and one set of rules. Each catalogue belongs to the
 // Group of Companies and is the same record in every company, branch, line of business and
 // financial year, whether opened from a company or from the group itself. Rules:
 //

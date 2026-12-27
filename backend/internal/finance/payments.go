@@ -455,6 +455,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Create); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -572,6 +575,9 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 		if err := h.resolvePayment(q, tx, p, authz.Edit); err != nil {
 			return err
 		}
+		if err := holdAccounting(q, tx, p.branch.ID); err != nil {
+			return err
+		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, p.date); err != nil {
 			return err
 		}
@@ -644,6 +650,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
+		}
+		if err := holdAccounting(q, tx, s.branch); err != nil {
+			return err
 		}
 		partyTable, who := "customers", "customer"
 		if s.kind != "receipt" {
@@ -737,6 +746,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := settle(q, tx, s.docType, allocs, 1); err != nil {
+			return err
+		}
+		if err := recordAllocationEvents(q.ctx, tx, q.company, id, q.p.UserID, s.docType, s.date, 1, allocs); err != nil {
 			return err
 		}
 		if err := ledger.Payment(q.ctx, tx, id, q.p.UserID); err != nil {
@@ -856,6 +868,9 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := settle(q, tx, s.docType, allocs, -1); err != nil {
+			return err
+		}
+		if err := recordAllocationEvents(q.ctx, tx, q.company, id, q.p.UserID, s.docType, effective, -1, allocs); err != nil {
 			return err
 		}
 		if err := ledger.ReverseOn(q.ctx, tx, ledger.SourcePayment, id, q.p.UserID, in.Reason, &effective); err != nil {
@@ -986,10 +1001,16 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		if err := settle(q, tx, s.docType, old, -1); err != nil {
 			return err
 		}
+		if err := recordAllocationEvents(q.ctx, tx, q.company, id, q.p.UserID, s.docType, tax.Today(), -1, old); err != nil {
+			return err
+		}
 		if err := h.writeAllocations(q, tx, id, s.docType, p.allocs); err != nil {
 			return err
 		}
 		if err := settle(q, tx, s.docType, p.allocs, 1); err != nil {
+			return err
+		}
+		if err := recordAllocationEvents(q.ctx, tx, q.company, id, q.p.UserID, s.docType, tax.Today(), 1, p.allocs); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(q.ctx, `UPDATE payments SET version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1

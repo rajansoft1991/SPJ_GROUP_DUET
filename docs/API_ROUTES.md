@@ -12,18 +12,19 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-562 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+576 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 67 | 0 | 62 |
+| c/admin | 69 | 0 | 63 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/hr | 21 | 0 | 18 |
-| c/inventory | 36 | 0 | 35 |
+| c/hr | 23 | 0 | 19 |
+| c/intercompany | 3 | 0 | 2 |
+| c/inventory | 39 | 0 | 38 |
 | c/manufacturing | 16 | 0 | 16 |
-| c/masters | 96 | 0 | 81 |
+| c/masters | 98 | 0 | 81 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/places | 9 | 0 | 7 |
@@ -32,7 +33,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
 | c/sales | 68 | 0 | 56 |
-| g | 67 | 0 | 7 |
+| g | 69 | 0 | 7 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
 
@@ -57,19 +58,21 @@ is a hint, not proof.
 | POST | `/c/{companyID}/admin/branches` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | GET | `/c/{companyID}/admin/branches/code-available` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/admin/organisation.tsx |
-| PUT | `/c/{companyID}/admin/branches/{branchID}/allow-negative-stock` | mfa-ready | company | yes | not yet | components/admin/negative-stock-switch.tsx |
 | PUT | `/c/{companyID}/admin/branches/{branchID}/billing` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/admin/branches/{branchID}/classification` | mfa-ready | company | yes | not yet | components/admin/head-office.tsx |
+| PUT | `/c/{companyID}/admin/branches/{branchID}/negative-stock-allowed` | mfa-ready | company | yes | not yet | components/admin/negative-stock-switch.tsx |
+| PUT | `/c/{companyID}/admin/branches/{branchID}/voucher-category` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/catalogue` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | GET | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/organisation.tsx |
-| PUT | `/c/{companyID}/admin/company/allow-negative-stock` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/negative-stock-switch.tsx |
 | PUT | `/c/{companyID}/admin/company/billing` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/costing` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/einvoice` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/ewaybill` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/modules` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/negative-stock` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
+| PUT | `/c/{companyID}/admin/company/negative-stock-allowed` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/negative-stock-switch.tsx |
+| PUT | `/c/{companyID}/admin/company/voucher-category` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | GET | `/c/{companyID}/admin/grant-options` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
 | POST | `/c/{companyID}/admin/grants` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/user-detail.tsx |
 | DELETE | `/c/{companyID}/admin/grants/{grantID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/admin/organisation.tsx, components/admin/user-detail.tsx |
@@ -181,6 +184,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/hr/employees/import/template` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/hr/employees/{employeeID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/hr/employees.tsx |
 | PUT | `/c/{companyID}/hr/employees/{employeeID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/hr/employees.tsx |
+| POST | `/c/{companyID}/hr/employees/{employeeID}/attachments` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/hr/employees/{employeeID}/attachments/{attachmentID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/hr/leave` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/leave.tsx |
 | POST | `/c/{companyID}/hr/leave` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/leave.tsx |
 | GET | `/c/{companyID}/hr/leave/balances` | mfa-ready | company | yes | not yet | components/hr/leave.tsx |
@@ -190,6 +195,9 @@ is a hint, not proof.
 | POST | `/c/{companyID}/hr/leave/{leaveID}/approve` | mfa-ready | company | yes | not yet | components/hr/leave.tsx |
 | POST | `/c/{companyID}/hr/leave/{leaveID}/cancel` | mfa-ready | company | yes | not yet | components/hr/leave.tsx |
 | POST | `/c/{companyID}/hr/leave/{leaveID}/reject` | mfa-ready | company | yes | not yet | components/hr/leave.tsx |
+| GET | `/c/{companyID}/intercompany/pairs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
+| POST | `/c/{companyID}/intercompany/pairs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
+| POST | `/c/{companyID}/intercompany/pairs/{pairID}/confirm` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/inventory/adjustments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
 | POST | `/c/{companyID}/inventory/adjustments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
 | GET | `/c/{companyID}/inventory/adjustments/items` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
@@ -210,6 +218,9 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/inventory/items/{itemID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
 | GET | `/c/{companyID}/inventory/ledger` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/stock.tsx |
 | GET | `/c/{companyID}/inventory/ledger/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/stock.tsx |
+| GET | `/c/{companyID}/inventory/pack-conversions` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
+| POST | `/c/{companyID}/inventory/pack-conversions` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
+| GET | `/c/{companyID}/inventory/product-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx |
 | GET | `/c/{companyID}/inventory/stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/stock.tsx |
 | GET | `/c/{companyID}/inventory/stock/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/stock.tsx |
 | GET | `/c/{companyID}/inventory/stock/items` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
@@ -268,8 +279,8 @@ is a hint, not proof.
 | POST | `/c/{companyID}/masters/parties/{partyID}/addresses` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
 | PUT | `/c/{companyID}/masters/parties/{partyID}/addresses/{addressID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/masters/party-details.tsx |
 | POST | `/c/{companyID}/masters/parties/{partyID}/approve` | mfa-ready | company | yes | not yet | none found |
-| POST | `/c/{companyID}/masters/parties/{partyID}/attachments` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
-| DELETE | `/c/{companyID}/masters/parties/{partyID}/attachments/{attachmentID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/masters/parties/{partyID}/attachments` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/parties/{partyID}/attachments` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/masters/parties/{partyID}/attachments/{attachmentID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/balances` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/parties/{partyID}/contacts` | mfa-ready | company | yes | not yet | components/masters/party-details.tsx |
@@ -315,10 +326,12 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/products/{productID}/history` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/links` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/links/{itemID}/unlink` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/masters/products/{productID}/loose-sale` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
+| PUT | `/c/{companyID}/masters/products/{productID}/manufacturer-required` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/{productID}/manufacturers` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
 | PUT | `/c/{companyID}/masters/products/{productID}/manufacturers` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
+| PUT | `/c/{companyID}/masters/products/{productID}/negative-stock` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/reject` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
-| PUT | `/c/{companyID}/masters/products/{productID}/stock-rules` | mfa-ready | company | yes | not yet | components/masters/product-stock.tsx, components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/submit` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | GET | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
 | POST | `/c/{companyID}/masters/products/{productID}/units` | mfa-ready | company | yes | not yet | components/masters/products.tsx |
@@ -564,10 +577,12 @@ is a hint, not proof.
 | POST | `/g/{groupID}/masters/products/{productID}/codes` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/products/{productID}/codes/{codeID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
 | GET | `/g/{groupID}/masters/products/{productID}/history` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/loose-sale` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/manufacturer-required` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/{productID}/manufacturers` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/products/{productID}/manufacturers` | mfa-ready | group | yes | not yet | none found |
+| PUT | `/g/{groupID}/masters/products/{productID}/negative-stock` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/reject` | mfa-ready | group | yes | not yet | none found |
-| PUT | `/g/{groupID}/masters/products/{productID}/stock-rules` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/submit` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/products/{productID}/units` | mfa-ready | group | yes | not yet | none found |
