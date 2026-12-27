@@ -8,9 +8,9 @@ Cursor owns posting, stock checks, numbering and this contract. Duet owns #121 s
 |---|---|---|
 | Applied on main | `00001`–`00090` | Do not edit. |
 | #122, keep | `00091`–`00097` | Unapplied. Cursor negative-stock columns, voucher categories, allocation events, identity attachments, pack conversion, intercompany pairs, delivery challan and godown moves. |
-| #121, renumber | `00097`–`00101` become `00098`–`00102` | Unapplied. #121 already contains Cursor `00091`–`00096`. Its own files are reference catalogues, party contacts, product stock settings, godowns and cost centres, group ledgers. |
+| #121, renumbered | `00098`–`00102` | Unapplied. #121 now keeps Cursor `00097_delivery_godown.sql` and its own files are reference catalogues, party contacts, product stock settings, godowns and cost centres, group ledgers. |
 
-Merge #122 before #121. Keep Cursor `00097_delivery_godown.sql`. Do not merge #121 while it still contains `00097_reference_catalogues.sql`. Final schema after both is `00102`.
+Merge #122 before #121. Keep Cursor `00097_delivery_godown.sql`, including `sales_invoice_lines.challan_cost`. #121 head `6a6d6bb` still carries the earlier `00097` without that column, because it merged #122 `1a0ddd6`. The merge of the current heads keeps this branch's `00097`. Final schema after both is `00102`.
 
 `allow_negative_stock` on products, companies and branches is owned by #122 `00091`. The renumbered Duet product-settings migration must use `ADD COLUMN IF NOT EXISTS` and must not reset saved values.
 

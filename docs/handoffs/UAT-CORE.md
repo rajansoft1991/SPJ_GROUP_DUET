@@ -6,8 +6,8 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: C2 core accounting, inventory, security and shared contracts. |
 | Branch | `cursor-uat-core-9bfb`, from #119 after main `d1a7dc8`. |
-| Previous pushed full SHA | `7a363401162d6a79f01de1412b0d0498d2b23ee9`. |
-| Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 already has Cursor `00091`–`00096` and must renumber its unapplied `00097`–`00101` to `00098`–`00102`. See `docs/DUET_UAT_CONTRACT.md`. |
+| Previous pushed full SHA | `67fb380c990cce604e9a7bce8bf18d15be998820`. |
+| Migrations | Adds `00091` to `00097`. `00090` stays on main. Applied migrations unchanged. #121 `6a6d6bb` now has Cursor `00097` and Duet `00098`–`00102`. Its `00097` is the earlier file without `challan_cost`. See `docs/DUET_UAT_CONTRACT.md`. |
 | Not changed | Six levels, Head Office, live ACCESS_SCOPE and OPERATIONAL_SCOPE settings. No merge, deploy, or live data. |
 
 ## Done in this checkpoint
@@ -35,4 +35,4 @@ Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesO
 
 ## Next
 
-#121 is `4bff6bc4a301ee3cb5ec1b0016dae443899d2544`. It still has `00097_reference_catalogues.sql`, which collides with Cursor `00097`. Duet must renumber `00097`–`00101` to `00098`–`00102`. The real combined SHA of the two PR heads is not available until that renumber lands on #121. Do not merge.
+#121 is `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`. Merging the current #122 and #121 heads has no Git conflict; the combined tree keeps this branch's `00097`. Combined clean install and upgrade are recorded on #124. Do not merge.
