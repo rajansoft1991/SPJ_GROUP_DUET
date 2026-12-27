@@ -6,7 +6,7 @@ Current developer: Cursor, 27 December 2026.
 |---|---|
 | Assignment | Rajan, 27 December 2026: start independent Common UAT on draft #124. Map T01–T64. Leave #125 unchanged. |
 | Branch | `cursor-uat-release-9bfb`, from main `66ea1b212814135dd695d738adc4ee24bfe55222` after #122 merged. |
-| Previous pushed full SHA | `fca7d0dc1d3a4601c782f0ed67e7280ad2dadd0f` |
+| Previous pushed full SHA | `d2d453748c2636e2bbdaa0a2bbeaac23db4e192b` |
 | Migrations | None on this branch. Combined schema on main is `00102`. |
 | Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #125 and #126 untouched. |
 

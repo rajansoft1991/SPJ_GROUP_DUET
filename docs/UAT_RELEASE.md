@@ -47,7 +47,7 @@ Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56
 
 #125 is not merged. Main is still `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on that SHA is reused.
 
-Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `87b56107e89bc528b7fe149ae666ab6979b43cb1`) is a draft from that main. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
+Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `9c6d7a1170fe814144adb3449b3a2a0a7eff2997`) is a draft from that main. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
 
 Remaining blockers: #125 unmerged; #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
 
