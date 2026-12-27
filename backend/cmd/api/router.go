@@ -70,6 +70,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	posH := pos.NewHandler(pool)
 	financeH := finance.NewHandler(pool)
 	reportsH := reports.NewHandler(pool)
+	reportsH.UseEngine(engine)
 	ordersH := orders.NewHandler(pool)
 	notesH := notes.NewHandler(pool)
 	receiptsH := receipts.NewHandler(pool)
@@ -208,6 +209,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)
 							mastersH.GroupRoutes(r)
+							reportsH.GroupRoutes(r)
 						})
 					})
 				})

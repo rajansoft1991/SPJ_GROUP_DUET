@@ -1,32 +1,31 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { api } from "@/lib/api";
-import { formatAmount, formatFixed, parseFixed } from "@/lib/documents";
+import { useState } from "react";
+import { api, errorMessage } from "@/lib/api";
+import { downloadFile, formatAmount } from "@/lib/documents";
 import { branchLabel, typeLabel } from "@/lib/operational-context";
-import type { DueResponse, SummaryResponse } from "@/lib/reports";
 import type { Company } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Alert, Card } from "@/components/ui/display";
 import { Input, Label } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
-import { Empty, numCls, ReportsPage, tableCls, thCls } from "./shared";
+import { Empty, formatDate, numCls, ReportsPage, tableCls, thCls } from "./shared";
 
 /*
- * View 10 Consolidated (docs/OPERATIONAL_VIEWS.md): several companies, branches and lines of
- * business at once, for reports only. It reads each company's own reports through that company's
- * own scoped API, so a company, branch or report the user may not open answers with its own refusal
- * and is shown as not included; nothing here widens rights, and nothing here enters or approves.
+ * View 10 Consolidated (docs/OPERATIONAL_VIEWS.md): several companies of the group, branches and
+ * lines of business at once, for reports only. The server reads each company with the user's own
+ * rights there (GET /g/{group}/reports/consolidated). A figure the user may not open, or receivable
+ * and payable under a line-of-business filter, comes back "not included" and is never shown or
+ * added as zero. Receivable and payable are as on the end date (historical ageing). The CSV is made
+ * on the server from the same filter snapshot the screen shows, needs Download and is audited.
  */
 
-type Figures = { sales: bigint; purchase: bigint; receivable: bigint; payable: bigint };
-const Z = BigInt(0);
-const NEG = BigInt(-1);
-const ONE = BigInt(1);
-type Line = { company: Company; branchIds: string[]; figures: Figures | null; problems: string[] };
-
-const ZERO: Figures = { sales: Z, purchase: Z, receivable: Z, payable: Z };
-const money = (s: string | undefined) => (parseFixed((s ?? "0").replace(/^-/, ""), 2) ?? Z) * ((s ?? "").startsWith("-") ? NEG : ONE);
+type Side = { included: boolean; amount: string | null; reason?: string };
+type Line = { companyId: string; code: string; name: string; branchIds: string[]; sales: Side; purchase: Side; receivable: Side; payable: Side };
+type Total = { amount: string; missing: number };
+type Snapshot = { from: string; to: string; typeIds: string[]; companies: { id: string; branchIds: string[] }[]; key: string };
+type Result = { snapshot: Snapshot; lines: Line[]; totals: Record<"sales" | "purchase" | "receivable" | "payable", Total> };
+const SIDES = ["sales", "purchase", "receivable", "payable"] as const;
 
 /** Today and the start of the financial year it falls in, as YYYY-MM-DD in Indian time. */
 function defaults(fyStart: number) {
@@ -44,6 +43,14 @@ export function inertCell(v: string) {
   return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 }
 
+/** The query of a snapshot: the screen and the CSV send exactly the same one. */
+export function snapshotQuery(s: Omit<Snapshot, "key">) {
+  const p = new URLSearchParams({ from: s.from, to: s.to });
+  if (s.typeIds.length) p.set("types", s.typeIds.join(","));
+  for (const c of s.companies) p.append("c", `${c.id}:${c.branchIds.join(",")}`);
+  return p.toString();
+}
+
 export function ConsolidatedReportView() {
   const { me, company } = useCompany();
   const d = defaults(company.fiscalYearStart || 4);
@@ -52,78 +59,51 @@ export function ConsolidatedReportView() {
   const [types, setTypes] = useState<string[]>([]);
   const [from, setFrom] = useState(d.from);
   const [to, setTo] = useState(d.to);
-  const [lines, setLines] = useState<Line[] | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const chosen = me.companies.filter((c) => picked[c.id]);
-  const allTypes = useMemo(() => {
-    const seen = new Map<string, Company["types"][number]>();
-    for (const c of chosen) for (const t of c.types) seen.set(t.typeId, t);
-    return [...seen.values()].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
-  }, [chosen]);
+  // Companies of the working company group only: the report reads one group at a time.
+  const groupCompanies = me.companies.filter((c) => c.groupId === company.groupId);
+  const chosen = groupCompanies.filter((c) => picked[c.id]);
+  const seenTypes = new Map<string, Company["types"][number]>();
+  for (const c of chosen) for (const t of c.types) seenTypes.set(t.typeId, t);
+  const allTypes = [...seenTypes.values()].sort((a, b) => typeLabel(a).localeCompare(typeLabel(b)));
 
   const badDates = !from || !to || from > to || to > d.to;
 
   const run = async () => {
     setBusy(true);
-    const out: Line[] = [];
-    for (const c of chosen) {
-      const ids = branches[c.id] ?? [];
-      const scopes: (string | undefined)[] = ids.length ? ids : [undefined];
-      const f: Figures = { ...ZERO };
-      const problems: string[] = [];
-      for (const b of scopes) {
-        const opt = { branchId: b };
-        const q = `from=${from}&to=${to}&groupBy=type`;
-        const [s, p, r, y] = await Promise.allSettled([
-          api<SummaryResponse>(`/c/${c.id}/reports/sales?${q}`, opt),
-          api<SummaryResponse>(`/c/${c.id}/reports/purchase?${q}`, opt),
-          api<DueResponse>(`/c/${c.id}/reports/receivable-ageing?asOf=${to}`, opt),
-          api<DueResponse>(`/c/${c.id}/reports/payable-ageing?asOf=${to}`, opt),
-        ]);
-        const sum = (res: PromiseSettledResult<SummaryResponse>, name: string) => {
-          if (res.status !== "fulfilled") return problems.push(`${name} not included: you cannot open it here`), Z;
-          const rows = res.value.report.rows.filter((row) => !types.length || types.includes(row.key));
-          return types.length ? rows.reduce((a, row) => a + money(row.total), Z) : money(res.value.report.total);
-        };
-        f.sales += sum(s, "Sales");
-        f.purchase += sum(p, "Purchases");
-        // Ageing is not split by line of business; with a type filter it is left out rather than overstated.
-        if (types.length) {
-          if (!problems.includes("Receivable and payable are not split by line of business")) problems.push("Receivable and payable are not split by line of business");
-        } else {
-          if (r.status === "fulfilled") f.receivable += money(r.value.report.totals.total);
-          else problems.push("Receivable not included: you cannot open it here");
-          if (y.status === "fulfilled") f.payable += money(y.value.report.totals.total);
-          else problems.push("Payable not included: you cannot open it here");
-        }
-      }
-      out.push({ company: c, branchIds: ids, figures: f, problems: [...new Set(problems)] });
+    setProblem(null);
+    const snap = { from, to, typeIds: [...types].sort(), companies: chosen.map((c) => ({ id: c.id, branchIds: [...(branches[c.id] ?? [])].sort() })) };
+    try {
+      setResult(await api<Result>(`/g/${company.groupId}/reports/consolidated?${snapshotQuery(snap)}`));
+    } catch (e) {
+      setResult(null);
+      setProblem(errorMessage(e));
+    } finally {
+      setBusy(false);
     }
-    setLines(out);
-    setBusy(false);
   };
 
-  const total = (k: keyof Figures) => (lines ?? []).reduce((a, l) => a + (l.figures?.[k] ?? Z), Z);
-  const show = (v: bigint) => formatAmount(formatFixed(v, 2));
+  const shown = (sd: Side) => (sd.included && sd.amount !== null ? formatAmount(sd.amount) : "Not included");
+  const totalText = (t: Total) => formatAmount(t.amount) + (t.missing ? ` (${t.missing} not included)` : "");
 
-  const csv = () => {
-    const head = ["Company", "Branches", "Lines of business", "Sales", "Purchases", "Receivable", "Payable", "Notes"];
-    const rows = (lines ?? []).map((l) => [
-      `${l.company.name} (${l.company.code})`,
-      l.branchIds.length ? l.branchIds.map((id) => l.company.branches.find((b) => b.id === id)?.code ?? id).join(" ") : "All you may see",
-      types.length ? types.length + " chosen" : "All",
-      formatFixed(l.figures!.sales, 2), formatFixed(l.figures!.purchase, 2), formatFixed(l.figures!.receivable, 2), formatFixed(l.figures!.payable, 2),
-      l.problems.join("; "),
-    ]);
-    const body = [head, ...rows].map((r) => r.map(inertCell).join(",")).join("\r\n");
-    const url = URL.createObjectURL(new Blob([body], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `consolidated-${from}-to-${to}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  // The CSV is made on the server from the snapshot of the report on screen, never from the form.
+  const [exporting, setExporting] = useState(false);
+  const exportCsv = async (r: Result) => {
+    setExporting(true);
+    try {
+      await downloadFile(`/g/${company.groupId}/reports/consolidated/export?${snapshotQuery(r.snapshot)}&key=${r.snapshot.key}`, null);
+    } catch (e) {
+      setProblem(errorMessage(e));
+    } finally {
+      setExporting(false);
+    }
   };
+  const lines = result?.lines;
+  const snapTypes = result?.snapshot.typeIds ?? [];
+  const nameOf = (id: string) => groupCompanies.find((c) => c.id === id);
 
   return (
     <ReportsPage
@@ -135,7 +115,7 @@ export function ConsolidatedReportView() {
         <div>
           <Label>Companies</Label>
           <div className="mt-1 grid gap-1 sm:grid-cols-2">
-            {me.companies.map((c) => (
+            {groupCompanies.map((c) => (
               <label key={c.id} className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={!!picked[c.id]} onChange={(e) => setPicked({ ...picked, [c.id]: e.target.checked })} data-testid={`cons-company-${c.code}`} />
                 {c.name} ({c.code})
@@ -188,18 +168,20 @@ export function ConsolidatedReportView() {
           </div>
         </div>
         {badDates && <Alert tone="error">Choose a start on or before the end, and an end no later than today.</Alert>}
+        {problem && <Alert tone="error">{problem}</Alert>}
+        {result && <p className="text-xs text-muted-foreground" data-testid="cons-snapshot">Shown for {formatDate(result.snapshot.from)} to {formatDate(result.snapshot.to)}; the CSV uses these same filters.</p>}
         <div className="flex flex-wrap gap-2">
           <Button onClick={run} disabled={!chosen.length || badDates} loading={busy} data-testid="cons-run">
             Show report
           </Button>
-          {lines && lines.length > 0 && (
-            <Button variant="outline" onClick={csv}>
+          {result && result.lines.length > 0 && (
+            <Button variant="outline" loading={exporting} onClick={() => exportCsv(result)}>
               Download CSV
             </Button>
           )}
         </div>
       </Card>
-      {lines && (
+      {result && lines && (
         <Card className="overflow-x-auto">
           {!lines.length ? (
             <Empty>Choose at least one company.</Empty>
@@ -215,35 +197,41 @@ export function ConsolidatedReportView() {
                 </tr>
               </thead>
               <tbody>
-                {lines.map((l) => (
-                  <tr key={l.company.id} className="border-b align-top">
-                    <td className="px-3 py-2">
-                      <span className="font-medium">
-                        {l.company.name} ({l.company.code})
-                      </span>
-                      <span className="block text-xs text-muted-foreground">
-                        {l.branchIds.length ? l.branchIds.map((id) => l.company.branches.find((b) => b.id === id)?.name).join(", ") : "Every branch you may see"}
-                        {" · "}
-                        {types.length ? allTypes.filter((t) => types.includes(t.typeId)).map((t) => t.type).join(", ") : "every line of business"}
-                      </span>
-                      {l.problems.map((p) => (
-                        <span key={p} className="block text-xs text-warning">
-                          {p}
+                {lines.map((l) => {
+                  const c = nameOf(l.companyId);
+                  const notes = [...new Set(SIDES.map((k) => l[k]).filter((sd) => !sd.included).map((sd) => sd.reason ?? "Not included"))];
+                  return (
+                    <tr key={l.companyId} className="border-b align-top">
+                      <td className="px-3 py-2">
+                        <span className="font-medium">
+                          {l.name} ({l.code})
                         </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {l.branchIds.length ? l.branchIds.map((id) => c?.branches.find((b) => b.id === id)?.name ?? id).join(", ") : "Every branch you may see"}
+                          {" · "}
+                          {snapTypes.length ? allTypes.filter((t) => snapTypes.includes(t.typeId)).map((t) => t.type).join(", ") : "every line of business"}
+                        </span>
+                        {notes.map((p) => (
+                          <span key={p} className="block text-xs text-warning">
+                            {p}
+                          </span>
+                        ))}
+                      </td>
+                      {SIDES.map((k) => (
+                        <td key={k} className={numCls} data-included={l[k].included}>
+                          {shown(l[k])}
+                        </td>
                       ))}
-                    </td>
-                    <td className={numCls}>{show(l.figures!.sales)}</td>
-                    <td className={numCls}>{show(l.figures!.purchase)}</td>
-                    <td className={numCls}>{types.length ? "—" : show(l.figures!.receivable)}</td>
-                    <td className={numCls}>{types.length ? "—" : show(l.figures!.payable)}</td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
                 <tr className="font-semibold">
-                  <td className="px-3 py-2">Total of {lines.length} {lines.length === 1 ? "company" : "companies"}</td>
-                  <td className={numCls} data-testid="cons-total-sales">{show(total("sales"))}</td>
-                  <td className={numCls}>{show(total("purchase"))}</td>
-                  <td className={numCls}>{types.length ? "—" : show(total("receivable"))}</td>
-                  <td className={numCls}>{types.length ? "—" : show(total("payable"))}</td>
+                  <td className="px-3 py-2">Total of included figures, {lines.length} {lines.length === 1 ? "company" : "companies"}</td>
+                  {SIDES.map((k) => (
+                    <td key={k} className={numCls} data-testid={`cons-total-${k}`}>
+                      {totalText(result!.totals[k])}
+                    </td>
+                  ))}
                 </tr>
               </tbody>
             </table>

@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-576 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+578 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -33,7 +33,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
 | c/sales | 68 | 0 | 56 |
-| g | 69 | 0 | 7 |
+| g | 71 | 0 | 9 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
 
@@ -457,13 +457,13 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/reports/gst/opening-credit` | mfa-ready | company | yes | not yet | components/finance/gst.tsx |
 | GET | `/c/{companyID}/reports/inventory` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/inventory/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
+| GET | `/c/{companyID}/reports/payable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/payable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
+| GET | `/c/{companyID}/reports/purchase` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/purchase/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/receivable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
+| GET | `/c/{companyID}/reports/receivable-ageing` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/receivable-ageing/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
-| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx, components/reports/consolidated.tsx |
+| GET | `/c/{companyID}/reports/sales` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/reports/ageing.tsx, components/reports/summary.tsx |
 | GET | `/c/{companyID}/reports/sales/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/reports/ageing.tsx |
 | GET | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/notes/form.tsx |
 | POST | `/c/{companyID}/sales/credit-notes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/notes/form.tsx |
@@ -602,6 +602,8 @@ is a hint, not proof.
 | POST | `/g/{groupID}/masters/units` | mfa-ready | group | yes | not yet | none found |
 | PUT | `/g/{groupID}/masters/units/{unitID}` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/units/{unitID}/history` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/reports/consolidated` | mfa-ready | group | in handler or none | not yet | components/reports/consolidated.tsx |
+| GET | `/g/{groupID}/reports/consolidated/export` | mfa-ready | group | in handler or none | not yet | components/reports/consolidated.tsx |
 | GET | `/health` | public | none | in handler or none | health | lib/api.ts, lib/documents.ts |
 | GET | `/health/live` | public | none | in handler or none | health.live | none found |
 | GET | `/health/ready` | public | none | in handler or none | health.ready | none found |
