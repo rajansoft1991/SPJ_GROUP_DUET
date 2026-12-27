@@ -7,9 +7,9 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 | Item | SHA or link |
 |---|---|
 | Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `4c6f154eb3af8922ae1c9b12a6dd98fce6fe2e2e` on `cursor-uat-core-9bfb`. |
-| Duet #121 | `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2` on `duet-d2`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`, because #121 merged #122 `1a0ddd6`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `4c6f154`. |
+| C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57` on `cursor-uat-core-9bfb`. |
+| Duet #121 | `c236042821bcaf6f5614bdc717784c1883c12ac1` on `duet-d2`. It keeps Cursor `00097_delivery_godown.sql` and Duet `00098`–`00102`. That `00097` is the earlier file without `challan_cost`, because #121 merged #122 `1a0ddd6`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `f61b6f1`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
@@ -19,23 +19,19 @@ Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097
 
 ## Combined build
 
-A local merge of #122 `4c6f154eb3af8922ae1c9b12a6dd98fce6fe2e2e` and #121 `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2` completed with no Git conflict. The only file changed on both heads, `backend/cmd/api/challan_godown_db_test.go`, merged automatically. Local combined SHA `ee5bd9e4b2b948dd278846324d95c69a068d2ee1`. That tree is not a PR head. It keeps #122 `00097_delivery_godown.sql`, including `sales_invoice_lines.challan_cost`, and Duet `00098`–`00102`.
+A local merge of #122 `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57` and #121 `c236042821bcaf6f5614bdc717784c1883c12ac1` completed with no Git conflict. The only file changed on both heads, `backend/cmd/api/challan_godown_db_test.go`, merged automatically. Local combined SHA `93455a0a9cdc2547852a431c1929a3a1bd76537c`. That tree is not a PR head. It keeps #122 `00097_delivery_godown.sql`, including `sales_invoice_lines.challan_cost`, the godown reversal fix, and Duet `00098`–`00102`.
 
-The same code and migrations were already installed from local merge `1a1fff11bc9336fce9cb66a3f29dcf030d087393` of #122 `67fb380` and the same #121 head. `ee5bd9e` differs from that tree only in `docs/DUET_UAT_CONTRACT.md` and `docs/handoffs/UAT-CORE.md`.
-
-On synthetic PostgreSQL that combined tree installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present, and `sales_invoice_lines.challan_cost` existed after the upgrade. Combined `internal/archcheck` passed. `TestUpgradeFromMerged118`, `TestChallanPartialCost`, `TestGodownTransferDemand`, `TestChallanBillOnce` and `TestDeliveryChallanAndGodown` passed on that tree.
+On synthetic PostgreSQL that combined tree installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present, and `sales_invoice_lines.challan_cost` existed after the upgrade. Combined `internal/archcheck` passed. `TestUpgradeFromMerged118`, `TestChallanPartialCost`, `TestGodownTransferDemand`, `TestChallanBillOnce`, `TestDeliveryChallanAndGodown` and `TestChallanCancelRestoresGodown` passed on that tree.
 
 #121 head alone is not this combined build. Its `00097` has no `challan_cost`.
 
-## C2 checks on #122 `67fb380`
+## C2 checks on #122 `f61b6f1`
 
-The later #122 head `4c6f154` changes only the contract and handoff text. The checks below are the code on both heads.
-
-`TestChallanPartialCost` billed one unit costing 60.01 as two half invoices. After both, COGS was 60.01 and Goods Delivered was 0.00. Cancel of the second half restored COGS 30.01 and Goods Delivered 30.00; rebill returned COGS 60.01 and Goods Delivered 0.00. Cancel of the first half while the second stayed posted left COGS 30.00 and Goods Delivered 30.01; rebill again cleared Goods Delivered. `TestGodownTransferDemand` refused two lines of 0.6 against one unit in the source godown, and concurrent transfers of that unit allowed only one approval. `TestChallanBillOnce` still refused duplicate lines and concurrent approvals with `challan_overbilled`. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
+`TestChallanPartialCost` billed one unit costing 60.01 as two half invoices. After both, COGS was 60.01 and Goods Delivered was 0.00. Cancel and rebill kept that total. `TestGodownTransferDemand` refused two lines of 0.6 against one unit in the source godown, and concurrent transfers of that unit allowed only one approval. `TestChallanBillOnce` still refused duplicate lines and concurrent approvals with `challan_overbilled`. `TestChallanCancelRestoresGodown` placed 2 units in one godown, dispatched 1 and cancelled the challan. The godown, the branch total and the godown value returned to 2, 2 and 60.00, and Unassigned stayed 0. Cancelling a godown-tagged invoice and adjustment used the same reversal. An unassigned challan stayed unassigned after cancel. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
 
 ## CI
 
-#121 is `6a6d6bb3a7ddd1089ec58ff35efaf696fba629c2`. The local combined SHA is not a PR head, so CI on that combined SHA is not recorded. CI on #122 `4c6f154` is recorded on the pull request after this push.
+#121 is `c236042821bcaf6f5614bdc717784c1883c12ac1`. The local combined SHA is not a PR head, so CI on that combined SHA is not recorded. CI on #122 `f61b6f1` is recorded on the pull request after this push.
 
 ## F56
 
