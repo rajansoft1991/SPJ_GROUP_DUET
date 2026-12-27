@@ -800,13 +800,32 @@ func (d *docs) checkMakers(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time
 		grouped[k] = g
 		need[k] = g.qty
 	}
+	godownNeed := map[string]struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}{}
 	for _, g := range grouped {
+		k := g.item.String() + "|" + uuidText(g.godown)
+		n := godownNeed[k]
+		n.item, n.godown = g.item, g.godown
+		n.qty += g.qty
+		godownNeed[k] = n
 		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty, on)
 		if err != nil {
 			return err
 		}
 		if msg != "" {
 			return conflict("maker_short", msg)
+		}
+	}
+	for _, n := range godownNeed {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("godown_short", msg)
 		}
 	}
 	return nil

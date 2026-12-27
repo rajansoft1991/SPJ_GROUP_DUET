@@ -323,7 +323,7 @@ func (h *Handler) approveGodownTransfer(w http.ResponseWriter, r *http.Request) 
 			return err
 		}
 		for _, n := range needs {
-			short, err := stock.GodownShort(q.ctx, tx, branch, n.item, &from, n.qty)
+			short, err := stock.GodownShort(q.ctx, tx, branch, n.item, &from, n.qty, day, false)
 			if err != nil {
 				return err
 			}

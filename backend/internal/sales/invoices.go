@@ -677,7 +677,7 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
-		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+		if err := checkChallanBill(q, tx, id, s.branch, in.OverrideNegativeStock, q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch), in.NegativeStockReason); err != nil {
 			return err
 		}
 		if line, problem, err := firstSalesLineProblem(q.ctx, tx, id); err != nil {
@@ -1132,7 +1132,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []invoiceRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var postedValue, outstanding string

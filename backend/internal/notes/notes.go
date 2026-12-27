@@ -578,11 +578,17 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
 					return issueErr(err)
 				}
+				if err := stock.NoteGodownShort(q.ctx, tx, id, s.branch, s.date); err != nil {
+					return issueErr(err)
+				}
 			}
 			if err := stock.Note(q.ctx, tx, id, q.p.UserID, false); err != nil {
 				return err
 			}
 			if err := stock.PlaceNoteMoves(q.ctx, tx, id); err != nil {
+				return err
+			}
+			if err := stock.PlaceNoteGodowns(q.ctx, tx, id); err != nil {
 				return err
 			}
 			if err := ledger.Post(q.ctx, tx, k.resource, id, q.p.UserID); err != nil {
