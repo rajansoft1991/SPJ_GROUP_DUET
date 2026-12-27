@@ -41,15 +41,17 @@ Infrastructure on that same main SHA succeeded: Shell and compose checks, and De
 
 After those checks, the existing production deploy workflow deployed `4acfc14` and reported schema 97 to 102. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52075502529. This record did not start that deploy.
 
-Post-merge CI on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` succeeded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA: Shell and compose checks succeeded; Deploy, failure and rollback scenarios were still running when recorded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
+Post-merge CI on main `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377` succeeded. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA succeeded: Shell and compose checks, and Deploy, failure and rollback scenarios. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
+
+After those checks, the existing production deploy workflow deployed `45da761` and reported success. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52121768860. This record did not start that deploy.
 
 ## F56
 
-Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence on main `4acfc14`: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
+Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
-#125 is merged. Main is `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377`. #125 head `4c4925f61a206280124ebcbf817b5bb67f31caf2`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure Shell and compose checks succeeded; Deploy, failure and rollback scenarios were still running when this note was written: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
+#125 is merged. Main is `45da761bfdac5c8cf086f35b98d9f0f3ccf1f377`. #125 head `4c4925f61a206280124ebcbf817b5bb67f31caf2`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640394. Infrastructure on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52116640220.
 
-Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `f56e7a6a67009e88120453504b7099ca6cb51d30`) is a draft that now includes main `45da761`. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
+Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `f56e7a6a67009e88120453504b7099ca6cb51d30`) is a draft that now includes main `45da761`. CI on that head succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52119075584. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
 
 Remaining blockers: #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
 
@@ -67,7 +69,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload on that SHA finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
+UAT technical verdict: HOLD. #125 is on main `45da761`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload recorded earlier finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -80,7 +82,7 @@ F95 production: HOLD until an authorised release.
 | Authorised test mailbox and DNS | Real mailbox delivery was not run. The local SMTP catcher is not mailbox UAT. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
-| #125 merge and the Common build after it | #125 is merged as main `45da761`. Post-merge CI succeeded. Remaining UAT on that SHA is still open. |
+| #125 merge and the Common build after it | #125 is merged as main `45da761`. Post-merge CI and Infrastructure succeeded. Remaining UAT on that SHA is still open. |
 | #127 Common delivery candidate | Numbering, reconcile, import, export and history fixes are on draft #127, not yet on main. |
 
 ## Workload
@@ -97,7 +99,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
+1. Do not merge #124. Main `45da761` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
