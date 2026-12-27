@@ -45,7 +45,11 @@ After those checks, the existing production deploy workflow deployed `4acfc14` a
 
 Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence on main `4acfc14`: verified 29, gap 31, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
-#125 is not merged. The final Common build SHA after that merge is not recorded yet. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on main `4acfc14` is reused.
+#125 is not merged. Main is still `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. Existing CI, Infrastructure and `TestF83MixedLoad` evidence on that SHA is reused.
+
+Common delivery candidate #127 (`cursor-common-delivery-gaps-9bfb`, head `87b56107e89bc528b7fe149ae666ab6979b43cb1`) is a draft from that main. It checks the approved 16-character POS and transfer series, reconciles opening, purchase-to-payment, sale-to-receipt and returns to stock, party ledger and trial balance, and closes the T36, T35, T11 and T34 code gaps. Those results are candidate evidence until Rajan merges #127. They are not yet on main.
+
+Remaining blockers: #125 unmerged; #127 not merged; staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
 
 ## Independent smoke on main `4acfc14`
 
@@ -74,7 +78,8 @@ F95 production: HOLD until an authorised release.
 | Authorised test mailbox and DNS | Real mailbox delivery was not run. The local SMTP catcher is not mailbox UAT. No secret is recorded. |
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
-| #125 merge and the Common build after it | Final Common SHA and targeted retest wait until Rajan merges #125. |
+| #125 merge and the Common build after it | Final Common SHA and targeted retest wait until Rajan merges #125. Main is still `4acfc14`. |
+| #127 Common delivery candidate | Numbering, reconcile, import, export and history fixes are on draft #127, not yet on main. |
 
 ## Workload
 

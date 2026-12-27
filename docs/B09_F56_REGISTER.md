@@ -77,6 +77,18 @@ Verdicts: **verified**, **gap**, **blocked**, **not applicable**.
 
 verified 29 · gap 31 · blocked 4 · not applicable 0.
 
+## Split after the Common delivery pass
+
+Recorded 27 December 2026 on main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. #125 is still unmerged.
+
+Code gaps closed on candidate #127, not yet on main: T15, T16, T60, T36, T35, T11, T34.
+
+Evidence gaps still open: T03, T04, T09, T10, T18, T20, T21, T22, T23, T26, T27, T28, T29, T33, T37, T40, T49, T50, T54, T55, T57, T61, T62, T64.
+
+External blockers: T12 and T14 staging, device and mailbox HOLD; T24 A39; T56 MASTER-07 Keep; T63 physical-device proof.
+
+Verified rows from the map above are reused.
+
 ## Limits
 
 Local mail catcher and local browser emulation are evidence for this host only. They are not mailbox UAT or physical-device UAT. Approved staging, a real test mailbox and physical devices are missing. Production was not used.
