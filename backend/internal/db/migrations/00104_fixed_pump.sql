@@ -116,6 +116,7 @@ CREATE TABLE pump_branches (
   -- (tax included) when a delivery gives no charge of its own.
   delivery_item_id  uuid REFERENCES items(id),
   delivery_rate     numeric(10,2) CHECK (delivery_rate IS NULL OR delivery_rate >= 0),
+  testing_limit     numeric(7,3) NOT NULL DEFAULT 5 CHECK (testing_limit >= 0),  -- testing litres a nozzle may return a shift without approval
   CHECK (delivery_rate IS NULL OR delivery_item_id IS NOT NULL),
   updated_by        uuid REFERENCES users(id),
   updated_at        timestamptz NOT NULL DEFAULT now(),
@@ -249,6 +250,9 @@ CREATE TABLE pump_readings (
   change_new    numeric(14,3) CHECK (change_new IS NULL OR change_new >= 0),
   change_reason text CHECK (change_reason IS NULL OR char_length(btrim(change_reason)) BETWEEN 1 AND 200),
   jump        numeric(14,3) GENERATED ALWAYS AS (COALESCE(change_old - change_new, 0)) STORED,
+  updated_by    uuid REFERENCES users(id),  -- who last changed the reading
+  testing_ok_by uuid REFERENCES users(id),  -- who approved testing above the branch's limit
+  change_ok_by  uuid REFERENCES users(id),  -- who approved the meter change
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   UNIQUE (shift_id, nozzle_id),
   CHECK ((change_old IS NULL) = (change_new IS NULL) AND (change_old IS NULL) = (change_reason IS NULL)),
@@ -295,6 +299,9 @@ CREATE TABLE pump_counter_sales (
   qty         numeric(14,3) NOT NULL CHECK (qty > 0),
   rate        numeric(12,2) NOT NULL CHECK (rate > 0),
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
+  list_rate   numeric(12,2),  -- the item's price, tax included, when the sale went below it
+  proposed_by uuid REFERENCES users(id),
+  approved_by uuid REFERENCES users(id),  -- a sale below the price stands once someone else approves it
   invoice_id  uuid UNIQUE REFERENCES sales_invoices(id),
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
 );
@@ -311,6 +318,7 @@ CREATE TABLE pump_resolutions (
   amount      numeric(14,2),
   reason      text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 1 AND 200),
   approved_by uuid REFERENCES users(id),
+  proposed_by uuid REFERENCES users(id),  -- who entered it; a variance is approved by someone else
   invoice_id  uuid UNIQUE REFERENCES sales_invoices(id),  -- the sales invoice the summary sale posted as
   FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
   CHECK ((kind = 'summary_sale') = (rate IS NOT NULL AND amount IS NOT NULL)),

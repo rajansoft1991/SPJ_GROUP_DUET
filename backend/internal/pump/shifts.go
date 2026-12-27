@@ -247,6 +247,9 @@ type resolveView struct {
 	// The sales invoice the summary sale posted as, once the shift closed.
 	InvoiceID *uuid.UUID `json:"invoiceId"`
 	InvoiceNo *string    `json:"invoiceNo"`
+	// A variance: who entered it, and who approved it (someone else), once approved.
+	ProposedBy *string `json:"proposedBy"`
+	ApprovedBy *string `json:"approvedBy"`
 }
 type slipView struct {
 	SlipNo     string     `json:"slipNo"`
@@ -374,10 +377,13 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT r.item_id, r.kind, trim_scale(r.litres)::text, r.rate::text, r.amount::text, r.reason, r.invoice_id, i.invoice_no
-			FROM pump_resolutions r LEFT JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1 ORDER BY r.kind DESC, r.item_id`, func(rows pgx.Rows) error {
+		err = collect(`SELECT r.item_id, r.kind, trim_scale(r.litres)::text, r.rate::text, r.amount::text, r.reason, r.invoice_id, i.invoice_no,
+			       CASE WHEN r.kind = 'variance' THEN pu.full_name END, CASE WHEN r.kind = 'variance' THEN au.full_name END
+			FROM pump_resolutions r LEFT JOIN sales_invoices i ON i.id = r.invoice_id
+			LEFT JOIN users pu ON pu.id = r.proposed_by LEFT JOIN users au ON au.id = r.approved_by
+			WHERE r.shift_id = $1 ORDER BY r.kind DESC, r.item_id`, func(rows pgx.Rows) error {
 			var x resolveView
-			err := rows.Scan(&x.ItemID, &x.Kind, &x.Litres, &x.Rate, &x.Amount, &x.Reason, &x.InvoiceID, &x.InvoiceNo)
+			err := rows.Scan(&x.ItemID, &x.Kind, &x.Litres, &x.Rate, &x.Amount, &x.Reason, &x.InvoiceID, &x.InvoiceNo, &x.ProposedBy, &x.ApprovedBy)
 			v.Resolutions = append(v.Resolutions, x)
 			return err
 		})
@@ -537,6 +543,63 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		}
 		if v.Status == "open" && (v.Trip == nil || v.Trip.KmEnd == nil) {
 			v.Check.Problems = append(v.Check.Problems, "Give the trip's driver and the bowser vehicle's km at the start and end.")
+		}
+	}
+	// Testing above the branch's limit, and a meter replaced or reset, hide litres from the sale
+	// unless someone other than who entered them approves them.
+	if v.Status == "open" {
+		rows, err := tx.Query(q.ctx, `SELECT n.code, trim_scale(r.testing)::text, trim_scale(p.testing_limit)::text,
+			       r.testing > COALESCE(p.testing_limit, 5) AND r.testing_ok_by IS NULL, r.change_new IS NOT NULL AND r.change_ok_by IS NULL
+			  FROM pump_readings r JOIN pump_nozzles n ON n.id = r.nozzle_id LEFT JOIN pump_branches p ON p.branch_id = $2
+			 WHERE r.shift_id = $1 ORDER BY n.code`, id, v.BranchID)
+		if err != nil {
+			return v, Shift{}, err
+		}
+		for rows.Next() {
+			var code, testing string
+			var limit *string
+			var testOpen, changeOpen bool
+			if err := rows.Scan(&code, &testing, &limit, &testOpen, &changeOpen); err != nil {
+				rows.Close()
+				return v, Shift{}, err
+			}
+			if testOpen {
+				l := "5"
+				if limit != nil {
+					l = *limit
+				}
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Nozzle %s returned %s L for testing, above the %s L allowed; it waits for approval by someone other than who entered it.", code, testing, l))
+			}
+			if changeOpen {
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Nozzle %s's meter change waits for approval by someone other than who entered it.", code))
+			}
+		}
+		rows.Close()
+	}
+	// A counter sale below the item's price stands once someone other than who entered it approves it.
+	if v.Status == "open" {
+		rows, err := tx.Query(q.ctx, `SELECT i.name, c.rate::text, c.list_rate::text FROM pump_counter_sales c JOIN items i ON i.id = c.item_id
+			WHERE c.shift_id = $1 AND c.list_rate IS NOT NULL AND c.approved_by IS NULL ORDER BY i.name`, id)
+		if err != nil {
+			return v, Shift{}, err
+		}
+		for rows.Next() {
+			var name, rate, list string
+			if err := rows.Scan(&name, &rate, &list); err != nil {
+				rows.Close()
+				return v, Shift{}, err
+			}
+			v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("%s sold over the counter at ₹%s, below its price of ₹%s; it waits for approval by someone other than who entered it.", name, rate, list))
+		}
+		rows.Close()
+	}
+	// A variance is a write-off of litres: it stands only once someone other than who entered it
+	// approves it, and the check names one beyond the product's allowed loss.
+	if v.Status == "open" {
+		for _, x := range v.Resolutions {
+			if x.Kind == "variance" && x.ApprovedBy == nil {
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("The variance of %s L of %s waits for approval by someone other than who entered it.", x.Litres, names[x.ItemID]))
+			}
 		}
 	}
 	// A nozzle whose latest 5-litre measure check failed sells nothing until a later check passes.
@@ -800,9 +863,14 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if len(f) > 0 {
 				continue
 			}
+			// A changed testing figure or meter change needs its approval again; who changed it is kept.
 			tag, err := tx.Exec(q.ctx, `UPDATE pump_readings SET closing = $3::numeric / 1000, testing = $4::numeric / 1000, operator = NULLIF($5, ''),
-				change_old = $6::numeric / 1000, change_new = $7::numeric / 1000, change_reason = NULLIF($8, '')
-				WHERE shift_id = $1 AND nozzle_id = $2`, id, nz, closing, testing, strings.TrimSpace(rd.Operator), oldR, newR, reason)
+				change_old = $6::numeric / 1000, change_new = $7::numeric / 1000, change_reason = NULLIF($8, ''),
+				testing_ok_by = CASE WHEN testing IS DISTINCT FROM $4::numeric / 1000 THEN NULL ELSE testing_ok_by END,
+				change_ok_by = CASE WHEN (change_old, change_new, change_reason) IS DISTINCT FROM ($6::numeric / 1000, $7::numeric / 1000, NULLIF($8, '')) THEN NULL ELSE change_ok_by END,
+				updated_by = CASE WHEN closing IS DISTINCT FROM $3::numeric / 1000 OR testing IS DISTINCT FROM $4::numeric / 1000
+				  OR (change_old, change_new, change_reason) IS DISTINCT FROM ($6::numeric / 1000, $7::numeric / 1000, NULLIF($8, '')) THEN $9 ELSE updated_by END
+				WHERE shift_id = $1 AND nozzle_id = $2`, id, nz, closing, testing, strings.TrimSpace(rd.Operator), oldR, newR, reason, q.p.UserID)
 			if err != nil {
 				if rd.MeterChange != nil {
 					return fieldErrors{key: "The old meter's last reading is not below the opening, the closing is not below the new meter's first reading, and testing fits inside the litres pumped."}
@@ -903,6 +971,41 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					f[list[i].key] = "A later rate change has a meter reading no lower than an earlier one."
 				}
 			}
+		}
+		// A variance saved again unchanged keeps who entered it and who approved it.
+		type varMark struct{ proposed, approved *uuid.UUID }
+		kept := map[string]varMark{}
+		if rows, err := tx.Query(q.ctx, `SELECT item_id::text || '|' || (litres * 1000)::bigint::text || '|' || reason, proposed_by, approved_by
+			FROM pump_resolutions WHERE shift_id = $1 AND kind = 'variance'`, id); err != nil {
+			return err
+		} else {
+			for rows.Next() {
+				var k string
+				var m varMark
+				if err := rows.Scan(&k, &m.proposed, &m.approved); err != nil {
+					rows.Close()
+					return err
+				}
+				kept[k] = m
+			}
+			rows.Close()
+		}
+		// A counter sale below its price saved again unchanged keeps who entered and approved it.
+		keptCounter := map[string]varMark{}
+		if rows, err := tx.Query(q.ctx, `SELECT item_id::text || '|' || (qty * 1000)::bigint::text || '|' || (rate * 100)::bigint::text, proposed_by, approved_by
+			FROM pump_counter_sales WHERE shift_id = $1 AND list_rate IS NOT NULL`, id); err != nil {
+			return err
+		} else {
+			for rows.Next() {
+				var k string
+				var m varMark
+				if err := rows.Scan(&k, &m.proposed, &m.approved); err != nil {
+					rows.Close()
+					return err
+				}
+				keptCounter[k] = m
+			}
+			rows.Close()
 		}
 		for _, del := range []string{
 			`DELETE FROM pump_shift_bills WHERE shift_id = $1`, `DELETE FROM pump_credit_slips WHERE shift_id = $1`, `DELETE FROM pump_resolutions WHERE shift_id = $1`,
@@ -1118,7 +1221,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			var ok bool
-			if err := tx.QueryRow(q.ctx, `SELECT true FROM items WHERE id = $1 AND kind = 'goods' AND is_active`, item).Scan(&ok); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			var price int64 // the item's price with its tax, paise
+			if err := tx.QueryRow(q.ctx, `SELECT true, (round(sale_price * (100 + gst_rate) / 100, 2) * 100)::bigint FROM items WHERE id = $1 AND kind = 'goods' AND is_active`, item).
+				Scan(&ok, &price); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if !ok {
@@ -1127,8 +1232,19 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			}
 			// quantity (thousandths) × paise each, to the nearest rupee as every invoice total is
 			amount := tax.MulDiv(tax.MulDiv(n, rate, 1, 1000), 1, 1, 100) * 100
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_counter_sales (company_id, shift_id, item_id, qty, rate, amount)
-				VALUES ($1, $2, $3, $4::numeric / 1000, $5::numeric / 100, $6::numeric / 100)`, q.company, id, item, n, rate, amount); err != nil {
+			// Below the item's price, the sale waits for someone other than who entered it.
+			var list any
+			var m varMark
+			if price > 0 && rate < price {
+				list = price
+				var found bool
+				if m, found = keptCounter[fmt.Sprintf("%s|%d|%d", item, n, rate)]; !found {
+					uid := q.p.UserID
+					m = varMark{proposed: &uid}
+				}
+			}
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_counter_sales (company_id, shift_id, item_id, qty, rate, amount, list_rate, proposed_by, approved_by)
+				VALUES ($1, $2, $3, $4::numeric / 1000, $5::numeric / 100, $6::numeric / 100, $7::numeric / 100, $8, $9)`, q.company, id, item, n, rate, amount, list, m.proposed, m.approved); err != nil {
 				return err
 			}
 		}
@@ -1164,8 +1280,13 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				if neg {
 					l = -l
 				}
-				if _, err := tx.Exec(q.ctx, `INSERT INTO pump_resolutions (company_id, shift_id, item_id, kind, litres, reason, approved_by) VALUES ($1, $2, $3, 'variance', $4::numeric / 1000, $5, $6)`,
-					q.company, id, item, l, reason, q.p.UserID); err != nil {
+				m, ok := kept[fmt.Sprintf("%s|%d|%s", item, l, reason)]
+				if !ok {
+					uid := q.p.UserID
+					m = varMark{proposed: &uid}
+				}
+				if _, err := tx.Exec(q.ctx, `INSERT INTO pump_resolutions (company_id, shift_id, item_id, kind, litres, reason, approved_by, proposed_by) VALUES ($1, $2, $3, 'variance', $4::numeric / 1000, $5, $6, $7)`,
+					q.company, id, item, l, reason, m.approved, m.proposed); err != nil {
 					return err
 				}
 			default:

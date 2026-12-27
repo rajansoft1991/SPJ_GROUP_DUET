@@ -218,6 +218,32 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	body["tenders"] = []map[string]any{{"mode": "cash", "amount": "40000"}, {"mode": "upi", "amount": "11100", "reference": "UPI batch 1"}}
 	save(shift, body)
+	// Testing above the branch's 5 L limit waits for approval too; back at 5 L it does not.
+	body["readings"].([]map[string]any)[0]["testing"] = "6"
+	body["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift, body); st != 200 || !strings.Contains(string(b), "returned 6 L for testing, above the 5 L allowed") {
+		t.Fatalf("testing above the limit: %d %.300s", st, b)
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	body["readings"].([]map[string]any)[0]["testing"] = "5"
+	save(shift, body)
+	// The 5 L variance is a write-off: it waits for someone other than who entered it.
+	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 1 || !strings.Contains(p, "variance of 5 L of High speed diesel waits for approval") {
+		t.Fatalf("variance waits: %v", v.Check.Problems)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/approve", nil); st != 403 || !strings.Contains(string(b), "someone else approves it") {
+		t.Fatalf("own variance approved: %d %s", st, b)
+	}
+	other := secondPumpUser(t, w)
+	if st, b := other("POST", base+"/shifts/"+shift+"/approve", nil); st != 200 {
+		t.Fatalf("variance approval: %d %s", st, b)
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	save(shift, body) // saved again unchanged, the approval stays
 	if len(v.Check.Problems) != 0 {
 		t.Fatalf("should reconcile: %v", v.Check.Problems)
 	}
@@ -421,6 +447,13 @@ func TestFixedPumpShift(t *testing.T) {
 	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "summary and counter sales total ₹6800.00") {
 		t.Fatalf("counter sale in the tenders: %v", v.Check.Problems)
 	}
+	// ₹250 is below the oil's price of ₹295 with its GST: someone other than who entered it approves it.
+	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "Engine oil 1 L sold over the counter at ₹250.00, below its price of ₹295.00") {
+		t.Fatalf("counter sale below its price: %v", v.Check.Problems)
+	}
+	if st, b := other("POST", base+"/shifts/"+shift2+"/approve", nil); st != 200 {
+		t.Fatalf("counter sale approval: %d %s", st, b)
+	}
 	// Salesman B hands in the cash; a name not on the readings is refused.
 	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "Nobody"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
 	body2["version"] = v.Version
@@ -462,7 +495,6 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("close over a pending dip: %d %s", st, b)
 	}
 	// A second person approves the dip: the 10 L shortage posts once as a stock adjustment.
-	other := secondPumpUser(t, w)
 	st, b := other("POST", base+"/dips/"+dip.ID+"/check", map[string]any{"approve": true, "reason": "Suspected evaporation"})
 	var checked struct{ Status, AdjustmentNo string }
 	if st != 200 || json.Unmarshal(b, &checked) != nil || checked.Status != "approved" || checked.AdjustmentNo == "" {
@@ -494,6 +526,20 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	if h := onHand(lube); h != "18" {
 		t.Fatalf("engine oil on hand: %s", h)
+	}
+	// What the closed shift posted cannot be cancelled behind its back from Sales, Finance or Inventory.
+	var slipInv, tenderPay string
+	if err := w.pool.QueryRow(context.Background(), `SELECT invoice_id::text FROM pump_credit_slips WHERE shift_id = $1`, shift2).Scan(&slipInv); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.pool.QueryRow(context.Background(), `SELECT payment_id::text FROM pump_tenders WHERE shift_id = $1 AND mode = 'cash'`, shift2).Scan(&tenderPay); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/sales/invoices/"+slipInv+"/cancel", map[string]any{"reason": "Wrong slip"}); st != 409 || !strings.Contains(string(b), "Fuel station shift 2") || !strings.Contains(string(b), "credit note") {
+		t.Fatalf("cancel a pump bill from Sales: %d %s", st, b)
+	}
+	if st, b := w.call("POST", w.base+"/finance/payments/"+tenderPay+"/cancel", map[string]any{"reason": "Wrong", "date": today}); st != 409 || !strings.Contains(string(b), "Fuel station shift 2") {
+		t.Fatalf("cancel a pump receipt from Finance: %d %s", st, b)
 	}
 	if h := onHand(hsd); h != "18900" || summaryInvoices() != 3 || receipts() != 4 {
 		t.Fatalf("after shift 2: %s %d %d", h, summaryInvoices(), receipts())
@@ -561,6 +607,13 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	if h := onHand(hsd); h != "22890" {
 		t.Fatalf("stock after the receipt: %s", h)
+	}
+	var recAdj string
+	if err := w.pool.QueryRow(context.Background(), `SELECT adjustment_id::text FROM pump_receipts WHERE id = $1`, rec.ID).Scan(&recAdj); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/inventory/adjustments/"+recAdj+"/cancel", map[string]any{"reason": "Wrong"}); st != 409 || !strings.Contains(string(b), "tanker receipt stands on") {
+		t.Fatalf("cancel a pump adjustment from Inventory: %d %s", st, b)
 	}
 	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "1", "waterMm": "-3"}); st != 422 || !strings.Contains(string(b), "water at the bottom") {
 		t.Fatalf("negative water: %d %s", st, b)
@@ -1009,7 +1062,15 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		t.Fatalf("old meter below the opening: %d %s", st, b)
 	}
 	change["oldReading"] = "350"
-	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip2, body2), &v); err != nil || len(v.Check.Problems) != 0 {
+	// The meter change waits for someone other than who entered it.
+	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip2, body2), &v); err != nil || len(v.Check.Problems) != 1 || !strings.Contains(v.Check.Problems[0], "meter change waits for approval") {
+		t.Fatalf("meter change waits: %v %+v", err, v.Check.Problems)
+	}
+	checker := secondPumpUser(t, w)
+	if st, b := checker("POST", base+"/shifts/"+trip2+"/approve", nil); st != 200 {
+		t.Fatalf("meter change approval: %d %s", st, b)
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip2, nil), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip across a meter change: %v %+v", err, v.Check.Problems)
 	}
 	w.must(200, "POST", base+"/shifts/"+trip2+"/close", nil)

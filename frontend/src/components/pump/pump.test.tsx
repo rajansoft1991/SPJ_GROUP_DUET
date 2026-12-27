@@ -134,6 +134,26 @@ describe("Fixed Pump shift", () => {
       tenders: [{ mode: "cash", amount: "26100.00", reference: "", salesman: "Salesman A" }] });
   });
 
+  it("offers the approval of a variance that waits for someone else", async () => {
+    const { sdfa } = world();
+    const waiting = { ...shift, check: { ...shift.check, problems: ["The variance of 5 L of High speed diesel waits for approval by someone other than who entered it."] } };
+    server.on("GET", /\/pump\/shifts\/s1$/, waiting);
+    server.on("POST", /\/pump\/shifts\/s1\/approve$/, shift);
+    server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, []);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "EDIT", "APPROVE"] } }) }}>
+          <PumpShiftView shiftId="s1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /Approve variances/ }));
+    await waitFor(() => expect(server.mutations().some((m) => /shifts\/s1\/approve$/.test(m.path))).toBe(true));
+  });
+
   it("records a tanker receipt against an approved bill line and offers its check", async () => {
     const { sdfa } = world();
     server.on("GET", /\/pump\/setup/, { tanks: [{ id: "t1", code: "T1", item: "High speed diesel", itemId: "hsd", active: true }], nozzles: [], rates: [], days: [], summaryParty: null, tenderAccounts: [] });

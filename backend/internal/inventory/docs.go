@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"spjerp/internal/modguard"
 	"strings"
 	"time"
 
@@ -862,6 +863,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.StockDoc, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_voucher", msg)
 		}
 		overrode, err := d.checkCancelStock(q, tx, id, s, in.OverrideNegativeStock)
 		if err != nil {

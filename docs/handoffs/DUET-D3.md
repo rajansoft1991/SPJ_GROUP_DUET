@@ -119,3 +119,13 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   a credit customer statement lists the period's slips with invoice and due, to print or download;
   a shift opened without opening cash carries the last closed shift's float; the DSR, margin and
   statement download as CSV or Excel, and a closed shift prints.
+- Serious-risk fixes (Rajan, 27 Dec, "Fix all 5"): a bill, receipt or stock document a pump shift,
+  dip or tanker receipt stands on cannot be cancelled from Sales, Finance or Inventory (a shared
+  cancel hook in internal/modguard, called by sales cancelInvoice, finance cancelPayment and
+  inventory docs cancel; contract for Cursor); a variance, testing above the branch's limit
+  (5 L a nozzle a shift by default, settable), a meter change and a counter sale below the item's
+  price (its sale price with GST) each wait for approval by someone other than who entered them
+  (POST /pump/shifts/{id}/approve), and a variance beyond the product's allowed loss needs the
+  day's approver. An approval stays while the entry is saved again unchanged.
+- Left for Common (Cursor): credit limit and 60-day block on credit slips (Rajan's D4), and GSTR-1
+  reporting petrol and diesel as non-GST supply (Table 8) instead of nil-rated.

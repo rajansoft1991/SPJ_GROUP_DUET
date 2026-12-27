@@ -31,7 +31,7 @@ type Setup = {
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
     fleetAccountId?: string | null; fleetAccount?: string | null;
-    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null } | null;
+    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string } | null;
   tenderAccounts: { id: string; name: string }[];
   lossLimits?: { itemId: string; item: string; pct: string }[];
   expenseAccounts?: { id: string; name: string }[];
@@ -44,7 +44,7 @@ type Shift = {
   readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
     meterChange?: { oldReading: string; newReading: string; reason: string } | null }[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
-  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
+  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
@@ -229,8 +229,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
   const [cashAccountId, setCash] = useState(current?.cashAccountId ?? "");
   const [bankAccountId, setBank] = useState(current?.bankAccountId ?? "");
   const [fleetAccountId, setFleet] = useState(current?.fleetAccountId ?? "");
+  const [testingLimit, setTestingLimit] = useState(current?.testingLimit ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, testingLimit }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -259,6 +260,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
             <option value="">Choose</option>
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </Select>
+        </Field>
+        <Field label="Testing allowed a nozzle a shift (L)" htmlFor="sp-testing" error={fe.testingLimit}>
+          <Input id="sp-testing" className="w-24" inputMode="decimal" placeholder="5" value={testingLimit} onChange={(e) => setTestingLimit(e.target.value)} />
         </Field>
         <Field label="Fleet card tenders wait in" htmlFor="sp-fleet" error={fe.fleetAccountId}>
           <Select id="sp-fleet" value={fleetAccountId} onChange={(e) => setFleet(e.target.value)}>
@@ -670,6 +674,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     onSuccess: () => { toast.success("Shift saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const approve = useMutation({
+    mutationFn: () => call<Shift>(`shifts/${shift.id}/approve`, "POST"),
+    onSuccess: () => { toast.success("Approved."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const waiting = shift.check.problems.some((p) => p.includes("waits for approval"));
   const close = useMutation({
     mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
     onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); },
@@ -682,7 +692,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     <div className="space-y-4">
       <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${open ? "Open" : "Closed"}.`}
         actions={!open ? <Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button> : <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
-      {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}</Alert>}
+      {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
+        {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Meter readings</h2>
         <Table>
@@ -757,6 +768,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {x.kind === "summary_sale" && <Input aria-label="Pump rate" inputMode="decimal" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
             <Input aria-label="Reason" value={x.reason} onChange={(e) => set({ ...x, reason: e.target.value })} />
             {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
+            {x.kind === "variance" && x.approvedBy && <Badge tone="success">Approved by {x.approvedBy}</Badge>}
+            {x.kind === "variance" && !x.approvedBy && x.proposedBy && <Badge tone="warning">Entered by {x.proposedBy}, waits for approval</Badge>}
           </>)} />
         <ListCard title="Litres by tank" open={open} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
           render={(a, set) => (<>

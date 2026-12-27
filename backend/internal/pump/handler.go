@@ -48,6 +48,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)
 		r.With(authz.Require(ResShift, authz.Create)).Post("/days/{dayID}/shifts", h.openShift)
+		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/approve", h.approveVariances)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}", h.getShift)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/bill-lines", h.billLines)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/cash-options", h.cashOptions)
@@ -321,17 +322,18 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			DeliveryItemID *uuid.UUID `json:"deliveryItemId"` // Fuel On Call: what a delivery charge is billed as
 			DeliveryItem   *string    `json:"deliveryItem"`
 			DeliveryRate   *string    `json:"deliveryRate"` // a litre, tax included
+			TestingLimit   string     `json:"testingLimit"` // testing litres a nozzle may return a shift without approval
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
-			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name, p.delivery_item_id, di.name, p.delivery_rate::text
+			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
 			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
 			  LEFT JOIN accounts fa ON fa.id = p.fleet_account_id
 			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
 			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
 				&sp.FleetAccountID, &sp.FleetAccount,
-				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate)
+				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil

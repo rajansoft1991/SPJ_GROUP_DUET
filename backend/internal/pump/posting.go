@@ -57,11 +57,12 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		CustomerID     string `json:"customerId"`
-		BusinessTypeID string `json:"businessTypeId"`
-		CashAccountID  string `json:"cashAccountId"`  // where cash tenders are received
-		BankAccountID  string `json:"bankAccountId"`  // where UPI and card tenders are received
-		FleetAccountID string `json:"fleetAccountId"` // the clearing account fleet card tenders wait in until the oil company pays
+		CustomerID     string  `json:"customerId"`
+		BusinessTypeID string  `json:"businessTypeId"`
+		CashAccountID  string  `json:"cashAccountId"`  // where cash tenders are received
+		BankAccountID  string  `json:"bankAccountId"`  // where UPI and card tenders are received
+		FleetAccountID string  `json:"fleetAccountId"` // the clearing account fleet card tenders wait in until the oil company pays
+		TestingLimit   tax.Dec `json:"testingLimit"`   // testing litres a nozzle may return a shift without approval; empty keeps it
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -141,7 +142,17 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 			branch, q.company, cust, t, cashAcc, bankAcc, q.p.UserID, fleetAcc); err != nil {
 			return err
 		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc})
+		if strings.TrimSpace(string(in.TestingLimit)) != "" {
+			ff := fieldErrors{}
+			l := qty(in.TestingLimit, ff, "testingLimit")
+			if len(ff) > 0 || l < 0 || l > 50000 {
+				return fieldErrors{"testingLimit": "Give the testing litres allowed a nozzle a shift, from 0 to 50."}
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE pump_branches SET testing_limit = $2::numeric / 1000 WHERE branch_id = $1`, branch, l); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "testingLimit": in.TestingLimit})
 		return nil
 	})
 	if err != nil {
