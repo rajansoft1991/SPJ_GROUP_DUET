@@ -33,7 +33,7 @@ CI on #122 `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57` succeeded: Backend, Regres
 
 Post-merge CI on main `66ea1b212814135dd695d738adc4ee24bfe55222` succeeded, including Backend, Regression (F07), Shell and compose checks, and Deploy, failure and rollback scenarios.
 
-The combined tree is #121 head `5e5806069f516d8cc5009b43bafa08f90cdd4199`. Backend, Regression (F07) and Shell and compose checks on that head succeeded. Deploy, failure and rollback scenarios was still running when this record was written: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668950 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668953.
+CI on the combined tree, #121 head `5e5806069f516d8cc5009b43bafa08f90cdd4199`, succeeded: Backend, Regression (F07), Shell and compose checks, and Deploy, failure and rollback scenarios. Runs: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668950 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668953.
 
 ## F56
 
@@ -45,7 +45,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #122 is on main, and post-merge main CI succeeded. The latest heads combine on #121 `5e58060`, and that tree installs and upgrades to schema 102. Combined Infra deploy on that head is not finished.
+UAT technical verdict: HOLD. #122 is on main, and post-merge main CI succeeded. The latest heads combine on #121 `5e58060`, that tree installs and upgrades to schema 102, and CI on that head succeeded. Staging, device, mailbox, F56 and workload proof are still uncovered.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -53,7 +53,6 @@ F95 production: HOLD until an authorised release.
 
 | Dependency | Effect |
 |---|---|
-| Combined CI on #121 `5e58060` | Local combined install, upgrade and challan checks passed. Backend, F07 and Shell succeeded. Infra deploy on that head was still running. |
 | Authorised isolated HTTPS staging | F28 entry, cookies, MFA, session revocation and protected exports were not exercised on staging. |
 | Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
@@ -63,7 +62,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Wait until CI on combined head `5e58060` is green.
+1. Do not merge #124. Combined CI on `5e58060` is green. Staging and the other uncovered prerequisites stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
