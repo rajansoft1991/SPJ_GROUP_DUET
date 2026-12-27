@@ -443,8 +443,12 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		}
 		numbers = append(numbers, no)
 	}
-	// A delivery that fulfils a booked order marks it delivered.
-	if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET status = 'delivered' WHERE status = 'booked' AND id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1)`, shift); err != nil {
+	// An order this shift delivered to reads delivered once the litres of its deliveries on closed
+	// shifts reach what is booked (less any given up), and part delivered until then.
+	if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres >= o.litres - o.cancelled_litres THEN 'delivered' ELSE 'part_delivered' END
+		FROM (SELECT s.order_id, sum(s.litres) AS litres FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id
+		       WHERE s.order_id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1) AND (sh.status = 'closed' OR sh.id = $1) GROUP BY s.order_id) d
+		WHERE o.id = d.order_id AND o.status IN ('booked', 'part_delivered')`, shift); err != nil {
 		return nil, err
 	}
 	return numbers, nil

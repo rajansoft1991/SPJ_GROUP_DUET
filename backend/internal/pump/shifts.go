@@ -269,6 +269,8 @@ type slipView struct {
 	Amount     string     `json:"amount"`
 	InvoiceNo  *string    `json:"invoiceNo"`
 	Salesman   *string    `json:"salesman"`
+	Machine    *string    `json:"machine"`
+	ReceivedBy *string    `json:"receivedBy"`
 }
 type allocateView struct {
 	TankID uuid.UUID `json:"tankId"`
@@ -366,12 +368,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.latitude::text, s.longitude::text, s.pinned_at, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no, s.salesman
+		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.latitude::text, s.longitude::text, s.pinned_at, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no, s.salesman, s.machine, s.received_by
 			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
 			LEFT JOIN pump_orders o ON o.id = s.order_id
 			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
 			var x slipView
-			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.Latitude, &x.Longitude, &x.PinnedAt, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo, &x.Salesman)
+			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.Latitude, &x.Longitude, &x.PinnedAt, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo, &x.Salesman, &x.Machine, &x.ReceivedBy)
 			v.Slips = append(v.Slips, x)
 			return err
 		})
@@ -749,11 +751,13 @@ type shiftInput struct {
 		Site       string  `json:"site"`   // where a bowser delivered; needed at a Fuel On Call Delivery branch
 		Charge     tax.Dec `json:"charge"` // a delivery charge, tax included; empty takes the branch's rate a litre
 		// Where the bowser delivered, as the driver's phone placed it, and when.
-		Latitude  tax.Dec    `json:"latitude"`
-		Longitude tax.Dec    `json:"longitude"`
-		PinnedAt  *time.Time `json:"pinnedAt"`
-		OrderID   string     `json:"orderId"`  // the booked order the delivery fulfils
-		Salesman  string     `json:"salesman"` // who filled, as named on the readings
+		Latitude   tax.Dec    `json:"latitude"`
+		Longitude  tax.Dec    `json:"longitude"`
+		PinnedAt   *time.Time `json:"pinnedAt"`
+		OrderID    string     `json:"orderId"`    // the booked order the delivery fulfils, wholly or in part
+		Salesman   string     `json:"salesman"`   // who filled, as named on the readings
+		Machine    string     `json:"machine"`    // the machine or generator filled at the site
+		ReceivedBy string     `json:"receivedBy"` // who signed for it: the delivery proof
 	} `json:"slips"`
 	// A Fuel On Call trip: the driver and the bowser vehicle's km at the start and end.
 	Trip *struct {
@@ -1083,8 +1087,8 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					f[key] = "Choose a booked order of this branch."
 					continue
 				}
-				if o.status != "booked" {
-					f[key] = "That order is " + o.status + "."
+				if o.status != "booked" && o.status != "part_delivered" {
+					f[key] = "That order is " + strings.ReplaceAll(o.status, "_", " ") + "."
 					continue
 				}
 				if sl.CustomerID == "" {
@@ -1182,15 +1186,34 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				}
 				lat, lng, pinned = tax.FormatFixed(la, 6), tax.FormatFixed(lo, 6), sl.PinnedAt
 			}
+			// A delivery for an order takes no more than the order has left: the litres booked, less those
+			// given up and those on its other deliveries (on any trip, closed or open). More needs the
+			// order amended first.
+			if order != nil {
+				var left int64
+				if err := tx.QueryRow(q.ctx, `SELECT ((o.litres - o.cancelled_litres - COALESCE((SELECT sum(s.litres) FROM pump_credit_slips s WHERE s.order_id = o.id), 0)) * 1000)::bigint
+					FROM pump_orders o WHERE o.id = $1 FOR UPDATE`, *order).Scan(&left); err != nil {
+					return err
+				}
+				if l > left {
+					f[key] = "The order has " + litresText(max(left, 0)) + " L left to deliver; amend the order before delivering more."
+					continue
+				}
+			}
+			machine, receivedBy := strings.TrimSpace(sl.Machine), strings.TrimSpace(sl.ReceivedBy)
+			if len([]rune(machine)) > 60 || len([]rune(receivedBy)) > 80 {
+				f[key] = "Give the machine in up to 60 characters and who signed in up to 80."
+				continue
+			}
 			// litres × rate plus the charge, to the nearest rupee as every invoice total is
 			amount := tax.MulDiv(tax.MulDiv(l, r, 1, 1000)+charge, 1, 1, 100) * 100
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
 				return err
 			}
 			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id,
-				latitude, longitude, pinned_at, salesman)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13, $14::numeric, $15::numeric, $16, $17)`,
-				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order, lat, lng, pinned, slipSM)
+				latitude, longitude, pinned_at, salesman, machine, received_by)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13, $14::numeric, $15::numeric, $16, $17, NULLIF($18, ''), NULLIF($19, ''))`,
+				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order, lat, lng, pinned, slipSM, machine, receivedBy)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
 				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {

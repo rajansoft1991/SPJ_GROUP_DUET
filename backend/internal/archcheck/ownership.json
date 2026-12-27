@@ -337,7 +337,9 @@
   "pump_settlements": "inventory",
   "pump_claims": "inventory",
   "pump_customer_discounts": "inventory",
-  "pump_complaints": "inventory"
+  "pump_complaints": "inventory",
+  "pump_delivery_attempts": "inventory",
+  "pump_order_amendments": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

@@ -51,7 +51,7 @@ type Shift = {
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
   settlement?: { salesman: string; litres: string; value: string; tendered: string; slips: string; difference: string }[];
   slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string;
-    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null }[];
+    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null; machine?: string | null; receivedBy?: string | null }[];
   delivery?: boolean;
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
@@ -701,7 +701,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "", salesman: x.salesman ?? "",
-        ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "", ...(x.latitude ? { latitude: x.latitude, longitude: x.longitude, pinnedAt: x.pinnedAt } : {}) } : {}) })),
+        ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "", machine: x.machine ?? "", receivedBy: x.receivedBy ?? "", ...(x.latitude ? { latitude: x.latitude, longitude: x.longitude, pinnedAt: x.pinnedAt } : {}) } : {}) })),
       ...(shift.delivery && (trip.driver || trip.kmStart) ? { trip } : {}),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
         const [nozzleId, rateId] = k.split(":");
@@ -895,7 +895,9 @@ const DENOMINATIONS = ["2000", "500", "200", "100", "50", "20", "10", "5", "2", 
 
 type SlipRow = NonNullable<Shift["slips"]>[number];
 type Order = { id: string; no: number; customerId: string; customer: string; site: string; vehicle: string; itemId: string; item: string; litres: string;
-  wantedAt: string; note: string | null; status: string; cancelReason: string | null; deliveredLitres: string | null; invoiceNo: string | null };
+  wantedAt: string; note: string | null; status: string; cancelReason: string | null; deliveredLitres: string; pendingLitres: string; cancelledLitres: string;
+  remainingLitres: string; attempts: number; invoiceNos: string[] };
+const orderOpen = (o: Order) => o.status === "booked" || o.status === "part_delivered";
 
 // Fuel On Call orders: deliveries booked before a trip. A delivery that fulfils one names it, and
 // it reads delivered when that trip closes.
@@ -920,6 +922,12 @@ export function PumpOrdersView() {
   const cancel = useMutation({
     mutationFn: (id: string) => call(`orders/${id}/cancel`, "POST", { reason }),
     onSuccess: () => { toast.success("Order cancelled."); setReason(""); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  // Amend the litres booked, or close a part delivered order short: each asks why.
+  const act = useMutation({
+    mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
+    onSuccess: () => { toast.success("Order updated."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(book.error);
@@ -953,22 +961,38 @@ export function PumpOrdersView() {
         {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No delivery order yet.</p> : (
           <Card className="overflow-x-auto">
             <Table>
-              <THead><tr><TH>No</TH><TH>Wanted</TH><TH>Customer</TH><TH>Site</TH><TH>Vehicle</TH><TH>Litres</TH><TH>Status</TH><TH>Invoice</TH><TH /></tr></THead>
+              <THead><tr><TH>No</TH><TH>Wanted</TH><TH>Customer</TH><TH>Site</TH><TH>Vehicle</TH><TH>Booked</TH><TH>Delivered</TH><TH>On open trip</TH><TH>Left</TH><TH>Status</TH><TH>Invoices</TH><TH /></tr></THead>
               <tbody>
                 {rows.map((o) => (
                   <TR key={o.id} data-order={o.no}>
                     <TD>{o.no}</TD><TD>{new Date(o.wantedAt).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</TD>
                     <TD>{o.customer}</TD><TD>{o.site}</TD><TD>{o.vehicle}</TD>
-                    <TD className="tabular-nums">{o.litres}{o.deliveredLitres && o.deliveredLitres !== o.litres ? ` (delivered ${o.deliveredLitres})` : ""}</TD>
-                    <TD><Badge tone={o.status === "booked" ? "warning" : o.status === "cancelled" ? "danger" : "success"}>{o.status}</Badge>{o.cancelReason && <div className="text-xs text-muted-foreground">{o.cancelReason}</div>}</TD>
-                    <TD>{o.invoiceNo ?? ""}</TD>
+                    <TD className="tabular-nums">{o.litres}</TD>
+                    <TD className="tabular-nums">{o.deliveredLitres}</TD>
+                    <TD className="tabular-nums">{o.pendingLitres}</TD>
+                    <TD className="tabular-nums">{o.remainingLitres}{o.cancelledLitres !== "0" ? ` (${o.cancelledLitres} given up)` : ""}</TD>
                     <TD>
-                      {o.status === "booked" && (
-                        <div className="flex flex-wrap gap-1">
+                      <Badge tone={orderOpen(o) ? "warning" : o.status === "cancelled" || o.status === "short_closed" ? "danger" : "success"}>{o.status.replace("_", " ")}</Badge>
+                      {o.attempts > 0 && <div className="text-xs text-muted-foreground">{o.attempts} failed or returned</div>}
+                      {o.cancelReason && <div className="text-xs text-muted-foreground">{o.cancelReason}</div>}
+                    </TD>
+                    <TD>{o.invoiceNos.join(", ")}</TD>
+                    <TD>
+                      <div className="flex flex-wrap gap-1">
+                        {o.status === "booked" && o.pendingLitres === "0" && (<>
                           <Input aria-label={`Cancel reason ${o.no}`} value={reason} onChange={(e) => setReason(e.target.value)} />
                           <Button size="sm" variant="ghost" disabled={!reason.trim()} loading={cancel.isPending} onClick={() => cancel.mutate(o.id)}>Cancel</Button>
-                        </div>
-                      )}
+                        </>)}
+                        {orderOpen(o) && (
+                          <Button size="sm" variant="ghost" onClick={() => {
+                            const litres = window.prompt("Litres the order now books"); if (!litres) return;
+                            const why = window.prompt("Why does the order change?"); if (why) act.mutate({ path: `orders/${o.id}/amend`, body: { litres, reason: why } });
+                          }}>Amend</Button>
+                        )}
+                        {o.status === "part_delivered" && o.pendingLitres === "0" && (
+                          <Button size="sm" variant="ghost" onClick={() => { const why = window.prompt("Why is the rest not delivered?"); if (why) act.mutate({ path: `orders/${o.id}/close-short`, body: { reason: why } }); }}>Close short</Button>
+                        )}
+                      </div>
                     </TD>
                   </TR>
                 ))}
@@ -986,7 +1010,13 @@ export function PumpOrdersView() {
 function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rates: boolean; rows: SlipRow[]; onChange: (r: SlipRow[]) => void; errors: string[] }) {
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
   const orders = usePump<Order[]>(`orders?branch=${shift.branchId}`, open && !!shift.delivery);
-  const booked = (orders.data ?? []).filter((o) => o.status === "booked");
+  const booked = (orders.data ?? []).filter(orderOpen);
+  const { call, refresh } = usePumpCall();
+  const attempt = useMutation({
+    mutationFn: ({ id, outcome, litres, reason }: { id: string; outcome: string; litres: string; reason: string }) => call(`orders/${id}/attempts`, "POST", { shiftId: shift.id, outcome, litres, reason }),
+    onSuccess: () => { toast.success("Recorded; nothing is billed for it."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   return (
     <div className="space-y-1">
       <ListCard title={shift.delivery ? "Deliveries" : "Credit slips"} open={open} rows={rows} onChange={onChange}
@@ -998,8 +1028,15 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
               set(o ? { ...x, orderId: o.id, customerId: o.customerId, itemId: o.itemId, site: o.site, vehicle: o.vehicle, litres: x.litres || o.litres } : { ...x, orderId: "" });
             }}>
               <option value="">No order</option>
-              {booked.map((o) => <option key={o.id} value={o.id}>Order {o.no} · {o.customer} · {o.litres} L</option>)}
+              {booked.map((o) => <option key={o.id} value={o.id}>Order {o.no} · {o.customer} · {o.remainingLitres} L left</option>)}
             </Select>
+          )}
+          {shift.delivery && open && x.orderId && (
+            <Button size="sm" variant="ghost" onClick={() => {
+              const outcome = window.prompt("Type failed or returned"); if (outcome !== "failed" && outcome !== "returned") return;
+              const litres = outcome === "returned" ? window.prompt("Litres that came back on the bowser") ?? "" : "";
+              const reason = window.prompt("What happened?"); if (reason) attempt.mutate({ id: x.orderId ?? "", outcome, litres, reason });
+            }}>Not delivered</Button>
           )}
           {!open && x.orderNo && <span className="text-sm">Order {x.orderNo}</span>}
           <Input aria-label="Slip number" value={x.slipNo} onChange={(e) => set({ ...x, slipNo: e.target.value })} />
@@ -1012,6 +1049,8 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
           {shift.delivery && <Input aria-label="Delivery site" placeholder="Site" value={x.site ?? ""} onChange={(e) => set({ ...x, site: e.target.value })} />}
           {shift.delivery && <Input aria-label="Delivery charge" inputMode="decimal" placeholder="Charge" value={x.charge ?? ""} onChange={(e) => set({ ...x, charge: e.target.value })} />}
+          {shift.delivery && <Input aria-label="Machine filled" placeholder="Machine" value={x.machine ?? ""} onChange={(e) => set({ ...x, machine: e.target.value })} />}
+          {shift.delivery && <Input aria-label="Received by" placeholder="Received by" value={x.receivedBy ?? ""} onChange={(e) => set({ ...x, receivedBy: e.target.value })} />}
           {shift.delivery && (x.latitude ? <Badge tone="success">Pinned {x.latitude}, {x.longitude}</Badge> : open && (
             <Button size="sm" variant="ghost" onClick={() => navigator.geolocation?.getCurrentPosition(
               (p) => set({ ...x, latitude: p.coords.latitude.toFixed(6), longitude: p.coords.longitude.toFixed(6), pinnedAt: new Date().toISOString() }),

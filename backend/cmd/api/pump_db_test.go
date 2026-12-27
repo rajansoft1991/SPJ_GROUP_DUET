@@ -1038,7 +1038,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 
 	// Orders booked before the trip, numbered per branch; one is cancelled.
 	order := map[string]any{"branchId": fb, "customerId": w.cust, "site": "Synthetic brick kiln, Hariharganj road", "vehicle": "dg set 1", "itemId": hsd,
-		"litres": "300", "wantedAt": time.Now().Add(2 * time.Hour).Format(time.RFC3339)}
+		"litres": "500", "wantedAt": time.Now().Add(2 * time.Hour).Format(time.RFC3339)}
 	if st, b := w.call("POST", base+"/orders", map[string]any{"branchId": br, "customerId": w.cust, "site": "X", "vehicle": "Y", "itemId": hsd, "litres": "1",
 		"wantedAt": time.Now().Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "no active bowser") {
 		t.Fatalf("order at a branch without a bowser: %d %s", st, b)
@@ -1082,10 +1082,21 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "order is cancelled") {
 		t.Fatalf("delivery for a cancelled order: %d %s", st, b)
 	}
-	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "300", "latitude": "24.512345", "longitude": "84.123456", "pinnedAt": time.Now().Format(time.RFC3339)}}
+	// Order 1 books 500 L: a delivery of 600 L is more than it has left; 300 L is a part delivery.
+	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "600"}}
+	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "500 L left to deliver") {
+		t.Fatalf("delivery beyond the order: %d %s", st, b)
+	}
+	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "300", "latitude": "24.512345", "longitude": "84.123456", "pinnedAt": time.Now().Format(time.RFC3339),
+		"machine": "DG set 1, 125 kVA", "receivedBy": "Synthetic site supervisor"}}
 	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip, body), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip save: %v %+v", err, v.Check.Problems)
 	}
+	// A second drop on the same trip found the site shut: recorded as failed, it bills nothing.
+	if st, b := w.call("POST", base+"/orders/"+o1.ID+"/attempts", map[string]any{"shiftId": trip, "outcome": "returned", "reason": "Site shut"}); st != 422 || !strings.Contains(string(b), "came back") {
+		t.Fatalf("returned with no litres: %d %s", st, b)
+	}
+	w.must(201, "POST", base+"/orders/"+o1.ID+"/attempts", map[string]any{"shiftId": trip, "outcome": "failed", "reason": "Second DG set site shut at 4 PM"})
 	// Branch billing turned off holds the trip's bills: the close check says so and the close is refused.
 	w.run(`UPDATE branches SET billing_enabled = false WHERE id = $1`, focd)
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || len(v.Check.Problems) != 1 || !strings.Contains(v.Check.Problems[0], "Billing is turned off at Fuel on call") {
@@ -1105,18 +1116,45 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		WHERE l.line_no = 2 AND l.item_id = '%s' AND l.taxable = 300 AND l.cgst + l.sgst + l.igst = 54 AND l.total = 354`, charge)); n != 1 {
 		t.Fatalf("delivery charge line: %d", n)
 	}
-	var orders []struct {
-		No        int
-		Status    string
-		InvoiceNo *string
+	type orderRow struct {
+		No                                                               int
+		Status                                                           string
+		DeliveredLitres, PendingLitres, CancelledLitres, RemainingLitres string
+		Attempts                                                         int
+		InvoiceNos                                                       []string
 	}
+	var orders []orderRow
 	if err := json.Unmarshal(w.must(200, "GET", base+"/orders?branch="+fb, nil), &orders); err != nil || len(orders) != 2 {
 		t.Fatalf("orders: %v %+v", err, orders)
 	}
 	for _, o := range orders {
-		if (o.No == 1 && (o.Status != "delivered" || o.InvoiceNo == nil)) || (o.No == 2 && o.Status != "cancelled") {
+		if (o.No == 1 && (o.Status != "part_delivered" || o.DeliveredLitres != "300" || o.RemainingLitres != "200" || o.Attempts != 1 || len(o.InvoiceNos) != 1)) ||
+			(o.No == 2 && (o.Status != "cancelled" || o.CancelledLitres != "500" || o.RemainingLitres != "0")) {
 			t.Fatalf("order states: %+v", orders)
 		}
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices WHERE branch_id = '%s'`, fb)); n != 1 {
+		t.Fatalf("invoices after a part and a failed delivery: %d", n)
+	}
+	// The order is amended (never below what is delivered), then the rest is closed short with a reason.
+	if st, b := w.call("POST", base+"/orders/"+o1.ID+"/amend", map[string]any{"litres": "250", "reason": "Customer needs less"}); st != 422 || !strings.Contains(string(b), "already hold 300") {
+		t.Fatalf("amend below delivered: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/orders/"+o1.ID+"/amend", map[string]any{"litres": "400", "reason": "Customer needs 100 L less"})
+	if st, _ := w.call("POST", base+"/orders/"+o2.ID+"/close-short", map[string]any{"reason": "Not part delivered"}); st != 409 {
+		t.Fatalf("close short a cancelled order: %d", st)
+	}
+	w.must(204, "POST", base+"/orders/"+o1.ID+"/close-short", map[string]any{"reason": "Second machine moved to another site"})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/orders?branch="+fb, nil), &orders); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range orders {
+		if o.No == 1 && (o.Status != "short_closed" || o.CancelledLitres != "100" || o.RemainingLitres != "0") {
+			t.Fatalf("order closed short: %+v", orders)
+		}
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM pump_order_amendments WHERE order_id = '%s' AND old_litres = 500 AND new_litres = 400`, o1.ID)); n != 1 {
+		t.Fatalf("order amendment history: %d", n)
 	}
 	if b := onHand(focd); b != "1700" {
 		t.Fatalf("delivery stock after the trip: %s", b)

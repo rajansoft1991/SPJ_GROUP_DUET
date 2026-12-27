@@ -105,8 +105,12 @@ type orderView struct {
 	Note       *string   `json:"note"`
 	Status     string    `json:"status"`
 	Reason     *string   `json:"cancelReason"`
-	Delivered  *string   `json:"deliveredLitres"`
-	InvoiceNo  *string   `json:"invoiceNo"`
+	Delivered  string    `json:"deliveredLitres"` // on deliveries of closed trips
+	Pending    string    `json:"pendingLitres"`   // on deliveries of trips still open
+	Cancelled  string    `json:"cancelledLitres"` // given up by a cancel or a short close
+	Remaining  string    `json:"remainingLitres"` // still to deliver
+	Attempts   int       `json:"attempts"`        // failed or returned deliveries
+	InvoiceNos []string  `json:"invoiceNos"`
 }
 
 // listOrders lists a branch's delivery orders, the booked ones first by when they are wanted.
@@ -121,18 +125,24 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT o.id, o.order_no, o.customer_id, c.name, o.site, o.vehicle, o.item_id, i.name, trim_scale(o.litres)::text, o.wanted_at, o.note, o.status,
-			       o.cancel_reason, trim_scale(s.litres)::text, si.invoice_no
+			       o.cancel_reason, trim_scale(d.closed)::text, trim_scale(d.open)::text, trim_scale(o.cancelled_litres)::text,
+			       trim_scale(GREATEST(o.litres - o.cancelled_litres - d.closed - d.open, 0))::text,
+			       (SELECT count(*) FROM pump_delivery_attempts a WHERE a.order_id = o.id)::int, d.invoices
 			  FROM pump_orders o JOIN customers c ON c.id = o.customer_id JOIN items i ON i.id = o.item_id
-			  LEFT JOIN pump_credit_slips s ON s.order_id = o.id LEFT JOIN sales_invoices si ON si.id = s.invoice_id
+			  CROSS JOIN LATERAL (
+			    SELECT COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'closed'), 0) AS closed, COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'open'), 0) AS open,
+			           COALESCE(array_agg(si.invoice_no ORDER BY si.invoice_no) FILTER (WHERE si.invoice_no IS NOT NULL), '{}') AS invoices
+			      FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id LEFT JOIN sales_invoices si ON si.id = s.invoice_id
+			     WHERE s.order_id = o.id) d
 			 WHERE o.branch_id = $1
-			 ORDER BY (o.status = 'booked') DESC, CASE WHEN o.status = 'booked' THEN o.wanted_at END, o.order_no DESC LIMIT 200`, branch)
+			 ORDER BY (o.status IN ('booked', 'part_delivered')) DESC, CASE WHEN o.status IN ('booked', 'part_delivered') THEN o.wanted_at END, o.order_no DESC LIMIT 200`, branch)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (orderView, error) {
 			var x orderView
 			return x, r.Scan(&x.ID, &x.No, &x.CustomerID, &x.Customer, &x.Site, &x.Vehicle, &x.ItemID, &x.Item, &x.Litres, &x.WantedAt, &x.Note, &x.Status,
-				&x.Reason, &x.Delivered, &x.InvoiceNo)
+				&x.Reason, &x.Delivered, &x.Pending, &x.Cancelled, &x.Remaining, &x.Attempts, &x.InvoiceNos)
 		})
 		return err
 	})
@@ -278,13 +288,13 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "not_booked", "Only a booked order can be cancelled; this one is "+status+".")
 		}
 		var shift *int
-		if err := tx.QueryRow(q.ctx, `SELECT sh.shift_no FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = $1`, id).Scan(&shift); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(q.ctx, `SELECT sh.shift_no FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = $1 LIMIT 1`, id).Scan(&shift); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if shift != nil {
 			return problem(http.StatusConflict, "order_on_slip", "This order is on a delivery of an open trip; take it off that delivery first.")
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET status = 'cancelled', cancel_reason = $2, cancelled_by = $3, cancelled_at = now() WHERE id = $1`, id, in.Reason, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET status = 'cancelled', cancel_reason = $2, cancelled_by = $3, cancelled_at = now(), cancelled_litres = litres WHERE id = $1`, id, in.Reason, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "order_cancelled", "pump_order", id.String(), map[string]any{"reason": in.Reason})
@@ -462,4 +472,219 @@ func (h *Handler) setCustomerVehicles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// orderState is an order read for a change, locked, with what its deliveries already hold.
+type orderState struct {
+	branch          uuid.UUID
+	status          string
+	litres, given   int64 // booked and given up, in thousandths
+	onSlips, onOpen int64 // on all its deliveries, and on those of open trips
+}
+
+func lockOrder(q *req, tx pgx.Tx, id uuid.UUID) (orderState, error) {
+	var o orderState
+	err := tx.QueryRow(q.ctx, `
+		SELECT o.branch_id, o.status, (o.litres * 1000)::bigint, (o.cancelled_litres * 1000)::bigint,
+		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s WHERE s.order_id = o.id), 0),
+		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status = 'open'), 0)
+		  FROM pump_orders o WHERE o.id = $1 FOR UPDATE`, id).Scan(&o.branch, &o.status, &o.litres, &o.given, &o.onSlips, &o.onOpen)
+	return o, err
+}
+
+// amendOrder changes the litres an open order books, with why: never below what its deliveries
+// already hold. The change is kept in the order's history.
+func (h *Handler) amendOrder(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "orderID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		Litres tax.Dec `json:"litres"`
+		Reason string  `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	litres := qty(in.Litres, f, "litres")
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 200 {
+		f["reason"] = "Say why the order changes, in 3 to 200 characters."
+	}
+	if _, bad := f["litres"]; !bad && litres <= 0 {
+		f["litres"] = "Give the litres the order now books."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
+		o, err := lockOrder(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResShift, authz.Edit, o.branch) {
+			return errNoAccess
+		}
+		if o.status != "booked" && o.status != "part_delivered" {
+			return problem(http.StatusConflict, "order_closed", "Only an open order can be amended; this one is "+strings.ReplaceAll(o.status, "_", " ")+".")
+		}
+		if litres < o.onSlips {
+			return fieldErrors{"litres": "Its deliveries already hold " + litresText(o.onSlips) + " L; the order books at least that."}
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_order_amendments (company_id, order_id, old_litres, new_litres, reason, created_by)
+			VALUES ($1, $2, $3::numeric / 1000, $4::numeric / 1000, $5, $6)`, q.company, id, o.litres, litres, reason, q.p.UserID); err != nil {
+			return err
+		}
+		// An order whose closed deliveries now reach what it books reads delivered.
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET litres = $2::numeric / 1000,
+			status = CASE WHEN status = 'part_delivered' AND $3 >= $2 THEN 'delivered' ELSE status END WHERE id = $1`, id, litres, o.onSlips-o.onOpen); err != nil {
+			return err
+		}
+		q.audit(tx, "order_amended", "pump_order", id.String(), map[string]any{"from": tax.FormatFixed(o.litres, 3), "to": tax.FormatFixed(litres, 3), "reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// closeOrderShort closes a part delivered order: the litres not delivered are given up, with why.
+// What was delivered stays billed.
+func (h *Handler) closeOrderShort(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "orderID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 200 {
+		reply(w, r, fieldErrors{"reason": "Say why the rest is not delivered, in 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
+		o, err := lockOrder(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResShift, authz.Edit, o.branch) {
+			return errNoAccess
+		}
+		if o.status != "part_delivered" {
+			return problem(http.StatusConflict, "not_part_delivered", "Only a part delivered order closes short; cancel a booked one instead.")
+		}
+		if o.onOpen > 0 {
+			return problem(http.StatusConflict, "order_on_slip", "This order is on a delivery of an open trip; close that trip first.")
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders SET status = 'short_closed', cancel_reason = $2, cancelled_by = $3, cancelled_at = now(),
+			cancelled_litres = litres - $4::numeric / 1000 WHERE id = $1`, id, reason, q.p.UserID, o.onSlips); err != nil {
+			return err
+		}
+		q.audit(tx, "order_closed_short", "pump_order", id.String(), map[string]any{"delivered": tax.FormatFixed(o.onSlips, 3), "givenUp": tax.FormatFixed(o.litres-o.onSlips, 3), "reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// recordAttempt records a delivery of an open trip that did not happen as booked: failed, or the fuel
+// returned on the bowser. It bills nothing; the fuel stays in the bowser and the order stays open.
+func (h *Handler) recordAttempt(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "orderID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		ShiftID string  `json:"shiftId"`
+		Outcome string  `json:"outcome"`
+		Litres  tax.Dec `json:"litres"`
+		Reason  string  `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	shift, err := uuid.Parse(in.ShiftID)
+	if err != nil {
+		f["shiftId"] = "Choose the trip it happened on."
+	}
+	if in.Outcome != "failed" && in.Outcome != "returned" {
+		f["outcome"] = "Choose failed or returned."
+	}
+	var litres int64
+	if strings.TrimSpace(string(in.Litres)) != "" {
+		litres = qty(in.Litres, f, "litres")
+	}
+	if _, bad := f["litres"]; !bad && (litres < 0 || in.Outcome == "returned" && litres == 0) {
+		f["litres"] = "Give the litres that came back on the bowser."
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 200 {
+		f["reason"] = "Say what happened, in 3 to 200 characters."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	var out struct {
+		ID uuid.UUID `json:"id"`
+	}
+	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
+		o, err := lockOrder(q, tx, id)
+		if err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResShift, authz.Edit, o.branch) {
+			return errNoAccess
+		}
+		if o.status != "booked" && o.status != "part_delivered" {
+			return problem(http.StatusConflict, "order_closed", "This order is "+strings.ReplaceAll(o.status, "_", " ")+".")
+		}
+		var status string
+		var branch uuid.UUID
+		err = tx.QueryRow(q.ctx, `SELECT s.status, d.branch_id FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, shift).Scan(&status, &branch)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && branch != o.branch {
+			return fieldErrors{"shiftId": "Choose a trip of the order's branch."}
+		} else if err != nil {
+			return err
+		}
+		if status != "open" {
+			return fieldErrors{"shiftId": "Record it on the trip while it is open."}
+		}
+		out.ID = uuid.New()
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_delivery_attempts (id, company_id, order_id, shift_id, outcome, litres, reason, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric / 1000, $7, $8)`, out.ID, q.company, id, shift, in.Outcome, litres, reason, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "delivery_"+in.Outcome, "pump_order", id.String(), map[string]any{"shift": shift, "litres": tax.FormatFixed(litres, 3), "reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out)
+}
+
+// litresText writes thousandths of a litre without trailing zeros: 500, 12.5.
+func litresText(v int64) string {
+	s := tax.FormatFixed(v, 3)
+	return strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
 }

@@ -355,8 +355,10 @@ CREATE TABLE pump_resolutions (
   CHECK (invoice_id IS NULL OR kind = 'summary_sale')
 );
 
--- Fuel On Call orders: a delivery a customer booked before the trip, numbered per branch. A
--- delivery slip that fulfils it names it, and it reads delivered once that slip's shift closes.
+-- Fuel On Call orders: a delivery a customer booked before the trip, numbered per branch. Delivery
+-- slips that fulfil it name it, over one trip or several; when their shifts close it reads part
+-- delivered until the litres booked are delivered. What is left can be closed short with a reason,
+-- and the litres booked changed only by an amendment with a reason, never below what is delivered.
 CREATE TABLE pump_orders (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id    uuid NOT NULL,
@@ -369,15 +371,46 @@ CREATE TABLE pump_orders (
   litres        numeric(14,3) NOT NULL CHECK (litres > 0),
   wanted_at     timestamptz NOT NULL,
   note          text CHECK (note IS NULL OR char_length(note) <= 200),
-  status        text NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'delivered', 'cancelled')),
+  status        text NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'part_delivered', 'delivered', 'cancelled', 'short_closed')),
   cancel_reason text CHECK (cancel_reason IS NULL OR char_length(cancel_reason) <= 200),
+  cancelled_litres numeric(14,3) NOT NULL DEFAULT 0 CHECK (cancelled_litres >= 0),  -- booked litres given up: all on a cancel, the rest on a short close
   created_by    uuid REFERENCES users(id),
   created_at    timestamptz NOT NULL DEFAULT now(),
   cancelled_by  uuid REFERENCES users(id),
   cancelled_at  timestamptz,
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
   UNIQUE (branch_id, order_no),
-  CHECK ((status = 'cancelled') = (cancel_reason IS NOT NULL))
+  CHECK ((status IN ('cancelled', 'short_closed')) = (cancel_reason IS NOT NULL)),
+  CHECK (cancelled_litres <= litres)
+);
+
+-- A delivery that did not happen as booked: failed (nobody took it, the site was closed) or
+-- returned (the fuel came back on the bowser). Neither makes a sale or a receivable; the fuel stays
+-- in the bowser's stock, and the order stays open for another trip.
+CREATE TABLE pump_delivery_attempts (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  order_id    uuid NOT NULL REFERENCES pump_orders(id),
+  shift_id    uuid NOT NULL,
+  outcome     text NOT NULL CHECK (outcome IN ('failed', 'returned')),
+  litres      numeric(14,3) NOT NULL DEFAULT 0 CHECK (litres >= 0),  -- fuel brought back on the bowser
+  reason      text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 3 AND 200),
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id)
+);
+CREATE INDEX ON pump_delivery_attempts (order_id);
+
+-- Every change to an order's litres, with why: the order's history.
+CREATE TABLE pump_order_amendments (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  order_id    uuid NOT NULL REFERENCES pump_orders(id),
+  old_litres  numeric(14,3) NOT NULL,
+  new_litres  numeric(14,3) NOT NULL CHECK (new_litres > 0),
+  reason      text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 3 AND 200),
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now()
 );
 
 -- Credit slips: litres a credit customer's vehicle took during the shift, at the pump rate. Each
@@ -399,7 +432,9 @@ CREATE TABLE pump_credit_slips (
   pinned_at   timestamptz,
   salesman    text CHECK (salesman IS NULL OR char_length(salesman) BETWEEN 1 AND 60),  -- who filled on credit, as named on the readings
   CHECK ((latitude IS NULL) = (longitude IS NULL) AND (latitude IS NULL) = (pinned_at IS NULL)),
-  order_id    uuid UNIQUE REFERENCES pump_orders(id),                 -- the booked order it fulfils
+  order_id    uuid REFERENCES pump_orders(id),                        -- the booked order it fulfils, wholly or in part
+  machine     text CHECK (machine IS NULL OR char_length(btrim(machine)) BETWEEN 1 AND 60),        -- the machine or generator filled at the site
+  received_by text CHECK (received_by IS NULL OR char_length(btrim(received_by)) BETWEEN 1 AND 80), -- who signed for it: the delivery proof
   item_id     uuid NOT NULL REFERENCES items(id),
   litres      numeric(14,3) NOT NULL CHECK (litres > 0),
   rate        numeric(12,2) NOT NULL CHECK (rate > 0),
@@ -576,7 +611,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_loss_limits', 'pump_customer_vehicles', 'pump_compliance', 'pump_counter_sales', 'pump_settlements', 'pump_customer_discounts', 'pump_complaints', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
-                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks'] LOOP
+                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks', 'pump_delivery_attempts', 'pump_order_amendments'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -652,7 +687,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_claims, pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
+DROP TABLE pump_claims, pump_delivery_attempts, pump_order_amendments, pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
   pump_rate_readings, pump_readings, pump_shifts, pump_counter_sales, pump_settlements, pump_customer_discounts, pump_complaints, pump_days, pump_compliance, pump_customer_vehicles, pump_loss_limits, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

@@ -217,7 +217,7 @@ describe("Fixed Pump shift", () => {
     server.on("GET", /\/pump\/setup/, { tanks: [{ id: "b1", code: "B1", item: "High speed diesel", itemId: "hsd", kind: "bowser", vehicle: "JH03B4000", active: true }],
       nozzles: [], rates: [], days: [], summaryParty: null, tenderAccounts: [] });
     server.on("GET", /\/pump\/orders\?/, [{ id: "o1", no: 1, customerId: "c1", customer: "Synthetic kiln", site: "Kiln road", vehicle: "DG SET 1", itemId: "hsd",
-      item: "High speed diesel", litres: "300", wantedAt: "2026-12-27T08:00:00Z", note: null, status: "booked", cancelReason: null, deliveredLitres: null, invoiceNo: null }]);
+      item: "High speed diesel", litres: "300", wantedAt: "2026-12-27T08:00:00Z", note: null, status: "booked", cancelReason: null, deliveredLitres: "0", pendingLitres: "0", cancelledLitres: "0", remainingLitres: "300", attempts: 0, invoiceNos: [] }]);
     server.on("GET", /\/sales\/customers/, { items: [{ id: "c1", code: "C1", name: "Synthetic kiln" }] });
     server.on("POST", /\/pump\/orders$/, { id: "o2", no: 2 });
     server.on("POST", /\/pump\/orders\/o1\/cancel$/, null);
