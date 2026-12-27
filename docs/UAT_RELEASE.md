@@ -6,24 +6,32 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 
 | Item | SHA or link |
 |---|---|
-| Main | `d1a7dc8f67afad19b22baabbb076e65c0c722da7` (#120 merged). Main CI on that SHA was success. |
-| C1 #119 | `c1eaeda5a4d9cfd524b8cac8f4db40bb689c4431` on `cursor-four-delivery-fixes-9bfb`. |
-| C2 #122 | `5e556e33ebc98a9fc4010c16c7e0deed519976d5` on `cursor-uat-core-9bfb`, stacked on #119. |
-| This C3 branch | `cursor-uat-release-9bfb`, from the C2 head above. |
+| Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
+| C2 #122 local draft | `b7aa051145cb30e6f3d159db4d6634a49ef3b470` on `cursor-uat-core-9bfb`. Last pushed head remains `3910ed1c073f26bcd392df1e2a8d9c41dd25d2f9`. |
+| Duet #121 | `fad55358b305023f15ac60b65fc43b0957f85309` on `duet-d2`. Still uses unapplied `00091`–`00095`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on the local C2 draft. Last pushed head remains `575aff0b0b6d333d2dab1d5edbd009cc423c24ef`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
-## C1
+## Migration contract
 
-The four corrections stay on #119: later receipt does not cover an earlier outward; a goods-receipt cancel that would go below zero is refused; e-invoice and e-way use the saved GSTIN and do not guess a missing historical GSTIN; an old company request key returns the same group party when confirmed, otherwise `review_required`; voucher preflight catches leading zero, zero, overflow and collision.
+Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097`. #121 must renumber its unapplied `00091`–`00095` to `00098`–`00102`. Final combined schema is `00102`. Merge #122 before #121. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
-On `c1eaeda`, Backend, Frontend, F07, F08, F09, F10, F11, F30 and Shell completed success. Deploy scenarios were still running at the last read of that head.
+The real heads of #122 and #121 cannot be installed together while #121 still contains `00091`–`00095`. There is no exact combined SHA of those two PR heads.
 
-## C2 checks run on synthetic PostgreSQL
+## Combined rehearsal
 
-`TestPackConversion`, `TestProductStockContract`, `TestIntercompanyPair`, `TestUpgradeFromMerged118` (schema 89 to 96), `TestF24AccessSweep`, `TestF24CR1Types`. Earlier C2 checks are listed in `docs/handoffs/UAT-CORE.md`.
+A local rehearsal tree merged the local #122 draft with #121 `fad5535`, then applied the contract: Duet migrations renumbered to `00098`–`00102`, overlapping product columns kept, Duet party-attachment routes dropped, and Duet `PUT /masters/products/{id}/stock-rules` refused to turn loose sale off while loose stock was open. That tree is not a PR head.
 
-Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed. The UAT candidate can turn them to enforce on known fixtures; that switch is not made here.
+On synthetic PostgreSQL the rehearsal installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present. `TestCombinedCleanInstallAndUpgrade`, `TestCombinedGroupLedgerHold`, `TestDeliveryChallanAndGodown`, `TestProductStockContract`, `TestProductStockSettings`, `TestGroupLedgersNarrowing`, `TestPartyContactsAddressesFiles`, `TestGodownsBinsCostCentres`, `TestBillingHolds`, `TestPackConversion`, `TestUpgradeFromMerged118` and `TestNegativeStockFlags` passed. Combined `internal/db` and `internal/archcheck` passed after the reviewed `godowns` reads were listed.
+
+## C2 checks on the local #122 draft
+
+`TestDeliveryChallanAndGodown`, `TestGroupLedgerHoldContract`, `TestProductStockContract`, `TestPackConversion`, `TestUpgradeFromMerged118` (schema 97), `TestBillingHolds`, `TestNegativeStockFlags`, `TestPartyAttachmentLimit`, `TestNegativeStockD2`, `TestVoucherCategories`, `TestIntercompanyPair`, ageing tests, `TestPurchaseBillingHold` and `TestRouteInventory` passed. Readiness upgrade passed against a schema-97 binary. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
+
+## CI
+
+Last pushed #122 `3910ed1` and #124 `575aff0` had green CI. The local drafts have no CI. #121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist.
 
 ## F56
 
@@ -35,7 +43,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD until #119 deploy checks finish and #122 CI finishes on `5e556e3`. Backend on `353abe8` failed the route inventory and repository boundary checks; that fix is on `5e556e3`.
+UAT technical verdict: HOLD. #121 is still `fad5535` and still uses `00091`–`00095`. The real combined SHA of #122 and #121 is not available, so combined CI is not recorded. The local rehearsal is not that SHA.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -43,6 +51,7 @@ F95 production: HOLD until an authorised release.
 
 | Dependency | Effect |
 |---|---|
+| Duet renumber of #121 to `00098`–`00102` | Real combined install, upgrade and CI cannot run. |
 | Authorised isolated HTTPS staging | F28 entry, cookies, MFA, session revocation and protected exports were not exercised on staging. |
 | Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
@@ -52,11 +61,10 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Merge only after #119 and #122 required checks are green. Do not merge from this note.
-2. On a synthetic company, confirm a sale cannot use a later receipt to cover an earlier date, and a receipt cancel that would go below zero is refused.
-3. Confirm purchase billing stops when company or branch billing is off, and Product Stop Billing still allows purchase intake.
-4. Confirm negative sale stays refused unless product, company and branch flags are all Yes, and an override needs a reason.
-5. Classify packs, turn Allow Loose Sale off only at zero loose stock, and sell whole packs.
-6. Create an intercompany pair, confirm each company separately, and check that neither company's stock or journal changes.
-7. Open receivable ageing on an earlier date and confirm a later receipt does not change that earlier balance.
-8. Keep F95 on HOLD.
+1. Do not merge. Wait until #121 is renumbered and the real combined SHA has green CI.
+2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
+3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
+4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
+5. Confirm a delivery challan moves stock, a later linked invoice does not move it again, and a godown transfer keeps the branch quantity.
+6. Open receivable ageing on an earlier date and confirm a later receipt does not change that earlier balance.
+7. Keep F95 on HOLD.
