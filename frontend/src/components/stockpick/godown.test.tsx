@@ -44,6 +44,9 @@ describe("godown screens", () => {
     server.on("GET", /\/places\/godowns\?/, godowns);
     server.on("GET", /\/inventory\/godown-transfers$/, { transfers: [] });
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "transfer", rows: [stockRow] });
+    server.on("GET", /\/inventory\/maker-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", rows: [
+      { itemId: "i1", manufacturerId: null, packId: null, godownId: "g1", quantity: "40", unassigned: true },
+    ] });
     server.on("POST", /\/inventory\/godown-transfers$/, { id: "t1", version: 1 }, 201);
     server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
     wrap(<GodownTransfersView />);
@@ -51,7 +54,10 @@ describe("godown screens", () => {
     await userEvent.selectOptions(screen.getByLabelText("From godown"), "g1");
     await userEvent.selectOptions(screen.getByLabelText("To godown"), "g2");
     await userEvent.click(screen.getByRole("button", { name: "Pick from stock" }));
-    const r = (await screen.findByText("Synthetic cement")).closest("[data-item]") as HTMLElement;
+    await waitFor(() => expect(document.querySelector('[data-item="CEM"]')).toBeTruthy());
+    const r = document.querySelector('[data-item="CEM"]') as HTMLElement;
+    expect(r.textContent).toContain("Unassigned 40");
+    expect(server.calls.some((c) => c.path.includes("maker-stock?") && c.path.includes("godown=g1"))).toBe(true);
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
     await userEvent.type(await screen.findByLabelText("Quantity"), "10");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));
@@ -80,6 +86,9 @@ describe("godown screens", () => {
     server.on("GET", /\/sales\/delivery-challans$/, { challans: [] });
     server.on("GET", /\/sales\/invoices\/customers\?/, { items: [{ id: "cu1", code: "CU1", name: "Synthetic customer" }] });
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [stockRow] });
+    server.on("GET", /\/inventory\/maker-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", rows: [
+      { itemId: "i1", manufacturerId: "m1", packId: "k1", godownId: null, quantity: "40", unassigned: false },
+    ] });
     server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: "p1", manufacturerRequired: true,
       manufacturers: [{ id: "m1", code: "MKA", name: "Maker A", packs: [{ id: "k1", code: "BAG1", name: "Bag", quantity: "1", unit: "BAG", itemQuantity: "1" }] }],
       units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
@@ -88,10 +97,12 @@ describe("godown screens", () => {
     await userEvent.type(await screen.findByLabelText("Customer"), "CU");
     await userEvent.click(await screen.findByText("Synthetic customer"));
     await userEvent.click(screen.getByRole("button", { name: "Pick from stock" }));
-    const r = (await screen.findByText("Synthetic cement")).closest("[data-item]") as HTMLElement;
+    await waitFor(() => expect(document.querySelector('[data-item="CEM"]')).toBeTruthy());
+    const r = document.querySelector('[data-item="CEM"]') as HTMLElement;
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
-    await userEvent.selectOptions(screen.getByLabelText("Pack"), "k1");
+    await screen.findByLabelText("Pack");
+    expect((screen.getByLabelText("Manufacturer (required)") as HTMLSelectElement).value).toBe("m1");
+    expect((screen.getByLabelText("Pack") as HTMLSelectElement).value).toBe("k1");
     await userEvent.clear(screen.getByLabelText("Packs"));
     await userEvent.type(screen.getByLabelText("Packs"), "4");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));

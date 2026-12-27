@@ -34,7 +34,7 @@ Errors: `validation` (422) for a bad filter, `not_found` (404) for a branch the 
 
 `GET /inventory/godown-stock?branch=&asOf=` returns each goods item at one branch, split by godown when a move names one. Unassigned quantity stays on its own row. The rows add up to the branch total.
 
-`GET /inventory/maker-stock?branch=&asOf=` returns the branch balance by item, manufacturer and pack on that date. Optional `godown` narrows the same split. A move with no manufacturer is `unassigned`. The rows add up to the branch total. Older unnamed moves stay unnamed.
+`GET /inventory/maker-stock?branch=&asOf=` returns the branch balance by item, manufacturer and pack on that date. Optional `godown` narrows the same split. A move with no manufacturer is `unassigned`. The rows add up to the branch total. Older unnamed moves stay unnamed. The outward picker reads this split for the chosen branch and applicable godown. Inward still uses product-stock so zero-stock items stay listed. Unassigned stock is shown separately and is never given to a manufacturer.
 
 `GET /sales/delivery-challans` lists challans the caller may see. `POST /sales/delivery-challans` needs branch, customer, date and lines, and a request identity. Create and approve check billing hold first, then stock. `GET /sales/delivery-challans/{id}` returns the lines. Approval issues prefix `DC` and moves stock. A sales invoice with `challanId` and each line's `challanLineNo` bills that challan and does not move stock again. Approval locks the challan and returns 409 `challan_overbilled` when the quantity already billed plus this invoice exceeds the challan line.
 

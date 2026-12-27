@@ -2,7 +2,7 @@
 
 | Field | Entry |
 |---|---|
-| Assignment | Rajan, 27 December 2026: Inventory batch. Manufacturer and Pack stock on branch and godown. Draft PR from main. Duet wires the picker after the shared API is ready. Rajan merges. No deploy. |
+| Assignment | Rajan, 27 December 2026: Inventory batch. Manufacturer and Pack stock on branch and godown. Draft PR from main. Cursor wires the picker to `/inventory/maker-stock`. Rajan merges. No deploy. |
 | Branch | `cursor-maker-pack-inventory-9bfb`, from main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e` (#121 merged). Remote branch `cursor` blocks `cursor/...`, so this branch uses the same exception as #119, #122 and #124. |
 | Migration | `00103_maker_pack_stock.sql` |
 | Current developer | Cursor |
@@ -11,6 +11,8 @@ Stock moves store `manufacturer_id` and `packing_size_id`. Receipt, dispatch, tr
 
 `GET /inventory/maker-stock?branch=&asOf=` returns the branch balance by item, manufacturer and pack. `godown` narrows that split. Unnamed stock is `unassigned`. The rows add up to the branch total.
 
-Proof: `TestMakerPackStock` (two manufacturers, different packs, transfer, cancel, two outward requests at once, linked challan invoice moves no stock again, unnamed stock, branch and godown reconcile, pack opening). `TestNegativeStockFlags` and `TestBillingHolds` keep the existing rules.
+The outward picker reads that split for the chosen branch and, when the voucher already names one, the godown. Item first and manufacturer first both work. One valid manufacturer or pack is taken at once. Unassigned stock stays its own row and is never given to a manufacturer. Inward still lists every item, including zero stock, from product-stock.
+
+Proof: `TestMakerPackStock` (two manufacturers, different packs, transfer, cancel, two outward requests at once, linked challan invoice moves no stock again, unnamed stock, branch and godown reconcile, pack opening). `TestNegativeStockFlags` and `TestBillingHolds` keep the existing rules. `stock-picker.test.tsx` covers two manufacturers, different packs and godowns, manufacturer first, item first, auto-select, inward zero stock and unassigned stock.
 
 Goods receipts, counter sales and production lines still have no manufacturer columns, so those moves stay unnamed.
