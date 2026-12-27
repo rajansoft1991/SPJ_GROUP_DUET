@@ -750,12 +750,12 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("dsr dates: %d", st)
 	}
 
-	// The oil company settles the fleet card: ₹985 arrives, ₹15 kept as its fee.
+	// The bank settles the card and UPI tenders in the bank account: ₹985 arrives, ₹15 kept as its fee.
 	var feeAcc string
 	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'indirect_expenses' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&feeAcc); err != nil {
 		t.Fatal(err)
 	}
-	set := map[string]any{"branchId": br, "day": today, "fromAccountId": bankAcc, "toAccountId": cashAcc, "gross": "1000", "charges": "15", "chargeAccountId": cashAcc, "reference": "FLEET-SET-1"}
+	set := map[string]any{"branchId": br, "day": today, "mode": "card", "requestKey": "6f1c2a8e-0d4b-4d1f-9a1e-1a2b3c4d5e6f", "fromAccountId": bankAcc, "toAccountId": cashAcc, "gross": "1000", "charges": "15", "chargeAccountId": cashAcc, "reference": "FLEET-SET-1"}
 	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "expense account") {
 		t.Fatalf("settlement charges to a cash account: %d %s", st, b)
 	}
@@ -765,16 +765,81 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("settlement above the clearing balance: %d %s", st, b)
 	}
 	set["gross"] = "1000"
+	if st, b := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "card", "toAccountId": cashAcc, "gross": "10", "reference": ""}); st != 422 || !strings.Contains(string(b), "settlement number") {
+		t.Fatalf("settlement without a reference: %d %s", st, b)
+	}
 	setID := w.field(w.must(201, "POST", base+"/settlements", set), "id")
+	// A retry of the same submit gets the same settlement and posts nothing more; the same bank
+	// number under a new submit is refused; the same key with other figures is refused.
+	if id := w.field(w.must(200, "POST", base+"/settlements", set), "id"); id != setID {
+		t.Fatalf("settlement retry: %s %s", id, setID)
+	}
+	set2 := map[string]any{}
+	for k, v := range set {
+		set2[k] = v
+	}
+	delete(set2, "requestKey")
+	if st, b := w.call("POST", base+"/settlements", set2); st != 422 || !strings.Contains(string(b), "already posted") {
+		t.Fatalf("settlement re-submitted under the same number: %d %s", st, b)
+	}
+	set2["requestKey"], set2["gross"] = set["requestKey"], "900"
+	if st, b := w.call("POST", base+"/settlements", set2); st != 409 || !strings.Contains(string(b), "another settlement") {
+		t.Fatalf("settlement key reused: %d %s", st, b)
+	}
+	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source = 'pump.settlement'`); n != 1 {
+		t.Fatalf("settlement journals after retries: %d", n)
+	}
+	// Two submits at once with different numbers cannot both take money the account does not hold.
+	var held float64
+	if err := w.pool.QueryRow(context.Background(), `SELECT COALESCE(sum(l.debit - l.credit), 0)::float8 FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
+		WHERE l.account_id = $1 AND l.branch_id = $2 AND j.status = 'posted'`, bankAcc, br).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	half := fmt.Sprintf("%.2f", held/2+1)
+	codes := make(chan int, 2)
+	for _, ref := range []string{"RACE-A", "RACE-B"} {
+		go func(ref string) {
+			st, _ := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAcc, "gross": half, "reference": ref})
+			codes <- st
+		}(ref)
+	}
+	if a, b := <-codes, <-codes; a+b != 201+422 {
+		t.Fatalf("concurrent settlements over the balance: %d %d", a, b)
+	}
+	var raced string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM pump_settlements WHERE reference LIKE 'RACE-%'`).Scan(&raced); err != nil {
+		t.Fatal(err)
+	}
+	// A wrong settlement is reversed by a linked journal; the row stays, and its number may be used again.
+	if st, b := w.call("POST", base+"/settlements/"+raced+"/reverse", map[string]any{"reason": "x"}); st != 422 {
+		t.Fatalf("reverse without a reason: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/settlements/"+raced+"/reverse", map[string]any{"reason": "Posted against the wrong bank line"})
+	if st, b := w.call("POST", base+"/settlements/"+raced+"/reverse", map[string]any{"reason": "Again"}); st != 409 {
+		t.Fatalf("reverse twice: %d %s", st, b)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries r JOIN journal_entries o ON o.id = r.reversal_of WHERE o.source = 'pump.settlement' AND o.source_id = '%s'`, raced)); n != 1 {
+		t.Fatalf("settlement reversal journal: %d", n)
+	}
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j WHERE j.source = 'pump.settlement' AND j.source_id = '%s' AND j.status = 'posted' AND j.total = 1000
 		AND (SELECT count(*) FROM journal_lines l WHERE l.entry_id = j.id) = 3`, setID)); n != 1 {
 		t.Fatalf("settlement journal: %d", n)
 	}
 	var sets struct {
-		Rows []struct{ Net, EntryNo string }
+		Rows []struct {
+			Net, EntryNo, Mode string
+			Reversed           *string
+		}
+		Pending []struct{ Mode, Tendered, Settled, Balance string }
 	}
-	if err := json.Unmarshal(w.must(200, "GET", base+"/settlements?branch="+br+"&from="+today+"&to="+today, nil), &sets); err != nil || len(sets.Rows) != 1 || sets.Rows[0].Net != "985.00" || sets.Rows[0].EntryNo == "" {
+	if err := json.Unmarshal(w.must(200, "GET", base+"/settlements?branch="+br+"&from="+today+"&to="+today, nil), &sets); err != nil || len(sets.Rows) != 2 ||
+		sets.Rows[0].Net != "985.00" || sets.Rows[0].EntryNo == "" || sets.Rows[0].Mode != "card" || sets.Rows[1].Reversed == nil || len(sets.Pending) < 2 {
 		t.Fatalf("settlements: %v %+v", err, sets)
+	}
+	for _, p := range sets.Pending {
+		if p.Mode == "card" && p.Settled != "1000.00" {
+			t.Fatalf("card settled: %+v", sets.Pending)
+		}
 	}
 
 	// The customer's credit statement for the period lists its slip with the invoice and what is owed.

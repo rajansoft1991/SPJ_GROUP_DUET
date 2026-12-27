@@ -112,6 +112,8 @@ CREATE TABLE pump_branches (
   cash_account_id   uuid REFERENCES accounts(id),  -- where cash tenders are received
   bank_account_id   uuid REFERENCES accounts(id),  -- where UPI and card tenders are received
   fleet_account_id  uuid REFERENCES accounts(id),  -- the clearing account fleet card tenders wait in until the oil company pays
+  upi_account_id    uuid REFERENCES accounts(id),  -- a clearing account UPI tenders wait in until the bank settles; none: the bank account
+  card_account_id   uuid REFERENCES accounts(id),  -- a clearing account card tenders wait in until the bank settles; none: the bank account
   -- Fuel On Call Delivery: the service item a delivery charge is billed as, and its rate a litre
   -- (tax included) when a delivery gives no charge of its own.
   delivery_item_id  uuid REFERENCES items(id),
@@ -173,18 +175,27 @@ CREATE TABLE pump_settlements (
   company_id         uuid NOT NULL,
   branch_id          uuid NOT NULL,
   day                date NOT NULL,
+  mode               text NOT NULL CHECK (mode IN ('upi', 'card', 'fleet')),  -- whose tenders it clears
   from_account_id    uuid NOT NULL REFERENCES accounts(id),  -- the clearing account
   to_account_id      uuid NOT NULL REFERENCES accounts(id),  -- the bank the money arrived in
   gross              numeric(14,2) NOT NULL CHECK (gross > 0),
   charges            numeric(14,2) NOT NULL DEFAULT 0 CHECK (charges >= 0 AND charges < gross),
   charge_account_id  uuid REFERENCES accounts(id),
-  reference          text CHECK (reference IS NULL OR char_length(reference) <= 60),
+  reference          text NOT NULL CHECK (char_length(reference) BETWEEN 1 AND 60),  -- the bank's or oil company's settlement number
+  request_key        uuid,  -- the client's key for one submit: a retry with it gets the same settlement back
   created_by         uuid NOT NULL REFERENCES users(id),
   created_at         timestamptz NOT NULL DEFAULT now(),
+  reversed_at        timestamptz,  -- reversed by a linked journal on the reversal day; the row and its journal stay
+  reversed_by        uuid REFERENCES users(id),
+  reverse_reason     text CHECK (reverse_reason IS NULL OR char_length(reverse_reason) BETWEEN 3 AND 200),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
   CHECK (from_account_id <> to_account_id),
+  CHECK ((reversed_at IS NULL) = (reverse_reason IS NULL)),
   CHECK (charges = 0 OR charge_account_id IS NOT NULL)
 );
+CREATE UNIQUE INDEX pump_settlements_request ON pump_settlements (company_id, request_key) WHERE request_key IS NOT NULL;
+-- One live settlement a reference a mode at a branch: a re-submitted bank statement line posts once.
+CREATE UNIQUE INDEX pump_settlements_reference ON pump_settlements (branch_id, mode, lower(reference)) WHERE reversed_at IS NULL;
 
 -- A credit customer's discount a litre off the pump rate on a fuel; its slips bill at the rate less it.
 CREATE TABLE pump_customer_discounts (

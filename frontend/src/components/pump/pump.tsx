@@ -31,6 +31,7 @@ type Setup = {
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
     fleetAccountId?: string | null; fleetAccount?: string | null;
+    upiAccountId?: string | null; upiAccount?: string | null; cardAccountId?: string | null; cardAccount?: string | null;
     deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string } | null;
   tenderAccounts: { id: string; name: string }[];
   lossLimits?: { itemId: string; item: string; pct: string }[];
@@ -229,9 +230,11 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
   const [cashAccountId, setCash] = useState(current?.cashAccountId ?? "");
   const [bankAccountId, setBank] = useState(current?.bankAccountId ?? "");
   const [fleetAccountId, setFleet] = useState(current?.fleetAccountId ?? "");
+  const [upiAccountId, setUpi] = useState(current?.upiAccountId ?? "");
+  const [cardAccountId, setCardAcc] = useState(current?.cardAccountId ?? "");
   const [testingLimit, setTestingLimit] = useState(current?.testingLimit ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, testingLimit }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, upiAccountId, cardAccountId, testingLimit }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -267,6 +270,18 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
         <Field label="Fleet card tenders wait in" htmlFor="sp-fleet" error={fe.fleetAccountId}>
           <Select id="sp-fleet" value={fleetAccountId} onChange={(e) => setFleet(e.target.value)}>
             <option value="">None</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="UPI waits in (optional)" htmlFor="sp-upi" error={fe.upiAccountId}>
+          <Select id="sp-upi" value={upiAccountId} onChange={(e) => setUpi(e.target.value)}>
+            <option value="">The bank account</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Card waits in (optional)" htmlFor="sp-card" error={fe.cardAccountId}>
+          <Select id="sp-card" value={cardAccountId} onChange={(e) => setCardAcc(e.target.value)}>
+            <option value="">The bank account</option>
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </Select>
         </Field>
@@ -563,8 +578,11 @@ export function PumpDaysView() {
   );
 }
 
-type SettlementList = { rows: { id: string; day: string; from: string; to: string; gross: string; charges: string; net: string; reference: string | null; entryNo: string | null }[];
-  pending: { account: string; balance: string }[] };
+type SettlementList = { rows: { id: string; day: string; mode: string; reversed: string | null; from: string; to: string; gross: string; charges: string; net: string; reference: string | null; entryNo: string | null }[];
+  pending: { mode: string; account: string; tendered: string; settled: string; balance: string }[] };
+
+const modeNames: Record<string, string> = { upi: "UPI", card: "Card", fleet: "Fleet card" };
+const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : "");
 
 // Card, UPI and fleet card settlements: the bank or oil company paying out a clearing account, less
 // its charges.
@@ -573,11 +591,18 @@ function Settlements({ branch }: { branch: string }) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const setup = usePump<Setup>(`setup?branch=${branch}`, !!branch);
   const q = usePump<SettlementList>(`settlements?branch=${branch}&from=${today.slice(0, 8)}01&to=${today}`, !!branch);
-  const blank = { day: today, fromAccountId: "", toAccountId: "", gross: "", charges: "", chargeAccountId: "", reference: "" };
+  const blank = { day: today, mode: "", toAccountId: "", gross: "", charges: "", chargeAccountId: "", reference: "" };
   const [f, setF] = useState(blank);
+  // One key a submit: a retry after a lost answer gets the same settlement, not a second one.
+  const [key, setKey] = useState(newKey);
   const save = useMutation({
-    mutationFn: () => call("settlements", "POST", { branchId: branch, ...f }),
-    onSuccess: () => { toast.success("Settlement posted."); setF(blank); refresh(); },
+    mutationFn: () => call("settlements", "POST", { branchId: branch, ...f, requestKey: key }),
+    onSuccess: () => { toast.success("Settlement posted."); setF(blank); setKey(newKey()); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const reverse = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => call(`settlements/${id}/reverse`, "POST", { reason }),
+    onSuccess: () => { toast.success("Settlement reversed."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
@@ -589,15 +614,22 @@ function Settlements({ branch }: { branch: string }) {
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-1 text-sm">
-            {d.pending.map((p) => <div key={p.account}>{p.account} still holds ₹{p.balance}</div>)}
-            {d.rows.map((r) => <div key={r.id} data-settlement-row={r.id}>{r.day.split("-").reverse().join("/")} · {r.from} → {r.to}: ₹{r.gross} less ₹{r.charges} = ₹{r.net}{r.reference ? ` · ${r.reference}` : ""}{r.entryNo ? ` · ${r.entryNo}` : ""}</div>)}
+            {d.pending.map((p) => <div key={p.mode} data-pending-mode={p.mode}>{modeNames[p.mode]} ({p.account}): tendered ₹{p.tendered}, settled ₹{p.settled}, the account holds ₹{p.balance}</div>)}
+            {d.rows.map((r) => (
+              <div key={r.id} data-settlement-row={r.id} className={r.reversed ? "text-muted-foreground line-through" : undefined}>
+                {r.day.split("-").reverse().join("/")} · {modeNames[r.mode]} · {r.from} → {r.to}: ₹{r.gross} less ₹{r.charges} = ₹{r.net}{r.reference ? ` · ${r.reference}` : ""}{r.entryNo ? ` · ${r.entryNo}` : ""}
+                {r.reversed ? ` · reversed: ${r.reversed}` : (
+                  <Button size="sm" variant="ghost" className="ml-2" onClick={() => { const reason = window.prompt("Why is this settlement reversed?"); if (reason) reverse.mutate({ id: r.id, reason }); }}>Reverse</Button>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </Loaded>
       <div className="mt-2 flex flex-wrap items-end gap-2">
         <Field label="Day received" htmlFor="st-day" error={fe.day}><Input id="st-day" type="date" value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} /></Field>
-        <Field label="From clearing account" htmlFor="st-from" error={fe.fromAccountId}>
-          <Select id="st-from" value={f.fromAccountId} onChange={(e) => setF({ ...f, fromAccountId: e.target.value })}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
+        <Field label="Settles" htmlFor="st-mode" error={fe.mode ?? fe.fromAccountId}>
+          <Select id="st-mode" value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value })}><option value="">Choose</option>{Object.entries(modeNames).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>
         </Field>
         <Field label="Into bank" htmlFor="st-to" error={fe.toAccountId}>
           <Select id="st-to" value={f.toAccountId} onChange={(e) => setF({ ...f, toAccountId: e.target.value })}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
@@ -608,7 +640,7 @@ function Settlements({ branch }: { branch: string }) {
           <Select id="st-chacc" value={f.chargeAccountId} onChange={(e) => setF({ ...f, chargeAccountId: e.target.value })}><option value="">Choose</option>{(setup.data?.expenseAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select>
         </Field>
         <Field label="Settlement no." htmlFor="st-ref" error={fe.reference}><Input id="st-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
-        <Button size="sm" loading={save.isPending} disabled={!f.fromAccountId || !f.toAccountId || !f.gross} onClick={() => save.mutate()}>Post settlement</Button>
+        <Button size="sm" loading={save.isPending} disabled={!f.mode || !f.toAccountId || !f.gross || !f.reference.trim()} onClick={() => save.mutate()}>Post settlement</Button>
       </div>
     </Card>
   );

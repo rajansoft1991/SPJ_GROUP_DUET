@@ -62,6 +62,8 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		CashAccountID  string  `json:"cashAccountId"`  // where cash tenders are received
 		BankAccountID  string  `json:"bankAccountId"`  // where UPI and card tenders are received
 		FleetAccountID string  `json:"fleetAccountId"` // the clearing account fleet card tenders wait in until the oil company pays
+		UPIAccountID   string  `json:"upiAccountId"`   // a clearing account UPI tenders wait in until the bank settles; empty: the bank account
+		CardAccountID  string  `json:"cardAccountId"`  // a clearing account card tenders wait in until the bank settles; empty: the bank account
 		TestingLimit   tax.Dec `json:"testingLimit"`   // testing litres a nozzle may return a shift without approval; empty keeps it
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -92,6 +94,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		return &id
 	}
 	cashAcc, bankAcc, fleetAcc := account(in.CashAccountID, "cashAccountId"), account(in.BankAccountID, "bankAccountId"), account(in.FleetAccountID, "fleetAccountId")
+	upiAcc, cardAcc := account(in.UPIAccountID, "upiAccountId"), account(in.CardAccountID, "cardAccountId")
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -117,7 +120,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		if gstin != "" {
 			return fieldErrors{"customerId": "Summary sales are walk-in sales: choose an unregistered party, such as Cash sales."}
 		}
-		for field, acc := range map[string]*uuid.UUID{"cashAccountId": cashAcc, "bankAccountId": bankAcc, "fleetAccountId": fleetAcc} {
+		for field, acc := range map[string]*uuid.UUID{"cashAccountId": cashAcc, "bankAccountId": bankAcc, "fleetAccountId": fleetAcc, "upiAccountId": upiAcc, "cardAccountId": cardAcc} {
 			if acc == nil {
 				continue
 			}
@@ -142,6 +145,9 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 			branch, q.company, cust, t, cashAcc, bankAcc, q.p.UserID, fleetAcc); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_branches SET upi_account_id = $2, card_account_id = $3 WHERE branch_id = $1`, branch, upiAcc, cardAcc); err != nil {
+			return err
+		}
 		if strings.TrimSpace(string(in.TestingLimit)) != "" {
 			ff := fieldErrors{}
 			l := qty(in.TestingLimit, ff, "testingLimit")
@@ -152,7 +158,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "testingLimit": in.TestingLimit})
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "upiAccount": upiAcc, "cardAccount": cardAcc, "testingLimit": in.TestingLimit})
 		return nil
 	})
 	if err != nil {
@@ -796,9 +802,11 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		customer          uuid.UUID
 		name              string
 		cash, bank, fleet *uuid.UUID
+		upi, card         *uuid.UUID
 	}
-	if err := tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.cash_account_id, p.bank_account_id, p.fleet_account_id FROM pump_branches p
-		JOIN customers c ON c.id = p.customer_id WHERE p.branch_id = $1`, branch).Scan(&party.customer, &party.name, &party.cash, &party.bank, &party.fleet); err != nil {
+	if err := tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.cash_account_id, p.bank_account_id, p.fleet_account_id,
+		COALESCE(p.upi_account_id, p.bank_account_id), COALESCE(p.card_account_id, p.bank_account_id) FROM pump_branches p
+		JOIN customers c ON c.id = p.customer_id WHERE p.branch_id = $1`, branch).Scan(&party.customer, &party.name, &party.cash, &party.bank, &party.fleet, &party.upi, &party.card); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem(http.StatusConflict, "summary_party_missing", "Choose the party summary sales are billed to in Fuel station setup first.")
 		}
@@ -817,7 +825,7 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 			if party.fleet == nil {
 				return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; the shift's fleet card tender waits there until the oil company pays.")
 			}
-		} else if party.bank == nil {
+		} else if t.mode == "upi" && party.upi == nil || t.mode == "card" && party.card == nil {
 			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the bank account for UPI and card in Fuel station setup first; the shift's "+strings.ToUpper(t.mode)+" tender is received there.")
 		}
 	}
@@ -843,6 +851,10 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		switch t.mode {
 		case "cash":
 			account = party.cash
+		case "upi":
+			account = party.upi
+		case "card":
+			account = party.card
 		case "fleet": // a card the oil company settles later: received into its clearing account
 			account, mode = party.fleet, "card"
 		}
