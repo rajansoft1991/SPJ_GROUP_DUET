@@ -214,19 +214,22 @@ type resolveView struct {
 	InvoiceNo *string    `json:"invoiceNo"`
 }
 type slipView struct {
-	SlipNo     string    `json:"slipNo"`
-	CustomerID uuid.UUID `json:"customerId"`
-	Customer   string    `json:"customer"`
-	Vehicle    string    `json:"vehicle"`
-	Site       *string   `json:"site"`
-	Charge     string    `json:"charge"`
-	OrderID    *string   `json:"orderId"`
-	OrderNo    *int      `json:"orderNo"`
-	ItemID     uuid.UUID `json:"itemId"`
-	Litres     string    `json:"litres"`
-	Rate       string    `json:"rate"`
-	Amount     string    `json:"amount"`
-	InvoiceNo  *string   `json:"invoiceNo"`
+	SlipNo     string     `json:"slipNo"`
+	CustomerID uuid.UUID  `json:"customerId"`
+	Customer   string     `json:"customer"`
+	Vehicle    string     `json:"vehicle"`
+	Site       *string    `json:"site"`
+	Charge     string     `json:"charge"`
+	Latitude   *string    `json:"latitude"`
+	Longitude  *string    `json:"longitude"`
+	PinnedAt   *time.Time `json:"pinnedAt"`
+	OrderID    *string    `json:"orderId"`
+	OrderNo    *int       `json:"orderNo"`
+	ItemID     uuid.UUID  `json:"itemId"`
+	Litres     string     `json:"litres"`
+	Rate       string     `json:"rate"`
+	Amount     string     `json:"amount"`
+	InvoiceNo  *string    `json:"invoiceNo"`
 }
 type allocateView struct {
 	TankID uuid.UUID `json:"tankId"`
@@ -323,12 +326,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
+		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.latitude::text, s.longitude::text, s.pinned_at, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
 			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
 			LEFT JOIN pump_orders o ON o.id = s.order_id
 			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
 			var x slipView
-			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
+			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.Latitude, &x.Longitude, &x.PinnedAt, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
 			v.Slips = append(v.Slips, x)
 			return err
 		})
@@ -461,6 +464,23 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			v.Check.Problems = append(v.Check.Problems, "Give the trip's driver and the bowser vehicle's km at the start and end.")
 		}
 	}
+	// A nozzle whose latest 5-litre measure check failed sells nothing until a later check passes.
+	if v.Status == "open" {
+		for _, rd := range v.Readings {
+			if rd.Closing == nil || *rd.Closing == rd.Opening {
+				continue
+			}
+			var failed *time.Time
+			if err := tx.QueryRow(q.ctx, `SELECT checked_at FROM (SELECT checked_at, passed FROM pump_measure_checks WHERE nozzle_id = $1 ORDER BY checked_at DESC LIMIT 1) m
+				WHERE NOT passed`, rd.NozzleID).Scan(&failed); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return v, Shift{}, err
+			}
+			if failed != nil {
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Nozzle %s failed its 5-litre measure check at %s; it sells again after a check passes.",
+					rd.Nozzle, failed.In(istZone).Format("02/01 15:04")))
+			}
+		}
+	}
 	// A billing hold stops the bills an open shift would post when it closes.
 	if v.Status == "open" && (len(v.Slips) > 0 || hasSummary(v.Resolutions)) {
 		var items []uuid.UUID
@@ -570,10 +590,14 @@ type shiftInput struct {
 		Vehicle    string  `json:"vehicle"`
 		ItemID     string  `json:"itemId"`
 		Litres     tax.Dec `json:"litres"`
-		Rate       tax.Dec `json:"rate"`    // needed only when the rate changed during the shift
-		Site       string  `json:"site"`    // where a bowser delivered; needed at a Fuel On Call Delivery branch
-		Charge     tax.Dec `json:"charge"`  // a delivery charge, tax included; empty takes the branch's rate a litre
-		OrderID    string  `json:"orderId"` // the booked order the delivery fulfils
+		Rate       tax.Dec `json:"rate"`   // needed only when the rate changed during the shift
+		Site       string  `json:"site"`   // where a bowser delivered; needed at a Fuel On Call Delivery branch
+		Charge     tax.Dec `json:"charge"` // a delivery charge, tax included; empty takes the branch's rate a litre
+		// Where the bowser delivered, as the driver's phone placed it, and when.
+		Latitude  tax.Dec    `json:"latitude"`
+		Longitude tax.Dec    `json:"longitude"`
+		PinnedAt  *time.Time `json:"pinnedAt"`
+		OrderID   string     `json:"orderId"` // the booked order the delivery fulfils
 	} `json:"slips"`
 	// A Fuel On Call trip: the driver and the bowser vehicle's km at the start and end.
 	Trip *struct {
@@ -898,14 +922,27 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = "Choose the delivery charge item in Fuel station setup first."
 				continue
 			}
+			// A delivery's pin: both coordinates or neither, with when it was taken, not later than now.
+			var lat, lng any
+			var pinned *time.Time
+			if strings.TrimSpace(string(sl.Latitude)) != "" || strings.TrimSpace(string(sl.Longitude)) != "" {
+				la, e1 := tax.ParseFixed(string(sl.Latitude), 6)
+				lo, e2 := tax.ParseFixed(string(sl.Longitude), 6)
+				if e1 != nil || e2 != nil || la < -90000000 || la > 90000000 || lo < -180000000 || lo > 180000000 || sl.PinnedAt == nil || sl.PinnedAt.After(time.Now().Add(time.Minute)) {
+					f[key] = "Pin the delivery again: its place or time is not valid."
+					continue
+				}
+				lat, lng, pinned = tax.FormatFixed(la, 6), tax.FormatFixed(lo, 6), sl.PinnedAt
+			}
 			// litres × rate plus the charge, to the nearest rupee as every invoice total is
 			amount := tax.MulDiv(tax.MulDiv(l, r, 1, 1000)+charge, 1, 1, 100) * 100
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
 				return err
 			}
-			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13)`,
-				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order)
+			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id,
+				latitude, longitude, pinned_at)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13, $14::numeric, $15::numeric, $16)`,
+				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order, lat, lng, pinned)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
 				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {

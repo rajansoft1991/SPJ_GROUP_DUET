@@ -327,7 +327,8 @@
   "pump_orders": "inventory",
   "pump_tank_charts": "inventory",
   "pump_densities": "inventory",
-  "pump_trips": "inventory"
+  "pump_trips": "inventory",
+  "pump_measure_checks": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

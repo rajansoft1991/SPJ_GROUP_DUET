@@ -79,4 +79,10 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   the density at 15 °C; one more than 3 kg/m3 off the density of the tank's last fill is flagged.
 - Bowser trip log: a Fuel On Call trip names its driver (and helper) and the bowser vehicle's km at
   start and end; a trip closes only with them. Fuel On Call trips in the Pump register.
-- Not built: GPS tracking of the bowser.
+- Delivery location: a Fuel On Call delivery can be pinned where it was made, from the driver's
+  phone (latitude, longitude, time); the trip's route lists the pinned deliveries in order with the
+  straight distance between them. Live GPS tracking of the bowser would need a device on it and is
+  not built.
+- 5-litre measure check: each nozzle's check records what the measure read; off by more than 25 ml
+  (the usual permissible error) fails, and a nozzle whose latest check failed cannot sell in a
+  closing shift until a later check passes.

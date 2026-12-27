@@ -41,7 +41,8 @@ type Shift = {
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
-  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string;
+    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
   delivery?: boolean;
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
@@ -432,7 +433,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate, site: x.site ?? "",
-        ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "" } : {}) })),
+        ...(shift.delivery ? { charge: x.charge ?? "", orderId: x.orderId ?? "", ...(x.latitude ? { latitude: x.latitude, longitude: x.longitude, pinnedAt: x.pinnedAt } : {}) } : {}) })),
       ...(shift.delivery && (trip.driver || trip.kmStart) ? { trip } : {}),
       rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
         const [nozzleId, rateId] = k.split(":");
@@ -688,6 +689,11 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
           {shift.delivery && <Input aria-label="Delivery site" placeholder="Site" value={x.site ?? ""} onChange={(e) => set({ ...x, site: e.target.value })} />}
           {shift.delivery && <Input aria-label="Delivery charge" inputMode="decimal" placeholder="Charge" value={x.charge ?? ""} onChange={(e) => set({ ...x, charge: e.target.value })} />}
+          {shift.delivery && (x.latitude ? <Badge tone="success">Pinned {x.latitude}, {x.longitude}</Badge> : open && (
+            <Button size="sm" variant="ghost" onClick={() => navigator.geolocation?.getCurrentPosition(
+              (p) => set({ ...x, latitude: p.coords.latitude.toFixed(6), longitude: p.coords.longitude.toFixed(6), pinnedAt: new Date().toISOString() }),
+              () => toast.error("The phone did not give a location. Allow location for this site and try again."))}>Pin location</Button>
+          ))}
           <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
           <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
           {rates && <Input aria-label="Slip rate" inputMode="decimal" placeholder="Rate" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
@@ -791,7 +797,7 @@ type Report = {
   tanks: { tank: string; product: string; litres: string }[];
   tenders: { mode: string; amount: string }[];
 };
-type Trip = { day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
+type Trip = { shiftId: string; day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
 type Dsr = {
   rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; sales: string;
     book: string | null; closing: string | null; variation: string | null; variationPct: string | null }[];
@@ -815,6 +821,9 @@ export function PumpReportView() {
   const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const tp = usePump<Trip[]>(`report/trips?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const [routeShift, setRouteShift] = useState("");
+  const rt = usePump<{ stops: { slipNo: string; customer: string; site: string | null; litres: string; latitude: string; longitude: string; pinnedAt: string; kmFromLast: string | null }[]; unpinned: number; km: string }>(
+    `report/route?shift=${routeShift}`, allowed && !!routeShift);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
@@ -872,13 +881,14 @@ export function PumpReportView() {
           <Card className="overflow-x-auto p-3">
             <h2 className="mb-2 font-medium">Fuel On Call trips</h2>
             <Table>
-              <THead><tr><TH>Day</TH><TH>Trip</TH><TH>Driver</TH><TH>Km start</TH><TH>Km end</TH><TH>Km run</TH><TH>Deliveries</TH><TH>Litres</TH></tr></THead>
+              <THead><tr><TH>Day</TH><TH>Trip</TH><TH>Driver</TH><TH>Km start</TH><TH>Km end</TH><TH>Km run</TH><TH>Deliveries</TH><TH>Litres</TH><TH /></tr></THead>
               <tbody>
                 {rows.map((r) => (
                   <TR key={`${r.day}-${r.shift}`}>
                     <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.shift}</TD><TD>{r.driver}{r.helper ? ` · ${r.helper}` : ""}</TD>
                     <TD className="tabular-nums">{r.kmStart}</TD><TD className="tabular-nums">{r.kmEnd ?? ""}</TD><TD className="tabular-nums">{r.km ?? ""}</TD>
                     <TD className="tabular-nums">{r.deliveries}</TD><TD className="tabular-nums">{r.litres}</TD>
+                    <TD><Button size="sm" variant="ghost" onClick={() => setRouteShift(routeShift === r.shiftId ? "" : r.shiftId)}>Route</Button></TD>
                   </TR>
                 ))}
               </tbody>
@@ -886,6 +896,18 @@ export function PumpReportView() {
           </Card>
         )}
       </Loaded>
+      {routeShift && (
+        <Loaded query={rt}>
+          {(d) => (
+            <Card className="p-3">
+              <h2 className="mb-2 font-medium">Trip route · {d.km} km stop to stop{d.unpinned > 0 ? ` · ${d.unpinned} delivery not pinned` : ""}</h2>
+              {d.stops.length === 0 ? <p className="text-sm text-muted-foreground">No delivery of this trip was pinned.</p> : d.stops.map((s, i) => (
+                <div key={s.slipNo} className="text-sm">{i + 1}. {new Date(s.pinnedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} · {s.slipNo} · {s.customer}{s.site ? ` · ${s.site}` : ""} · {s.litres} L · {s.latitude}, {s.longitude}{s.kmFromLast ? ` · ${s.kmFromLast} km from the last` : ""}</div>
+              ))}
+            </Card>
+          )}
+        </Loaded>
+      )}
       <Loaded query={ds}>
         {(d) => (
           <Card className="overflow-x-auto p-3">
@@ -1005,6 +1027,43 @@ export function PumpDipsView() {
       </Loaded>
       <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
       <DensityRegister branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
+      <MeasureChecks branch={branch} nozzles={(setup.data?.nozzles ?? []).filter((n) => n.active)} />
+    </div>
+  );
+}
+
+// The 5-litre measure check of each nozzle: off by more than 25 ml fails, and the nozzle sells again
+// only after a check passes.
+function MeasureChecks({ branch, nozzles }: { branch: string; nozzles: { id: string; code: string }[] }) {
+  const { call, refresh } = usePumpCall();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const list = usePump<{ checkedAt: string; nozzle: string; measuredMl: number; passed: boolean; note: string | null; by: string | null }[]>(`measure-checks?branch=${branch}&from=${today}&to=${today}`, !!branch);
+  const [f, setF] = useState({ nozzleId: "", measuredMl: "", note: "" });
+  const record = useMutation({
+    mutationFn: () => call<{ passed: boolean; offMl: number }>("measure-checks", "POST", { nozzleId: f.nozzleId, measuredMl: Number(f.measuredMl), note: f.note }),
+    onSuccess: (r) => { if (r.passed) toast.success(`Passed, ${r.offMl} ml.`); else toast.error(`Failed, ${r.offMl} ml. The nozzle sells again after a check passes.`); setF({ nozzleId: "", measuredMl: "", note: "" }); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(record.error);
+  return (
+    <div className="space-y-2">
+      <h2 className="font-medium">5-litre measure checks today</h2>
+      <Card className="flex flex-wrap items-end gap-2 p-3">
+        <Field label="Nozzle" htmlFor="mc-noz" error={fe.nozzleId}>
+          <Select id="mc-noz" value={f.nozzleId} onChange={(e) => setF({ ...f, nozzleId: e.target.value })}>
+            <option value="">Choose</option>
+            {nozzles.map((n) => <option key={n.id} value={n.id}>{n.code}</option>)}
+          </Select>
+        </Field>
+        <Field label="Measure read (ml)" htmlFor="mc-ml" error={fe.measuredMl}><Input id="mc-ml" inputMode="numeric" value={f.measuredMl} onChange={(e) => setF({ ...f, measuredMl: e.target.value })} /></Field>
+        <Field label="Note" htmlFor="mc-note" error={fe.note}><Input id="mc-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
+        <Button size="sm" loading={record.isPending} disabled={!f.nozzleId || !f.measuredMl} onClick={() => record.mutate()}>Record check</Button>
+      </Card>
+      <Loaded query={list}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No check today.</p> : rows.map((r) => (
+          <div key={r.checkedAt + r.nozzle} className="text-sm">{new Date(r.checkedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })} · {r.nozzle} · {r.measuredMl} ml · {r.passed ? <Badge tone="success">Passed</Badge> : <Badge tone="danger">Failed</Badge>}{r.by ? ` · ${r.by}` : ""}</div>
+        ))}
+      </Loaded>
     </div>
   );
 }

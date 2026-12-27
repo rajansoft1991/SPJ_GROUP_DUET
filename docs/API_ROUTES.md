@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-626 routes are registered under /api/v1; 21 are in the contract. 21 frontend call sites name a path whose module could not be worked out and are not checked.
+629 routes are registered under /api/v1; 21 are in the contract. 22 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -30,7 +30,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 35 | 0 | 19 |
+| c/pump | 38 | 0 | 21 |
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -410,6 +410,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/pump/dips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/dips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/dips/{dipID}/check` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/measure-checks` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| POST | `/c/{companyID}/pump/measure-checks` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/nozzles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/nozzles/{nozzleID}/tank` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/orders` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
@@ -422,6 +424,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/receipts/{receiptID}/check` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/report/dsr` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/report/route` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/salesmen` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/shortages` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/trips` | mfa-ready | company | yes | not yet | none found |

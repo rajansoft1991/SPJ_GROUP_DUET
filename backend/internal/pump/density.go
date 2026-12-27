@@ -2,7 +2,9 @@ package pump
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,21 +183,22 @@ func (h *Handler) trips(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type row struct {
-		Day        string  `json:"day"`
-		Shift      int     `json:"shift"`
-		Driver     string  `json:"driver"`
-		Helper     *string `json:"helper"`
-		KmStart    string  `json:"kmStart"`
-		KmEnd      *string `json:"kmEnd"`
-		Km         *string `json:"km"`
-		Deliveries int     `json:"deliveries"`
-		Litres     string  `json:"litres"`
+		ShiftID    uuid.UUID `json:"shiftId"`
+		Day        string    `json:"day"`
+		Shift      int       `json:"shift"`
+		Driver     string    `json:"driver"`
+		Helper     *string   `json:"helper"`
+		KmStart    string    `json:"kmStart"`
+		KmEnd      *string   `json:"kmEnd"`
+		Km         *string   `json:"km"`
+		Deliveries int       `json:"deliveries"`
+		Litres     string    `json:"litres"`
 	}
 	q := begin(r)
 	out := []row{}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT d.day::text, s.shift_no, t.driver, t.helper, t.km_start::text, t.km_end::text, (t.km_end - t.km_start)::text,
+			SELECT s.id, d.day::text, s.shift_no, t.driver, t.helper, t.km_start::text, t.km_end::text, (t.km_end - t.km_start)::text,
 			       (SELECT count(*) FROM pump_credit_slips c WHERE c.shift_id = s.id)::int,
 			       (SELECT trim_scale(COALESCE(sum(c.litres), 0))::text FROM pump_credit_slips c WHERE c.shift_id = s.id)
 			  FROM pump_trips t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
@@ -205,7 +208,7 @@ func (h *Handler) trips(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.Day, &x.Shift, &x.Driver, &x.Helper, &x.KmStart, &x.KmEnd, &x.Km, &x.Deliveries, &x.Litres)
+			return x, r.Scan(&x.ShiftID, &x.Day, &x.Shift, &x.Driver, &x.Helper, &x.KmStart, &x.KmEnd, &x.Km, &x.Deliveries, &x.Litres)
 		})
 		return err
 	})
@@ -214,4 +217,66 @@ func (h *Handler) trips(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// route lists a Fuel On Call trip's pinned deliveries in the order they were made, with the straight
+// distance from the one before (the first from the bowser's previous pin is not known).
+func (h *Handler) route(w http.ResponseWriter, r *http.Request) {
+	shift, err := uuid.Parse(r.URL.Query().Get("shift"))
+	if err != nil {
+		reply(w, r, fieldErrors{"shift": "Choose a trip."})
+		return
+	}
+	type stop struct {
+		SlipNo    string    `json:"slipNo"`
+		Customer  string    `json:"customer"`
+		Site      *string   `json:"site"`
+		Litres    string    `json:"litres"`
+		Latitude  string    `json:"latitude"`
+		Longitude string    `json:"longitude"`
+		PinnedAt  time.Time `json:"pinnedAt"`
+		FromLast  *string   `json:"kmFromLast"`
+	}
+	q := begin(r)
+	out := struct {
+		Stops    []stop `json:"stops"`
+		Unpinned int    `json:"unpinned"`
+		Km       string `json:"km"` // the straight distance stop to stop
+	}{Stops: []stop{}}
+	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_credit_slips WHERE shift_id = $1 AND latitude IS NULL`, shift).Scan(&out.Unpinned); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `SELECT s.slip_no, c.name, s.site, trim_scale(s.litres)::text, s.latitude::text, s.longitude::text, s.pinned_at
+			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id WHERE s.shift_id = $1 AND s.latitude IS NOT NULL ORDER BY s.pinned_at, s.slip_no`, shift)
+		if err != nil {
+			return err
+		}
+		out.Stops, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (stop, error) {
+			var x stop
+			return x, r.Scan(&x.SlipNo, &x.Customer, &x.Site, &x.Litres, &x.Latitude, &x.Longitude, &x.PinnedAt)
+		})
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	var total float64
+	for i := 1; i < len(out.Stops); i++ {
+		d := haversineKm(out.Stops[i-1].Latitude, out.Stops[i-1].Longitude, out.Stops[i].Latitude, out.Stops[i].Longitude)
+		total += d
+		s := strconv.FormatFloat(d, 'f', 1, 64)
+		out.Stops[i].FromLast = &s
+	}
+	out.Km = strconv.FormatFloat(total, 'f', 1, 64)
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// haversineKm is the straight distance in km between two points given as decimal degrees.
+func haversineKm(lat1, lng1, lat2, lng2 string) float64 {
+	p := func(s string) float64 { f, _ := strconv.ParseFloat(s, 64); return f * math.Pi / 180 }
+	a1, o1, a2, o2 := p(lat1), p(lng1), p(lat2), p(lng2)
+	h := math.Pow(math.Sin((a2-a1)/2), 2) + math.Cos(a1)*math.Cos(a2)*math.Pow(math.Sin((o2-o1)/2), 2)
+	return 2 * 6371.0088 * math.Asin(math.Sqrt(h))
 }

@@ -265,6 +265,11 @@ CREATE TABLE pump_credit_slips (
   vehicle     text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
   site        text CHECK (site IS NULL OR char_length(btrim(site)) BETWEEN 1 AND 120),  -- where a bowser delivered
   charge      numeric(14,2) NOT NULL DEFAULT 0 CHECK (charge >= 0),  -- a delivery charge, tax included
+  -- Where a bowser delivered, as the driver's phone placed it, and when: the trip's route.
+  latitude    numeric(9,6) CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
+  longitude   numeric(9,6) CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+  pinned_at   timestamptz,
+  CHECK ((latitude IS NULL) = (longitude IS NULL) AND (latitude IS NULL) = (pinned_at IS NULL)),
   order_id    uuid UNIQUE REFERENCES pump_orders(id),                 -- the booked order it fulfils
   item_id     uuid NOT NULL REFERENCES items(id),
   litres      numeric(14,3) NOT NULL CHECK (litres > 0),
@@ -400,6 +405,22 @@ CREATE TABLE pump_densities (
   UNIQUE (tank_id, day)
 );
 
+-- A nozzle's 5-litre measure check: what the measure read when the nozzle delivered 5 litres. One
+-- off by more than 25 ml fails; a nozzle whose latest check failed pumps nothing in a closing shift.
+CREATE TABLE pump_measure_checks (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  branch_id    uuid NOT NULL,
+  nozzle_id    uuid NOT NULL REFERENCES pump_nozzles(id),
+  measured_ml  int NOT NULL CHECK (measured_ml BETWEEN 4000 AND 6000),
+  passed       boolean NOT NULL,
+  note         text CHECK (note IS NULL OR char_length(note) <= 200),
+  checked_by   uuid REFERENCES users(id),
+  checked_at   timestamptz NOT NULL DEFAULT clock_timestamp(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE INDEX ON pump_measure_checks (nozzle_id, checked_at DESC);
+
 -- A Fuel On Call trip: the bowser shift's driver and the vehicle's km at the start and end.
 CREATE TABLE pump_trips (
   shift_id    uuid PRIMARY KEY,
@@ -424,7 +445,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
-                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips'] LOOP
+                           'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -443,6 +464,8 @@ CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_measure_checks AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_densities AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_orders AS RESTRICTIVE
@@ -457,7 +480,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
+DROP TABLE pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
   pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

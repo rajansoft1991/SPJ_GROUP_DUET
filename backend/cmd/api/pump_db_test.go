@@ -697,7 +697,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+trip, body); st != 422 || !strings.Contains(string(b), "order is cancelled") {
 		t.Fatalf("delivery for a cancelled order: %d %s", st, b)
 	}
-	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "300"}}
+	body["slips"] = []map[string]any{{"slipNo": "D-1", "orderId": o1.ID, "litres": "300", "latitude": "24.512345", "longitude": "84.123456", "pinnedAt": time.Now().Format(time.RFC3339)}}
 	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+trip, body), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip save: %v %+v", err, v.Check.Problems)
 	}
@@ -828,11 +828,45 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "GET", base+"/densities?branch="+fb+"&from="+today+"&to="+today, nil), &dl); err != nil || len(dl) != 1 || dl[0].At15 != "838.4" || !dl[0].Off {
 		t.Fatalf("density list: %v %+v", err, dl)
 	}
+	var route struct {
+		Stops    []struct{ SlipNo, Latitude string }
+		Unpinned int
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/route?shift="+trip, nil), &route); err != nil || len(route.Stops) != 1 || route.Stops[0].Latitude != "24.512345" || route.Unpinned != 0 {
+		t.Fatalf("route: %v %+v", err, route)
+	}
 	var trip3 struct {
 		Readings []struct{ Opening string }
 	}
 	t3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &trip3); err != nil || len(trip3.Readings) != 1 || trip3.Readings[0].Opening != "100" {
 		t.Fatalf("next trip opens on the new meter: %v %+v", err, trip3)
+	}
+	// The bowser meter fails its 5-litre measure check: the trip cannot sell through it until a check passes.
+	var mc struct {
+		Passed bool
+		OffMl  int
+	}
+	if err := json.Unmarshal(w.must(201, "POST", base+"/measure-checks", map[string]any{"nozzleId": meter, "measuredMl": 4950}), &mc); err != nil || mc.Passed || mc.OffMl != -50 {
+		t.Fatalf("failed measure check: %v %+v", err, mc)
+	}
+	var v3 struct {
+		Version int
+		Check   struct{ Problems []string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &v3); err != nil {
+		t.Fatal(err)
+	}
+	b3 := map[string]any{"version": v3.Version, "readings": []map[string]any{{"nozzleId": meter, "closing": "110", "operator": "Synthetic driver"}}}
+	if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+t3, b3), &v3); err != nil || !strings.Contains(strings.Join(v3.Check.Problems, " "), "failed its 5-litre measure check") {
+		t.Fatalf("failed check in the close check: %v %+v", err, v3.Check.Problems)
+	}
+	w.must(201, "POST", base+"/measure-checks", map[string]any{"nozzleId": meter, "measuredMl": 5010})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &v3); err != nil || strings.Contains(strings.Join(v3.Check.Problems, " "), "5-litre") {
+		t.Fatalf("passed check clears it: %v %+v", err, v3.Check.Problems)
+	}
+	var checks []struct{ Passed bool }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/measure-checks?branch="+fb+"&from="+today+"&to="+today, nil), &checks); err != nil || len(checks) != 2 || !checks[0].Passed {
+		t.Fatalf("measure checks: %v %+v", err, checks)
 	}
 }
