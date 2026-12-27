@@ -150,6 +150,18 @@ CREATE TABLE pump_readings (
   CHECK (closing IS NULL OR testing <= closing - opening)
 );
 
+-- A rate change inside a shift: each nozzle of the product gives its meter reading at the moment the
+-- new rate took effect, so the litres before it sell at the old rate and those after at the new one.
+CREATE TABLE pump_rate_readings (
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  nozzle_id   uuid NOT NULL,
+  rate_id     uuid NOT NULL REFERENCES pump_rates(id),
+  reading     numeric(14,3) NOT NULL CHECK (reading >= 0),
+  PRIMARY KEY (shift_id, nozzle_id, rate_id),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+
 -- Litres of a shift already billed on approved sales invoices: each invoice line is counted by
 -- one shift only, with its number and litres as they were when counted.
 CREATE TABLE pump_shift_bills (
@@ -267,6 +279,39 @@ CREATE TABLE pump_dips (
   CHECK (checked_by IS NULL OR checked_by <> measured_by)
 );
 
+-- Tanker receipts: an approved purchase bill line unloaded into a tank. The dips before and after
+-- unloading give the litres the tank took; with the density on the challan and the one measured,
+-- they are the evidence. Litres short of (or over) the bill, or a density off the challan by more
+-- than 3 kg/m3, wait for a second person; an approved difference posts as a stock adjustment. A bill
+-- line is unloaded once.
+CREATE TABLE pump_receipts (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id        uuid NOT NULL,
+  branch_id         uuid NOT NULL,
+  tank_id           uuid NOT NULL,
+  bill_id           uuid NOT NULL,
+  line_no           int NOT NULL,
+  vehicle           text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
+  received_at       timestamptz NOT NULL,
+  billed            numeric(14,3) NOT NULL CHECK (billed > 0),
+  dip_before        numeric(14,3) NOT NULL CHECK (dip_before >= 0),
+  dip_after         numeric(14,3) NOT NULL CHECK (dip_after > dip_before),
+  density_challan   numeric(7,1) NOT NULL CHECK (density_challan BETWEEN 600 AND 1000),
+  density_measured  numeric(7,1) NOT NULL CHECK (density_measured BETWEEN 600 AND 1000),
+  temperature       numeric(4,1) CHECK (temperature BETWEEN -10 AND 60),
+  status            text NOT NULL CHECK (status IN ('matched', 'pending', 'approved', 'rejected')),
+  reason            text CHECK (reason IS NULL OR char_length(reason) <= 200),
+  recorded_by       uuid REFERENCES users(id),
+  checked_by        uuid REFERENCES users(id),
+  checked_at        timestamptz,
+  adjustment_id     uuid UNIQUE REFERENCES stock_docs(id),  -- the stock adjustment an approved difference posted as
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id),
+  FOREIGN KEY (bill_id, line_no) REFERENCES purchase_bill_lines (bill_id, line_no),
+  UNIQUE (bill_id, line_no),
+  CHECK (checked_by IS NULL OR checked_by <> recorded_by)
+);
+CREATE INDEX ON pump_receipts (tank_id, received_at);
+
 -- A closed shift's cash movements post under their own source.
 ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
 ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
@@ -279,8 +324,8 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings',
-                           'pump_shift_bills', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips'] LOOP
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
+                           'pump_shift_bills', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -299,6 +344,8 @@ CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_receipts AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 
 -- +goose Down
 ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
@@ -307,8 +354,8 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
-DROP TABLE pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_shift_bills,
-  pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
+DROP TABLE pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_shift_bills,
+  pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

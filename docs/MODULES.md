@@ -291,7 +291,7 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_credit_slips`, `pump_days`, `pump_dips`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_rates`, `pump_readings`, `pump_resolutions`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tanks`, `pump_tenders`, `stock_doc_lines`, `stock_docs`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_credit_slips`, `pump_days`, `pump_dips`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_rate_readings`, `pump_rates`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tanks`, `pump_tenders`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
@@ -517,6 +517,7 @@ flowchart TD
 | inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
 | inventory | accounting | payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as |
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
+| inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
 
 ### Existing cross-module writes (reviewed exceptions)
 

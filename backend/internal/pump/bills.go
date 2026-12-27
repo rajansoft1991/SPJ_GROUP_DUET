@@ -231,12 +231,16 @@ func (h *Handler) salesmen(w http.ResponseWriter, r *http.Request) {
 			  SELECT d.day, s.shift_no, COALESCE(r.operator, '') AS salesman, i.name AS product, n.code AS nozzle,
 			         r.closing - r.opening - r.testing AS litres,
 			         (SELECT pr.rate FROM pump_rates pr WHERE pr.branch_id = s.branch_id AND pr.item_id = r.item_id AND pr.effective_from <= s.opened_at
-			           ORDER BY pr.effective_from DESC LIMIT 1) AS rate
+			           ORDER BY pr.effective_from DESC LIMIT 1) AS rate,
+			         -- a rate change inside the shift: the litres after its reading take the new rate
+			         (SELECT COALESCE(sum((r.closing - rr.reading) * (pr.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = pr.branch_id AND p0.item_id = pr.item_id
+			                   AND p0.effective_from < pr.effective_from ORDER BY p0.effective_from DESC LIMIT 1))), 0)
+			            FROM pump_rate_readings rr JOIN pump_rates pr ON pr.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id) AS extra
 			    FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_days d ON d.id = s.day_id
 			    JOIN pump_nozzles n ON n.id = r.nozzle_id JOIN items i ON i.id = r.item_id
 			   WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3)
 			SELECT day::text, shift_no, salesman, product, string_agg(nozzle, ', ' ORDER BY nozzle), trim_scale(sum(litres))::text,
-			       (round(sum(litres * COALESCE(rate, 0)), 2) * 100)::bigint
+			       (round(sum(litres * COALESCE(rate, 0) + extra), 2) * 100)::bigint
 			  FROM sold GROUP BY day, shift_no, salesman, product ORDER BY day, shift_no, salesman, product`, branch, from, to)
 		if err != nil {
 			return err

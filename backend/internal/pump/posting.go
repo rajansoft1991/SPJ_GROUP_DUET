@@ -377,105 +377,150 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 	return numbers, nil
 }
 
-// postDipAdjustment posts an approved dip difference as a stock adjustment (physical count
-// difference) of the tank's product at the branch, dated the day the dip was taken, at cost.
-func postDipAdjustment(q *req, tx pgx.Tx, dip uuid.UUID) (string, error) {
-	var d struct {
-		branch, item, tank uuid.UUID
-		tankCode, branchNm string
-		diff               int64
-		at                 time.Time
-		adjustment         *uuid.UUID
-	}
-	if err := tx.QueryRow(q.ctx, `SELECT t.branch_id, t.item_id, t.id, t.code, b.name, ((p.measured - p.book) * 1000)::bigint, p.measured_at, p.adjustment_id
-		FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN branches b ON b.id = t.branch_id WHERE p.id = $1`, dip).
-		Scan(&d.branch, &d.item, &d.tank, &d.tankCode, &d.branchNm, &d.diff, &d.at, &d.adjustment); err != nil {
-		return "", err
-	}
-	if d.diff == 0 {
-		return "", nil
-	}
-	if d.adjustment != nil { // posted already
-		var no string
-		err := tx.QueryRow(q.ctx, `SELECT COALESCE(doc_no, '') FROM stock_docs WHERE id = $1`, *d.adjustment).Scan(&no)
-		return no, err
-	}
-	date := tax.TodayAt(d.at)
-	if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
-		return "", err
-	}
-	key := pumpKey("dip", dip)
+// tankAdjustment is a checked difference of litres in a tank that reaches the stock and the books.
+type tankAdjustment struct {
+	branch, item       uuid.UUID
+	tankCode, branchNm string
+	diff               int64 // thousandths of a litre; below zero is a loss
+	at                 time.Time
+	key                uuid.UUID
+	reference, notes   string
+	lineNote           string
+}
+
+// postTankAdjustment posts a tank difference as an approved stock adjustment (physical count
+// difference) of the tank's product at the branch, dated the day it was found, at cost, through the
+// shared stock and ledger engines. An adjustment already made with the key is answered as it is.
+func postTankAdjustment(q *req, tx pgx.Tx, a tankAdjustment) (uuid.UUID, string, error) {
 	var id uuid.UUID
-	err := tx.QueryRow(q.ctx, `SELECT id FROM stock_docs WHERE company_id = $1 AND idempotency_key = $2`, q.company, key).Scan(&id)
-	if err == nil {
-		var no string
-		if err := tx.QueryRow(q.ctx, `UPDATE pump_dips SET adjustment_id = $2 WHERE id = $1 RETURNING (SELECT COALESCE(doc_no, '') FROM stock_docs WHERE id = $2)`, dip, id).Scan(&no); err != nil {
-			return "", err
-		}
-		return no, nil
+	var no string
+	if err := tx.QueryRow(q.ctx, `SELECT id, COALESCE(doc_no, '') FROM stock_docs WHERE company_id = $1 AND idempotency_key = $2`, q.company, a.key).Scan(&id, &no); err == nil {
+		return id, no, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, "", err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+	date := tax.TodayAt(a.at)
+	if err := ledger.CheckOpen(q.ctx, tx, q.company, date); err != nil {
+		return uuid.Nil, "", err
 	}
-	if d.diff < 0 {
+	if a.diff < 0 {
 		var typ *uuid.UUID
-		if p, err := loadSummaryParty(q, tx, d.branch); err != nil {
-			return "", err
+		if p, err := loadSummaryParty(q, tx, a.branch); err != nil {
+			return uuid.Nil, "", err
 		} else if p != nil {
 			typ = &p.businessType
 		}
-		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: d.branch, BranchName: d.branchNm, TypeID: typ, On: date},
-			map[uuid.UUID]int64{d.item: -d.diff}); err != nil {
-			return "", err
+		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: a.branch, BranchName: a.branchNm, TypeID: typ, On: date},
+			map[uuid.UUID]int64{a.item: -a.diff}); err != nil {
+			return uuid.Nil, "", err
 		}
 	}
 	id = uuid.Must(uuid.NewV7())
 	if _, err := tx.Exec(q.ctx, `INSERT INTO stock_docs (id, company_id, kind, branch_id, doc_date, reason, reference, notes, idempotency_key, created_by)
 		VALUES ($1, $2, 'adjustment', $3, $4, 'count', $5, $6, $7, $8)`,
-		id, q.company, d.branch, date, "Tank dip "+d.tankCode, "Approved tank dip difference, Fuel station", key, q.p.UserID); err != nil {
-		return "", err
+		id, q.company, a.branch, date, a.reference, a.notes, a.key, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
 	}
 	if _, err := tx.Exec(q.ctx, `INSERT INTO stock_doc_lines (doc_id, line_no, company_id, item_id, qty, rate, value, note)
-		VALUES ($1, 1, $2, $3, $4::numeric, 0, 0, $5)`, id, q.company, d.item, signed(d.diff), "Tank "+d.tankCode+" dip difference"); err != nil {
-		return "", err
+		VALUES ($1, 1, $2, $3, $4::numeric, 0, 0, $5)`, id, q.company, a.item, signed(a.diff), a.lineNote); err != nil {
+		return uuid.Nil, "", err
 	}
 	var code string
 	var startMonth int
-	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, d.branch).Scan(&code, &startMonth); err != nil {
-		return "", err
+	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, a.branch).Scan(&code, &startMonth); err != nil {
+		return uuid.Nil, "", err
 	}
 	fy := tax.FiscalYear(date, startMonth)
 	if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
-		ON CONFLICT DO NOTHING`, q.company, d.branch, stock.DocAdjustment, fy); err != nil {
-		return "", err
+		ON CONFLICT DO NOTHING`, q.company, a.branch, stock.DocAdjustment, fy); err != nil {
+		return uuid.Nil, "", err
 	}
 	var n int
 	if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
 		WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
-		q.company, d.branch, stock.DocAdjustment, fy).Scan(&n); err != nil {
-		return "", err
+		q.company, a.branch, stock.DocAdjustment, fy).Scan(&n); err != nil {
+		return uuid.Nil, "", err
 	}
 	number, err := codes.IssueNumber(code, "SA", fy, n, date, fmt.Sprintf("%s/SA/%s/%04d", code, fy, n))
 	if err != nil {
-		return "", problem(http.StatusConflict, "number_refused", err.Error())
+		return uuid.Nil, "", problem(http.StatusConflict, "number_refused", err.Error())
 	}
 	if _, err := tx.Exec(q.ctx, `UPDATE stock_docs SET status = 'posted', doc_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`, id, number, q.p.UserID); err != nil {
-		return "", err
+		return uuid.Nil, "", err
 	}
 	if err := stock.Adjustment(q.ctx, tx, id, q.p.UserID, false); err != nil {
-		return "", err
+		return uuid.Nil, "", err
 	}
 	if err := stock.PlaceDocMoves(q.ctx, tx, stock.DocAdjustment, id); err != nil {
-		return "", err
+		return uuid.Nil, "", err
 	}
 	if err := ledger.Post(q.ctx, tx, ledger.SourceAdjustment, id, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	q.audit(tx, "tank_adjustment_posted", "stock_adjustment", id.String(), map[string]any{"number": number, "tank": a.tankCode, "litres": signed(a.diff), "reference": a.reference})
+	return id, number, nil
+}
+
+// postDipAdjustment posts an approved dip difference as a stock adjustment, dated the day the dip
+// was taken, and keeps it on the dip.
+func postDipAdjustment(q *req, tx pgx.Tx, dip uuid.UUID) (string, error) {
+	a := tankAdjustment{key: pumpKey("dip", dip), notes: "Approved tank dip difference, Fuel station"}
+	var adjustment *uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT t.branch_id, t.item_id, t.code, b.name, ((p.measured - p.book) * 1000)::bigint, p.measured_at, p.adjustment_id
+		FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN branches b ON b.id = t.branch_id WHERE p.id = $1`, dip).
+		Scan(&a.branch, &a.item, &a.tankCode, &a.branchNm, &a.diff, &a.at, &adjustment); err != nil {
+		return "", err
+	}
+	if a.diff == 0 {
+		return "", nil
+	}
+	if adjustment != nil { // posted already
+		var no string
+		err := tx.QueryRow(q.ctx, `SELECT COALESCE(doc_no, '') FROM stock_docs WHERE id = $1`, *adjustment).Scan(&no)
+		return no, err
+	}
+	a.reference, a.lineNote = "Tank dip "+a.tankCode, "Tank "+a.tankCode+" dip difference"
+	id, no, err := postTankAdjustment(q, tx, a)
+	if err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(q.ctx, `UPDATE pump_dips SET adjustment_id = $2 WHERE id = $1`, dip, id); err != nil {
 		return "", err
 	}
-	q.audit(tx, "dip_adjustment_posted", "stock_adjustment", id.String(), map[string]any{"number": number, "tank": d.tankCode, "litres": signed(d.diff)})
-	return number, nil
+	return no, nil
+}
+
+// postReceiptAdjustment posts an approved tanker receipt's difference from its bill (the litres the
+// tank took less the litres billed) as a stock adjustment, dated the unloading, and keeps it on the
+// receipt. The bill itself already brought the billed litres into stock.
+func postReceiptAdjustment(q *req, tx pgx.Tx, receipt uuid.UUID) (string, error) {
+	a := tankAdjustment{key: pumpKey("receipt", receipt), notes: "Approved tanker receipt difference, Fuel station"}
+	var adjustment *uuid.UUID
+	var billNo string
+	if err := tx.QueryRow(q.ctx, `SELECT t.branch_id, t.item_id, t.code, b.name, ((r.dip_after - r.dip_before - r.billed) * 1000)::bigint, r.received_at,
+		       r.adjustment_id, COALESCE(pb.bill_no, '')
+		FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id JOIN branches b ON b.id = t.branch_id JOIN purchase_bills pb ON pb.id = r.bill_id
+		WHERE r.id = $1`, receipt).
+		Scan(&a.branch, &a.item, &a.tankCode, &a.branchNm, &a.diff, &a.at, &adjustment, &billNo); err != nil {
+		return "", err
+	}
+	if a.diff == 0 {
+		return "", nil
+	}
+	if adjustment != nil {
+		var no string
+		err := tx.QueryRow(q.ctx, `SELECT COALESCE(doc_no, '') FROM stock_docs WHERE id = $1`, *adjustment).Scan(&no)
+		return no, err
+	}
+	a.reference, a.lineNote = "Tanker receipt "+billNo, "Tank "+a.tankCode+" unloading against "+billNo
+	id, no, err := postTankAdjustment(q, tx, a)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE pump_receipts SET adjustment_id = $2 WHERE id = $1`, receipt, id); err != nil {
+		return "", err
+	}
+	return no, nil
 }
 
 // postErr turns a refusal from the shared engines into the pump's answer.

@@ -40,6 +40,8 @@ type Shift = {
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
   slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
+  rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
     summarySales: string; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
@@ -339,12 +341,19 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const [cashLines, setCashLines] = useState(shift.cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
     ref: c.customerId ?? c.employeeId ?? c.accountId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null })));
   const [slips, setSlips] = useState((shift.slips ?? []).map((x) => ({ ...x })));
+  const changes = shift.rateChanges ?? [];
+  const [rateReadings, setRateReadings] = useState<Record<string, string>>(
+    Object.fromEntries((shift.rateReadings ?? []).map((x) => [`${x.nozzleId}:${x.rateId}`, x.reading])));
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
-      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres })),
+      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres, rate: x.rate })),
+      rateReadings: Object.entries(rateReadings).filter(([, r]) => r.trim() !== "").map(([k, reading]) => {
+        const [nozzleId, rateId] = k.split(":");
+        return { nozzleId, rateId, reading };
+      }),
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
       allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference })),
       cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
@@ -383,9 +392,34 @@ function ShiftEditor({ shift }: { shift: Shift }) {
         </Table>
         {Object.entries(fe).filter(([k]) => k.startsWith("readings")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       </Card>
+      {changes.length > 0 && (
+        <Card className="overflow-x-auto p-3">
+          <h2 className="mb-2 font-medium">Rate changed during the shift</h2>
+          <p className="mb-2 text-sm text-muted-foreground">Give each nozzle&apos;s meter reading at the moment the new rate took effect. Litres after it sell at the new rate.</p>
+          <Table>
+            <THead><tr><TH>Nozzle</TH><TH>Product</TH>{changes.map((c) => <TH key={c.rateId}>₹{c.rate} from {new Date(c.from).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</TH>)}</tr></THead>
+            <tbody>
+              {shift.readings.map((r) => (
+                <TR key={r.nozzleId}>
+                  <TD className="font-mono">{r.nozzle}</TD><TD>{r.item}</TD>
+                  {changes.map((c) => (
+                    <TD key={c.rateId}>
+                      {c.itemId === r.itemId && (
+                        <Input aria-label={`Reading ${r.nozzle} at ₹${c.rate}`} disabled={!open} inputMode="decimal" value={rateReadings[`${r.nozzleId}:${c.rateId}`] ?? ""}
+                          onChange={(e) => setRateReadings({ ...rateReadings, [`${r.nozzleId}:${c.rateId}`]: e.target.value })} />
+                      )}
+                    </TD>
+                  ))}
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+          {Object.entries(fe).filter(([k]) => k.startsWith("rateReadings")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
+        </Card>
+      )}
       <div className="grid gap-4 lg:grid-cols-2">
         <BillLines shift={shift} open={open} chosen={bills} onChange={setBills} error={Object.entries(fe).filter(([k]) => k.startsWith("bills")).map(([, v]) => v)} />
-        <CreditSlips shift={shift} open={open} items={items} rows={slips} onChange={setSlips} errors={Object.entries(fe).filter(([k]) => k.startsWith("slips")).map(([, v]) => v)} />
+        <CreditSlips shift={shift} open={open} items={items} rates={changes.length > 0} rows={slips} onChange={setSlips} errors={Object.entries(fe).filter(([k]) => k.startsWith("slips")).map(([, v]) => v)} />
         <ListCard title="Resolve the rest" open={open} rows={resolutions} onChange={setResolutions} blank={{ itemId: items[0]?.[0] ?? "", kind: "summary_sale", litres: "", rate: "", amount: null, reason: "" }}
           render={(x, set) => (<>
             <Select aria-label="Resolution kind" value={x.kind} onChange={(e) => set({ ...x, kind: e.target.value })}><option value="summary_sale">Summary sale</option><option value="variance">Variance</option></Select>
@@ -433,7 +467,7 @@ type SlipRow = NonNullable<Shift["slips"]>[number];
 
 // Credit slips: litres a credit customer's vehicle took. Each counts like a bill and becomes an
 // approved invoice to that customer, with the slip and vehicle on it, when the shift closes.
-function CreditSlips({ shift, open, items, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rows: SlipRow[]; onChange: (r: SlipRow[]) => void; errors: string[] }) {
+function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rates: boolean; rows: SlipRow[]; onChange: (r: SlipRow[]) => void; errors: string[] }) {
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
   return (
     <div className="space-y-1">
@@ -450,6 +484,7 @@ function CreditSlips({ shift, open, items, rows, onChange, errors }: { shift: Sh
           <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
           <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
           <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
+          {rates && <Input aria-label="Slip rate" inputMode="decimal" placeholder="Rate" value={x.rate} onChange={(e) => set({ ...x, rate: e.target.value })} />}
           {x.amount && <span className="text-sm tabular-nums">₹{x.amount}</span>}
           {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
         </>)} />
@@ -550,6 +585,11 @@ type Report = {
   tanks: { tank: string; product: string; litres: string }[];
   tenders: { mode: string; amount: string }[];
 };
+type Dsr = {
+  rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; sales: string;
+    book: string | null; closing: string | null; variation: string | null; variationPct: string | null }[];
+  totals: { tank: string; product: string; receipts: string; sales: string; testing: string; variation: string; variationPct: string | null }[];
+};
 type Shortages = { rows: { day: string; shift: number; employee: string; amount: string; note: string }[]; totals: { employee: string; amount: string }[] };
 type Salesmen = {
   rows: { day: string; shift: number; salesman: string; product: string; nozzles: string; litres: string; value: string }[];
@@ -566,6 +606,7 @@ export function PumpReportView() {
   const q = usePump<Report>(`report?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const sm = usePump<Salesmen>(`report/salesmen?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
@@ -618,6 +659,35 @@ export function PumpReportView() {
           </Card>
         )}
       </Loaded>
+      <Loaded query={ds}>
+        {(d) => (
+          <Card className="overflow-x-auto p-3">
+            <h2 className="mb-2 font-medium">Daily Stock Register (DSR)</h2>
+            {d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No pump day in these dates.</p> : (
+              <Table>
+                <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening dip</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH></tr></THead>
+                <tbody>
+                  {d.rows.map((r) => (
+                    <TR key={`${r.day}-${r.tank}`} data-dsr={`${r.day}-${r.tank}`}>
+                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD><code>{r.tank}</code> · {r.product}</TD>
+                      <TD className="tabular-nums">{r.opening ?? "—"}</TD><TD className="tabular-nums">{r.receipts}</TD><TD className="tabular-nums">{r.meter}</TD>
+                      <TD className="tabular-nums">{r.testing}</TD><TD className="tabular-nums">{r.sales}</TD><TD className="tabular-nums">{r.book ?? "—"}</TD>
+                      <TD className="tabular-nums">{r.closing ?? "—"}</TD><TD className="tabular-nums">{r.variation ?? "—"}</TD><TD className="tabular-nums">{r.variationPct ?? ""}</TD>
+                    </TR>
+                  ))}
+                  {d.totals.map((t) => (
+                    <TR key={`total-${t.tank}`}>
+                      <TD className="font-medium">Total</TD><TD><code>{t.tank}</code> · {t.product}</TD><TD /><TD className="tabular-nums font-medium">{t.receipts}</TD><TD />
+                      <TD className="tabular-nums">{t.testing}</TD><TD className="tabular-nums font-medium">{t.sales}</TD><TD /><TD />
+                      <TD className="tabular-nums font-medium">{t.variation}</TD><TD className="tabular-nums">{t.variationPct ?? ""}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+        )}
+      </Loaded>
       <Loaded query={sh}>
         {(d) => (
           <Card className="p-3">
@@ -647,11 +717,11 @@ export function PumpDipsView() {
   const setup = usePump<Setup>(`setup?branch=${branch}`, allowed && !!branch);
   const q = usePump<Dip[]>(`dips?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
-  const [f, setF] = useState({ tankId: "", measured: "", received: "", reference: "" });
+  const [f, setF] = useState({ tankId: "", measured: "", reference: "" });
   const [reason, setReason] = useState("");
   const record = useMutation({
     mutationFn: () => call("dips", "POST", { ...f, measuredAt: new Date().toISOString() }),
-    onSuccess: () => { setF({ tankId: "", measured: "", received: "", reference: "" }); refresh(); },
+    onSuccess: () => { setF({ tankId: "", measured: "", reference: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const check = useMutation({
@@ -663,7 +733,7 @@ export function PumpDipsView() {
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
-      <PageHeader title="Tank dips" description="A dip that differs from the book waits for a second person. Approving it posts a stock adjustment." />
+      <PageHeader title="Tank dips" description="A dip that differs from the book waits for a second person. Approving it posts a stock adjustment. Litres a tanker brings in come from its tanker receipt below." />
       <BranchPick value={branch} onChange={setBranch} />
       <Card className="flex flex-wrap items-end gap-2 p-3">
         <Field label="Tank" htmlFor="dp-tank" error={fe.tankId}>
@@ -673,8 +743,7 @@ export function PumpDipsView() {
           </Select>
         </Field>
         <Field label="Measured (L)" htmlFor="dp-measured" error={fe.measured}><Input id="dp-measured" inputMode="decimal" value={f.measured} onChange={(e) => setF({ ...f, measured: e.target.value })} /></Field>
-        <Field label="Received since (L)" htmlFor="dp-received" error={fe.received}><Input id="dp-received" inputMode="decimal" value={f.received} onChange={(e) => setF({ ...f, received: e.target.value })} /></Field>
-        <Field label="Receipt" htmlFor="dp-ref" error={fe.reference}><Input id="dp-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
+        <Field label="Note" htmlFor="dp-ref" error={fe.reference}><Input id="dp-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
         <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.measured} onClick={() => record.mutate()}>Record dip</Button>
       </Card>
       <Loaded query={q}>
@@ -696,6 +765,97 @@ export function PumpDipsView() {
                           <Input aria-label={`Reason ${d.tank}`} value={reason} onChange={(e) => setReason(e.target.value)} />
                           <Button size="sm" loading={check.isPending} disabled={!reason.trim()} onClick={() => check.mutate({ id: d.id, approve: true })}>Approve</Button>
                           <Button size="sm" variant="ghost" disabled={!reason.trim()} onClick={() => check.mutate({ id: d.id, approve: false })}>Reject</Button>
+                        </div>
+                      )}
+                    </TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+      </Loaded>
+      <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
+    </div>
+  );
+}
+
+type Receipt = { id: string; tank: string; item: string; billNo: string; supplier: string; vehicle: string; receivedAt: string; billed: string; received: string;
+  difference: string; densityChallan: string; densityMeasured: string; temperature: string | null; status: string; reason: string | null; adjustmentNo: string | null };
+type ReceiptLine = { billId: string; lineNo: number; billNo: string; billDate: string; supplier: string; supplierInvoiceNo: string; litres: string };
+
+// Tanker receipts: an approved purchase bill line unloaded into a tank, with the dips before and after
+// and the density. Litres short of the bill or a density off the challan wait for a second person.
+function TankerReceipts({ branch, tanks }: { branch: string; tanks: { id: string; code: string; item: string }[] }) {
+  const { call, refresh } = usePumpCall();
+  const blank = { tankId: "", line: "", vehicle: "", dipBefore: "", dipAfter: "", densityChallan: "", densityMeasured: "", temperature: "" };
+  const [f, setF] = useState(blank);
+  const [reason, setReason] = useState("");
+  const list = usePump<Receipt[]>(`receipts?branch=${branch}`, !!branch);
+  const lines = usePump<ReceiptLine[]>(`receipt-lines?tank=${f.tankId}`, !!f.tankId);
+  const record = useMutation({
+    mutationFn: () => {
+      const [billId, lineNo] = f.line.split(":");
+      const { line: _line, ...rest } = f;
+      void _line;
+      return call<{ status: string; difference: string }>("receipts", "POST", { ...rest, billId, lineNo: Number(lineNo), receivedAt: new Date().toISOString() });
+    },
+    onSuccess: (r) => { toast.success(r.status === "pending" ? `Recorded. ${r.difference} L against the bill waits for a check.` : "Recorded. It matches the bill."); setF(blank); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const check = useMutation({
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) => call<{ status: string; adjustmentNo: string }>(`receipts/${id}/check`, "POST", { approve, reason }),
+    onSuccess: (r) => { toast.success(r.adjustmentNo ? `Approved. Stock adjustment ${r.adjustmentNo} posted.` : `Receipt ${r.status}.`); setReason(""); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(record.error);
+  const num = (k: keyof typeof blank, label: string) => (
+    <Field label={label} htmlFor={`tr-${k}`} error={fe[k]}><Input id={`tr-${k}`} inputMode="decimal" value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>
+  );
+  return (
+    <div className="space-y-2">
+      <h2 className="font-medium">Tanker receipts</h2>
+      <Card className="flex flex-wrap items-end gap-2 p-3">
+        <Field label="Unload into tank" htmlFor="tr-tank" error={fe.tankId}>
+          <Select id="tr-tank" value={f.tankId} onChange={(e) => setF({ ...f, tankId: e.target.value, line: "" })}>
+            <option value="">Choose</option>
+            {tanks.map((t) => <option key={t.id} value={t.id}>{t.code} · {t.item}</option>)}
+          </Select>
+        </Field>
+        <Field label="Purchase bill" htmlFor="tr-line" error={fe.billId}>
+          <Select id="tr-line" value={f.line} onChange={(e) => setF({ ...f, line: e.target.value })}>
+            <option value="">Choose</option>
+            {(lines.data ?? []).map((l) => <option key={`${l.billId}:${l.lineNo}`} value={`${l.billId}:${l.lineNo}`}>{l.billNo} · {l.supplier} · {l.supplierInvoiceNo} · {l.litres} L</option>)}
+          </Select>
+        </Field>
+        <Field label="Tanker no" htmlFor="tr-vehicle" error={fe.vehicle}><Input id="tr-vehicle" value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })} /></Field>
+        {num("dipBefore", "Dip before (L)")}
+        {num("dipAfter", "Dip after (L)")}
+        {num("densityChallan", "Challan density")}
+        {num("densityMeasured", "Measured density")}
+        {num("temperature", "Temperature °C")}
+        <Button size="sm" loading={record.isPending} disabled={!f.tankId || !f.line || !f.dipBefore || !f.dipAfter} onClick={() => record.mutate()}>Record receipt</Button>
+      </Card>
+      <Loaded query={list}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">No tanker receipt yet.</p> : (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>Unloaded</TH><TH>Tank</TH><TH>Bill</TH><TH>Tanker</TH><TH>Billed</TH><TH>Received</TH><TH>Difference</TH><TH>Density</TH><TH>Status</TH><TH>Adjustment</TH><TH>Check</TH></tr></THead>
+              <tbody>
+                {rows.map((r) => (
+                  <TR key={r.id} data-receipt={r.id}>
+                    <TD>{new Date(r.receivedAt).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</TD>
+                    <TD><code>{r.tank}</code> · {r.item}</TD><TD>{r.billNo} · {r.supplier}</TD><TD>{r.vehicle}</TD>
+                    <TD className="tabular-nums">{r.billed}</TD><TD className="tabular-nums">{r.received}</TD><TD className="tabular-nums">{r.difference}</TD>
+                    <TD className="tabular-nums">{r.densityMeasured} / {r.densityChallan}</TD>
+                    <TD><Badge tone={r.status === "pending" ? "warning" : r.status === "rejected" ? "danger" : "success"}>{r.status}</Badge>{r.reason && <div className="text-xs text-muted-foreground">{r.reason}</div>}</TD>
+                    <TD>{r.adjustmentNo ?? ""}</TD>
+                    <TD>
+                      {r.status === "pending" && (
+                        <div className="flex flex-wrap gap-1">
+                          <Input aria-label={`Receipt reason ${r.tank}`} value={reason} onChange={(e) => setReason(e.target.value)} />
+                          <Button size="sm" loading={check.isPending} disabled={!reason.trim()} onClick={() => check.mutate({ id: r.id, approve: true })}>Approve</Button>
+                          <Button size="sm" variant="ghost" disabled={!reason.trim()} onClick={() => check.mutate({ id: r.id, approve: false })}>Reject</Button>
                         </div>
                       )}
                     </TD>

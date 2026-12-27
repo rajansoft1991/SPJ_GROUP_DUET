@@ -56,9 +56,14 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)
+		r.With(authz.Require(ResShift, authz.View)).Get("/report/dsr", h.dsr)
 		r.With(authz.Require(ResDip, authz.View)).Get("/dips", h.listDips)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
+		r.With(authz.Require(ResDip, authz.View)).Get("/receipt-lines", h.receiptLines)
+		r.With(authz.Require(ResDip, authz.View)).Get("/receipts", h.listReceipts)
+		r.With(authz.Require(ResDip, authz.Create)).Post("/receipts", h.recordReceipt)
+		r.With(authz.Require(ResDip, authz.Approve)).Post("/receipts/{receiptID}/check", h.checkReceipt)
 	})
 }
 
@@ -473,8 +478,27 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_rates (company_id, branch_id, item_id, rate, effective_from, created_by) VALUES ($1, $2, $3, $4::numeric / 100, $5, $6)`,
-			q.company, branch, item, rate, in.From, q.p.UserID); err != nil {
+		// A rate never reaches back into a closed shift: what it sold at stays as it was.
+		var last *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT max(closed_at) FROM pump_shifts WHERE branch_id = $1 AND status = 'closed'`, branch).Scan(&last); err != nil {
+			return err
+		}
+		if last != nil && !in.From.After(*last) {
+			return fieldErrors{"from": "A rate takes effect after the last closed shift of this branch, closed " + last.In(istZone).Format("02/01/2006 15:04") + "."}
+		}
+		if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_rate`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(q.ctx, `INSERT INTO pump_rates (company_id, branch_id, item_id, rate, effective_from, created_by) VALUES ($1, $2, $3, $4::numeric / 100, $5, $6)`,
+			q.company, branch, item, rate, in.From, q.p.UserID)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23505" {
+			if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_rate`); err != nil {
+				return err
+			}
+			return fieldErrors{"from": "This product already has a rate from that moment."}
+		}
+		if err != nil {
 			return err
 		}
 		q.audit(tx, "rate_set", "pump_rate", item.String(), map[string]any{"branch": branch, "rate": tax.Money(rate), "from": in.From})
@@ -606,13 +630,17 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))
 		}
-		var dips int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN pump_days d ON d.branch_id = t.branch_id
-			WHERE d.id = $1 AND p.status = 'pending'`, id).Scan(&dips); err != nil {
+		var dips, receipts int
+		if err := tx.QueryRow(q.ctx, `SELECT
+			(SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN pump_days d ON d.branch_id = t.branch_id WHERE d.id = $1 AND p.status = 'pending'),
+			(SELECT count(*) FROM pump_receipts r JOIN pump_days d ON d.branch_id = r.branch_id WHERE d.id = $1 AND r.status = 'pending')`, id).Scan(&dips, &receipts); err != nil {
 			return err
 		}
 		if dips > 0 {
 			return problem(http.StatusConflict, "dip_pending", fmt.Sprintf("%d tank dip(s) differ from the book and wait for their check.", dips))
+		}
+		if receipts > 0 {
+			return problem(http.StatusConflict, "receipt_pending", fmt.Sprintf("%d tanker receipt(s) differ from their bill or challan and wait for their check.", receipts))
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err

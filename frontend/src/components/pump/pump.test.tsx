@@ -14,7 +14,7 @@ import { installServer } from "@/test/server";
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ shiftId: "s1" }) }));
-const { PumpShiftView } = await import("./pump");
+const { PumpShiftView, PumpDipsView } = await import("./pump");
 
 const shift = {
   id: "s1", dayId: "d1", branchId: "b1", no: 1, status: "open", openingCash: "1000.00", countedCash: null, version: 2,
@@ -71,7 +71,66 @@ describe("Fixed Pump shift", () => {
     expect(body.resolutions).toEqual([{ itemId: "hsd", kind: "summary_sale", litres: "290", rate: "90.00", reason: "Walk-in sales" }]);
     expect(body.tenders).toEqual([{ mode: "cash", amount: "26100.00", reference: "" }]);
     expect((server.mutations()[0].body as { slips: object[] }).slips).toEqual([]);
+    expect((server.mutations()[0].body as { rateReadings: object[] }).rateReadings).toEqual([]);
     // A cash line goes back with only who it is for, by kind.
     expect((server.mutations()[0].body as { cashLines: object[] }).cashLines).toEqual([{ kind: "shortage", amount: "50.00", note: "Short", employeeId: "e1" }]);
+  });
+
+  it("records a tanker receipt against an approved bill line and offers its check", async () => {
+    const { sdfa } = world();
+    server.on("GET", /\/pump\/setup/, { tanks: [{ id: "t1", code: "T1", item: "High speed diesel", itemId: "hsd", active: true }], nozzles: [], rates: [], days: [], summaryParty: null, tenderAccounts: [] });
+    server.on("GET", /\/pump\/dips\?/, []);
+    server.on("GET", /\/pump\/receipts\?/, [{ id: "r1", tank: "T1", item: "High speed diesel", billNo: "DIBRPB2627000001", supplier: "Synthetic OMC", vehicle: "JH02C5678",
+      receivedAt: "2026-12-27T05:00:00Z", billed: "4000", received: "3990", difference: "-10.000", densityChallan: "830.0", densityMeasured: "829.0", temperature: "31.5",
+      status: "pending", reason: "litres -10.000 against the bill", adjustmentNo: null }]);
+    server.on("GET", /\/pump\/receipt-lines\?tank=t1/, [{ billId: "pb1", lineNo: 1, billNo: "DIBRPB2627000002", billDate: "2026-12-27", supplier: "Synthetic OMC", supplierInvoiceNo: "OMC-4002", litres: "4000" }]);
+    server.on("POST", /\/pump\/receipts$/, { status: "matched", difference: "0.000" });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.dip": ["VIEW", "CREATE", "APPROVE"] } }) }}>
+          <PumpDipsView />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    const row = (await screen.findByText("JH02C5678")).closest("[data-receipt]") as HTMLElement;
+    expect(within(row).getByText("-10.000")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Approve" })).toBeTruthy();
+    await userEvent.selectOptions(screen.getByLabelText("Unload into tank"), "t1");
+    await waitFor(() => expect(screen.getByRole("option", { name: /OMC-4002/ })).toBeTruthy());
+    await userEvent.selectOptions(screen.getByLabelText("Purchase bill"), "pb1:1");
+    await userEvent.type(screen.getByLabelText("Tanker no"), "JH02D1111");
+    await userEvent.type(screen.getByLabelText("Dip before (L)"), "100");
+    await userEvent.type(screen.getByLabelText("Dip after (L)"), "4100");
+    await userEvent.type(screen.getByLabelText("Challan density"), "830");
+    await userEvent.type(screen.getByLabelText("Measured density"), "830");
+    await userEvent.click(screen.getByRole("button", { name: "Record receipt" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    const body = server.mutations()[0].body as Record<string, unknown>;
+    expect(body).toMatchObject({ tankId: "t1", billId: "pb1", lineNo: 1, vehicle: "JH02D1111", dipBefore: "100", dipAfter: "4100", densityChallan: "830", densityMeasured: "830" });
+    expect(body).not.toHaveProperty("line");
+  });
+
+  it("asks each nozzle's reading at a rate change inside the shift and saves it", async () => {
+    const { sdfa } = world();
+    const changed = { ...shift, rateChanges: [{ rateId: "r2", itemId: "hsd", item: "High speed diesel", rate: "92.00", from: "2026-12-27T06:00:00Z" }], rateReadings: [] };
+    server.on("GET", /\/pump\/shifts\/s1$/, changed);
+    server.on("PUT", /\/pump\/shifts\/s1$/, changed);
+    server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, []);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "EDIT", "APPROVE"] } }) }}>
+          <PumpShiftView shiftId="s1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    await userEvent.type(await screen.findByLabelText("Reading N1 at ₹92.00"), "10300");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect((server.mutations()[0].body as { rateReadings: object[] }).rateReadings).toEqual([{ nozzleId: "n1", rateId: "r2", reading: "10300" }]);
   });
 });

@@ -47,6 +47,9 @@ Each line below names the automated test that proves it. A manual step is marked
 | C4 | Close refused (409) and the screen lists why while litres, tank split, tenders, cash, a salesman or a pending dip is open | TestFixedPumpShift, pump.test.tsx |
 | C4b | Cash in and out besides sales names its customer, employee or account; a salesman shortage posts to Salary advances and shows in Salesman shortages; a collection posts as a receipt; a transfer out moves cash to the bank | TestFixedPumpShift |
 | C4c | A credit slip (slip no, customer, vehicle, litres) counts like a bill and becomes an approved invoice to that customer at close; a slip number used twice is refused | TestFixedPumpShift |
+| C4d | A tanker receipt against an approved purchase bill line: 10 L short waits for a second person, holds the day close, posts a stock adjustment on approval; the next dip's book counts the litres the tank took; a bill line unloads once | TestFixedPumpShift |
+| C4e | DSR per day and tank: opening dip, receipts, meter, testing, sales, book, closing dip, variation; book = opening + receipts − sales and variation = closing dip − book | TestFixedPumpShift |
+| C4f | A rate change inside a shift asks each nozzle's reading at that moment, blocks the close until given; a slip must pick one of the shift's rates; Salesman Wise values litres after the change at the new rate; a backdated rate is refused | TestFixedPumpShift |
 | C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal) and each cash, UPI or card tender as an approved receipt into the chosen cash or bank account, settling those invoices; closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
 | C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |
@@ -62,7 +65,7 @@ Each line below names the automated test that proves it. A manual step is marked
 
 ## D. Not in this pack (named handoff to Cursor)
 
-- Tanker receipt, DSR, rate change inside a shift and Fuel On Call Delivery: not built yet.
+- Fuel On Call Delivery: not built yet.
 - Transaction-time stock, numbering, tax and authorisation engines: Cursor (#119 and later).
 - Outward picker, loose-pack opening, DC and GT documents: wait for Cursor's stock and numbering
   contract.

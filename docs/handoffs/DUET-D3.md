@@ -31,4 +31,23 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   product, litres) count toward the shift like a bill, at the pump rate. At close each posts as an
   approved sales invoice to that customer, the slip and vehicle on it, through the same invoice path
   as the summary sale (one shared invoicer); a slip number is used once at a branch.
-- Still open, not built: tanker receipt, DSR, a rate change inside a shift, Fuel On Call Delivery.
+- Tanker receipts: an approved purchase bill line of the tank's product at the branch is unloaded
+  into a tank once, with the tanker number, the dips before and after, the challan and measured
+  density and the temperature. Litres the tank took (dip after less dip before) that differ from the
+  bill, or a density more than 3 kg/m3 off the challan (a default, not an owner decision), wait for a
+  second person; an approved litres difference posts as a stock adjustment (the bill already brought
+  the billed litres in), a rejected receipt keeps the billed litres in the tank's book. The tank's
+  book now takes received litres only from tanker receipts (the free "received since" box is gone).
+  A pending receipt holds shift and day close, like a pending dip.
+- DSR (Daily Stock Register) in the Pump register, per pump day and tank: opening dip (last dip of
+  an earlier day), tanker receipts, meter, testing, sales (closed shifts' tank litres), book closing
+  (opening + receipts − sales), closing dip (the day's last dip), variation and variation % of sales,
+  with totals per tank. Rejected dips are left out. Up to three months at a time.
+- Rate change inside a shift: a pump rate that takes effect while a shift is open asks each nozzle
+  of that product for its meter reading at that moment (between opening and closing, later changes
+  not lower); the shift cannot close without them. A summary sale or credit slip uses one of the
+  rates in effect during the shift (with one rate the slip may leave it out). The Salesman Wise
+  report values litres after each change at the new rate. A new rate may not take effect at or
+  before the branch's last closed shift (no reaching back into closed shifts), and one product has
+  one rate per moment.
+- Still open, not built: Fuel On Call Delivery.
