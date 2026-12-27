@@ -4,7 +4,7 @@
 |---|---|
 | Assignment, ID, original branch → main, PR and permitted paths | Rajan, 27 December 2026: Common-only draft from current main. Numbering check, T60 reconcile, T36, T35, T11/T34. Petroleum stays on #126. |
 | Current developer, session and start time | Cursor |
-| Previous pushed full SHA | none |
+| Previous pushed full SHA | `87b56107e89bc528b7fe149ae666ab6979b43cb1` |
 | Last verified main SHA included | `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e`. #125 is not merged. |
 | Checks run | `TestD3TransferNumbers`, `TestF43POSNumbersLive`, `TestF45LedgerStockReconcile` passed on this main before the edits. New tests listed in `docs/COMMON_DELIVERY_GAPS.md`. |
 | Blockers | Staging, device and mailbox HOLD. #125 unmerged. |
