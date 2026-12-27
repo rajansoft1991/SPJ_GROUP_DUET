@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"spjerp/internal/audit"
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
 )
@@ -44,21 +45,16 @@ func (h *Handler) supplierHistory(w http.ResponseWriter, r *http.Request) {
 		if !exists {
 			return pgx.ErrNoRows
 		}
-		rows, err := tx.Query(q.ctx, `
-			SELECT l.at, l.action, l.details, u.full_name
-			  FROM audit_log l LEFT JOIN users u ON u.id = l.user_id
-			 WHERE l.company_id = $1 AND l.entity = 'supplier' AND l.entity_id = $2
-			 ORDER BY l.id DESC LIMIT 100`, q.company, sid.String())
+		rows, err := audit.EntityHistory(q.ctx, tx, q.company, "supplier", sid.String())
 		if err != nil {
 			return err
 		}
-		list, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (historyRow, error) {
-			var x historyRow
-			err := row.Scan(&x.At, &x.Action, &x.Details, &x.UserName)
-			maskHistoryGSTIN(x.Details)
-			return x, err
-		})
-		return err
+		list = make([]historyRow, len(rows))
+		for i, e := range rows {
+			maskHistoryGSTIN(e.Details)
+			list[i] = historyRow{At: e.At, Action: e.Action, Details: e.Details, UserName: e.UserName}
+		}
+		return nil
 	})
 	if err != nil {
 		fail(w, r, err)
