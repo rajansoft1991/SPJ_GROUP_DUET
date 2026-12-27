@@ -2,6 +2,7 @@ package pump
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -216,6 +217,11 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 			}
 			return fieldErrors{"customerId": "Choose an active customer of this company."}
 		}
+		if msg, err := vehicleAllowed(q, tx, cust, vehicle); err != nil {
+			return err
+		} else if msg != "" {
+			return fieldErrors{"vehicle": msg}
+		}
 		// One order number at a time per branch.
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtext('pump_orders:' || $1::text))`, branch); err != nil {
 			return err
@@ -282,6 +288,173 @@ func (h *Handler) cancelOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "order_cancelled", "pump_order", id.String(), map[string]any{"reason": in.Reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// setLossLimit sets the variation a branch allows for a product, as a percent of the litres sold;
+// an empty percent clears it.
+func (h *Handler) setLossLimit(w http.ResponseWriter, r *http.Request) {
+	branch, err := uuid.Parse(chi.URLParam(r, "branchID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		ItemID string  `json:"itemId"`
+		Pct    tax.Dec `json:"pct"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	item, err := uuid.Parse(in.ItemID)
+	if err != nil {
+		f["itemId"] = "Choose the product."
+	}
+	var pct *int64
+	if strings.TrimSpace(string(in.Pct)) != "" {
+		v, err := tax.ParseFixed(string(in.Pct), 2)
+		if err != nil || v < 0 || v > 1000 {
+			f["pct"] = "Give a percent from 0 to 10, up to 2 decimals."
+		}
+		pct = &v
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	if !q.branchAllowed(ResSetup, authz.Edit, branch) {
+		reply(w, r, errNoAccess)
+		return
+	}
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var held bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_tanks WHERE branch_id = $1 AND item_id = $2)`, branch, item).Scan(&held); err != nil {
+			return err
+		}
+		if !held {
+			return fieldErrors{"itemId": "No tank of this branch holds that product."}
+		}
+		if pct == nil {
+			_, err := tx.Exec(q.ctx, `DELETE FROM pump_loss_limits WHERE branch_id = $1 AND item_id = $2`, branch, item)
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_loss_limits (company_id, branch_id, item_id, pct, updated_by) VALUES ($1, $2, $3, $4::numeric / 100, $5)
+			ON CONFLICT (branch_id, item_id) DO UPDATE SET pct = EXCLUDED.pct, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			q.company, branch, item, *pct, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "loss_limit_set", "branch", branch.String(), map[string]any{"item": item, "pct": tax.FormatFixed(*pct, 2)})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// normVehicle keeps a vehicle number upper case without spaces, as the vehicle list keeps it.
+func normVehicle(v string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(v), ""))
+}
+
+// vehicleAllowed answers a message when the customer keeps a vehicle list and the vehicle is not on it.
+func vehicleAllowed(q *req, tx pgx.Tx, customer uuid.UUID, vehicle string) (string, error) {
+	var listed, found bool
+	if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_customer_vehicles WHERE customer_id = $1),
+		EXISTS (SELECT 1 FROM pump_customer_vehicles WHERE customer_id = $1 AND vehicle = $2)`, customer, normVehicle(vehicle)).Scan(&listed, &found); err != nil {
+		return "", err
+	}
+	if listed && !found {
+		return "Vehicle " + normVehicle(vehicle) + " is not on this customer's vehicle list.", nil
+	}
+	return "", nil
+}
+
+// customerVehicles answers a customer's vehicle list.
+func (h *Handler) customerVehicles(w http.ResponseWriter, r *http.Request) {
+	cust, err := uuid.Parse(r.URL.Query().Get("customer"))
+	if err != nil {
+		reply(w, r, fieldErrors{"customer": "Choose a customer."})
+		return
+	}
+	q := begin(r)
+	out := []string{}
+	err = h.tx(q, ResSetup, authz.View, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `SELECT vehicle FROM pump_customer_vehicles WHERE customer_id = $1 ORDER BY vehicle`, cust)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// setCustomerVehicles replaces a credit customer's vehicle list; an empty list lets any vehicle fill.
+func (h *Handler) setCustomerVehicles(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CustomerID string   `json:"customerId"`
+		Vehicles   []string `json:"vehicles"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	cust, err := uuid.Parse(in.CustomerID)
+	if err != nil {
+		reply(w, r, fieldErrors{"customerId": "Choose a customer."})
+		return
+	}
+	seen := map[string]bool{}
+	var list []string
+	for i, v := range in.Vehicles {
+		n := normVehicle(v)
+		if n == "" {
+			continue
+		}
+		if len(n) > 20 || strings.Trim(n, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
+			reply(w, r, fieldErrors{fmt.Sprintf("vehicles.%d", i): "Use letters, digits and - only, up to 20."})
+			return
+		}
+		if !seen[n] {
+			seen[n] = true
+			list = append(list, n)
+		}
+	}
+	if len(list) > 500 {
+		reply(w, r, fieldErrors{"vehicles": "Keep up to 500 vehicles a customer."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var ok bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM customers WHERE id = $1 AND company_id = $2)`, cust, q.company).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return fieldErrors{"customerId": "Choose a customer of this company."}
+		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_customer_vehicles WHERE customer_id = $1`, cust); err != nil {
+			return err
+		}
+		for _, v := range list {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_customer_vehicles (company_id, customer_id, vehicle, updated_by) VALUES ($1, $2, $3, $4)`, q.company, cust, v, q.p.UserID); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "customer_vehicles_set", "customer", cust.String(), map[string]any{"vehicles": list})
 		return nil
 	})
 	if err != nil {

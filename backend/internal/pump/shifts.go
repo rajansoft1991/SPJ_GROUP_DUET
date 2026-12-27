@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,6 +135,7 @@ type shiftView struct {
 	Status      string         `json:"status"`
 	OpeningCash string         `json:"openingCash"`
 	CountedCash *string        `json:"countedCash"`
+	CashCount   map[string]int `json:"cashCount"` // the counted cash by denomination, when counted that way
 	OpenedAt    time.Time      `json:"openedAt"`
 	ClosedAt    *time.Time     `json:"closedAt"`
 	Version     int            `json:"version"`
@@ -254,11 +256,11 @@ type cashView struct {
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
 	var v shiftView
-	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version FROM pump_shifts WHERE id = $1`
+	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count FROM pump_shifts WHERE id = $1`
 	if lock {
 		sel += ` FOR UPDATE`
 	}
-	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version); err != nil {
+	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount); err != nil {
 		return v, Shift{}, err
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
@@ -639,6 +641,8 @@ type shiftInput struct {
 		AccountID  string  `json:"accountId"`
 	} `json:"cashLines"`
 	CountedCash tax.Dec `json:"countedCash"`
+	// The counted cash by denomination (rupee note or coin -> how many); its total is the counted cash.
+	CashCount map[string]int `json:"cashCount"`
 }
 
 // saveShift replaces what an open shift holds. A summary sale or credit slip uses a pump rate in
@@ -902,6 +906,12 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = "Choose an active customer of this company."
 				continue
 			}
+			if msg, err := vehicleAllowed(q, tx, cust, vehicle); err != nil {
+				return err
+			} else if msg != "" {
+				f[key] = msg
+				continue
+			}
 			r, msg := pickRate(v.rates[item], sl.Rate)
 			if msg != "" {
 				f[key] = msg
@@ -1019,7 +1029,7 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		for i, t := range in.Tenders {
 			key := fmt.Sprintf("tenders.%d", i)
 			a := money(t.Amount, f, key)
-			if t.Mode != "cash" && t.Mode != "upi" && t.Mode != "card" && t.Mode != "credit" || a <= 0 {
+			if t.Mode != "cash" && t.Mode != "upi" && t.Mode != "card" && t.Mode != "fleet" && t.Mode != "credit" || a <= 0 {
 				f[key] = "Choose cash, UPI, card or credit and the amount."
 				continue
 			}
@@ -1053,10 +1063,27 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		if in.CountedCash != "" {
 			counted = money(in.CountedCash, f, "countedCash")
 		}
+		var count any
+		if len(in.CashCount) > 0 {
+			var total int64
+			for d, n := range in.CashCount {
+				if !denominations[d] || n < 0 || n > 100000 {
+					f["cashCount"] = "Count notes and coins of ₹2000, 500, 200, 100, 50, 20, 10, 5, 2 and 1 only."
+					break
+				}
+				v, _ := strconv.Atoi(d)
+				total += int64(v) * int64(n) * 100
+			}
+			c, ok := counted.(int64)
+			if _, bad := f["cashCount"]; !bad && (!ok || c != total) {
+				f["cashCount"] = "The notes and coins add up to ₹" + tax.Money(total) + "; that is the counted cash."
+			}
+			count = in.CashCount
+		}
 		if len(f) > 0 {
 			return f
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET counted_cash = $2::numeric / 100, version = version + 1 WHERE id = $1`, id, counted); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET counted_cash = $2::numeric / 100, cash_count = $3, version = version + 1 WHERE id = $1`, id, counted, count); err != nil {
 			return err
 		}
 		q.audit(tx, "shift_saved", "pump_shift", id.String(), map[string]any{"readings": len(in.Readings), "bills": len(in.Bills), "resolutions": len(in.Resolutions)})

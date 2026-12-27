@@ -29,12 +29,15 @@ type Setup = {
   rates: { itemId: string; item: string; rate: string; from: string }[];
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
+    fleetAccountId?: string | null; fleetAccount?: string | null;
     deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null } | null;
   tenderAccounts: { id: string; name: string }[];
+  lossLimits?: { itemId: string; item: string; pct: string }[];
 };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
+  cashCount?: Record<string, number> | null;
   readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
     meterChange?: { oldReading: string; newReading: string; reason: string } | null }[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
@@ -104,6 +107,11 @@ export function PumpSetupView() {
           <div className="space-y-4">
           <SummaryParty branch={branch} current={d.summaryParty} accounts={d.tenderAccounts ?? []} />
           {d.summaryParty && d.tanks.some((t) => t.kind === "bowser") && <DeliveryCharge branch={branch} current={d.summaryParty} />}
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LossLimits branch={branch} tanks={d.tanks} limits={d.lossLimits ?? []} />
+            <CustomerVehicles />
+          </div>
+          <Compliance branch={branch} nozzles={d.nozzles} tanks={d.tanks} />
           <div className="grid gap-4 lg:grid-cols-3">
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Tanks</h2>
@@ -214,8 +222,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
   const [customerId, setCustomerId] = useState(current?.customerId ?? "");
   const [cashAccountId, setCash] = useState(current?.cashAccountId ?? "");
   const [bankAccountId, setBank] = useState(current?.bankAccountId ?? "");
+  const [fleetAccountId, setFleet] = useState(current?.fleetAccountId ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -245,7 +254,148 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
             {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </Select>
         </Field>
+        <Field label="Fleet card tenders wait in" htmlFor="sp-fleet" error={fe.fleetAccountId}>
+          <Select id="sp-fleet" value={fleetAccountId} onChange={(e) => setFleet(e.target.value)}>
+            <option value="">None</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
         <Button size="sm" loading={save.isPending} disabled={!customerId} onClick={() => save.mutate()}>Save</Button>
+      </div>
+    </Card>
+  );
+}
+
+// The loss a branch allows for each product, as a share of its sales; the DSR flags a loss beyond it.
+function LossLimits({ branch, tanks, limits }: { branch: string; tanks: Setup["tanks"]; limits: NonNullable<Setup["lossLimits"]> }) {
+  const { call, refresh } = usePumpCall();
+  const products = [...new Map(tanks.map((t) => [t.itemId, t.item])).entries()];
+  const [itemId, setItem] = useState("");
+  const [pct, setPct] = useState("");
+  const save = useMutation({
+    mutationFn: () => call(`branches/${branch}/loss-limits`, "PUT", { itemId, pct }),
+    onSuccess: () => { toast.success("Allowed loss saved."); setPct(""); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Allowed loss</h2>
+      <p className="mb-2 text-sm text-muted-foreground">The evaporation and handling loss allowed for each product, as a % of its sales. The DSR flags a loss beyond it.</p>
+      {limits.map((l) => <div key={l.itemId} className="text-sm">{l.item}: {l.pct}%</div>)}
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <Field label="Product" htmlFor="ll-item" error={fe.itemId}>
+          <Select id="ll-item" value={itemId} onChange={(e) => setItem(e.target.value)}>
+            <option value="">Choose</option>
+            {products.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Allowed loss (%)" htmlFor="ll-pct" error={fe.pct}><Input id="ll-pct" className="w-24" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} /></Field>
+        <Button size="sm" loading={save.isPending} disabled={!itemId} onClick={() => save.mutate()}>Save</Button>
+      </div>
+    </Card>
+  );
+}
+
+// A credit customer's vehicles: once a customer has a list, a slip or order for them takes only a
+// vehicle on it.
+function CustomerVehicles() {
+  const { call } = usePumpCall();
+  const companyId = useCompanyId();
+  const list = useQuery({ queryKey: ["pump-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string; gstin?: string | null }[] }>(`/c/${companyId}/sales/customers?pageSize=200`) });
+  const [customerId, setCustomer] = useState("");
+  const current = usePump<string[]>(`customer-vehicles?customer=${customerId}`, !!customerId);
+  const [text, setText] = useState<string | null>(null);
+  const value = text ?? (current.data ?? []).join("\n");
+  const save = useMutation({
+    mutationFn: () => call(`customer-vehicles`, "PUT", { customerId, vehicles: value.split("\n").map((v) => v.trim()).filter(Boolean) }),
+    onSuccess: () => { toast.success("Vehicle list saved."); setText(null); current.refetch(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Credit customer vehicles</h2>
+      <p className="mb-2 text-sm text-muted-foreground">One vehicle number a line. With a list, credit slips and orders for the customer take only these vehicles; an empty list takes any.</p>
+      <Field label="Customer" htmlFor="cv-cust" error={fe.customerId}>
+        <Select id="cv-cust" value={customerId} onChange={(e) => { setCustomer(e.target.value); setText(null); }}>
+          <option value="">Choose</option>
+          {(list.data?.items ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
+        </Select>
+      </Field>
+      {customerId && (
+        <div className="mt-2 space-y-2">
+          <Field label="Vehicles" htmlFor="cv-list" error={fe.vehicles}>
+            <textarea id="cv-list" className="min-h-24 w-full rounded-md border bg-background p-2 text-sm" value={value} onChange={(e) => setText(e.target.value)} />
+          </Field>
+          <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+const COMPLIANCE_KINDS: [string, string][] = [["explosives_licence", "Explosives (PESO) licence"], ["stamping", "Legal Metrology stamping"], ["fire_safety", "Fire safety check"],
+  ["trade_licence", "Trade licence"], ["pollution", "Pollution consent"], ["tank_calibration", "Tank calibration"], ["other", "Other"]];
+type ComplianceRow = { id: string; kind: string; kindName: string; nozzle: string | null; tank: string | null; reference: string; validUntil: string; daysLeft: number; status: string; note: string | null };
+
+// The licences, stampings and checks the station keeps valid, the most urgent first.
+function Compliance({ branch, nozzles, tanks }: { branch: string; nozzles: Setup["nozzles"]; tanks: Setup["tanks"] }) {
+  const { call } = usePumpCall();
+  const q = usePump<ComplianceRow[]>(`compliance?branch=${branch}`, !!branch);
+  const blank = { id: "", kind: "explosives_licence", nozzleId: "", tankId: "", reference: "", validUntil: "", note: "" };
+  const [f, setF] = useState(blank);
+  const save = useMutation({
+    mutationFn: () => call(f.id ? `compliance/${f.id}` : "compliance", f.id ? "PUT" : "POST",
+      { branchId: branch, kind: f.kind, nozzleId: f.nozzleId, tankId: f.tankId, reference: f.reference, validUntil: f.validUntil, note: f.note }),
+    onSuccess: () => { toast.success("Compliance saved."); setF(blank); q.refetch(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Compliance register</h2>
+      <p className="mb-2 text-sm text-muted-foreground">Licences, stamping of each nozzle and safety checks, with the date each runs out. Due means within 30 days.</p>
+      <Loaded query={q}>
+        {(rows) => rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing recorded yet.</p> : (
+          <div className="space-y-1">
+            {rows.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center gap-2 text-sm" data-compliance={r.reference}>
+                <Badge tone={r.status === "overdue" ? "danger" : r.status === "due" ? "warning" : "success"}>{r.status === "overdue" ? "Overdue" : r.status === "due" ? "Due" : "Valid"}</Badge>
+                {r.kindName}{r.nozzle ? ` · nozzle ${r.nozzle}` : ""}{r.tank ? ` · tank ${r.tank}` : ""} · {r.reference} · till {r.validUntil.split("-").reverse().join("/")}
+                <Button size="sm" variant="ghost" onClick={() => setF({ id: r.id, kind: r.kind, nozzleId: nozzles.find((n) => n.code === r.nozzle)?.id ?? "", tankId: tanks.find((t) => t.code === r.tank)?.id ?? "",
+                  reference: r.reference, validUntil: r.validUntil, note: r.note ?? "" })}>Renew</Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Loaded>
+      <div className="mt-2 flex flex-wrap items-end gap-2">
+        <Field label="What" htmlFor="cp-kind" error={fe.kind}>
+          <Select id="cp-kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
+            {COMPLIANCE_KINDS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+          </Select>
+        </Field>
+        {f.kind === "stamping" && (
+          <Field label="Nozzle" htmlFor="cp-nozzle" error={fe.nozzleId}>
+            <Select id="cp-nozzle" value={f.nozzleId} onChange={(e) => setF({ ...f, nozzleId: e.target.value })}>
+              <option value="">Choose</option>
+              {nozzles.map((n) => <option key={n.id} value={n.id}>{n.code}</option>)}
+            </Select>
+          </Field>
+        )}
+        {f.kind === "tank_calibration" && (
+          <Field label="Tank" htmlFor="cp-tank" error={fe.tankId}>
+            <Select id="cp-tank" value={f.tankId} onChange={(e) => setF({ ...f, tankId: e.target.value })}>
+              <option value="">Choose</option>
+              {tanks.map((t) => <option key={t.id} value={t.id}>{t.code}</option>)}
+            </Select>
+          </Field>
+        )}
+        <Field label="Licence or certificate no." htmlFor="cp-ref" error={fe.reference}><Input id="cp-ref" value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} /></Field>
+        <Field label="Valid until" htmlFor="cp-until" error={fe.validUntil}><Input id="cp-until" type="date" value={f.validUntil} onChange={(e) => setF({ ...f, validUntil: e.target.value })} /></Field>
+        <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Renew" : "Add"}</Button>
+        {f.id && <Button size="sm" variant="ghost" onClick={() => setF(blank)}>Cancel</Button>}
       </div>
     </Card>
   );
@@ -420,6 +570,15 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const [allocations, setAllocations] = useState(shift.allocations);
   const [tenders, setTenders] = useState(shift.tenders.map((t) => ({ ...t, reference: t.reference ?? "" })));
   const [counted, setCounted] = useState(shift.countedCash ?? "");
+  const [notes, setNotes] = useState<Record<string, string>>(Object.fromEntries(Object.entries(shift.cashCount ?? {}).map(([d, n]) => [d, String(n)])));
+  const noteCount = Object.fromEntries(Object.entries(notes).filter(([, n]) => n.trim() !== "").map(([d, n]) => [d, Number(n)]));
+  const noteTotal = Object.entries(noteCount).reduce((t, [d, n]) => t + Number(d) * n, 0);
+  const setNote = (d: string, n: string) => {
+    const next = { ...notes, [d]: n };
+    setNotes(next);
+    const total = Object.entries(next).reduce((t, [k, v]) => t + Number(k) * (Number(v) || 0), 0);
+    setCounted(total > 0 ? String(total) : counted);
+  };
   const [cashLines, setCashLines] = useState(shift.cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
     ref: c.customerId ?? c.employeeId ?? c.accountId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null })));
   const [slips, setSlips] = useState((shift.slips ?? []).map((x) => ({ ...x })));
@@ -443,7 +602,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference })),
       cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
         ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
-      countedCash: counted }),
+      countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) }),
     onSuccess: () => { toast.success("Shift saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -542,7 +701,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           </>)} />
         <ListCard title="Tenders for summary sales" open={open} rows={tenders} onChange={setTenders} blank={{ mode: "cash", amount: "", reference: "" }}
           render={(x, set) => (<>
-            <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="credit">Credit</option></Select>
+            <Select aria-label="Tender" value={x.mode} onChange={(e) => set({ ...x, mode: e.target.value })}><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="fleet">Fleet card</option><option value="credit">Credit</option></Select>
             <Input aria-label="Tender amount" inputMode="decimal" value={x.amount} onChange={(e) => set({ ...x, amount: e.target.value })} />
             <Input aria-label="Tender reference" value={x.reference} onChange={(e) => set({ ...x, reference: e.target.value })} />
             {x.receiptNo && <Badge tone="success">Receipt {x.receiptNo}</Badge>}
@@ -565,10 +724,22 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           <div>Expected cash ₹{c.expectedCash}</div>
           <Field label="Counted cash (₹)" htmlFor="sh-counted" error={fe.countedCash}><Input id="sh-counted" disabled={!open} inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} /></Field>
         </div>
+        <div className="mt-3">
+          <h3 className="mb-1 text-sm font-medium">Cash count by notes and coins</h3>
+          <div className="flex flex-wrap gap-2">
+            {DENOMINATIONS.map((d) => (
+              <Field key={d} label={`₹${d} ×`} htmlFor={`cc-${d}`}><Input id={`cc-${d}`} className="w-20" disabled={!open} inputMode="numeric" value={notes[d] ?? ""} onChange={(e) => setNote(d, e.target.value)} /></Field>
+            ))}
+          </div>
+          {noteTotal > 0 && <p className="mt-1 text-sm">Notes and coins add up to ₹{noteTotal}.</p>}
+          {fe.cashCount && <p className="text-sm text-destructive">{fe.cashCount}</p>}
+        </div>
       </Card>
     </div>
   );
 }
+
+const DENOMINATIONS = ["2000", "500", "200", "100", "50", "20", "10", "5", "2", "1"];
 
 type SlipRow = NonNullable<Shift["slips"]>[number];
 type Order = { id: string; no: number; customerId: string; customer: string; site: string; vehicle: string; itemId: string; item: string; litres: string;
@@ -800,9 +971,10 @@ type Report = {
 type Trip = { shiftId: string; day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
 type Dsr = {
   rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; sales: string;
-    book: string | null; closing: string | null; variation: string | null; variationPct: string | null }[];
-  totals: { tank: string; product: string; receipts: string; sales: string; testing: string; variation: string; variationPct: string | null }[];
+    book: string | null; closing: string | null; variation: string | null; variationPct: string | null; limitPct?: string | null; beyond?: boolean }[];
+  totals: { tank: string; product: string; receipts: string; sales: string; testing: string; variation: string; variationPct: string | null; beyond?: boolean }[];
 };
+type Margin = { product: string; litres: string; sales: string; saleRate: string | null; costRate: string | null; costFrom: string; marginRate: string | null; margin: string | null }[];
 type Shortages = { rows: { day: string; shift: number; employee: string; amount: string; note: string }[]; totals: { employee: string; amount: string }[] };
 type Salesmen = {
   rows: { day: string; shift: number; salesman: string; product: string; nozzles: string; litres: string; value: string }[];
@@ -821,6 +993,7 @@ export function PumpReportView() {
   const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const tp = usePump<Trip[]>(`report/trips?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const mg = usePump<Margin>(`report/margin?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const [routeShift, setRouteShift] = useState("");
   const rt = usePump<{ stops: { slipNo: string; customer: string; site: string | null; litres: string; latitude: string; longitude: string; pinnedAt: string; kmFromLast: string | null }[]; unpinned: number; km: string }>(
     `report/route?shift=${routeShift}`, allowed && !!routeShift);
@@ -914,7 +1087,7 @@ export function PumpReportView() {
             <h2 className="mb-2 font-medium">Daily Stock Register (DSR)</h2>
             {d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No pump day in these dates.</p> : (
               <Table>
-                <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening dip</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH></tr></THead>
+                <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening dip</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH><TH>Allowed</TH></tr></THead>
                 <tbody>
                   {d.rows.map((r) => (
                     <TR key={`${r.day}-${r.tank}`} data-dsr={`${r.day}-${r.tank}`}>
@@ -922,6 +1095,7 @@ export function PumpReportView() {
                       <TD className="tabular-nums">{r.opening ?? "—"}</TD><TD className="tabular-nums">{r.receipts}</TD><TD className="tabular-nums">{r.meter}</TD>
                       <TD className="tabular-nums">{r.testing}</TD><TD className="tabular-nums">{r.sales}</TD><TD className="tabular-nums">{r.book ?? "—"}</TD>
                       <TD className="tabular-nums">{r.closing ?? "—"}</TD><TD className="tabular-nums">{r.variation ?? "—"}</TD><TD className="tabular-nums">{r.variationPct ?? ""}</TD>
+                      <TD>{r.limitPct ? `${r.limitPct}%` : ""} {r.beyond && <Badge tone="danger">Beyond</Badge>}</TD>
                     </TR>
                   ))}
                   {d.totals.map((t) => (
@@ -929,6 +1103,29 @@ export function PumpReportView() {
                       <TD className="font-medium">Total</TD><TD><code>{t.tank}</code> · {t.product}</TD><TD /><TD className="tabular-nums font-medium">{t.receipts}</TD><TD />
                       <TD className="tabular-nums">{t.testing}</TD><TD className="tabular-nums font-medium">{t.sales}</TD><TD /><TD />
                       <TD className="tabular-nums font-medium">{t.variation}</TD><TD className="tabular-nums">{t.variationPct ?? ""}</TD>
+                      <TD>{t.beyond && <Badge tone="danger">Beyond</Badge>}</TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+        )}
+      </Loaded>
+      <Loaded query={mg}>
+        {(d) => (
+          <Card className="overflow-x-auto p-3">
+            <h2 className="mb-2 font-medium">Margin a litre</h2>
+            <p className="mb-2 text-sm text-muted-foreground">Billed value before tax against the cost a litre of fuel bought in these dates, or the last purchase before them.</p>
+            {d.length === 0 ? <p className="text-sm text-muted-foreground">No closed shift in these dates.</p> : (
+              <Table>
+                <THead><tr><TH>Product</TH><TH>Litres</TH><TH>Sales</TH><TH>Sale rate</TH><TH>Cost rate</TH><TH>Margin a litre</TH><TH>Margin</TH></tr></THead>
+                <tbody>
+                  {d.map((m) => (
+                    <TR key={m.product} data-margin={m.product}>
+                      <TD>{m.product}</TD><TD className="tabular-nums">{m.litres}</TD><TD className="tabular-nums">₹{m.sales}</TD><TD className="tabular-nums">{m.saleRate ?? "—"}</TD>
+                      <TD className="tabular-nums">{m.costRate ?? "No purchase yet"}{m.costRate && m.costFrom === "last" ? " (last purchase)" : ""}</TD>
+                      <TD className="tabular-nums">{m.marginRate ?? "—"}</TD><TD className="tabular-nums font-medium">{m.margin ? `₹${m.margin}` : "—"}</TD>
                     </TR>
                   ))}
                 </tbody>

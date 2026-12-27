@@ -328,7 +328,10 @@
   "pump_tank_charts": "inventory",
   "pump_densities": "inventory",
   "pump_trips": "inventory",
-  "pump_measure_checks": "inventory"
+  "pump_measure_checks": "inventory",
+  "pump_loss_limits": "inventory",
+  "pump_customer_vehicles": "inventory",
+  "pump_compliance": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

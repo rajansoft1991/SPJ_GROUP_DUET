@@ -59,8 +59,9 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		CustomerID     string `json:"customerId"`
 		BusinessTypeID string `json:"businessTypeId"`
-		CashAccountID  string `json:"cashAccountId"` // where cash tenders are received
-		BankAccountID  string `json:"bankAccountId"` // where UPI and card tenders are received
+		CashAccountID  string `json:"cashAccountId"`  // where cash tenders are received
+		BankAccountID  string `json:"bankAccountId"`  // where UPI and card tenders are received
+		FleetAccountID string `json:"fleetAccountId"` // the clearing account fleet card tenders wait in until the oil company pays
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -89,7 +90,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		}
 		return &id
 	}
-	cashAcc, bankAcc := account(in.CashAccountID, "cashAccountId"), account(in.BankAccountID, "bankAccountId")
+	cashAcc, bankAcc, fleetAcc := account(in.CashAccountID, "cashAccountId"), account(in.BankAccountID, "bankAccountId"), account(in.FleetAccountID, "fleetAccountId")
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -115,7 +116,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		if gstin != "" {
 			return fieldErrors{"customerId": "Summary sales are walk-in sales: choose an unregistered party, such as Cash sales."}
 		}
-		for field, acc := range map[string]*uuid.UUID{"cashAccountId": cashAcc, "bankAccountId": bankAcc} {
+		for field, acc := range map[string]*uuid.UUID{"cashAccountId": cashAcc, "bankAccountId": bankAcc, "fleetAccountId": fleetAcc} {
 			if acc == nil {
 				continue
 			}
@@ -133,14 +134,14 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_branches (branch_id, company_id, customer_id, business_type_id, cash_account_id, bank_account_id, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
-			ON CONFLICT (branch_id) DO UPDATE SET customer_id = $3, business_type_id = $4, cash_account_id = $5, bank_account_id = $6,
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_branches (branch_id, company_id, customer_id, business_type_id, cash_account_id, bank_account_id, fleet_account_id, updated_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $8, $7)
+			ON CONFLICT (branch_id) DO UPDATE SET customer_id = $3, business_type_id = $4, cash_account_id = $5, bank_account_id = $6, fleet_account_id = $8,
 			       updated_by = $7, updated_at = now()`,
-			branch, q.company, cust, t, cashAcc, bankAcc, q.p.UserID); err != nil {
+			branch, q.company, cust, t, cashAcc, bankAcc, q.p.UserID, fleetAcc); err != nil {
 			return err
 		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc})
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc})
 		return nil
 	})
 	if err != nil {
@@ -774,12 +775,12 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		return nil, nil
 	}
 	var party struct {
-		customer   uuid.UUID
-		name       string
-		cash, bank *uuid.UUID
+		customer          uuid.UUID
+		name              string
+		cash, bank, fleet *uuid.UUID
 	}
-	if err := tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.cash_account_id, p.bank_account_id FROM pump_branches p
-		JOIN customers c ON c.id = p.customer_id WHERE p.branch_id = $1`, branch).Scan(&party.customer, &party.name, &party.cash, &party.bank); err != nil {
+	if err := tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.cash_account_id, p.bank_account_id, p.fleet_account_id FROM pump_branches p
+		JOIN customers c ON c.id = p.customer_id WHERE p.branch_id = $1`, branch).Scan(&party.customer, &party.name, &party.cash, &party.bank, &party.fleet); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, problem(http.StatusConflict, "summary_party_missing", "Choose the party summary sales are billed to in Fuel station setup first.")
 		}
@@ -794,6 +795,10 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	for _, t := range tenders {
 		if t.mode == "cash" {
 			needCash = true
+		} else if t.mode == "fleet" {
+			if party.fleet == nil {
+				return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; the shift's fleet card tender waits there until the oil company pays.")
+			}
 		} else if party.bank == nil {
 			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the bank account for UPI and card in Fuel station setup first; the shift's "+strings.ToUpper(t.mode)+" tender is received there.")
 		}
@@ -815,12 +820,15 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	}
 	var numbers []string
 	for _, t := range tenders {
-		account := party.bank
-		if t.mode == "cash" {
+		account, mode := party.bank, t.mode
+		switch t.mode {
+		case "cash":
 			account = party.cash
+		case "fleet": // a card the oil company settles later: received into its clearing account
+			account, mode = party.fleet, "card"
 		}
 		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *account,
-			day: day, amount: t.amount, mode: t.mode, ref: t.ref, key: pumpKey("tender", t.id),
+			day: day, amount: t.amount, mode: mode, ref: t.ref, key: pumpKey("tender", t.id),
 			narration: fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, strings.ToUpper(t.mode))}, dues)
 		if err != nil {
 			return nil, err

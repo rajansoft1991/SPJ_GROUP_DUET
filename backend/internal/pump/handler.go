@@ -57,12 +57,19 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/dsr", h.dsr)
+		r.With(authz.Require(ResShift, authz.View)).Get("/report/margin", h.margin)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/trips", h.trips)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/route", h.route)
 		r.With(authz.Require(ResDip, authz.View)).Get("/dips", h.listDips)
 		r.With(authz.Require(ResDip, authz.Create)).Post("/dips", h.recordDip)
 		r.With(authz.Require(ResDip, authz.Approve)).Post("/dips/{dipID}/check", h.checkDip)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/delivery", h.setDelivery)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/loss-limits", h.setLossLimit)
+		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
+		r.With(authz.Require(ResSetup, authz.Edit)).Post("/compliance", h.saveCompliance)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/compliance/{complianceID}", h.saveCompliance)
+		r.With(authz.Require(ResSetup, authz.View)).Get("/customer-vehicles", h.customerVehicles)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/customer-vehicles", h.setCustomerVehicles)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/tanks/{tankID}/chart", h.getChart)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/tanks/{tankID}/chart", h.setChart)
 		r.With(authz.Require(ResShift, authz.View)).Get("/orders", h.listOrders)
@@ -258,6 +265,23 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out["tenderAccounts"] = accounts
+		type limit struct {
+			ItemID uuid.UUID `json:"itemId"`
+			Item   string    `json:"item"`
+			Pct    string    `json:"pct"`
+		}
+		lrows, err := tx.Query(q.ctx, `SELECT l.item_id, i.name, l.pct::text FROM pump_loss_limits l JOIN items i ON i.id = l.item_id WHERE l.branch_id = $1 ORDER BY i.name`, branch)
+		if err != nil {
+			return err
+		}
+		limits, err := pgx.CollectRows(lrows, func(r pgx.CollectableRow) (limit, error) {
+			var x limit
+			return x, r.Scan(&x.ItemID, &x.Item, &x.Pct)
+		})
+		if err != nil {
+			return err
+		}
+		out["lossLimits"] = limits
 		// The party and line of business summary sales are billed to.
 		type summary struct {
 			CustomerID     uuid.UUID  `json:"customerId"`
@@ -268,17 +292,21 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			CashAccount    *string    `json:"cashAccount"`
 			BankAccountID  *uuid.UUID `json:"bankAccountId"`
 			BankAccount    *string    `json:"bankAccount"`
+			FleetAccountID *uuid.UUID `json:"fleetAccountId"`
+			FleetAccount   *string    `json:"fleetAccount"`
 			DeliveryItemID *uuid.UUID `json:"deliveryItemId"` // Fuel On Call: what a delivery charge is billed as
 			DeliveryItem   *string    `json:"deliveryItem"`
 			DeliveryRate   *string    `json:"deliveryRate"` // a litre, tax included
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
-			       p.bank_account_id, ba.code || ' ' || ba.name, p.delivery_item_id, di.name, p.delivery_rate::text
+			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name, p.delivery_item_id, di.name, p.delivery_rate::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
 			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
+			  LEFT JOIN accounts fa ON fa.id = p.fleet_account_id
 			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
 			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
+				&sp.FleetAccountID, &sp.FleetAccount,
 				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
@@ -675,6 +703,24 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if receipts > 0 {
 			return problem(http.StatusConflict, "receipt_pending", fmt.Sprintf("%d tanker receipt(s) differ from their bill or challan and wait for their check.", receipts))
+		}
+		// The day's stock closes on a dip of every active tank taken after its last shift closed.
+		var missing []string
+		rows, err := tx.Query(q.ctx, `
+			SELECT t.code FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id AND t.is_active
+			 WHERE d.id = $1 AND NOT EXISTS (
+			   SELECT 1 FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
+			      AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date = d.day
+			      AND p.measured_at >= COALESCE((SELECT max(s.closed_at) FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
+			 ORDER BY t.code`, id)
+		if err != nil {
+			return err
+		}
+		if missing, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return problem(http.StatusConflict, "closing_dip_missing", "Take the closing dip of tank "+strings.Join(missing, ", ")+" after the day's last shift, then close the day.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err

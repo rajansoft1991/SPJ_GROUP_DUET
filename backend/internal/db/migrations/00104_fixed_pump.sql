@@ -111,6 +111,7 @@ CREATE TABLE pump_branches (
   business_type_id  uuid NOT NULL REFERENCES business_types(id),
   cash_account_id   uuid REFERENCES accounts(id),  -- where cash tenders are received
   bank_account_id   uuid REFERENCES accounts(id),  -- where UPI and card tenders are received
+  fleet_account_id  uuid REFERENCES accounts(id),  -- the clearing account fleet card tenders wait in until the oil company pays
   -- Fuel On Call Delivery: the service item a delivery charge is billed as, and its rate a litre
   -- (tax included) when a delivery gives no charge of its own.
   delivery_item_id  uuid REFERENCES items(id),
@@ -119,6 +120,49 @@ CREATE TABLE pump_branches (
   updated_by        uuid REFERENCES users(id),
   updated_at        timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
+-- The variation a branch allows for each product (evaporation and handling), as a percent of the
+-- litres sold. The DSR flags a loss beyond it.
+CREATE TABLE pump_loss_limits (
+  company_id  uuid NOT NULL,
+  branch_id   uuid NOT NULL,
+  item_id     uuid NOT NULL REFERENCES items(id),
+  pct         numeric(5,2) NOT NULL CHECK (pct >= 0 AND pct <= 10),
+  updated_by  uuid REFERENCES users(id),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (branch_id, item_id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
+-- A credit customer's vehicles allowed to fill on credit. When a customer keeps a list, a credit
+-- slip or delivery order for it names one of them. vehicle is kept upper case without spaces.
+CREATE TABLE pump_customer_vehicles (
+  company_id   uuid NOT NULL REFERENCES companies(id),
+  customer_id  uuid NOT NULL REFERENCES customers(id),
+  vehicle      text NOT NULL CHECK (vehicle ~ '^[A-Z0-9-]{1,20}$'),
+  updated_by   uuid REFERENCES users(id),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (customer_id, vehicle)
+);
+
+-- The licences, stampings and checks a branch keeps valid, with the date each runs out. A stamping
+-- names its nozzle, a tank calibration its tank.
+CREATE TABLE pump_compliance (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  branch_id    uuid NOT NULL,
+  kind         text NOT NULL CHECK (kind IN ('explosives_licence', 'stamping', 'fire_safety', 'trade_licence', 'pollution', 'tank_calibration', 'other')),
+  nozzle_id    uuid REFERENCES pump_nozzles(id),
+  tank_id      uuid REFERENCES pump_tanks(id),
+  reference    text NOT NULL CHECK (char_length(btrim(reference)) BETWEEN 1 AND 60),
+  valid_until  date NOT NULL,
+  note         text CHECK (note IS NULL OR char_length(note) <= 200),
+  updated_by   uuid REFERENCES users(id),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  CHECK (kind <> 'stamping' OR nozzle_id IS NOT NULL),
+  CHECK (kind <> 'tank_calibration' OR tank_id IS NOT NULL)
 );
 
 CREATE TABLE pump_days (
@@ -145,6 +189,7 @@ CREATE TABLE pump_shifts (
   status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
   opening_cash  numeric(14,2) NOT NULL DEFAULT 0 CHECK (opening_cash >= 0),
   counted_cash  numeric(14,2),
+  cash_count    jsonb,  -- the counted cash by denomination: rupee note or coin -> how many
   opened_by     uuid REFERENCES users(id),
   opened_at     timestamptz NOT NULL DEFAULT now(),
   closed_by     uuid REFERENCES users(id),
@@ -295,7 +340,7 @@ CREATE TABLE pump_tenders (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL,
   shift_id    uuid NOT NULL,
-  mode        text NOT NULL CHECK (mode IN ('cash', 'upi', 'card', 'credit')),
+  mode        text NOT NULL CHECK (mode IN ('cash', 'upi', 'card', 'fleet', 'credit')),  -- fleet: an oil company's fleet card
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
   reference   text CHECK (reference IS NULL OR char_length(reference) <= 60),
   payment_id  uuid UNIQUE REFERENCES payments(id),  -- the receipt a cash, UPI or card tender posted as
@@ -444,7 +489,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
+  FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_tank_charts', 'pump_branches', 'pump_loss_limits', 'pump_customer_vehicles', 'pump_compliance', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings', 'pump_rate_readings',
                            'pump_shift_bills', 'pump_orders', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips', 'pump_receipts', 'pump_densities', 'pump_trips', 'pump_measure_checks'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -464,6 +509,10 @@ CREATE POLICY branch_limit ON pump_branches AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_compliance AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
+CREATE POLICY branch_limit ON pump_loss_limits AS RESTRICTIVE
+  USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_measure_checks AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 CREATE POLICY branch_limit ON pump_densities AS RESTRICTIVE
@@ -481,7 +530,7 @@ ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (s
   'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
   'pos.return','finance.allocation','sales.delivery_challan'));
 DROP TABLE pump_measure_checks, pump_trips, pump_densities, pump_receipts, pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_orders, pump_shift_bills,
-  pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
+  pump_rate_readings, pump_readings, pump_shifts, pump_days, pump_compliance, pump_customer_vehicles, pump_loss_limits, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tank_charts, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

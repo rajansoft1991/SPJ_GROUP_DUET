@@ -86,3 +86,12 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
 - 5-litre measure check: each nozzle's check records what the measure read; off by more than 25 ml
   (the usual permissible error) fails, and a nozzle whose latest check failed cannot sell in a
   closing shift until a later check passes.
+- Gaps closed after the full Petroleum review (overview doc G1 to G8): the day closes only when each
+  active tank has a closing dip after the day's last shift; each product may carry an allowed loss
+  (0 to 10% of its sales) and the DSR flags a loss beyond it; a credit customer may carry a vehicle
+  list, and then slips and orders take only those vehicles; a fleet card tender posts as a card
+  receipt into the branch's fleet card clearing account (close refused until one is chosen); a
+  compliance register keeps licences, stamping per nozzle, tank calibration and safety checks with
+  overdue / due in 30 days / valid; the counted cash may be entered note by note (₹2000 to ₹1) and
+  must add up to the counted cash; a margin a litre report sets billed value before tax against the
+  cost a litre bought in the dates, or the last purchase before them. VAT on fuel waits on Rajan.

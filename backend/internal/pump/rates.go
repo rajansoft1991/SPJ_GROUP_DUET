@@ -95,3 +95,6 @@ func hasSummary(rs []resolveView) bool {
 	}
 	return false
 }
+
+// denominations are the rupee notes and coins a cash count takes.
+var denominations = map[string]bool{"2000": true, "500": true, "200": true, "100": true, "50": true, "20": true, "10": true, "5": true, "2": true, "1": true}

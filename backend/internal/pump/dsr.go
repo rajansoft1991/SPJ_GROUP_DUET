@@ -48,6 +48,8 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		Closing    *string `json:"closing"`
 		Variation  *string `json:"variation"`
 		VariationP *string `json:"variationPct"` // of the day's sales
+		LimitPct   *string `json:"limitPct"`     // the loss the branch allows for the product
+		Beyond     bool    `json:"beyond"`       // a loss beyond it
 	}
 	type total struct {
 		Tank       string  `json:"tank"`
@@ -57,6 +59,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		Testing    string  `json:"testing"`
 		Variation  string  `json:"variation"`
 		VariationP *string `json:"variationPct"`
+		Beyond     bool    `json:"beyond"`
 	}
 	out := struct {
 		Rows   []row   `json:"rows"`
@@ -66,6 +69,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		type tot struct {
 			product                            string
 			receipts, sales, testing, variance int64
+			limit                              *int64
 			varSales                           int64 // sales of the days with a variation
 		}
 		totals := map[string]*tot{}
@@ -91,7 +95,8 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 			       (SELECT COALESCE(sum(a.litres), 0) * 1000 FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND a.tank_id = t.id)::bigint,
 			       (SELECT (p.measured * 1000)::bigint FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
-			         AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date = d.day ORDER BY p.measured_at DESC LIMIT 1)
+			         AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date = d.day ORDER BY p.measured_at DESC LIMIT 1),
+			       (SELECT (l.pct * 100)::bigint FROM pump_loss_limits l WHERE l.branch_id = d.branch_id AND l.item_id = t.item_id)
 			  FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id JOIN items i ON i.id = t.item_id
 			 WHERE d.branch_id = $1 AND d.day BETWEEN $2 AND $3
 			 ORDER BY d.day, t.code`, branch, from, to)
@@ -101,9 +106,9 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var x row
-			var opening, closing *int64
+			var opening, closing, limit *int64
 			var receipts, meter, testing, sales int64
-			if err := rows.Scan(&x.Day, &x.DayStatus, &x.Tank, &x.Product, &opening, &receipts, &meter, &testing, &sales, &closing); err != nil {
+			if err := rows.Scan(&x.Day, &x.DayStatus, &x.Tank, &x.Product, &opening, &receipts, &meter, &testing, &sales, &closing, &limit); err != nil {
 				return err
 			}
 			x.Receipts, x.Meter, x.Testing, x.Sales = fx(receipts), fx(meter), fx(testing), fx(sales)
@@ -126,11 +131,20 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 					x.Variation, x.VariationP = &vs, pct(v, sales)
 					t.variance += v
 					t.varSales += sales
+					// a loss beyond the allowed percent of the day's sales
+					if limit != nil && v < 0 && -v*10000 > *limit*sales {
+						x.Beyond = true
+					}
 				}
 			}
 			if closing != nil {
 				c := fx(*closing)
 				x.Closing = &c
+			}
+			if limit != nil {
+				l := tax.FormatFixed(*limit, 2)
+				x.LimitPct = &l
+				t.limit = limit
 			}
 			out.Rows = append(out.Rows, x)
 		}
@@ -140,7 +154,8 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		for _, code := range order {
 			t := totals[code]
 			out.Totals = append(out.Totals, total{Tank: code, Product: t.product, Receipts: fx(t.receipts), Sales: fx(t.sales), Testing: fx(t.testing),
-				Variation: fx(t.variance), VariationP: pct(t.variance, t.varSales)})
+				Variation: fx(t.variance), VariationP: pct(t.variance, t.varSales),
+				Beyond: t.limit != nil && t.variance < 0 && -t.variance*10000 > *t.limit*t.varSales})
 		}
 		return nil
 	})

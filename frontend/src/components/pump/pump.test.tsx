@@ -76,6 +76,30 @@ describe("Fixed Pump shift", () => {
     expect((server.mutations()[0].body as { cashLines: object[] }).cashLines).toEqual([{ kind: "shortage", amount: "50.00", note: "Short", employeeId: "e1" }]);
   });
 
+  it("counts the cash note by note and sends the count with its total", async () => {
+    const { sdfa } = world();
+    server.on("GET", /\/pump\/shifts\/s1$/, shift);
+    server.on("PUT", /\/pump\/shifts\/s1$/, shift);
+    server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, []);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "EDIT", "APPROVE"] } }) }}>
+          <PumpShiftView shiftId="s1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    await userEvent.type(await screen.findByLabelText("₹500 ×"), "10");
+    await userEvent.type(screen.getByLabelText("₹100 ×"), "3");
+    expect(screen.getByText("Notes and coins add up to ₹5300.")).toBeTruthy();
+    expect((screen.getByLabelText("Counted cash (₹)") as HTMLInputElement).value).toBe("5300");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ countedCash: "5300", cashCount: { "500": 10, "100": 3 } });
+  });
+
   it("records a tanker receipt against an approved bill line and offers its check", async () => {
     const { sdfa } = world();
     server.on("GET", /\/pump\/setup/, { tanks: [{ id: "t1", code: "T1", item: "High speed diesel", itemId: "hsd", active: true }], nozzles: [], rates: [], days: [], summaryParty: null, tenderAccounts: [] });

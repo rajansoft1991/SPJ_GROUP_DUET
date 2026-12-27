@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-629 routes are registered under /api/v1; 21 are in the contract. 22 frontend call sites name a path whose module could not be worked out and are not checked.
+636 routes are registered under /api/v1; 21 are in the contract. 24 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -30,7 +30,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 38 | 0 | 21 |
+| c/pump | 45 | 0 | 26 |
 | c/purchase | 55 | 0 | 45 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -401,6 +401,12 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pos/sessions/{sessionID}/close` | mfa-ready | company | yes | not yet | components/pos/session-detail.tsx |
 | PUT | `/c/{companyID}/pump/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | PUT | `/c/{companyID}/pump/branches/{branchID}/delivery` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/pump/branches/{branchID}/loss-limits` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/compliance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| POST | `/c/{companyID}/pump/compliance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| PUT | `/c/{companyID}/pump/compliance/{complianceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| GET | `/c/{companyID}/pump/customer-vehicles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| PUT | `/c/{companyID}/pump/customer-vehicles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/days/{dayID}/close` | mfa-ready | company | yes | not yet | none found |
@@ -424,6 +430,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/receipts/{receiptID}/check` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/report/dsr` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/report/margin` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/route` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/salesmen` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/report/shortages` | mfa-ready | company | yes | not yet | none found |
