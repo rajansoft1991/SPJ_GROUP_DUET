@@ -68,16 +68,6 @@ CREATE TRIGGER pack_buckets_follow_stock
   AFTER INSERT OR UPDATE OF manufacturer_id, packing_size_id ON stock_moves
   FOR EACH ROW EXECUTE FUNCTION pack_bucket_follow_stock();
 
-CREATE OR REPLACE FUNCTION d24_maker_stock(p_branch uuid, p_as_of date)
-RETURNS TABLE (item_id uuid, manufacturer_id uuid, packing_size_id uuid, quantity numeric)
-LANGUAGE sql STABLE AS $f$
-  SELECT m.item_id, m.manufacturer_id, m.packing_size_id, sum(m.qty)
-    FROM stock_moves m
-   WHERE m.branch_id = p_branch AND m.move_date <= p_as_of
-   GROUP BY m.item_id, m.manufacturer_id, m.packing_size_id
-  HAVING sum(m.qty) <> 0
-$f$;
-
 -- +goose Down
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION pack_bucket_follow_stock() RETURNS trigger
@@ -109,34 +99,6 @@ BEGIN
   RETURN NEW;
 END
 $$;
--- +goose StatementEnd
-
--- +goose StatementBegin
-CREATE OR REPLACE FUNCTION d24_maker_stock(p_branch uuid, p_as_of date)
-RETURNS TABLE (item_id uuid, manufacturer_id uuid, packing_size_id uuid, quantity numeric)
-LANGUAGE sql STABLE AS $f$
-  SELECT m.item_id, l.mk, l.pk, sum(m.qty)
-    FROM stock_moves m
-    LEFT JOIN LATERAL (
-      SELECT x.manufacturer_id AS mk, x.packing_size_id AS pk FROM sales_invoice_lines x
-       WHERE m.doc_type = 'sales.invoice' AND x.invoice_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM purchase_bill_lines x
-       WHERE m.doc_type = 'purchase.bill' AND x.bill_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM stock_doc_lines x
-       WHERE m.doc_type IN ('inventory.stock_adjustment', 'inventory.stock_transfer') AND x.doc_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM delivery_challan_lines x
-       WHERE m.doc_type = 'sales.delivery_challan' AND x.challan_id = m.doc_id AND x.line_no = m.line_no
-      UNION ALL
-      SELECT x.manufacturer_id, x.packing_size_id FROM godown_transfer_lines x
-       WHERE m.doc_type = 'inventory.godown_transfer' AND x.transfer_id = m.doc_id AND x.line_no = m.line_no
-      LIMIT 1) l ON true
-   WHERE m.branch_id = p_branch AND m.move_date <= p_as_of
-   GROUP BY m.item_id, l.mk, l.pk
-  HAVING sum(m.qty) <> 0
-$f$;
 -- +goose StatementEnd
 
 DROP TRIGGER pack_buckets_follow_stock ON stock_moves;
