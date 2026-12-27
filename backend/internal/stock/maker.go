@@ -138,15 +138,21 @@ func placeGodownTransferMakers(ctx context.Context, tx pgx.Tx, transferID uuid.U
 		   AND NOT m.reversal`, transferID)
 }
 
-// PlaceNoteMoves copies the source invoice or bill line's manufacturer and pack onto a return.
+// PlaceNoteMoves copies the dispatched stock move's manufacturer and pack onto a return.
+// A challan-billed invoice line uses the challan move; a direct line uses the invoice move.
 func PlaceNoteMoves(ctx context.Context, tx pgx.Tx, noteID uuid.UUID) error {
 	return placeMakers(ctx, tx, `
-		UPDATE stock_moves m SET manufacturer_id = COALESCE(s.manufacturer_id, p.manufacturer_id),
-		                         packing_size_id = COALESCE(s.packing_size_id, p.packing_size_id)
+		UPDATE stock_moves m SET manufacturer_id = src.manufacturer_id, packing_size_id = src.packing_size_id
 		  FROM notes d
 		  JOIN note_lines l ON l.note_id = d.id
-		  LEFT JOIN sales_invoice_lines s ON d.kind = 'credit_note' AND s.invoice_id = d.invoice_id AND s.line_no = l.doc_line_no
-		  LEFT JOIN purchase_bill_lines p ON d.kind = 'debit_note' AND p.bill_id = d.bill_id AND p.line_no = l.doc_line_no
+		  LEFT JOIN sales_invoices inv ON d.kind = 'credit_note' AND inv.id = d.invoice_id
+		  LEFT JOIN sales_invoice_lines il ON d.kind = 'credit_note' AND il.invoice_id = d.invoice_id AND il.line_no = l.doc_line_no
+		  JOIN stock_moves src ON NOT src.reversal
+		   AND ((d.kind = 'credit_note' AND il.challan_line_no IS NOT NULL AND src.doc_type = 'sales.delivery_challan'
+		         AND src.doc_id = inv.challan_id AND src.line_no = il.challan_line_no)
+		     OR (d.kind = 'credit_note' AND il.challan_line_no IS NULL AND src.doc_type = 'sales.invoice'
+		         AND src.doc_id = d.invoice_id AND src.line_no = l.doc_line_no)
+		     OR (d.kind = 'debit_note' AND src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id AND src.line_no = l.doc_line_no))
 		 WHERE m.doc_id = $1 AND d.id = $1 AND l.line_no = m.line_no AND NOT m.reversal
 		   AND m.doc_type IN ('sales.credit_note', 'purchase.debit_note')`, noteID)
 }
@@ -168,29 +174,42 @@ func NoteMakersShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, o
 		return err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.item_id, (l.quantity * 1000)::bigint,
-		       COALESCE(s.manufacturer_id, p.manufacturer_id), COALESCE(s.packing_size_id, p.packing_size_id)
+		SELECT m.item_id, (m.qty * 1000)::bigint, m.godown_id, m.manufacturer_id, m.packing_size_id
+		  FROM stock_moves m
+		 WHERE m.doc_id = $1 AND NOT m.reversal AND m.qty > 0
+		   AND m.doc_type IN ('sales.credit_note', 'purchase.debit_note')
+		UNION ALL
+		SELECT l.item_id, (l.quantity * 1000)::bigint, src.godown_id, src.manufacturer_id, src.packing_size_id
 		  FROM notes d
 		  JOIN note_lines l ON l.note_id = d.id
-		  LEFT JOIN sales_invoice_lines s ON d.kind = 'credit_note' AND s.invoice_id = d.invoice_id AND s.line_no = l.doc_line_no
-		  LEFT JOIN purchase_bill_lines p ON d.kind = 'debit_note' AND p.bill_id = d.bill_id AND p.line_no = l.doc_line_no
-		 WHERE d.id = $1 AND l.item_id IS NOT NULL`, noteID)
+		  JOIN stock_moves src ON src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id
+		   AND src.line_no = l.doc_line_no AND NOT src.reversal
+		 WHERE d.id = $1 AND d.kind = 'debit_note' AND d.reason = 'return' AND l.item_id IS NOT NULL
+		   AND NOT EXISTS (
+		     SELECT 1 FROM stock_moves m
+		      WHERE m.doc_type = 'purchase.debit_note' AND m.doc_id = d.id AND NOT m.reversal)`, noteID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type need struct {
-		item        uuid.UUID
-		qty         int64
-		maker, pack *uuid.UUID
+		item          uuid.UUID
+		qty           int64
+		godown, maker *uuid.UUID
+		pack          *uuid.UUID
 	}
 	grouped := map[string]need{}
 	for rows.Next() {
 		var n need
-		if err := rows.Scan(&n.item, &n.qty, &n.maker, &n.pack); err != nil {
+		var godown *uuid.UUID
+		if err := rows.Scan(&n.item, &n.qty, &godown, &n.maker, &n.pack); err != nil {
 			return err
 		}
+		n.godown = godown
 		k := n.item.String()
+		if godown != nil {
+			k += godown.String()
+		}
 		if n.maker != nil {
 			k += n.maker.String()
 		}
@@ -198,7 +217,7 @@ func NoteMakersShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, o
 			k += n.pack.String()
 		}
 		g := grouped[k]
-		g.item, g.maker, g.pack = n.item, n.maker, n.pack
+		g.item, g.godown, g.maker, g.pack = n.item, godown, n.maker, n.pack
 		g.qty += n.qty
 		grouped[k] = g
 	}
@@ -206,7 +225,7 @@ func NoteMakersShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, o
 		return err
 	}
 	for _, n := range grouped {
-		msg, err := MakerShort(ctx, tx, branch, n.item, nil, n.maker, n.pack, n.qty, on)
+		msg, err := MakerShort(ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty, on)
 		if err != nil {
 			return err
 		}
@@ -303,12 +322,17 @@ func makerLineQuery(docType string) (string, bool) {
 			FROM godown_transfers d JOIN godown_transfer_lines l ON l.transfer_id = d.id
 			WHERE d.id = $1`, true
 	case DocCreditNote, DocDebitNote:
-		return `SELECT d.branch_id, l.item_id, l.line_no,
-			       COALESCE(s.manufacturer_id, p.manufacturer_id), COALESCE(s.packing_size_id, p.packing_size_id)
+		return `SELECT d.branch_id, l.item_id, l.line_no, src.manufacturer_id, src.packing_size_id
 			FROM notes d
 			JOIN note_lines l ON l.note_id = d.id
-			LEFT JOIN sales_invoice_lines s ON d.kind = 'credit_note' AND s.invoice_id = d.invoice_id AND s.line_no = l.doc_line_no
-			LEFT JOIN purchase_bill_lines p ON d.kind = 'debit_note' AND p.bill_id = d.bill_id AND p.line_no = l.doc_line_no
+			LEFT JOIN sales_invoices inv ON d.kind = 'credit_note' AND inv.id = d.invoice_id
+			LEFT JOIN sales_invoice_lines il ON d.kind = 'credit_note' AND il.invoice_id = d.invoice_id AND il.line_no = l.doc_line_no
+			JOIN stock_moves src ON NOT src.reversal
+			 AND ((d.kind = 'credit_note' AND il.challan_line_no IS NOT NULL AND src.doc_type = 'sales.delivery_challan'
+			       AND src.doc_id = inv.challan_id AND src.line_no = il.challan_line_no)
+			   OR (d.kind = 'credit_note' AND (il.challan_line_no IS NULL OR il.invoice_id IS NULL) AND src.doc_type = 'sales.invoice'
+			       AND src.doc_id = d.invoice_id AND src.line_no = l.doc_line_no)
+			   OR (d.kind = 'debit_note' AND src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id AND src.line_no = l.doc_line_no))
 			WHERE d.id = $1 AND l.item_id IS NOT NULL`, true
 	}
 	return "", false

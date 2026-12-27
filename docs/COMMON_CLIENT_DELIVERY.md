@@ -11,6 +11,9 @@ This note classifies the open T01–T64 rows. Verified rows are reused. Only a c
 | Stock | Godown shortage used an undated total and ignored the three Allow Negative Stock flags | Dated godown quantity; a sale may go below that godown only when product, company and branch each allow it | `TestClientDeliveryStockAndNotes` |
 | Stock | Challan and invoice godown demand was checked line by line | Demand is grouped by item and godown; a challan-billed invoice line is not checked again | same test, challan path in code |
 | Stock | A credit-note return did not restore the source godown | Return moves take the source invoice or bill godown | `TestClientDeliveryStockAndNotes` |
+| Stock | A credit return from a challan-billed invoice looked only for a sales-invoice move, so godown, manufacturer, pack and cost missed the challan dispatch | Linked lines use the saved challan move; direct lines use the invoice move; the invoice still writes no second outflow | `TestChallanInvoiceCreditReturn` |
+| Stock | Credit-note cancel checked branch quantity and maker/pack, and maker/pack ignored godown | Cancel groups the credited move by godown, manufacturer and pack, and refuses when that godown cannot cover the reversal on the note date | `TestChallanInvoiceCreditReturn` |
+| Stock | Adjustment and received-transfer cancel did not check the named godown | Cancel refuses when the original inward godown no longer holds the quantity | `TestChallanInvoiceCreditReturn` |
 | Stock | Inventory outward documents did not check godown quantity | Outward stock documents refuse a godown shortage | code path in `inventory/docs.go` |
 | T64 | Value-only notes and returns were not one proved path with the godown controls | Return restores stock; a later price note leaves stock unchanged | `TestClientDeliveryStockAndNotes` |
 | T10 | A company customer, supplier or item save that changed nothing still wrote Updated by and Updated at | A no-op save leaves the record and its attribution | `TestClientDeliveryStockAndNotes` |
@@ -46,4 +49,6 @@ Negative stock on inventory documents, debit-note returns and godown transfers s
 - T56 MASTER-07 Keep
 - Duet migration handoff `00105`
 
-No schema change in this batch. Live flags, production and #126 were not touched.
+T62, Card/Table and the master/register proof from the earlier #128 head stay reused. No schema change in this batch. Live flags, production and #126 were not touched.
+
+External UAT still needs T03 live scope rollout, T14 staging, devices and mailbox, T24 A39, T56 MASTER-07 Keep, and the Duet `00105` handoff.

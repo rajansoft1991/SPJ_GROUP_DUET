@@ -675,6 +675,9 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
 					return issueErr(err)
 				}
+				if err := stock.CreditCancelGodownShort(q.ctx, tx, id, s.branch, s.date); err != nil {
+					return issueErr(err)
+				}
 			}
 			if err := stock.Note(q.ctx, tx, id, q.p.UserID, true); err != nil {
 				return err

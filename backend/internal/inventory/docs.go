@@ -914,6 +914,9 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		if err := d.checkCancelMakers(q, tx, id, s.branch, s.date); err != nil {
 			return false, err
 		}
+		if err := d.checkCancelGodowns(q, tx, id, s.branch, s.date); err != nil {
+			return false, err
+		}
 		return overrode, nil
 	}
 	if s.to == nil {
@@ -955,7 +958,57 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	if err != nil {
 		return false, issueErr(err)
 	}
+	if err := d.checkCancelGodowns(q, tx, id, *s.to, on); err != nil {
+		return false, err
+	}
 	return overrode, nil
+}
+
+// checkCancelGodowns refuses a cancel that would take a named godown below the quantity
+// the original inward move put there. Stock in another godown does not cover it.
+func (d *docs) checkCancelGodowns(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id
+		  FROM stock_moves
+		 WHERE doc_id = $1 AND branch_id = $2 AND NOT reversal AND qty > 0`, id, branch)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	grouped := map[string]struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		var godown *uuid.UUID
+		if err := rows.Scan(&item, &qty, &godown); err != nil {
+			return err
+		}
+		if godown == nil {
+			continue
+		}
+		k := item.String() + godown.String()
+		g := grouped[k]
+		g.item, g.godown = item, godown
+		g.qty += qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, g := range grouped {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, g.item, g.godown, g.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("godown_short", msg)
+		}
+	}
+	return nil
 }
 
 // qtyText writes thousandths without trailing zeros: 12500 → "12.5".

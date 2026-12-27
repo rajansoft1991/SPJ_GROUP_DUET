@@ -226,12 +226,74 @@ func PlaceNoteGodowns(ctx context.Context, tx pgx.Tx, noteID uuid.UUID) error {
 		UPDATE stock_moves m SET godown_id = src.godown_id
 		  FROM notes d
 		  JOIN note_lines l ON l.note_id = d.id
-		  JOIN stock_moves src ON src.line_no = l.doc_line_no AND NOT src.reversal AND src.godown_id IS NOT NULL
-		   AND ((d.kind = 'credit_note' AND src.doc_type = 'sales.invoice' AND src.doc_id = d.invoice_id)
-		     OR (d.kind = 'debit_note' AND src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id))
+		  LEFT JOIN sales_invoices inv ON d.kind = 'credit_note' AND inv.id = d.invoice_id
+		  LEFT JOIN sales_invoice_lines il ON d.kind = 'credit_note' AND il.invoice_id = d.invoice_id AND il.line_no = l.doc_line_no
+		  JOIN stock_moves src ON NOT src.reversal AND src.godown_id IS NOT NULL
+		   AND ((d.kind = 'credit_note' AND il.challan_line_no IS NOT NULL AND src.doc_type = 'sales.delivery_challan'
+		         AND src.doc_id = inv.challan_id AND src.line_no = il.challan_line_no)
+		     OR (d.kind = 'credit_note' AND il.challan_line_no IS NULL AND src.doc_type = 'sales.invoice'
+		         AND src.doc_id = d.invoice_id AND src.line_no = l.doc_line_no)
+		     OR (d.kind = 'debit_note' AND src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id AND src.line_no = l.doc_line_no))
 		 WHERE m.doc_id = $1 AND d.id = $1 AND l.line_no = m.line_no AND NOT m.reversal
 		   AND m.doc_type IN ('sales.credit_note', 'purchase.debit_note')`, noteID)
 	return err
+}
+
+// CreditCancelGodownShort refuses a credit-note cancel that would take the returned quantity
+// out of a godown that does not hold it on the note date. Stock in another godown does not count.
+// A return that stayed unassigned keeps that history and is checked only at the branch.
+func CreditCancelGodownShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, on time.Time) error {
+	var placed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'stock_moves' AND column_name = 'godown_id')`).Scan(&placed); err != nil {
+		return err
+	}
+	if !placed {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id
+		  FROM stock_moves
+		 WHERE doc_type = 'sales.credit_note' AND doc_id = $1 AND NOT reversal AND qty > 0`, noteID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.godown); err != nil {
+			return err
+		}
+		if n.godown == nil {
+			continue
+		}
+		k := n.item.String() + n.godown.String()
+		g := grouped[k]
+		g.item, g.godown = n.item, n.godown
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := GodownShort(ctx, tx, branch, n.item, n.godown, n.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return GodownError{Msg: msg}
+		}
+	}
+	return nil
 }
 
 // NoteGodownShort refuses a debit-note return that would take more from the source godown than
