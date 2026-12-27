@@ -18,16 +18,19 @@ import (
 // nothing until it is approved.
 
 type billableLine struct {
-	LineNo    int        `json:"lineNo"`
-	ItemID    *uuid.UUID `json:"itemId"`
-	ItemCode  string     `json:"itemCode"`
-	ItemName  string     `json:"itemName"`
-	Unit      string     `json:"unit"`
-	GodownID  *uuid.UUID `json:"godownId"`
-	Quantity  string     `json:"quantity"`
-	Billed    string     `json:"billed"`
-	InDrafts  string     `json:"inDrafts"`
-	Remaining string     `json:"remaining"`
+	LineNo   int        `json:"lineNo"`
+	ItemID   *uuid.UUID `json:"itemId"`
+	ItemCode string     `json:"itemCode"`
+	ItemName string     `json:"itemName"`
+	Unit     string     `json:"unit"`
+	GodownID *uuid.UUID `json:"godownId"`
+	// The manufacturer and pack the challan line was picked with; the invoice line carries them.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
+	Quantity       string     `json:"quantity"`
+	Billed         string     `json:"billed"`
+	InDrafts       string     `json:"inDrafts"`
+	Remaining      string     `json:"remaining"`
 }
 
 type billableChallan struct {
@@ -63,7 +66,7 @@ func (h *Handler) billableChallan(w http.ResponseWriter, r *http.Request) {
 		}
 		out.ChallanDate = day.Format(tax.DateLayout)
 		rows, err := tx.Query(q.ctx, `
-			SELECT l.line_no, l.item_id, COALESCE(it.code, ''), COALESCE(it.name, ''), COALESCE(it.unit, ''), l.godown_id,
+			SELECT l.line_no, l.item_id, COALESCE(it.code, ''), COALESCE(it.name, ''), COALESCE(it.unit, ''), l.godown_id, l.manufacturer_id, l.packing_size_id,
 			       trim_scale(l.quantity)::text,
 			       trim_scale(COALESCE(sum(il.quantity) FILTER (WHERE i.status = 'posted'), 0))::text,
 			       trim_scale(COALESCE(sum(il.quantity) FILTER (WHERE i.status = 'draft'), 0))::text,
@@ -73,14 +76,14 @@ func (h *Handler) billableChallan(w http.ResponseWriter, r *http.Request) {
 			  LEFT JOIN sales_invoices i ON i.challan_id = l.challan_id AND i.deleted_at IS NULL
 			  LEFT JOIN sales_invoice_lines il ON il.invoice_id = i.id AND il.challan_line_no = l.line_no
 			 WHERE l.challan_id = $1
-			 GROUP BY l.line_no, l.item_id, it.code, it.name, it.unit, l.godown_id, l.quantity
+			 GROUP BY l.line_no, l.item_id, it.code, it.name, it.unit, l.godown_id, l.manufacturer_id, l.packing_size_id, l.quantity
 			 ORDER BY l.line_no`, id)
 		if err != nil {
 			return err
 		}
 		out.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (billableLine, error) {
 			var b billableLine
-			err := row.Scan(&b.LineNo, &b.ItemID, &b.ItemCode, &b.ItemName, &b.Unit, &b.GodownID, &b.Quantity, &b.Billed, &b.InDrafts, &b.Remaining)
+			err := row.Scan(&b.LineNo, &b.ItemID, &b.ItemCode, &b.ItemName, &b.Unit, &b.GodownID, &b.ManufacturerID, &b.PackID, &b.Quantity, &b.Billed, &b.InDrafts, &b.Remaining)
 			return b, err
 		})
 		if err != nil {

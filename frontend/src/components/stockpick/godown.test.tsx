@@ -58,7 +58,7 @@ describe("godown screens", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save transfer" }));
     await waitFor(() => expect(server.mutations()).toHaveLength(1));
     const m = server.mutations()[0];
-    expect(m.body).toMatchObject({ fromGodownId: "g1", toGodownId: "g2", lines: [{ itemId: "i1", quantity: "10" }] });
+    expect(m.body).toMatchObject({ fromGodownId: "g1", toGodownId: "g2", lines: [{ itemId: "i1", quantity: "10", manufacturerId: null, packId: null }] });
     expect(m.key).toBeTruthy();
   });
 
@@ -73,6 +73,31 @@ describe("godown screens", () => {
     const loose = document.querySelector('[data-row="CEM/none"]') as HTMLElement;
     expect(loose.textContent).toContain("Not placed");
     expect(loose.textContent).toContain("10");
+  });
+
+  it("saves a challan line with the picked manufacturer and pack", async () => {
+    server.on("GET", /\/places\/godowns\?/, godowns);
+    server.on("GET", /\/sales\/delivery-challans$/, { challans: [] });
+    server.on("GET", /\/sales\/invoices\/customers\?/, { items: [{ id: "cu1", code: "CU1", name: "Synthetic customer" }] });
+    server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [stockRow] });
+    server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: "p1", manufacturerRequired: true,
+      manufacturers: [{ id: "m1", code: "MKA", name: "Maker A", packs: [{ id: "k1", code: "BAG1", name: "Bag", quantity: "1", unit: "BAG", itemQuantity: "1" }] }],
+      units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
+    server.on("POST", /\/sales\/delivery-challans$/, { id: "dc1", version: 1 }, 201);
+    wrap(<DeliveryChallansView />);
+    await userEvent.type(await screen.findByLabelText("Customer"), "CU");
+    await userEvent.click(await screen.findByText("Synthetic customer"));
+    await userEvent.click(screen.getByRole("button", { name: "Pick from stock" }));
+    const r = (await screen.findByText("Synthetic cement")).closest("[data-item]") as HTMLElement;
+    await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
+    await userEvent.selectOptions(screen.getByLabelText("Pack"), "k1");
+    await userEvent.clear(screen.getByLabelText("Packs"));
+    await userEvent.type(screen.getByLabelText("Packs"), "4");
+    await userEvent.click(screen.getByRole("button", { name: "Add line" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save challan" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ customerId: "cu1", lines: [{ itemId: "i1", quantity: "4", manufacturerId: "m1", packId: "k1" }] });
   });
 
   it("approves a draft challan with its version", async () => {

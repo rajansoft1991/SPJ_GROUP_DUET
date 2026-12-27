@@ -77,13 +77,13 @@ beforeEach(() => {
 });
 
 describe("invoice from a delivery challan", () => {
-  it("brings the remaining challan lines and saves them with the challan link", async () => {
+  it("brings the remaining challan lines and saves them with the challan link, manufacturer and pack", async () => {
     const server = setup();
     server.on("GET", /\/sales\/delivery-challans\/dc1\/billable$/, {
       id: "dc1", number: "OVPLDC2627000001", status: "posted", branchId: "b-pl", customerId: "cu1", customerCode: "CU1", customerName: "Synthetic customer",
       challanDate: "2026-06-15", canBill: true,
       lines: [
-        { lineNo: 1, itemId: "i1", itemCode: "ITM", itemName: "Synthetic cement", unit: "BAG", godownId: "g1", quantity: "5", billed: "2", inDrafts: "0", remaining: "3" },
+        { lineNo: 1, itemId: "i1", itemCode: "ITM", itemName: "Synthetic cement", unit: "BAG", godownId: "g1", manufacturerId: "m1", packId: "k1", quantity: "5", billed: "2", inDrafts: "0", remaining: "3" },
       ],
     });
     const u = userEvent.setup();
@@ -96,7 +96,7 @@ describe("invoice from a delivery challan", () => {
     await waitFor(() => expect(server.mutations().length).toBeGreaterThan(0));
     const post = server.mutations().find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
     expect(post?.body).toMatchObject({ branchId: "b-pl", customerId: "cu1", challanId: "dc1",
-      lines: [{ itemId: "i1", quantity: "3", challanLineNo: 1, godownId: "g1" }] });
+      lines: [{ itemId: "i1", quantity: "3", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
   });
 
   it("refuses a challan that has nothing left to bill", async () => {

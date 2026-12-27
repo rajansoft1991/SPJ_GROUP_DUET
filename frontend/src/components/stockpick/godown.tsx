@@ -28,7 +28,7 @@ import { StockPicker, type Picked } from "./stock-picker";
  */
 
 type Godown = { id: string; branchId: string; code: string; name: string; active: boolean };
-type Line = { itemId: string; label: string; quantity: string; godownId: string };
+type Line = { itemId: string; label: string; quantity: string; godownId: string; manufacturerId: string | null; packId: string | null };
 const ddmmyyyy = (d: string) => d.split("-").reverse().join("/");
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 
@@ -97,7 +97,7 @@ export function DeliveryChallansView() {
   const refresh = () => qc.invalidateQueries({ queryKey: ["challans", companyId] });
   const create = useMutation({
     mutationFn: () => api<{ id: string }>(`/c/${companyId}/sales/delivery-challans`, { method: "POST", headers: { "Idempotency-Key": key },
-      body: { branchId: branch, customerId: customer?.id, challanDate: date, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, godownId: l.godownId || null })) } }),
+      body: { branchId: branch, customerId: customer?.id, challanDate: date, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, godownId: l.godownId || null, manufacturerId: l.manufacturerId, packId: l.packId })) } }),
     onSuccess: () => { toast.success("Delivery challan saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -108,7 +108,10 @@ export function DeliveryChallansView() {
   });
   const fe = fieldErrors(create.error);
   const branchName = (id: string) => company.branches.find((b) => b.id === id)?.name ?? id;
-  const onPick = (p: Picked) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "" }]); setPicking(false); };
+  const onPick = (p: Picked) => {
+    setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]);
+    setPicking(false);
+  };
   return (
     <div className="space-y-4">
       <PageHeader title="Delivery challans" description="Goods sent to a customer before the bill. Approval moves the stock; the invoice made from the challan later does not move it again." />
@@ -177,7 +180,7 @@ export function GodownTransfersView() {
   const refresh = () => { qc.invalidateQueries({ queryKey: ["godown-transfers", companyId] }); qc.invalidateQueries({ queryKey: ["godown-stock", companyId] }); };
   const create = useMutation({
     mutationFn: () => api(`/c/${companyId}/inventory/godown-transfers`, { method: "POST", headers: { "Idempotency-Key": key },
-      body: { branchId: branch, date, fromGodownId: from, toGodownId: to, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })) } }),
+      body: { branchId: branch, date, fromGodownId: from, toGodownId: to, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, manufacturerId: l.manufacturerId, packId: l.packId })) } }),
     onSuccess: () => { toast.success("Godown transfer saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -210,7 +213,7 @@ export function GodownTransfersView() {
         {create.error && !Object.keys(fe).length && <Alert tone="error" className="sm:col-span-4">{errorMessage(create.error)}</Alert>}
         <div className="sm:col-span-4"><Button loading={create.isPending} disabled={!from || !to || lines.length === 0} onClick={() => create.mutate()}>Save transfer</Button></div>
       </Card>
-      {picking && <StockPicker branchId={branch} asOf={date} purpose="transfer" onPick={(p) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}`, quantity: p.quantity, godownId: "" }]); setPicking(false); }} onClose={() => setPicking(false)} />}
+      {picking && <StockPicker branchId={branch} asOf={date} purpose="transfer" onPick={(p) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]); setPicking(false); }} onClose={() => setPicking(false)} />}
       <Card className="overflow-x-auto">
         {(list.data?.transfers ?? []).length === 0 ? (
           <EmptyState icon={<Warehouse />} title="No godown transfer yet">Saved transfers show here.</EmptyState>

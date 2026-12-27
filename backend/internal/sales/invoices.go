@@ -245,6 +245,22 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
 		}
+		// Duet D2.5: a line that bills a challan line carries that line's manufacturer and pack.
+		if p.in.ChallanID != nil && l.challanLine != nil {
+			var cm, cp *uuid.UUID
+			err := tx.QueryRow(q.ctx, `SELECT manufacturer_id, packing_size_id FROM delivery_challan_lines WHERE challan_id = $1 AND line_no = $2`,
+				*p.in.ChallanID, *l.challanLine).Scan(&cm, &cp)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return err
+			case l.maker == nil && l.pack == nil:
+				p.lines[i].maker, p.lines[i].pack = cm, cp
+				l = p.lines[i]
+			case !sameItem(l.maker, cm) || !sameItem(l.pack, cp):
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): "Use the manufacturer and pack of the delivery challan line."})
+			}
+		}
 		if problem, err := lineMakerProblem(q.ctx, tx, l.itemID, l.maker, l.pack); err != nil {
 			return err
 		} else if problem != "" {

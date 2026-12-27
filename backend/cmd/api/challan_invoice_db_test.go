@@ -123,7 +123,15 @@ func TestChallanCreateInvoice(t *testing.T) {
 // an item (500 g = 0.5 kg); inward takes a zero-stock item; a line keeps the manufacturer and
 // pack ids on save and reopen; Manufacturer Required needs a valid manufacturer on save and on
 // approval.
-func TestLineManufacturerPack(t *testing.T) {
+// makerWorld is a product-linked item (unit KGX) whose product needs its manufacturer: maker A is
+// approved with a 500 g packet and a 1 kg bag, maker B is not. Synthetic data only.
+type makerWorld struct {
+	*billingWorld
+	item                      string
+	makerA, makerB, p500, p1k uuid.UUID
+}
+
+func newMakerWorld(t *testing.T) makerWorld {
 	w := newBillingWorld(t)
 	g := w.g
 	w.run(`INSERT INTO units_of_measure (group_id, code, name, dimension, base_factor, decimals) VALUES
@@ -150,6 +158,12 @@ func TestLineManufacturerPack(t *testing.T) {
 	w.must(http.StatusOK, "PUT", base+"/"+pid+"/manufacturer-required", map[string]any{"manufacturerRequired": true, "reason": "Several makers"})
 	item := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/items", map[string]any{"productId": pid, "code": "SEED1", "name": "Synthetic seed"}), "id")
 
+	return makerWorld{billingWorld: w, item: item, makerA: makerA, makerB: makerB, p500: p500, p1k: p1k}
+}
+
+func TestLineManufacturerPack(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item, makerA, makerB, p500, p1k := mw.billingWorld, mw.item, mw.makerA, mw.makerB, mw.p500, mw.p1k
 	// Picker options: approved maker only, packs in the item's unit, grams convert exactly.
 	var opt struct {
 		Unit                 string
@@ -282,5 +296,169 @@ func TestLineManufacturerPack(t *testing.T) {
 	}(); err == nil || !strings.Contains(err.Error(), "not approved") {
 		t.Fatalf("guard: %v", err)
 	}
-	_ = ver
+}
+
+// TestManufacturerPackChallanToInvoice (Rajan, 27 Dec 2026 09:51 IST): the manufacturer and pack
+// picked on a delivery challan and a godown transfer are kept on save and reopen; an invoice made
+// from the posted challan carries the same ids on its line; Manufacturer Required still holds;
+// old lines are not filled by guess; the linked invoice moves no stock again.
+func TestManufacturerPackChallanToInvoice(t *testing.T) {
+	mw := newMakerWorld(t)
+	w, item := mw.billingWorld, mw.item
+	makerA, makerB, p500, p1k := mw.makerA.String(), mw.makerB.String(), mw.p500.String(), mw.p1k.String()
+	from, to := uuid.New(), uuid.New()
+	w.run(`INSERT INTO godowns (id, company_id, branch_id, code, name) VALUES ($1, $2, $3, 'GA', 'Source godown'), ($4, $2, $3, 'GB', 'Second godown')`, from, w.co, w.br, to)
+
+	// Stock in: 10 kg from maker A, in 1 kg bags, into godown GA.
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening",
+		"lines": []map[string]any{{"itemId": item, "quantity": "10", "rate": "40", "godownId": from.String(), "manufacturerId": makerA, "packId": p1k}},
+	}), "id")
+	var doc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
+
+	type lineIDs struct {
+		LineNo                 int
+		ManufacturerID, PackID *string
+	}
+	same := func(got *string, want string) bool { return got != nil && *got == want }
+
+	// Godown transfer: required maker refused, then the picked pair is kept on reopen.
+	gt := func(l map[string]any) (int, []byte) {
+		return w.call("POST", w.base+"/inventory/godown-transfers", map[string]any{
+			"branchId": w.br.String(), "date": w.day, "fromGodownId": from.String(), "toGodownId": to.String(), "lines": []map[string]any{l}})
+	}
+	if st, b := gt(map[string]any{"itemId": item, "quantity": "1"}); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "lines.0.manufacturerId") {
+		t.Fatalf("transfer without required maker: %d %s", st, b)
+	}
+	if st, b := gt(map[string]any{"itemId": item, "quantity": "1", "manufacturerId": makerB}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("transfer with unapproved maker: %d %s", st, b)
+	}
+	st, b := gt(map[string]any{"itemId": item, "quantity": "1", "manufacturerId": makerA, "packId": p1k})
+	if st != http.StatusCreated {
+		t.Fatalf("transfer: %d %s", st, b)
+	}
+	gtID := w.field(b, "id")
+	var gtDoc struct {
+		Version int
+		Lines   []lineIDs
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/godown-transfers/"+gtID, nil), &gtDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(gtDoc.Lines) != 1 || !same(gtDoc.Lines[0].ManufacturerID, makerA) || !same(gtDoc.Lines[0].PackID, p1k) {
+		t.Fatalf("transfer reopen: %+v", gtDoc)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/godown-transfers/"+gtID+"/approve", map[string]any{"version": gtDoc.Version})
+
+	// Delivery challan: picked 3 packets of 500 g (1.5 kg) from maker A; kept on reopen.
+	dc := func(l map[string]any) (int, []byte) {
+		return w.call("POST", w.base+"/sales/delivery-challans", map[string]any{
+			"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day, "lines": []map[string]any{l}})
+	}
+	if st, b := dc(map[string]any{"itemId": item, "quantity": "1.5", "godownId": from.String()}); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "lines.0.manufacturerId") {
+		t.Fatalf("challan without required maker: %d %s", st, b)
+	}
+	if st, b := dc(map[string]any{"itemId": item, "quantity": "1.5", "godownId": from.String(), "manufacturerId": makerA, "packId": uuid.NewString()}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("challan with a foreign pack: %d %s", st, b)
+	}
+	st, b = dc(map[string]any{"itemId": item, "quantity": "1.5", "godownId": from.String(), "manufacturerId": makerA, "packId": p500})
+	if st != http.StatusCreated {
+		t.Fatalf("challan: %d %s", st, b)
+	}
+	ch := w.field(b, "id")
+	var dcDoc struct {
+		Version int
+		Lines   []lineIDs
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &dcDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(dcDoc.Lines) != 1 || !same(dcDoc.Lines[0].ManufacturerID, makerA) || !same(dcDoc.Lines[0].PackID, p500) {
+		t.Fatalf("challan reopen: %+v", dcDoc)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": dcDoc.Version})
+	stockMoves := `SELECT count(*) FROM stock_moves WHERE item_id = '` + item + `'`
+	movesAfterChallan := w.count(stockMoves)
+
+	// Create Invoice reads the same pair from the challan line.
+	var bill struct {
+		Lines []struct {
+			LineNo                 int
+			Remaining              string
+			ManufacturerID, PackID *string
+		}
+	}
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch+"/billable", nil), &bill); err != nil {
+		t.Fatal(err)
+	}
+	if len(bill.Lines) != 1 || bill.Lines[0].Remaining != "1.5" || !same(bill.Lines[0].ManufacturerID, makerA) || !same(bill.Lines[0].PackID, p500) {
+		t.Fatalf("billable: %+v", bill)
+	}
+	inv := func(extra map[string]any) map[string]any {
+		l := map[string]any{"itemId": item, "description": "Synthetic seed", "hsn": "1209", "unit": "KGX", "quantity": "1.5", "rate": "60", "gstRate": "0", "challanLineNo": 1}
+		for k, v := range extra {
+			l[k] = v
+		}
+		return map[string]any{"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch, "lines": []map[string]any{l}}
+	}
+	// Another pair than the challan line's is refused.
+	if st, b := w.call("POST", w.base+"/sales/invoices", inv(map[string]any{"manufacturerId": makerA, "packId": p1k})); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "delivery challan line") {
+		t.Fatalf("invoice with another pack: %d %s", st, b)
+	}
+	// The form sends the challan line's pair; a line that sends none gets it from the challan line.
+	type invDoc struct {
+		Version   int
+		ChallanID *string
+		Lines     []struct {
+			ChallanLineNo          *int
+			ManufacturerID, PackID *string
+		}
+	}
+	for name, extra := range map[string]map[string]any{
+		"sent":   {"manufacturerId": makerA, "packId": p500},
+		"filled": {},
+	} {
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", inv(extra)), "id")
+		var v invDoc
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.ChallanID == nil || *v.ChallanID != ch || len(v.Lines) != 1 || v.Lines[0].ChallanLineNo == nil ||
+			!same(v.Lines[0].ManufacturerID, makerA) || !same(v.Lines[0].PackID, p500) {
+			t.Fatalf("%s: invoice line ids: %+v", name, v)
+		}
+		if name == "sent" {
+			// Reopen and save again: still the same ids; then approve.
+			again := inv(extra)
+			again["version"] = v.Version
+			w.must(http.StatusOK, "PUT", w.base+"/sales/invoices/"+id, again)
+			if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &v); err != nil {
+				t.Fatal(err)
+			}
+			if !same(v.Lines[0].ManufacturerID, makerA) || !same(v.Lines[0].PackID, p500) {
+				t.Fatalf("invoice save after reopen: %+v", v)
+			}
+			w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+id+"/approve", map[string]any{"version": v.Version})
+		}
+	}
+	if n := w.count(stockMoves); n != movesAfterChallan {
+		t.Fatalf("linked invoice moved stock: %d moves, %d before", n, movesAfterChallan)
+	}
+
+	// Old lines are not filled by guess: a challan line saved before the columns existed stays empty,
+	// and the invoice from it carries nothing either.
+	old := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
+	}), "id")
+	if n := w.count(`SELECT count(*) FROM delivery_challan_lines WHERE challan_id = '` + old + `' AND (manufacturer_id IS NOT NULL OR packing_size_id IS NOT NULL)`); n != 0 {
+		t.Fatalf("old line filled: %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM sales_invoice_lines WHERE manufacturer_id IS NOT NULL AND item_id = '` + w.item + `'`); n != 0 {
+		t.Fatalf("lines of an item without maker filled: %d", n)
+	}
 }

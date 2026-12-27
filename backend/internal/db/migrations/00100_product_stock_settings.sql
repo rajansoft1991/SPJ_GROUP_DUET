@@ -7,7 +7,8 @@
 --   * Manufacturer Required is an explicit switch, off by default, changed with a reason.
 --   * A product may name several manufacturers, each with the packs it is sold in. The issuing
 --     company is never a manufacturer by default.
---   * Voucher lines (sales invoice, purchase bill, stock document) may name the approved
+--   * Voucher lines (sales invoice, purchase bill, stock document, delivery challan, godown
+--     transfer) may name the approved
 --     manufacturer and pack they were picked with. Both are optional columns; a line that names
 --     them must match the product's approved manufacturers and packs. A product with Manufacturer
 --     Required needs a manufacturer on a line saved or approved from now on; posted lines stay as
@@ -78,6 +79,10 @@ CREATE TRIGGER d24_unit_kept BEFORE UPDATE OF unit_code ON products FOR EACH ROW
 ALTER TABLE sales_invoice_lines  ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
 ALTER TABLE purchase_bill_lines  ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
 ALTER TABLE stock_doc_lines      ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
+-- Delivery challan and godown transfer lines (Cursor's 00097, Rajan 27 Dec 2026 09:51 IST): the
+-- same pair, so an invoice made from a challan line carries it. Existing lines stay NULL.
+ALTER TABLE delivery_challan_lines ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
+ALTER TABLE godown_transfer_lines  ADD COLUMN manufacturer_id uuid REFERENCES manufacturers(id), ADD COLUMN packing_size_id uuid REFERENCES packing_sizes(id);
 
 -- What is wrong with a line's item, manufacturer and pack, or NULL. Read by the save and approve
 -- checks (a clear 4xx) and by the guard trigger below (the last line of defence).
@@ -133,13 +138,21 @@ CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_i
   FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
 CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON stock_doc_lines
   FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON delivery_challan_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
+CREATE TRIGGER d24_line_maker BEFORE INSERT OR UPDATE OF item_id, manufacturer_id, packing_size_id ON godown_transfer_lines
+  FOR EACH ROW WHEN (NEW.manufacturer_id IS NOT NULL OR NEW.packing_size_id IS NOT NULL) EXECUTE FUNCTION d24_line_maker_guard();
 
 -- +goose Down
+DROP TRIGGER d24_line_maker ON godown_transfer_lines;
+DROP TRIGGER d24_line_maker ON delivery_challan_lines;
 DROP TRIGGER d24_line_maker ON stock_doc_lines;
 DROP TRIGGER d24_line_maker ON purchase_bill_lines;
 DROP TRIGGER d24_line_maker ON sales_invoice_lines;
 DROP FUNCTION d24_line_maker_guard();
 DROP FUNCTION d24_line_maker_problem(uuid, uuid, uuid);
+ALTER TABLE godown_transfer_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
+ALTER TABLE delivery_challan_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
 ALTER TABLE stock_doc_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
 ALTER TABLE purchase_bill_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;
 ALTER TABLE sales_invoice_lines DROP COLUMN packing_size_id, DROP COLUMN manufacturer_id;

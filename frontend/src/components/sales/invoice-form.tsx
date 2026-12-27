@@ -48,7 +48,7 @@ import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./sh
 /** Duet D2.5: what a posted delivery challan still has to bill (GET .../billable). */
 type BillableChallan = {
   id: string; number: string | null; status: string; branchId: string; customerId: string; customerCode: string; customerName: string; challanDate: string; canBill: boolean;
-  lines: { lineNo: number; itemId: string | null; itemCode: string; itemName: string; unit: string; godownId: string | null; quantity: string; billed: string; inDrafts: string; remaining: string }[];
+  lines: { lineNo: number; itemId: string | null; itemCode: string; itemName: string; unit: string; godownId: string | null; manufacturerId: string | null; packId: string | null; quantity: string; billed: string; inDrafts: string; remaining: string }[];
 };
 type ChallanSeed = { id: string; number: string | null; branchId: string; customer: PickedCustomer; lines: LineDraft[] };
 
@@ -72,7 +72,7 @@ function useChallanSeed(challanId: string | undefined) {
         const it = items.items.find((x) => x.id === l.itemId);
         if (!it) throw new Error(`${l.itemName} cannot be billed here.`);
         lines.push({ ...blankLine(), itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
-          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId });
+          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId });
       }
       return { id: c.id, number: c.number, branchId: c.branchId, customer: { ...cu, creditDays: cu.creditDays }, lines };
     },
