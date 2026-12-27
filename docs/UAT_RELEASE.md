@@ -6,16 +6,16 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 
 | Item | SHA or link |
 |---|---|
-| Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57` on `cursor-uat-core-9bfb`. |
+| Main | `66ea1b212814135dd695d738adc4ee24bfe55222` (#122 merged). |
+| C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57`, merged to main. |
 | Duet #121 | `0bcbebec23c923dda9b1ada8e361d53eff6a982e` on `duet-d2`. It contains #122 `f61b6f1`, including `sales_invoice_lines.challan_cost` and the godown reversal fix, and Duet `00098`–`00102`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `f61b6f1`. |
+| This C3 branch | `cursor-uat-release-9bfb`, based on main `66ea1b2`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
 ## Migration contract
 
-Applied migrations `00001`–`00090` stay. #122 keeps unapplied `00091`–`00097`. #121 now has `00098`–`00102`. Final combined schema is `00102`. Merge #122 before #121. Contract: `docs/DUET_UAT_CONTRACT.md`.
+Applied migrations `00001`–`00090` stay. Main now has #122 `00091`–`00097`. #121 now has `00098`–`00102`. Final combined schema is `00102`. #122 is merged. Merge #121 after this record. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
 ## Combined build
 
@@ -31,7 +31,7 @@ On synthetic PostgreSQL that combined tree installed schema 102 on a fresh datab
 
 CI on #122 `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57` succeeded: Backend, Regression (F07), Shell and compose checks, and Deploy, failure and rollback scenarios. Runs: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52049803993 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52049803975.
 
-The combined tree is #121 head `0bcbebec23c923dda9b1ada8e361d53eff6a982e`. Backend on that head succeeded. Regression (F07) and Shell and compose checks were still running when this record was written: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52053448965 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52053448976.
+The combined tree is #121 head `0bcbebec23c923dda9b1ada8e361d53eff6a982e`. Backend, Regression (F07) and Shell and compose checks on that head succeeded. Deploy, failure and rollback scenarios was still running when this record was written: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52053448965 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52053448976. Post-merge CI on main `66ea1b2` was also still running.
 
 ## F56
 
@@ -43,7 +43,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. The latest heads combine on #121 `0bcbebe`, and that tree installs and upgrades to schema 102. Combined CI on that head is not finished.
+UAT technical verdict: HOLD. #122 is on main. The latest heads combine on #121 `0bcbebe`, and that tree installs and upgrades to schema 102. Combined Infra deploy on that head is not finished, and post-merge main CI is not finished.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -51,7 +51,8 @@ F95 production: HOLD until an authorised release.
 
 | Dependency | Effect |
 |---|---|
-| Combined CI on #121 `0bcbebe` | Local combined install, upgrade and challan checks passed. F07 and Infra on that head were still running. |
+| Combined CI on #121 `0bcbebe` | Local combined install, upgrade and challan checks passed. Backend, F07 and Shell succeeded. Infra deploy on that head was still running. |
+| Post-merge CI on main `66ea1b2` | #122 merged. Main CI was still running. |
 | Authorised isolated HTTPS staging | F28 entry, cookies, MFA, session revocation and protected exports were not exercised on staging. |
 | Real Chrome, Edge, phone or tablet | F33 and F91 device proof is not claimed. |
 | Authorised test mailbox and DNS | Password reset delivery and noreply/accounts/reports/support sender proof were not run. No secret is recorded. |
@@ -61,7 +62,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge. Wait until CI on combined head `0bcbebe` is green.
+1. Do not merge #124. Wait until CI on combined head `0bcbebe` and post-merge main CI are green.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
