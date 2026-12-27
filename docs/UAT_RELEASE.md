@@ -6,16 +6,16 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 
 | Item | SHA or link |
 |---|---|
-| Main | `66ea1b212814135dd695d738adc4ee24bfe55222` (#122 merged). |
+| Main | `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e` (#121 merged). |
 | C2 #122 | `f61b6f107a5ee3a9ef262bc95e0bd4a282eadb57`, merged to main. |
-| Duet #121 | `5e5806069f516d8cc5009b43bafa08f90cdd4199` on `duet-d2`. It contains main `66ea1b2`, including `sales_invoice_lines.challan_cost` and the godown reversal fix, and Duet `00098`–`00102`. |
+| Duet #121 | `5e5806069f516d8cc5009b43bafa08f90cdd4199` on `duet-d2`, merged to main `4acfc14`. It contains main `66ea1b2`, including `sales_invoice_lines.challan_cost` and the godown reversal fix, and Duet `00098`–`00102`. |
 | This C3 branch | `cursor-uat-release-9bfb`, based on main `66ea1b2`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
 ## Migration contract
 
-Applied migrations `00001`–`00090` stay. Main now has #122 `00091`–`00097`. #121 now has `00098`–`00102`. Final combined schema is `00102`. #122 is merged. Merge #121 after this record. Contract: `docs/DUET_UAT_CONTRACT.md`.
+Applied migrations `00001`–`00090` stay. Main has #122 `00091`–`00097` and #121 `00098`–`00102`. Final schema on main is `00102`. #122 and #121 are merged. Contract: `docs/DUET_UAT_CONTRACT.md`.
 
 ## Combined build
 
@@ -35,6 +35,12 @@ Post-merge CI on main `66ea1b212814135dd695d738adc4ee24bfe55222` succeeded, incl
 
 CI on the combined tree, #121 head `5e5806069f516d8cc5009b43bafa08f90cdd4199`, succeeded: Backend, Regression (F07), Shell and compose checks, and Deploy, failure and rollback scenarios. Runs: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668950 and https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52057668953.
 
+Post-merge CI on main `4acfc1406a33a6147b0d11b3ae2f6e95bf08fd0e` succeeded: Backend, Regression (F07), Frontend, Readiness, Release, Recovery, Database roles, Compose and Shell and compose checks. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52070798354.
+
+Infrastructure on that same main SHA succeeded: Shell and compose checks, and Deploy, failure and rollback scenarios. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52070798325.
+
+After those checks, the existing production deploy workflow deployed `4acfc14` and reported schema 97 to 102. Run: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52075502529. This record did not start that deploy.
+
 ## F56
 
 The assigned T01–T64 requirement text is still not in this repository, on main, or in GitHub issues. `docs/B09_F56_REGISTER.md` stays the record. Rows are not invented. F56 is HOLD.
@@ -45,7 +51,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #122 is on main, and post-merge main CI succeeded. The latest heads combine on #121 `5e58060`, that tree installs and upgrades to schema 102, and CI on that head succeeded. Staging, device, mailbox, F56 and workload proof are still uncovered.
+UAT technical verdict: HOLD. #121 is on main `4acfc14`. Post-merge CI and Infrastructure on that SHA succeeded. Staging, device, mailbox, F56 and workload proof are still uncovered.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -62,7 +68,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Combined CI on `5e58060` is green. Staging and the other uncovered prerequisites stay open.
+1. Do not merge #124. Main `4acfc14` CI and Infrastructure succeeded. Staging and the other uncovered prerequisites stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
