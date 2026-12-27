@@ -47,7 +47,10 @@ func PlaceDocMoves(ctx context.Context, tx pgx.Tx, docType string, docID uuid.UU
 		  FROM stock_doc_lines l
 		 WHERE m.doc_type = $1 AND m.doc_id = $2 AND l.doc_id = $2 AND l.line_no = m.line_no
 		   AND NOT m.reversal AND l.godown_id IS NOT NULL`, docType, docID)
-	return err
+	if err != nil {
+		return err
+	}
+	return placeDocMakers(ctx, tx, docType, docID)
 }
 
 // PlaceInvoiceMoves copies invoice line godowns onto the invoice moves.
@@ -57,7 +60,10 @@ func PlaceInvoiceMoves(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) erro
 		  FROM sales_invoice_lines l
 		 WHERE m.doc_type = 'sales.invoice' AND m.doc_id = $1 AND l.invoice_id = $1 AND l.line_no = m.line_no
 		   AND NOT m.reversal AND l.godown_id IS NOT NULL`, invoiceID)
-	return err
+	if err != nil {
+		return err
+	}
+	return placeInvoiceMakers(ctx, tx, invoiceID)
 }
 
 // PlaceChallanMoves copies challan line godowns onto the challan moves.
@@ -67,7 +73,10 @@ func PlaceChallanMoves(ctx context.Context, tx pgx.Tx, challanID uuid.UUID) erro
 		  FROM delivery_challan_lines l
 		 WHERE m.doc_type = 'sales.delivery_challan' AND m.doc_id = $1 AND l.challan_id = $1 AND l.line_no = m.line_no
 		   AND NOT m.reversal AND l.godown_id IS NOT NULL`, challanID)
-	return err
+	if err != nil {
+		return err
+	}
+	return placeChallanMakers(ctx, tx, challanID)
 }
 
 // PlaceGodownTransfer marks the outward moves with the source godown and the inward moves with the destination.
@@ -76,7 +85,10 @@ func PlaceGodownTransfer(ctx context.Context, tx pgx.Tx, transferID uuid.UUID) e
 		UPDATE stock_moves m SET godown_id = CASE WHEN m.qty < 0 THEN d.from_godown_id ELSE d.to_godown_id END
 		  FROM godown_transfers d
 		 WHERE m.doc_type = 'inventory.godown_transfer' AND m.doc_id = $1 AND d.id = $1 AND NOT m.reversal`, transferID)
-	return err
+	if err != nil {
+		return err
+	}
+	return placeGodownTransferMakers(ctx, tx, transferID)
 }
 
 // copyReversalGodowns puts each reversal move back in the godown of the original move.

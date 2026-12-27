@@ -103,7 +103,10 @@ func reverse(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.
 	if _, err = writeMoves(ctx, tx, docType, docID, userID, moves, true); err != nil {
 		return err
 	}
-	return copyReversalGodowns(ctx, tx, docType, docID)
+	if err := copyReversalGodowns(ctx, tx, docType, docID); err != nil {
+		return err
+	}
+	return copyReversalMakers(ctx, tx, docType, docID)
 }
 
 func write(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move) ([]Move, error) {
@@ -422,6 +425,20 @@ func abs(v int64) int64 {
 
 // writeMoves values the moves, adds them to the stock ledger and saves the positions.
 func writeMoves(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move, reversal bool) ([]Move, error) {
+	written, err := writeMovesOnly(ctx, tx, docType, docID, userID, moves, reversal)
+	if err != nil || !reversal {
+		return written, err
+	}
+	if err := copyReversalGodowns(ctx, tx, docType, docID); err != nil {
+		return written, err
+	}
+	if err := copyReversalMakers(ctx, tx, docType, docID); err != nil {
+		return written, err
+	}
+	return written, nil
+}
+
+func writeMovesOnly(ctx context.Context, tx pgx.Tx, docType string, docID, userID uuid.UUID, moves []Move, reversal bool) ([]Move, error) {
 	if len(moves) == 0 {
 		return nil, nil
 	}

@@ -509,7 +509,7 @@ flowchart TD
 | trade-documents | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
 | trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
-| inventory | masters | packing_sizes, products | PM-01: the group product an item is linked to |
+| inventory | masters | packing_sizes, products, units_of_measure | PM-01: the group product an item is linked to |
 | stock-engine | masters | packing_sizes, products | loose-sale hold reads the linked product and its packing size |
 | stock-engine | inventory | pack_buckets | loose-sale hold reads the confirmed packed quantity |
 | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
