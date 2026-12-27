@@ -138,3 +138,12 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   GSTR-1 non-GST for fuel, the credit limit block, TDS on purchases from the oil company
   (section 194Q) on the purchase bill, and e-invoices for credit slip bills to registered
   customers that carry a taxable delivery charge.
+- Three more review rounds (Rajan, 27 Dec, "lets try for three more times"). Round 1, entry
+  checks: a dip above the tank's capacity is refused; a pump rate more than 10% off the rate in
+  effect needs confirming. Round 2, accounting: "credit" is not a tender (credit goes on a slip to
+  a named customer); a card, UPI or fleet settlement takes no more than its clearing account holds
+  at the branch up to the day; a claim recovery is not above the amount claimed; cash over the
+  expected amount is a cash line of kind excess, credited to a named income account (never the
+  drawer's own cash account). Round 3, statutory: a day closes only with that day's density of
+  every tank that sold (density register) and a passed 5-litre measure check of every nozzle that
+  sold. The 10% rate check is a Duet default, not Rajan's.

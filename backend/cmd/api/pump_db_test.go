@@ -691,6 +691,19 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	w.must(201, "POST", base+"/dips", map[string]any{"tankId": t2, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "9605"})
 	w.must(201, "POST", base+"/dips", map[string]any{"tankId": t3, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "9702"})
+	// The oil companies' daily records: each tank's density, then each nozzle's 5-litre check.
+	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "density register") {
+		t.Fatalf("day close without densities: %d %s", st, b)
+	}
+	for _, tk := range []string{t1, t2, t3} {
+		w.must(201, "POST", base+"/densities", map[string]any{"tankId": tk, "day": today, "observed": "830.0", "temperature": "30.0", "at15": "840.0"})
+	}
+	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "5-litre measure check of nozzle N1") {
+		t.Fatalf("day close without measure checks: %d %s", st, b)
+	}
+	for _, nz := range []string{n1, n2, n3} {
+		w.must(201, "POST", base+"/measure-checks", map[string]any{"nozzleId": nz, "measuredMl": 5005})
+	}
 	w.must(204, "POST", base+"/days/"+day+"/close", nil)
 	var dips []struct {
 		Status       string

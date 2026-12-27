@@ -779,6 +779,37 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if len(missing) > 0 {
 			return problem(http.StatusConflict, "closing_dip_missing", "Take the closing dip of tank "+strings.Join(missing, ", ")+" after the day's last shift, then close the day.")
 		}
+		// The oil companies' rules keep two daily records: the density of each tank that sold, in the
+		// density register, and a passed 5-litre measure check of each nozzle that sold.
+		rows, err = tx.Query(q.ctx, `
+			SELECT DISTINCT t.code FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id JOIN pump_tanks t ON t.id = a.tank_id
+			 JOIN pump_days d ON d.id = s.day_id
+			 WHERE s.day_id = $1 AND a.litres > 0 AND NOT EXISTS (SELECT 1 FROM pump_densities x WHERE x.tank_id = t.id AND x.day = d.day)
+			 ORDER BY t.code`, id)
+		if err != nil {
+			return err
+		}
+		if missing, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return problem(http.StatusConflict, "density_missing", "Record the day's density of tank "+strings.Join(missing, ", ")+" in the density register, then close the day.")
+		}
+		rows, err = tx.Query(q.ctx, `
+			SELECT DISTINCT n.code FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_nozzles n ON n.id = r.nozzle_id
+			 JOIN pump_days d ON d.id = s.day_id
+			 WHERE s.day_id = $1 AND r.closing > r.opening AND NOT EXISTS (SELECT 1 FROM pump_measure_checks m WHERE m.nozzle_id = r.nozzle_id AND m.passed
+			   AND (m.checked_at AT TIME ZONE 'Asia/Kolkata')::date = d.day)
+			 ORDER BY n.code`, id)
+		if err != nil {
+			return err
+		}
+		if missing, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(missing) > 0 {
+			return problem(http.StatusConflict, "measure_check_missing", "Record the day's passed 5-litre measure check of nozzle "+strings.Join(missing, ", ")+", then close the day.")
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
