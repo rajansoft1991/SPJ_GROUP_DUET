@@ -575,8 +575,14 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 				if err != nil {
 					return issueErr(err)
 				}
+				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
+					return issueErr(err)
+				}
 			}
 			if err := stock.Note(q.ctx, tx, id, q.p.UserID, false); err != nil {
+				return err
+			}
+			if err := stock.PlaceNoteMoves(q.ctx, tx, id); err != nil {
 				return err
 			}
 			if err := ledger.Post(q.ctx, tx, k.resource, id, q.p.UserID); err != nil {
@@ -658,6 +664,9 @@ func (h *Handler) cancel(k *kind) http.HandlerFunc {
 					Hard: true, Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
 				}, need)
 				if err != nil {
+					return issueErr(err)
+				}
+				if err := stock.NoteMakersShort(q.ctx, tx, id, s.branch, s.date); err != nil {
 					return issueErr(err)
 				}
 			}

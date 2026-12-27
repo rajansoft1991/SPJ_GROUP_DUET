@@ -1690,7 +1690,8 @@
    "via": "PM-01: the group product an item is linked to",
    "tables": [
     "packing_sizes",
-    "products"
+    "products",
+    "units_of_measure"
    ]
   },
   {

@@ -22,7 +22,7 @@ is a hint, not proof.
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
-| c/inventory | 45 | 0 | 43 |
+| c/inventory | 45 | 0 | 44 |
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 98 | 0 | 81 |
 | c/me | 1 | 1 | 1 |
@@ -225,6 +225,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/inventory/items/{itemID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/inventory/ledger` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/stock.tsx |
 | GET | `/c/{companyID}/inventory/ledger/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/stock.tsx |
+| GET | `/c/{companyID}/inventory/maker-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/inventory/pack-conversions` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/stock-picker.tsx |
 | POST | `/c/{companyID}/inventory/pack-conversions` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/inventory/product-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/stock-picker.tsx |
