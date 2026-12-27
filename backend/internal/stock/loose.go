@@ -10,7 +10,8 @@ import (
 )
 
 // LooseSaleHold refuses a sale of a product whose Allow Loose Sale is off, unless the lines are
-// whole packs and the branch has those packs. A missing bucket means the stock is still loose.
+// whole packs and the branch has those packs. A missing bucket means the stock is still loose. A
+// product without a pack size is not held.
 func LooseSaleHold(ctx context.Context, tx pgx.Tx, company, branch, invoice uuid.UUID) (string, error) {
 	return looseHold(ctx, tx, `
 		SELECT i.id, i.name, trim_scale(l.quantity)::text, p.allow_loose_sale,
@@ -54,7 +55,9 @@ func looseHold(ctx context.Context, tx pgx.Tx, query string, doc, branch, compan
 		if err := rows.Scan(&item, &name, &qty, &allow, &size, &packed); err != nil {
 			return "", err
 		}
-		if allow == nil || *allow {
+		// A product with no pack size has no packs to keep whole, so Allow Loose Sale does not
+		// apply to it; a new product starts at No (Duet D2, approved default) and still sells.
+		if allow == nil || *allow || size == "0" {
 			continue
 		}
 		qn, err1 := tax.ParseFixed(qty, tax.ScaleQty)

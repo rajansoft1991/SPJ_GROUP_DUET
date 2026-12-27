@@ -138,6 +138,8 @@ export type BranchRow = {
   eDocumentNote?: string;
   /** DUET-FIX 14: Branch All Billing. */
   billingEnabled?: boolean;
+  /** Duet D2.4: the branch's Allow Negative Stock switch, off by default. */
+  allowNegativeStock?: boolean;
 };
 export type BranchType = { id: string; name: string };
 export type BranchesResponse = {
@@ -172,6 +174,8 @@ export type CompanySettings = {
     costingMethod: CostingMethod;
     /** DUET-FIX 14: Company All Billing. */
     billingEnabled?: boolean;
+    /** Duet D2.4: the company's Allow Negative Stock switch, off by default. */
+    allowNegativeStock?: boolean;
   };
   types: TypePath[];
   modules: ModuleRow[];

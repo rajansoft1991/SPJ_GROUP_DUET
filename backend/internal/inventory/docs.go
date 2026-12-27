@@ -48,6 +48,9 @@ type docLineInput struct {
 	Rate     tax.Dec    `json:"rate"`
 	Note     string     `json:"note"`
 	GodownID *uuid.UUID `json:"godownId"`
+	// Duet D2.4: the approved manufacturer and pack (a packing size) picked for the line.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type docInput struct {
@@ -69,6 +72,8 @@ type docLine struct {
 	name, unit string
 	value      int64
 	godown     *uuid.UUID
+	maker      *uuid.UUID
+	pack       *uuid.UUID
 }
 
 type parsedDoc struct {
@@ -140,7 +145,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	seen := map[uuid.UUID]int{}
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
-		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID}
+		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID, maker: l.ManufacturerID, pack: l.PackID}
 		if l.ItemID == uuid.Nil {
 			f[key+"itemId"] = "Choose an item."
 		} else if j, dup := seen[l.ItemID]; dup {
@@ -315,6 +320,12 @@ func verb(a authz.Action) string {
 
 func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 	for i, l := range p.lines {
+		item := l.itemID
+		if problem, err := lineMakerProblem(q.ctx, tx, &item, l.maker, l.pack); err != nil {
+			return err
+		} else if problem != "" {
+			return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO stock_doc_lines (doc_id, line_no, company_id, item_id, qty, rate, value, note)
 			VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, NULLIF($8, ''))`,
@@ -326,6 +337,12 @@ func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 				return invalid(map[string]string{"godownId": err.Error()})
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET godown_id = $3 WHERE doc_id = $1 AND line_no = $2`, id, i+1, l.godown); err != nil {
+				return err
+			}
+		}
+		if l.maker != nil || l.pack != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE doc_id = $1 AND line_no = $2`,
+				id, i+1, l.maker, l.pack); err != nil {
 				return err
 			}
 		}
@@ -573,6 +590,11 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(inactive) > 0 {
 			return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
+		}
+		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "stock_doc_lines", "doc_id", id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
 		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", fmt.Sprintf("A %s dated in the future cannot be approved yet. Change its date or approve it on that day.", d.k.noun))

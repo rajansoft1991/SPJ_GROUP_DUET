@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -472,8 +473,27 @@ func TestGroupLedgerHoldContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	ledgerID := uuid.New()
-	w.run(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS group_ledger_id uuid`)
-	w.run(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$`)
+	// On the combined build (#121 applied) the real group ledger tables and group_ledger_open exist:
+	// close and open a real ledger through the company's scope. Before #121, a stand-in function.
+	var real bool
+	if err := w.pool.QueryRow(t.Context(), `SELECT to_regclass('public.group_ledgers') IS NOT NULL`).Scan(&real); err != nil {
+		t.Fatal(err)
+	}
+	setOpen := func(open bool) {
+		t.Helper()
+		if real {
+			w.run(`INSERT INTO company_ledger_scopes (company_id, group_ledger_id, enabled, reason) VALUES ($1, $2, $3, 'Synthetic hold check')
+				ON CONFLICT (company_id, group_ledger_id) DO UPDATE SET enabled = EXCLUDED.enabled`, w.co, ledgerID, open)
+			return
+		}
+		w.run(fmt.Sprintf(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT %v $$`, open))
+	}
+	if real {
+		w.run(`INSERT INTO group_ledgers (id, group_id, code, name, group_code, kind) VALUES ($1, $2, 'HOLDRENT', 'Hold check rent', 'indirect_expenses', 'optional')`, ledgerID, w.g)
+	} else {
+		w.run(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS group_ledger_id uuid`)
+	}
+	setOpen(false)
 	w.run(`UPDATE accounts SET group_ledger_id = $1 WHERE id = $2`, ledgerID, rent)
 	journal := map[string]any{
 		"branchId": w.br.String(), "date": w.day, "narration": "Closed ledger",
@@ -485,9 +505,9 @@ func TestGroupLedgerHoldContract(t *testing.T) {
 	if st, b := w.call("POST", w.base+"/finance/journals", journal); st != http.StatusConflict || !strings.Contains(string(b), "ledger_closed") {
 		t.Fatalf("create on closed ledger: %d %s", st, b)
 	}
-	w.run(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$`)
+	setOpen(true)
 	draft := w.field(w.must(http.StatusCreated, "POST", w.base+"/finance/journals", journal), "id")
-	w.run(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$`)
+	setOpen(false)
 	var doc map[string]any
 	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/journals/"+draft, nil), &doc); err != nil {
 		t.Fatal(err)
@@ -502,8 +522,8 @@ func TestGroupLedgerHoldContract(t *testing.T) {
 	if st, b := w.call("POST", w.base+"/finance/journals/"+draft+"/approve", map[string]any{"version": doc["version"]}); st != http.StatusConflict || !strings.Contains(string(b), "ledger_closed") {
 		t.Fatalf("approve on closed ledger: %d %s", st, b)
 	}
-	w.run(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$`)
+	setOpen(true)
 	w.must(http.StatusOK, "POST", w.base+"/finance/journals/"+draft+"/approve", map[string]any{"version": doc["version"]})
-	w.run(`CREATE OR REPLACE FUNCTION group_ledger_open(uuid, uuid, uuid) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$`)
+	setOpen(false)
 	w.must(http.StatusOK, "GET", w.base+"/finance/journals/"+draft, nil)
 }

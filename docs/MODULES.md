@@ -248,9 +248,9 @@ flowchart TD
 
 **Identity and access** (`identity`, layer 2). Sign-in, sessions, passwords, MFA, roles, permissions and the operational scope check (company, branch and business type selection).
 
-- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/listbranch`, `internal/opscope`
+- Go packages: `internal/auth`, `internal/authz`, `internal/f20matrix`, `internal/f22access`, `internal/listbranch`, `internal/navigation`, `internal/opscope`
 - Tables: `actions`, `mfa_challenges`, `mfa_recovery_codes`, `password_history`, `password_reset_tokens`, `resource_actions`, `resources`, `role_approval_limits`, `role_assignment_types`, `role_assignments`, `role_permissions`, `roles`, `sessions`, `user_permission_overrides`, `users`
-- Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session-change.test.ts`, `lib/session-change.ts`, `lib/session.tsx`, `proxy.ts`
+- Frontend: `app/(auth)/change-password`, `app/(auth)/forgot-password`, `app/(auth)/layout.tsx`, `app/(auth)/login`, `app/(auth)/reset-password`, `app/(auth)/setup-two-step`, `app/c/[companyId]/account`, `app/c/[companyId]/admin/roles`, `app/c/[companyId]/admin/users`, `app/select-company`, `components/account`, `components/auth`, `lib/context-steps.ts`, `lib/context-views.test.ts`, `lib/entry-context.test.tsx`, `lib/form-context.ts`, `lib/operational-context.ts`, `lib/password-policy.ts`, `lib/permissions.ts`, `lib/preference-defaults.ts`, `lib/preferences.tsx`, `lib/session-change.test.ts`, `lib/session-change.ts`, `lib/session.tsx`, `proxy.ts`
 
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
@@ -260,9 +260,9 @@ flowchart TD
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
-- Go packages: `internal/masters`
-- Tables: `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_sub_groups`, `product_units`, `products`, `units_of_measure`
-- Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `lib/masters.ts`
+- Go packages: `internal/masters`, `internal/places`
+- Tables: `company_ledger_scopes`, `cost_centres`, `godown_bins`, `godowns`, `group_ledgers`, `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `units_of_measure`
+- Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/ledgers/page.tsx`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/masters.ts`, `lib/refcat.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
 
@@ -292,7 +292,7 @@ flowchart TD
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`
 - Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
+- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
@@ -308,7 +308,7 @@ flowchart TD
 
 **Reports** (`reports`, layer 4). Read-only financial, GST, sales, purchase and inventory reports.
 
-- Go packages: `internal/reports`
+- Go packages: `internal/reports`, `internal/xlsx`
 - Tables: none
 - Frontend: `app/c/[companyId]/reports`, `components/reports`, `lib/reports.ts`
 
@@ -419,6 +419,9 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| inventory | masters | godowns | Cursor #122: godown stock and godown transfer name the Duet godown masters |
+| stock-engine | masters | godowns | Cursor #122: a stock move placed in a godown checks the godown master |
+| masters | ledger-engine | accounts | Duet D2.6: the company account linked to a group ledger |
 | platform | organisation | companies, number_series | F36 read-only baseline: company, branch and numbering counters |
 | platform | ledger-engine | journal_entries, journal_lines | F36 read-only baseline: posted balances and journal sources |
 | platform | stock-engine | stock_moves | F36 read-only baseline: stock quantity and move sources |
@@ -439,7 +442,7 @@ flowchart TD
 | hr | identity | users | user names on documents and audit views |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
-| identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, modules | scope resolution: grants by group, category, sub-category, type, company and branch |
+| identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
 | inventory | identity | users | user names on documents and audit views |
 | inventory | ledger-engine | journal_entries | journal and account balances |
 | inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
@@ -456,7 +459,7 @@ flowchart TD
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
 | masters | inventory | items | units in use by items before a unit is closed |
 | masters | ledger-engine | journal_entries, journal_lines | PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers |
-| masters | organisation | companies, company_groups | company, branch and business type context |
+| masters | organisation | branches, companies, company_groups | company, branch and business type context |
 | masters | platform | audit_log | audit history |
 | masters | purchase | suppliers | PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances |
 | masters | sales | customers | PARTY-02/03: a company's customers offered for and linked to a group party, and their balances |
@@ -516,6 +519,7 @@ flowchart TD
 
 | Package | Table | Owner | Reason |
 |---|---|---|---|
+| internal/masters | accounts | ledger-engine | Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule. |
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |

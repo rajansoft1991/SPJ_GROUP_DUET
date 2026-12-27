@@ -12,7 +12,7 @@ import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
-  Wallet, Warehouse, type LucideIcon,
+  Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
 import type { PermissionsResponse } from "./types";
@@ -147,6 +147,7 @@ const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<
  */
 export const GROUP_MASTER_RESOURCES = [
   "master.uom", "master.product_group", "master.product_sub_group", "master.product_category", "master.manufacturer", "master.packing_size", "master.product", "master.party",
+  "master.geography", "master.reference", "master.brand", "master.tax_reference", "master.people", "master.ledger",
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
@@ -155,6 +156,7 @@ export const DESTINATIONS: Destination[] = [
   d("sales", "orders", "branch", { key: "sales.quotations", title: "Quotations", path: "sales/quotations", resource: "sales.quotation", icon: FileText, description: "Price offers sent to customers." }),
   d("sales", "orders", "branch", { key: "sales.orders", title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." }),
   d("sales", "registers", "branch", { key: "sales.invoices", title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." }),
+  d("sales", "registers", "branch", { key: "sales.challans", title: "Delivery challans", path: "sales/delivery-challans", resource: "sales.invoice", icon: Truck, description: "Goods sent before the bill; the invoice made from it does not move stock again." }),
   d("sales", "registers", "branch", { key: "sales.credit-notes", title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." }),
   d("sales", "compliance", "branch", { key: "sales.einvoices", title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, description: "IRNs from the GST portal for B2B invoices and credit notes." }),
   d("sales", "compliance", "branch", { key: "sales.ewaybills", title: "E-way bills", path: "sales/ewaybills", resource: "sales.invoice", icon: Truck, description: "E-way bills for invoices and stock transfers that move goods." }),
@@ -167,8 +169,12 @@ export const DESTINATIONS: Destination[] = [
   d("purchase", "masters", "company-master", { key: "purchase.suppliers", title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." }),
   // Inventory
   d("inventory", "masters", "company-master", { key: "inventory.items", title: "Items", path: "inventory/items", resource: "inventory.item", icon: Boxes, description: "Products, materials and services." }),
+  d("inventory", "masters", "company-master", { key: "inventory.godowns", title: "Godowns", path: "inventory/godowns", resource: "inventory.godown", icon: Warehouse, description: "Storage places and bins inside a branch." }),
   d("inventory", "registers", "branch", { key: "inventory.transfers", title: "Stock transfers", path: "inventory/transfers", resource: "inventory.stock_transfer", icon: ArrowLeftRight, description: "Move stock between branches and warehouses." }),
   d("inventory", "registers", "branch", { key: "inventory.adjustments", title: "Stock adjustments", path: "inventory/adjustments", resource: "inventory.stock_adjustment", icon: SlidersHorizontal, description: "Correct stock after counts or damage." }),
+  d("inventory", "registers", "branch", { key: "inventory.packs", title: "Open or count packs", path: "inventory/packs", resource: "inventory.stock_adjustment", icon: PackageOpen, description: "Open whole packs into loose stock, or count loose stock into packs." }),
+  d("inventory", "registers", "branch", { key: "inventory.godown-transfers", title: "Godown transfers", path: "inventory/godown-transfers", resource: "inventory.stock_transfer", icon: ArrowLeftRight, description: "Move goods between two godowns of one branch." }),
+  d("inventory", "registers", "branch", { key: "inventory.godown-stock", title: "Godown stock", path: "inventory/godown-stock", resource: "inventory.stock_ledger", icon: Warehouse, description: "Each item's stock at a branch by godown." }),
   d("inventory", "registers", "branch", { key: "inventory.ledger", title: "Stock ledger", path: "inventory/ledger", resource: "inventory.stock_ledger", icon: BookOpen, description: "Every stock movement by item and location." }),
   // Manufacturing
   d("manufacturing", "masters", "company-master", { key: "manufacturing.boms", title: "Bills of materials", path: "manufacturing/boms", resource: "manufacturing.bom", icon: ListChecks, description: "Components and quantities for each product." }),
@@ -181,6 +187,7 @@ export const DESTINATIONS: Destination[] = [
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
   d("finance", "masters", "company-master", { key: "finance.accounts", title: "Chart of accounts", path: "finance/accounts", resource: "finance.account", icon: ListChecks, description: "Ledger accounts and groups." }),
+  d("finance", "masters", "company-master", { key: "finance.cost-centres", title: "Cost centres", path: "finance/cost-centres", resource: "finance.cost_centre", icon: Target, description: "Where income and costs are tracked inside the company." }),
   d("finance", "masters", "company", { key: "finance.years", title: "Financial years", path: "finance/years", resource: "finance.period", icon: CalendarDays, description: "Start any financial year from 2008 for this company. Close a year when it has ended." }),
   d("finance", "registers", "branch", { key: "finance.payments", title: "Payments and receipts", path: "finance/payments", resource: "finance.payment", icon: Banknote, description: "Money paid out and received." }),
   d("finance", "registers", "branch", { key: "finance.tds", title: "TDS register", path: "finance/tds", resource: "finance.payment", icon: Percent, description: "Tax deducted on payments to suppliers, by section." }),
@@ -202,6 +209,7 @@ export const DESTINATIONS: Destination[] = [
   d("reports", "reports", "branch", { key: "reports.inventory", title: "Inventory reports", path: "reports/inventory", resource: "reports.inventory", icon: Warehouse, description: "Stock levels, ageing and valuation." }),
   d("reports", "reports", "branch", { key: "reports.finance", title: "Financial statements", path: "reports/finance", resource: "reports.finance", icon: ScrollText, description: "Trial balance, profit and loss, balance sheet." }),
   d("reports", "reports", "branch", { key: "reports.gst", title: "GST returns", path: "reports/gst", resource: "reports.gst", icon: Receipt, description: "GSTR-1 and GSTR-3B for a month." }),
+  d("reports", "reports", "group", { key: "reports.consolidated", title: "Consolidated report", path: "reports/consolidated", resource: "reports.sales", icon: ChartColumn, description: "Several companies, branches and lines of business at once (view 10, reports only)." }),
   // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
   // until they are given; changing a list needs the right given at the group itself.
   d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
@@ -213,6 +221,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
   d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
   d("admin", "masters", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
+  d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),

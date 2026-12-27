@@ -2,6 +2,7 @@ package sales
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -21,6 +22,9 @@ type challanLineInput struct {
 	ItemID   uuid.UUID  `json:"itemId"`
 	Quantity tax.Dec    `json:"quantity"`
 	GodownID *uuid.UUID `json:"godownId"`
+	// Duet D2.4: the approved manufacturer and pack picked for the line (migration 00100).
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type challanInput struct {
@@ -185,10 +189,22 @@ func (h *Handler) createChallan(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 			}
+			item := l.ItemID
+			if problem, err := lineMakerProblem(q.ctx, tx, &item, l.ManufacturerID, l.PackID); err != nil {
+				return err
+			} else if problem != "" {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+			}
 			if _, err := tx.Exec(q.ctx, `
 				INSERT INTO delivery_challan_lines (challan_id, line_no, company_id, item_id, quantity, godown_id)
 				VALUES ($1, $2, $3, $4, $5::numeric, $6)`, id, i+1, q.company, l.ItemID, tax.FormatFixed(qty, tax.ScaleQty), l.GodownID); err != nil {
 				return err
+			}
+			if l.ManufacturerID != nil || l.PackID != nil {
+				if _, err := tx.Exec(q.ctx, `UPDATE delivery_challan_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE challan_id = $1 AND line_no = $2`,
+					id, i+1, l.ManufacturerID, l.PackID); err != nil {
+					return err
+				}
 			}
 		}
 		q.audit(tx, "sales.challan_created", "delivery_challan", id.String(), map[string]any{"customerId": in.CustomerID.String()})
@@ -221,7 +237,7 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 		if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
 			return forbidden("You cannot read this delivery challan.")
 		}
-		rows, err := tx.Query(q.ctx, `SELECT line_no, item_id, quantity::text, godown_id FROM delivery_challan_lines WHERE challan_id = $1 ORDER BY line_no`, id)
+		rows, err := tx.Query(q.ctx, `SELECT line_no, item_id, quantity::text, godown_id, manufacturer_id, packing_size_id FROM delivery_challan_lines WHERE challan_id = $1 ORDER BY line_no`, id)
 		if err != nil {
 			return err
 		}
@@ -231,11 +247,11 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 			var line int
 			var item uuid.UUID
 			var qty string
-			var godown *uuid.UUID
-			if err := rows.Scan(&line, &item, &qty, &godown); err != nil {
+			var godown, maker, pack *uuid.UUID
+			if err := rows.Scan(&line, &item, &qty, &godown, &maker, &pack); err != nil {
 				return err
 			}
-			lines = append(lines, map[string]any{"lineNo": line, "itemId": item, "quantity": qty, "godownId": godown})
+			lines = append(lines, map[string]any{"lineNo": line, "itemId": item, "quantity": qty, "godownId": godown, "manufacturerId": maker, "packId": pack})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -283,6 +299,11 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 		}
 		if status != "draft" || version != in.Version {
 			return conflict("not_draft", "This delivery challan cannot be approved.")
+		}
+		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "delivery_challan_lines", "challan_id", id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
 		}
 		if day.After(tax.Today()) {
 			return conflict("future_date", "A delivery challan dated in the future cannot be approved yet.")

@@ -426,7 +426,7 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 		}
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page = max(page, 1)
-		const size = 25
+		size := httpx.PageSize(r, 25)
 		var list []orderRow
 		counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0, "open": 0, "converted": 0}
 		var openValue string

@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -26,6 +27,9 @@ type godownTransferInput struct {
 	Lines        []struct {
 		ItemID   string `json:"itemId"`
 		Quantity string `json:"quantity"`
+		// Duet D2.4: the approved manufacturer and pack picked for the line (migration 00100).
+		ManufacturerID *uuid.UUID `json:"manufacturerId"`
+		PackID         *uuid.UUID `json:"packId"`
 	} `json:"lines"`
 }
 
@@ -169,10 +173,21 @@ func (h *Handler) createGodownTransfer(w http.ResponseWriter, r *http.Request) {
 			if err != nil || qerr != nil || qty <= 0 {
 				return invalid(map[string]string{"lines": "Choose an item and a quantity greater than zero."})
 			}
+			if problem, err := lineMakerProblem(q.ctx, tx, &item, l.ManufacturerID, l.PackID); err != nil {
+				return err
+			} else if problem != "" {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+			}
 			if _, err := tx.Exec(q.ctx, `
 				INSERT INTO godown_transfer_lines (transfer_id, line_no, company_id, item_id, quantity)
 				VALUES ($1, $2, $3, $4, $5::numeric)`, id, i+1, q.company, item, tax.FormatFixed(qty, tax.ScaleQty)); err != nil {
 				return err
+			}
+			if l.ManufacturerID != nil || l.PackID != nil {
+				if _, err := tx.Exec(q.ctx, `UPDATE godown_transfer_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE transfer_id = $1 AND line_no = $2`,
+					id, i+1, l.ManufacturerID, l.PackID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -204,7 +219,7 @@ func (h *Handler) getGodownTransfer(w http.ResponseWriter, r *http.Request) {
 		if !q.perms.CanSeeSaved("inventory.stock_transfer", branch, nil) {
 			return forbidden("You cannot read this godown transfer.")
 		}
-		rows, err := tx.Query(q.ctx, `SELECT line_no, item_id, quantity::text FROM godown_transfer_lines WHERE transfer_id = $1 ORDER BY line_no`, id)
+		rows, err := tx.Query(q.ctx, `SELECT line_no, item_id, quantity::text, manufacturer_id, packing_size_id FROM godown_transfer_lines WHERE transfer_id = $1 ORDER BY line_no`, id)
 		if err != nil {
 			return err
 		}
@@ -214,10 +229,11 @@ func (h *Handler) getGodownTransfer(w http.ResponseWriter, r *http.Request) {
 			var line int
 			var item uuid.UUID
 			var qty string
-			if err := rows.Scan(&line, &item, &qty); err != nil {
+			var maker, pack *uuid.UUID
+			if err := rows.Scan(&line, &item, &qty, &maker, &pack); err != nil {
 				return err
 			}
-			lines = append(lines, map[string]any{"lineNo": line, "itemId": item, "quantity": qty})
+			lines = append(lines, map[string]any{"lineNo": line, "itemId": item, "quantity": qty, "manufacturerId": maker, "packId": pack})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -259,6 +275,11 @@ func (h *Handler) approveGodownTransfer(w http.ResponseWriter, r *http.Request) 
 		}
 		if status != "draft" || version != in.Version {
 			return conflict("not_draft", "This godown transfer cannot be approved.")
+		}
+		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "godown_transfer_lines", "transfer_id", id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
 		}
 		msg, err := category.Hold(q.ctx, tx, q.company, &branch, category.Inventory)
 		if err != nil {

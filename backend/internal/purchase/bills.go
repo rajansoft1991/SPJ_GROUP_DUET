@@ -42,6 +42,9 @@ type lineInput struct {
 	// On a bill made from a goods receipt: the receipt line this line bills. Kept as the form sends
 	// it back; such a line moves no stock again.
 	ReceiptLineNo *int `json:"receiptLineNo,omitempty"`
+	// Duet D2.4: the approved manufacturer and pack (a packing size) picked for the line.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type billInput struct {
@@ -65,6 +68,7 @@ type parsedLine struct {
 	desc, hsn, unit         string
 	qty, rate, disc, gstBps int64
 	receiptLine             *int
+	maker, pack             *uuid.UUID
 }
 
 type parsedBill struct {
@@ -153,7 +157,8 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
 		pl := parsedLine{itemID: l.ItemID, desc: strings.TrimSpace(l.Description), hsn: strings.TrimSpace(l.HSN),
-			unit: strings.ToUpper(strings.TrimSpace(l.Unit)), receiptLine: l.ReceiptLineNo}
+			unit: strings.ToUpper(strings.TrimSpace(l.Unit)), receiptLine: l.ReceiptLineNo,
+			maker: l.ManufacturerID, pack: l.PackID}
 		if pl.desc == "" || httpx.CharCount(pl.desc) > 300 {
 			f[key+"description"] = "Describe the goods or service."
 		}
@@ -301,6 +306,11 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
 		}
+		if problem, err := lineMakerProblem(q.ctx, tx, l.itemID, l.maker, l.pack); err != nil {
+			return err
+		} else if problem != "" {
+			return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+		}
 		p.amounts[i] = tax.ComputeLineOn(p.invDate, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
@@ -363,6 +373,12 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedBill) err
 			tax.FormatFixed(l.disc, tax.ScalePct), tax.Money(a.Taxable), tax.FormatFixed(l.gstBps, tax.ScalePct),
 			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total), l.receiptLine); err != nil {
 			return err
+		}
+		if l.maker != nil || l.pack != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE purchase_bill_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE bill_id = $1 AND line_no = $2`,
+				id, i+1, l.maker, l.pack); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -626,6 +642,11 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 			if len(inactive) > 0 {
 				return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
 			}
+		}
+		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "purchase_bill_lines", "bill_id", id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
 		}
 		// The mapping or the user's access may have changed since the draft was saved.
 		if err := opscope.Check(q.ctx, tx, q.perms, resBill, authz.Approve, s.branch, s.branchNm, s.typeID); err != nil {

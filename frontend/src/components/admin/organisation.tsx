@@ -1,6 +1,7 @@
 "use client";
 
 import { BillingOffDialog } from "@/components/documents/billing-switch";
+import { BranchNegativeStockButton, CompanyNegativeStockCard } from "./negative-stock-switch";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
@@ -118,6 +119,7 @@ export function BranchesView() {
                                 Turn billing off at {b.name}
                               </Button>
                             )}
+                            <BranchNegativeStockButton b={b} />
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${b.name}`} onClick={() => setEditing(b)}>
                               <Pencil className="text-muted-foreground" />
                             </Button>
@@ -533,6 +535,7 @@ export function CompanyView() {
               <DetailsCard key={JSON.stringify(s.company)} s={s} />
               <CostingCard key={s.company.costingMethod} s={s} />
               <CompanyBillingCard s={s} />
+              <CompanyNegativeStockCard s={s} />
               <NegativeStockCard key={JSON.stringify(s.negativeStock)} s={s} />
               <EInvoiceSettingsCard key={JSON.stringify(s.einvoice.settings)} s={s} />
               <EWayBillSettingsCard key={JSON.stringify(s.ewaybill.settings)} s={s} />

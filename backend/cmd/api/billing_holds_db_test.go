@@ -36,10 +36,12 @@ type billingWorld struct {
 	field                                                   func(b []byte, key string) string
 	call                                                    func(method, path string, body any) (int, []byte)
 	callH                                                   func(method, path string, body any, hdr map[string]string) (int, []byte)
+	baseURL                                                 string
 }
 
-func newBillingWorld(t *testing.T) *billingWorld {
+func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	ctx := context.Background()
+	modules := append([]string{"admin", "sales", "purchase", "inventory", "pos", "masters", "finance"}, extraModules...)
 	adminURL := testdb.URL(t, "TEST_DATABASE_URL")
 	adm, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
@@ -89,10 +91,10 @@ func newBillingWorld(t *testing.T) *billingWorld {
 	run(`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'TRADE', 'Trade')`, cat, g)
 	run(`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'WHOLE', 'Wholesale')`, sub, cat)
 	run(`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'GENER', 'General')`, typ, sub)
-	run(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules WHERE code IN ('admin', 'sales', 'purchase', 'inventory', 'pos', 'masters', 'finance')`, cat)
+	run(`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules WHERE code = ANY($2)`, cat, modules)
 	insertCompany(t, pool, co, g, "BHOC", "Document identity company", typ)
 	run(`UPDATE companies SET tax_id = $2 WHERE id = $1`, co, testGSTIN("27", 41))
-	run(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code IN ('admin', 'sales', 'purchase', 'inventory', 'pos', 'masters', 'finance')`, co)
+	run(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code = ANY($2)`, co, modules)
 	loc, br := uuid.New(), uuid.New()
 	run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIBR', 'Identity branch')`, loc, g, co)
 	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIBR', 'Identity branch', 'branch', '{"state":"Maharashtra"}'::jsonb)`, br, co, loc)
@@ -172,7 +174,8 @@ func newBillingWorld(t *testing.T) *billingWorld {
 		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },
 		callH: func(method, path string, body any, hdr map[string]string) (int, []byte) {
 			return call(t, cl, ts.URL, method, path, body, hdr)
-		}}
+		},
+		baseURL: ts.URL}
 }
 
 // TestBillingHolds is the DUET-FIX 14 proof for the explicit billing switches: Company All Billing,

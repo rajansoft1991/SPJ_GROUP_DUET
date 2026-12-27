@@ -29,21 +29,31 @@ The same Company, Branch and Type chosen through any built view give **exactly t
 
 | No. | View | Path | Status | Needs |
 |---|---|---|---|---|
-| 01 | Group Wise | Group › Category › Sub-Category › Type › Company › Branch | **Future** | separate approval |
-| 02 | Business Category Wise | Category › Sub-Category › Type › Company › Branch | **Future** | separate approval |
-| 03 | Business Sub-Category Wise | Sub-Category › Type › Company › Branch | **Future** | separate approval |
+| 01 | Group Wise | Group › Category › Sub-Category › Type › Company › Branch | **Built** (Duet D2) | |
+| 02 | Business Category Wise | Category › Sub-Category › Type › Company › Branch | **Built** (Duet D2) | |
+| 03 | Business Sub-Category Wise | Sub-Category › Type › Company › Branch | **Built** (Duet D2) | |
 | 04 | Business Type Wise | Type › authorised Company › eligible Branch | **Built** | |
 | 05 | Company Wise (**default**) | Company › authorised Branch › applicable Type | **Built** | |
-| 06 | Company Business Wise | Company › Type › Branch | **Future** | separate approval |
+| 06 | Company Business Wise | Company › Type › Branch | **Built** (Duet D2) | |
 | 07 | Branch Wise | authorised Company Branch › applicable Type | **Built** | |
-| 08 | Location Wise | Company-owned Location › that Company's Branch › Type (each Location belongs to one Company, G7) | **Future** (this is G7's "Location Wise view") | separate approval, and G7 Location ownership first |
-| 09 | Module Wise | Module › Company › Branch › Type | **Future** | separate approval |
-| 10 | Consolidated View | several Companies, Branches or lines of business at once (multi-business reporting), reporting only | **Future** | separate approval |
+| 08 | Location Wise | Company-owned Location › that Company's Branch › Type (each Location belongs to one Company, G7) | **Built** (Duet D2) | |
+| 09 | Module Wise | Module › Company › Branch › Type | **Built** (Duet D2) | |
+| 10 | Consolidated View | several Companies, Branches or lines of business at once (multi-business reporting), reporting only | **Built** (Duet D2), reports only | |
 
-There is no fourth built view, no placeholder tab and no hidden route for 01, 02, 03, 06, 08, 09
-or 10. The Business / Modules menu switch (MASTER-01) is not a view: it regroups the same
-menu entries and never changes the operational context; View 09 Module Wise stays future. The searchable marker `TODO(operational-views)` sits at the shared selector definition
-([context-selector.tsx](../frontend/src/components/shell/context-selector.tsx)).
+All ten views are built (Duet D2, UAT assignment of 26 December 2026, on Rajan's instruction that
+the defaults in that assignment are the design decisions). Views 01, 02, 03, 06, 08 and 09 reuse
+section 4 and 5 unchanged: group, category, sub-category, location and module steps only narrow
+the companies, branches and types `/me` already returned, and every view ends in the same Company,
+Branch and Type ids as 05 ([context-steps.ts](../frontend/src/lib/context-steps.ts),
+[context-views.test.ts](../frontend/src/lib/context-views.test.ts)). Views 08 and 09 read each
+company's enabled modules and each visible branch's company-owned location from `GET
+/me/navigation` ([navigation.go](../backend/internal/navigation/navigation.go),
+[navigation_db_test.go](../backend/cmd/api/navigation_db_test.go)), which returns only the companies
+and branches `/me` returns. View 08 has no company-level row and names each location's own company.
+View 10 Consolidated opens the [consolidated report](../frontend/src/components/reports/consolidated.tsx):
+it reads each chosen company through that company's own report API with the user's rights there,
+shows a refusal as not included, and never sets an entry context. The Business / Modules menu
+switch (MASTER-01) is still not a view.
 
 ## 3. The built views
 
