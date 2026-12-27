@@ -55,7 +55,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request) {
 			       c.recovered::text, c.recovered_on::text, j.entry_no, c.drop_reason
 			  FROM pump_claims c JOIN pump_receipts r ON r.id = c.receipt_id JOIN pump_tanks t ON t.id = r.tank_id
 			  LEFT JOIN journal_entries j ON j.source = $2 AND j.source_id = c.id AND j.reversal_of IS NULL
-			 WHERE c.branch_id = $1 ORDER BY c.status = 'raised' DESC, r.received_at DESC`, branch, ledger.SourcePumpClaim)
+			 WHERE c.branch_id = $1 ORDER BY c.status = 'raised' DESC, r.received_at DESC`, branch, SourcePumpClaim)
 		if err != nil {
 			return err
 		}
@@ -252,7 +252,7 @@ func (h *Handler) settleClaim(w http.ResponseWriter, r *http.Request) {
 			closed_by = $6, closed_at = now() WHERE id = $1`, id, amount, day, acc, rec, q.p.UserID); err != nil {
 			return err
 		}
-		if err := ledger.PumpClaim(q.ctx, tx, id, q.p.UserID); err != nil {
+		if err := journalClaim(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "claim_recovered", "pump_claim", id.String(), map[string]any{"amount": tax.Money(amount)})

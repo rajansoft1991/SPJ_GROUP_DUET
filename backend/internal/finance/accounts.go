@@ -444,9 +444,22 @@ var sourceLabels = map[string]string{
 	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
-	ledger.SourceAllocation: "Expense allocation", ledger.SourcePumpShift: "Fuel station shift", ledger.SourcePumpSettlement: "Fuel station settlement", ledger.SourcePumpClaim: "Fuel station shortage claim",
-	sourceContra: "Contra",
-	sourceRefund: "Refund",
+	ledger.SourceAllocation: "Expense allocation",
+	sourceContra:            "Contra",
+	sourceRefund:            "Refund",
+}
+
+// sourceLabel names a journal source: the ledger's own, or one a plug-in business module registered.
+func sourceLabel(s string) string {
+	l, _ := sourceLabelOK(s)
+	return l
+}
+
+func sourceLabelOK(s string) (string, bool) {
+	if l, ok := sourceLabels[s]; ok {
+		return l, true
+	}
+	return ledger.SourceLabel(s)
 }
 
 // sourceContra and sourceRefund are not posting sources: they name a manual entry marked CT (a
@@ -686,7 +699,7 @@ func (h *Handler) exportLedger(w http.ResponseWriter, r *http.Request) {
 		if x.Note != "" {
 			narration += " (" + x.Note + ")"
 		}
-		_ = cw.Write([]string{x.Date, num, sourceLabels[x.Source], tax.SafeCell(narration), tax.SafeCell(partyName), x.Branch.Name,
+		_ = cw.Write([]string{x.Date, num, sourceLabel(x.Source), tax.SafeCell(narration), tax.SafeCell(partyName), x.Branch.Name,
 			blankZero(x.Debit), blankZero(x.Credit), x.Balance})
 	}
 	_ = cw.Write([]string{d.To, "", "", "Closing balance", "", "", d.Debit, d.Credit, d.Closing})

@@ -38,6 +38,7 @@ func New(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
 
 func (h *Handler) Routes(r chi.Router) {
 	r.Route("/pump", func(r chi.Router) {
+		r.Use(h.activeBranches)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/setup", h.setup)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/tanks", h.createTank)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/nozzles", h.createNozzle)
@@ -114,11 +115,16 @@ type req struct {
 	p       *auth.Principal
 	perms   *authz.PermissionSet
 	company uuid.UUID
+	active  map[uuid.UUID]bool // the branches the module is switched on at
 }
 
 func begin(r *http.Request) *req {
 	s := authz.ScopeFrom(r.Context())
-	return &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), perms: s.Perms, company: s.Perms.Company.ID}
+	q := &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), company: uuid.Nil, active: activeFrom(r.Context())}
+	if s != nil && s.Perms != nil {
+		q.perms, q.company = s.Perms, s.Perms.Company.ID
+	}
+	return q
 }
 
 type fieldErrors map[string]string
@@ -131,15 +137,29 @@ func problem(status int, code, msg string) error {
 
 var errNoAccess = errors.New("no access")
 
+// tx runs fn scoped to the company and to the branches the user may act at for the right that are
+// also switched on for the module: branch-limited pump records of other branches are out of reach.
 func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) error {
 	all, ids := q.perms.Branches(res, a)
-	if !all && len(ids) == 0 {
+	var on []uuid.UUID
+	for b := range q.active {
+		if all || contains(ids, b) {
+			on = append(on, b)
+		}
+	}
+	if len(on) == 0 {
 		return errNoAccess
 	}
-	if all {
-		ids = nil
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, on, fn)
+}
+
+func contains(ids []uuid.UUID, id uuid.UUID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
 	}
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, ids, fn)
+	return false
 }
 
 func reply(w http.ResponseWriter, r *http.Request, err error) {
@@ -182,6 +202,9 @@ func money(d tax.Dec, f fieldErrors, field string) int64 {
 
 // branchAllowed is true when the person holds the action at that branch of the company.
 func (q *req) branchAllowed(res string, a authz.Action, branch uuid.UUID) bool {
+	if !q.active[branch] {
+		return false // the module is not switched on at this branch
+	}
 	all, ids := q.perms.Branches(res, a)
 	if all {
 		return true

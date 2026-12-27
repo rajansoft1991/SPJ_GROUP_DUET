@@ -759,7 +759,7 @@ func deref(s *string) string {
 // account, allocated to the shift's summary sale invoices in turn (a credit tender stays owed by the
 // party); each collection as a receipt from its customer into the cash account, on account; and the
 // cash paid out (shortages, payments to employees, expenses, returns, transfers) as one entry
-// through ledger.PumpShift. Each source keeps what it made, so a retry makes nothing twice.
+// through journalShift. Each source keeps what it made, so a retry makes nothing twice.
 func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day time.Time) ([]string, error) {
 	type tender struct {
 		id        uuid.UUID
@@ -891,7 +891,7 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		} else if msg != "" {
 			return nil, problem(http.StatusConflict, "tender_account", msg+" Choose another in Fuel station setup.")
 		}
-		if err := ledger.PumpShift(q.ctx, tx, shift, q.p.UserID); err != nil {
+		if err := journalShift(q.ctx, tx, shift, q.p.UserID); err != nil {
 			return nil, err
 		}
 	}

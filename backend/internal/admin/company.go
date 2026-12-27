@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"spjerp/internal/modguard"
+	"spjerp/internal/plugin"
 	"strings"
 	"time"
 
@@ -1008,6 +1009,24 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	for code := range in.Modules {
 		if _, ok := ids[code]; !ok {
 			invalid(w, map[string]string{"modules": fmt.Sprintf("Unknown module %q.", code)})
+			return
+		}
+	}
+	// Duet D3 (demo): a plug-in business module is switched on only once it is installed in this
+	// deployment and carried by this build.
+	for code, v := range in.Modules {
+		if v == nil || !*v {
+			continue
+		}
+		var status string
+		err := h.pool.QueryRow(q.ctx, `SELECT status FROM plugin_installs WHERE code = $1`, code).Scan(&status)
+		_, compiled := plugin.Get(code)
+		switch {
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			httpx.Internal(w, r, err)
+			return
+		case err == nil && (status != "installed" || !compiled), errors.Is(err, pgx.ErrNoRows) && compiled:
+			invalid(w, map[string]string{"modules": fmt.Sprintf("Install the %q module before switching it on.", code)})
 			return
 		}
 	}

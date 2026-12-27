@@ -1,5 +1,7 @@
 -- Duet D3: Petroleum Fixed Pump, the first industry workflow of the final UAT assignment.
--- A specialist module ('pump'), off unless a business type and company enable it. Everything is
+-- The Fuel station plug-in module's own schema (package internal/pump, tracked in its own version
+-- table plugin_pump_db_version): applied when the module is installed, never part of a Common-only
+-- build. A specialist module ('pump'), off unless a business type and company enable it. Everything is
 -- per company and branch; the six organisation levels are untouched.
 --   * Setup: tanks (one product each), nozzles, the tank a nozzle draws from over time, and pump
 --     rates by product with the moment each takes effect.

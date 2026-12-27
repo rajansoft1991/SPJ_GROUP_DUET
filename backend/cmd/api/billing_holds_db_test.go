@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"spjerp/internal/plugin"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,15 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "billing holds"}); err != nil {
 		t.Fatal(err)
 	}
+	// A plug-in business module asked for (Fuel station, Sample yard) is installed as the release
+	// step would install it: its own schema, applied with the owner's rights.
+	for _, m := range extraModules {
+		if _, ok := plugin.Get(m); ok {
+			if err := plugin.Apply(ctx, dbURL, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +109,11 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIBR', 'Identity branch')`, loc, g, co)
 	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIBR', 'Identity branch', 'branch', '{"state":"Maharashtra"}'::jsonb)`, br, co, loc)
 	run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, br, co, typ)
+	for _, m := range extraModules {
+		if _, ok := plugin.Get(m); ok { // switched on at the world's branch
+			run(`INSERT INTO plugin_branches (company_id, branch_id, code, enabled) VALUES ($1, $2, $3, true)`, co, br, m)
+		}
+	}
 
 	hash, err := auth.HashPassword("Synthetic-Doc-Identity-1")
 	if err != nil {

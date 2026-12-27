@@ -1,3 +1,5 @@
+//go:build !commononly
+
 package main
 
 import (
@@ -1085,6 +1087,11 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	w.run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIFO', 'Fuel on call')`, loc, w.g, w.co)
 	w.run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIFO', 'Fuel on call', 'branch', '{"state":"Maharashtra"}'::jsonb)`, focd, w.co, loc)
 	w.run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) SELECT $1, company_id, business_type_id FROM branch_business_types WHERE branch_id = $2`, focd, w.br)
+	// The Fuel station opens at the new branch only once it is switched on there.
+	if st, b := w.call("GET", base+"/setup?branch="+focd.String(), nil); st != 403 {
+		t.Fatalf("setup at a branch the module is off at: %d %s", st, b)
+	}
+	w.must(204, "PUT", w.base+"/business-modules/pump/branches/"+focd.String(), map[string]any{"enabled": true})
 	fb := focd.String()
 	onHand := func(branch uuid.UUID) string {
 		t.Helper()

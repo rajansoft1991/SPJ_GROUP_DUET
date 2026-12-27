@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"spjerp/internal/plugin"
 	"strings"
 	"time"
 
@@ -310,6 +311,11 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		if err := db.Migrate(o.DatabaseURL); err != nil {
 			return res, fmt.Errorf("migrations stopped; every finished migration stays applied and the failed one was rolled back. "+
 				"Fix the cause and run %q again, or restore the safety backup %s: %w", Command, orNone(res.SafetyBackup), err)
+		}
+		// Duet D3 (demo): the plug-in business modules this build carries that an admin asked to
+		// install, or that are installed and carry newer migrations, get their own schema now.
+		if err := plugin.ApplyRequested(ctx, o.DatabaseURL); err != nil {
+			return res, fmt.Errorf("business module schema stopped; Common's schema is applied. Fix the cause and run %q again: %w", Command, err)
 		}
 	}
 	// The serving API's own login gets exactly what it needs on the schema as it now stands.

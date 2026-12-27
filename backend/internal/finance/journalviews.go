@@ -100,12 +100,12 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	if refundID != nil {
 		v.RefundOf = &ref{ID: *refundID, Name: refundNo}
 	}
-	v.SourceLabel = sourceLabels[v.Source]
+	v.SourceLabel = sourceLabel(v.Source)
 	switch v.VoucherType {
 	case voucherCT:
-		v.SourceLabel = sourceLabels[sourceContra]
+		v.SourceLabel = sourceLabel(sourceContra)
 	case voucherRF:
-		v.SourceLabel = sourceLabels[sourceRefund]
+		v.SourceLabel = sourceLabel(sourceRefund)
 	}
 	if toID != nil {
 		v.ToBranch = &ref{ID: *toID, Code: *toCode, Name: *toName}
@@ -287,7 +287,7 @@ func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map
 	default:
 		bad["status"] = "Unknown status."
 	}
-	if _, ok := sourceLabels[f.source]; !ok && f.source != "" {
+	if _, ok := sourceLabelOK(f.source); !ok && f.source != "" {
 		bad["source"] = "Unknown type."
 	}
 	for k, dt := range map[string]string{"from": f.from, "to": f.to} {
@@ -350,8 +350,13 @@ var journalSorts = map[string]string{
 func sourceList() []map[string]string {
 	out := []map[string]string{}
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
-		sourceContra, sourceRefund, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation, ledger.SourcePumpShift} {
-		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
+		sourceContra, sourceRefund, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
+		out = append(out, map[string]string{"value": s, "label": sourceLabel(s)})
+	}
+	// Sources of the plug-in business modules compiled into this build.
+	for _, s := range ledger.PluginSources() {
+		l, _ := ledger.SourceLabel(s)
+		out = append(out, map[string]string{"value": s, "label": l})
 	}
 	return out
 }
@@ -484,7 +489,7 @@ func (h *Handler) exportJournals(w http.ResponseWriter, r *http.Request) {
 			if note == party {
 				note = ""
 			}
-			_ = cw.Write(append([]string{date, num, sourceLabels[source], label, branch, tax.SafeCell(narr), tax.SafeCell(code), tax.SafeCell(name),
+			_ = cw.Write(append([]string{date, num, sourceLabel(source), label, branch, tax.SafeCell(narr), tax.SafeCell(code), tax.SafeCell(name),
 				tax.SafeCell(party), blankZero(dr), blankZero(cr), tax.SafeCell(note)}, safeCells(made)...))
 			n++
 			if n > exportLimit {

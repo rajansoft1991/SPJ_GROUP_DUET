@@ -186,7 +186,7 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 			out.ID, q.company, branch, day, from, to, gross, charges, chargeAcc, ref, q.p.UserID, in.Mode, key); err != nil {
 			return err
 		}
-		if err := ledger.PumpSettlement(q.ctx, tx, out.ID, q.p.UserID); err != nil {
+		if err := journalSettlement(q.ctx, tx, out.ID, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "settlement_posted", "pump_settlement", out.ID.String(), map[string]any{"gross": tax.Money(gross), "charges": tax.Money(charges), "reference": ref})
@@ -240,7 +240,7 @@ func (h *Handler) reverseSettlement(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
-		if err := ledger.ReverseOn(q.ctx, tx, ledger.SourcePumpSettlement, id, q.p.UserID, reason, &today); err != nil {
+		if err := ledger.ReverseOn(q.ctx, tx, SourcePumpSettlement, id, q.p.UserID, reason, &today); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_settlements SET reversed_at = now(), reversed_by = $2, reverse_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
@@ -304,7 +304,7 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 			SELECT s.id, s.day::text, s.mode, s.reverse_reason, fa.code || ' ' || fa.name, ta.code || ' ' || ta.name, s.gross::text, s.charges::text, (s.gross - s.charges)::text, s.reference, j.entry_no
 			  FROM pump_settlements s JOIN accounts fa ON fa.id = s.from_account_id JOIN accounts ta ON ta.id = s.to_account_id
 			  LEFT JOIN journal_entries j ON j.source = $4 AND j.source_id = s.id AND j.reversal_of IS NULL
-			 WHERE s.branch_id = $1 AND s.day BETWEEN $2 AND $3 ORDER BY s.day, s.created_at`, branch, from, to, ledger.SourcePumpSettlement)
+			 WHERE s.branch_id = $1 AND s.day BETWEEN $2 AND $3 ORDER BY s.day, s.created_at`, branch, from, to, SourcePumpSettlement)
 		if err != nil {
 			return err
 		}

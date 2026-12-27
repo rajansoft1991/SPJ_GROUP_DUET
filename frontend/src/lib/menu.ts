@@ -10,7 +10,7 @@
  */
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
+  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Puzzle, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
   Fuel, Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -244,6 +244,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "admin", "company", { key: "admin.audit", title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, description: "Who did what, and when." }),
   d("admin", "admin", "company", { key: "admin.recycle-bin", title: "Recycle Bin", path: "admin/recycle-bin", resource: "admin.recycle_bin", icon: Trash2, description: "Deleted vouchers and closed masters, ready to restore." }),
   d("admin", "admin", "platform", { key: "admin.backups", title: "Database Backup", path: "admin/backups", resource: "admin.company", icon: DatabaseBackup, superAdminOnly: true, description: "Make, download and restore backups of the whole database." }),
+  d("admin", "admin", "company", { key: "admin.business-modules", title: "Business modules", path: "admin/business-modules", resource: "admin.company", icon: Puzzle, description: "Install business modules, such as the Fuel station, and switch them on at branches." }),
 ];
 
 /**

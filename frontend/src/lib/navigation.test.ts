@@ -41,7 +41,7 @@ const LEGACY = [
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/mis,reports/inventory,reports/finance,reports/gst,reports/consolidated",
   "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
-  "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
+  "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups,admin/business-modules",
 ];
 
 describe("one table of pages", () => {
@@ -149,10 +149,10 @@ describe("rights decide; a menu style never adds access", () => {
 
   it("administration needs a company-wide right; group and backup pages keep their own gates", () => {
     const perm = p({ branchPermissions: { "b-pl": { "admin.user": ["VIEW"] } }, permissions: { "admin.audit": ["VIEW"], "admin.company": ["VIEW"] } });
-    expect(same(perm)).toEqual(["admin.company", "admin.audit"]);
+    expect(same(perm)).toEqual(["admin.company", "admin.audit", "admin.business-modules"]);
     const ga = p({ permissions: { "admin.company": ["VIEW"] }, groupAdmin: true });
-    expect(same(ga)).toEqual(["group.group", "group.categories", "group.sub-categories", "group.types", "group.companies", "group.branches", "admin.company"]);
-    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true }))).toEqual(["admin.company", "admin.backups"]);
+    expect(same(ga)).toEqual(["group.group", "group.categories", "group.sub-categories", "group.types", "group.companies", "group.branches", "admin.company", "admin.business-modules"]);
+    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true }))).toEqual(["admin.company", "admin.backups", "admin.business-modules"]);
   });
 
   it("while the rule is enforced, a right from a type grant alone offers no new entry (as the page's own button)", () => {

@@ -166,6 +166,7 @@ flowchart TD
   composition --> purchase
   composition --> reports
   composition --> sales
+  composition --> shared_libraries
   composition --> tax_compliance
   composition --> trade_documents
   hr --> identity
@@ -242,7 +243,7 @@ flowchart TD
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/pdfdoc`, `internal/plugin`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -291,13 +292,13 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_days`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_settlements`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_settlements`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
 - Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
-- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `voucher_number_rewrites`
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/moduleadmin`, `internal/recyclebin`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_branches`, `plugin_installs`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -326,8 +327,8 @@ flowchart TD
 
 **Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
 
-- Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
-- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
+- Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/sampleyard`, `internal/seed`
+- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`, `yard_notes`
 - Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.test.ts`, `lib/backup.ts`
 
 **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
@@ -414,6 +415,7 @@ flowchart TD
 | trade-documents | stock-engine | stock moves and costing |
 | trade-documents | tax-compliance | e-invoice and e-way bill settings and generation |
 | masters | shared-libraries | PM-01: GST rate list and HSN pattern for group products |
+| composition | shared-libraries | Duet D3: mounts the plug-in business modules this build carries |
 
 ### Allowed reads of another module's tables
 
@@ -443,13 +445,13 @@ flowchart TD
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
-| inventory | identity | users | user names on documents and audit views |
+| inventory | identity | role_assignments, users | user names on documents and audit views, and who may take a pump shift's cash |
 | inventory | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
-| inventory | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
+| inventory | organisation | branches, business_types, companies, plugin_branches, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
 | ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
-| ledger-engine | hr | employees, payroll_runs, payslips | posting sources: reads the documents it turns into journals |
-| ledger-engine | inventory | items, production_orders, pump_branches, pump_cash_lines, pump_claims, pump_days, pump_settlements, pump_shifts, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
+| ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
+| ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
 | ledger-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | posting sources: reads the documents it turns into journals |
 | ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, delivery_challans, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
@@ -466,7 +468,7 @@ flowchart TD
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
-| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules | company, branch and business type context |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
@@ -518,6 +520,7 @@ flowchart TD
 | inventory | accounting | payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as |
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
+| shared-libraries | organisation | plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -591,6 +594,7 @@ flowchart TD
 | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
 | internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
 | internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
+| internal/plugin | plugin_installs | organisation | Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it. |
 
 ### Writes whose table is chosen at run time
 

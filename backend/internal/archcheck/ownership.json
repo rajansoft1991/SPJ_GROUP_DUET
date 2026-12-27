@@ -144,12 +144,14 @@
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
   "internal/modguard": "shared-libraries",
+  "internal/moduleadmin": "organisation",
   "internal/navigation": "identity",
   "internal/notes": "trade-documents",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
   "internal/places": "masters",
+  "internal/plugin": "shared-libraries",
   "internal/pos": "sales",
   "internal/pump": "inventory",
   "internal/purchase": "purchase",
@@ -161,6 +163,7 @@
   "internal/release": "operations",
   "internal/reports": "reports",
   "internal/sales": "sales",
+  "internal/sampleyard": "operations",
   "internal/seed": "operations",
   "internal/stock": "stock-engine",
   "internal/tax": "shared-libraries",
@@ -341,7 +344,10 @@
   "pump_delivery_attempts": "inventory",
   "pump_order_amendments": "inventory",
   "pump_reading_handovers": "inventory",
-  "pump_cash_handovers": "inventory"
+  "pump_cash_handovers": "inventory",
+  "plugin_installs": "organisation",
+  "plugin_branches": "organisation",
+  "yard_notes": "operations"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -852,6 +858,11 @@
    "from": "masters",
    "to": "shared-libraries",
    "via": "PM-01: GST rate list and HSN pattern for group products"
+  },
+  {
+   "from": "composition",
+   "to": "shared-libraries",
+   "via": "Duet D3: mounts the plug-in business modules this build carries"
   }
  ],
  "reads": [
@@ -1112,6 +1123,7 @@
     "branches",
     "business_types",
     "companies",
+    "plugin_branches",
     "voucher_number_rewrites"
    ]
   },
@@ -1141,7 +1153,6 @@
    "to": "hr",
    "via": "posting sources: reads the documents it turns into journals",
    "tables": [
-    "employees",
     "payroll_runs",
     "payslips"
    ]
@@ -1153,12 +1164,6 @@
    "tables": [
     "items",
     "production_orders",
-    "pump_branches",
-    "pump_cash_lines",
-    "pump_claims",
-    "pump_days",
-    "pump_settlements",
-    "pump_shifts",
     "stock_doc_lines",
     "stock_docs"
    ]
@@ -1329,7 +1334,8 @@
     "companies",
     "company_groups",
     "locations",
-    "modules"
+    "modules",
+    "plugin_branches"
    ]
   },
   {
@@ -1810,6 +1816,14 @@
     "purchase_bill_lines",
     "purchase_bills"
    ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "organisation",
+   "via": "Duet D3: the plug-in module registry reads and records which modules are installed",
+   "tables": [
+    "plugin_installs"
+   ]
   }
  ],
  "write_exceptions": [
@@ -2152,6 +2166,11 @@
    "package": "internal/masters",
    "table": "suppliers",
    "reason": "PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "plugin_installs",
+   "reason": "Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it."
   }
  ],
  "dynamic_writers": [
