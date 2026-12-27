@@ -6,6 +6,7 @@
 ALTER TABLE stock_moves ADD COLUMN godown_id uuid;
 ALTER TABLE stock_doc_lines ADD COLUMN godown_id uuid;
 ALTER TABLE sales_invoice_lines ADD COLUMN challan_line_no int;
+ALTER TABLE sales_invoice_lines ADD COLUMN challan_cost numeric(14,2);
 ALTER TABLE sales_invoice_lines ADD COLUMN godown_id uuid;
 ALTER TABLE sales_invoices ADD COLUMN challan_id uuid;
 
@@ -107,6 +108,7 @@ GRANT SELECT, INSERT, DELETE ON delivery_challan_lines, godown_transfer_lines TO
 -- +goose Down
 ALTER TABLE sales_invoices DROP COLUMN challan_id;
 ALTER TABLE sales_invoice_lines DROP COLUMN godown_id;
+ALTER TABLE sales_invoice_lines DROP COLUMN challan_cost;
 ALTER TABLE sales_invoice_lines DROP COLUMN challan_line_no;
 ALTER TABLE stock_doc_lines DROP COLUMN godown_id;
 DROP TABLE godown_transfer_lines;

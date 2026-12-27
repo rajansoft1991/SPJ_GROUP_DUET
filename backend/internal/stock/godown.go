@@ -79,6 +79,38 @@ func PlaceGodownTransfer(ctx context.Context, tx pgx.Tx, transferID uuid.UUID) e
 	return err
 }
 
+// copyReversalGodowns puts each reversal move back in the godown of the original move.
+// An original with no godown stays unassigned. Older rows are not rewritten.
+func copyReversalGodowns(ctx context.Context, tx pgx.Tx, docType string, docID uuid.UUID) error {
+	var placed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'stock_moves' AND column_name = 'godown_id')`).Scan(&placed); err != nil {
+		return err
+	}
+	if !placed {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE stock_moves r SET godown_id = o.godown_id
+		  FROM stock_moves o
+		 WHERE r.doc_type = $1 AND r.doc_id = $2 AND r.reversal AND r.godown_id IS NULL
+		   AND o.doc_type = r.doc_type AND o.doc_id = r.doc_id AND NOT o.reversal
+		   AND o.line_no = r.line_no AND o.item_id = r.item_id`, docType, docID)
+	return err
+}
+
+// ChallanLineCost is the cost, in paise, that a posted challan line took out of stock.
+func ChallanLineCost(ctx context.Context, tx pgx.Tx, challanID uuid.UUID, lineNo int) (int64, error) {
+	var cost int64
+	err := tx.QueryRow(ctx, `
+		SELECT (COALESCE(-sum(value), 0) * 100)::bigint FROM stock_moves
+		 WHERE doc_type = 'sales.delivery_challan' AND doc_id = $1 AND line_no = $2 AND NOT reversal`,
+		challanID, lineNo).Scan(&cost)
+	return cost, err
+}
+
 // GodownShort returns a message when a named godown does not hold the quantity being taken out.
 // A line with no godown is refused only when that item already has stock placed in a godown.
 func GodownShort(ctx context.Context, tx pgx.Tx, branch, item uuid.UUID, godown *uuid.UUID, qty int64) (string, error) {

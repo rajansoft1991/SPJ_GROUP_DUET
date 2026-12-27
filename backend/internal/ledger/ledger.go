@@ -505,9 +505,8 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
 		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
 		         WHERE m.doc_type = 'sales.invoice' AND m.doc_id = d.id AND NOT m.reversal),
-		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
-		         JOIN sales_invoice_lines cl ON cl.invoice_id = d.id AND cl.challan_line_no = m.line_no
-		         WHERE m.doc_type = 'sales.delivery_challan' AND m.doc_id = d.challan_id AND NOT m.reversal)
+		       (SELECT (COALESCE(sum(l2.challan_cost), 0) * 100)::bigint
+		          FROM sales_invoice_lines l2 WHERE l2.invoice_id = d.id)
 		  FROM sales_invoices d
 		  JOIN sales_invoice_lines l ON l.invoice_id = d.id
 		  LEFT JOIN items i ON i.id = l.item_id

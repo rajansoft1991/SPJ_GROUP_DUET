@@ -388,7 +388,7 @@ func (h *Handler) cancelChallan(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.tx(q, resInvoice, authz.Delete, func(tx pgx.Tx) error {
 		var branch uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM delivery_challans WHERE id = $1`, id).Scan(&branch); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM delivery_challans WHERE id = $1 FOR UPDATE`, id).Scan(&branch); err != nil {
 			return err
 		}
 		if !q.perms.CanAt(resInvoice, authz.Delete, branch) {
@@ -454,24 +454,68 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, n := range lines {
-		if challan != nil {
+	if challan != nil {
+		var status string
+		var challanBranch uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT status, branch_id FROM delivery_challans WHERE id = $1 FOR UPDATE`, *challan).Scan(&status, &challanBranch); err != nil {
+			if err == pgx.ErrNoRows {
+				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+			}
+			return err
+		}
+		if status != "posted" || challanBranch != branch {
+			return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+		}
+		type billed struct {
+			item *uuid.UUID
+			qty  int64
+		}
+		now := map[int]billed{}
+		for _, n := range lines {
 			if n.line == nil {
 				return conflict("challan_line", "Each invoice line from a delivery challan must name that challan line.")
 			}
-			var ok bool
-			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (
-				SELECT 1 FROM delivery_challans c JOIN delivery_challan_lines l ON l.challan_id = c.id
-				 WHERE c.id = $1 AND c.status = 'posted' AND c.branch_id = $2 AND l.line_no = $3
-				   AND l.item_id IS NOT DISTINCT FROM $4 AND (l.quantity * 1000)::bigint = $5)`,
-				*challan, branch, *n.line, n.item, n.qty).Scan(&ok); err != nil {
-				return err
-			}
-			if !ok {
+			if n.qty <= 0 {
 				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
 			}
-			continue
+			prev, seen := now[*n.line]
+			if seen && !sameItem(prev.item, n.item) {
+				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+			}
+			prev.item = n.item
+			prev.qty += n.qty
+			now[*n.line] = prev
 		}
+		for lineNo, bill := range now {
+			var item *uuid.UUID
+			var source int64
+			err := tx.QueryRow(q.ctx, `SELECT item_id, (quantity * 1000)::bigint FROM delivery_challan_lines WHERE challan_id = $1 AND line_no = $2`,
+				*challan, lineNo).Scan(&item, &source)
+			if err == pgx.ErrNoRows {
+				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+			}
+			if err != nil {
+				return err
+			}
+			if !sameItem(item, bill.item) {
+				return conflict("challan_mismatch", "This invoice line does not match the posted delivery challan.")
+			}
+			var already int64
+			if err := tx.QueryRow(q.ctx, `
+				SELECT COALESCE(sum((l.quantity * 1000)::bigint), 0)
+				  FROM sales_invoice_lines l
+				  JOIN sales_invoices i ON i.id = l.invoice_id
+				 WHERE i.challan_id = $1 AND i.id <> $2 AND i.status = 'posted' AND i.deleted_at IS NULL
+				   AND l.challan_line_no = $3`, *challan, invoice, lineNo).Scan(&already); err != nil {
+				return err
+			}
+			if already+bill.qty > source {
+				return conflict("challan_overbilled", "This delivery challan line is already billed for that quantity.")
+			}
+		}
+		return nil
+	}
+	for _, n := range lines {
 		if n.item == nil {
 			continue
 		}
@@ -484,6 +528,98 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 		}
 	}
 	return nil
+}
+
+// allocateChallanCost stores each linked invoice line's share of the challan cost.
+// A later bill of the same line takes what is still unbilled, so the last quantity
+// clears the original challan cost. Cancellation reverses the stored share.
+func allocateChallanCost(q *req, tx pgx.Tx, invoice uuid.UUID) error {
+	var challan *uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT challan_id FROM sales_invoices WHERE id = $1`, invoice).Scan(&challan); err != nil {
+		return err
+	}
+	if challan == nil {
+		return nil
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET challan_cost = NULL WHERE invoice_id = $1`, invoice); err != nil {
+		return err
+	}
+	rows, err := tx.Query(q.ctx, `
+		SELECT challan_line_no, sum((quantity * 1000)::bigint)
+		  FROM sales_invoice_lines
+		 WHERE invoice_id = $1 AND challan_line_no IS NOT NULL
+		 GROUP BY challan_line_no
+		 ORDER BY challan_line_no`, invoice)
+	if err != nil {
+		return err
+	}
+	type bill struct {
+		line int
+		qty  int64
+	}
+	var bills []bill
+	for rows.Next() {
+		var b bill
+		if err := rows.Scan(&b.line, &b.qty); err != nil {
+			rows.Close()
+			return err
+		}
+		bills = append(bills, b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, b := range bills {
+		var source int64
+		if err := tx.QueryRow(q.ctx, `
+			SELECT (quantity * 1000)::bigint FROM delivery_challan_lines
+			 WHERE challan_id = $1 AND line_no = $2`, *challan, b.line).Scan(&source); err != nil {
+			return err
+		}
+		cost, err := stock.ChallanLineCost(q.ctx, tx, *challan, b.line)
+		if err != nil {
+			return err
+		}
+		var alreadyQty, alreadyCost int64
+		if err := tx.QueryRow(q.ctx, `
+			SELECT COALESCE(sum((l.quantity * 1000)::bigint), 0),
+			       COALESCE(sum((l.challan_cost * 100)::bigint), 0)
+			  FROM sales_invoice_lines l
+			  JOIN sales_invoices i ON i.id = l.invoice_id
+			 WHERE i.challan_id = $1 AND i.id <> $2 AND i.status = 'posted' AND i.deleted_at IS NULL
+			   AND l.challan_line_no = $3`, *challan, invoice, b.line).Scan(&alreadyQty, &alreadyCost); err != nil {
+			return err
+		}
+		remainQty := source - alreadyQty
+		remainCost := cost - alreadyCost
+		share := remainCost
+		if b.qty < remainQty && remainQty > 0 {
+			share = (remainCost*b.qty + remainQty/2) / remainQty
+		}
+		if share < 0 {
+			share = 0
+		}
+		if share > remainCost {
+			share = remainCost
+		}
+		if _, err := tx.Exec(q.ctx, `
+			UPDATE sales_invoice_lines SET challan_cost = CASE WHEN line_no = (
+			         SELECT min(line_no) FROM sales_invoice_lines
+			          WHERE invoice_id = $1 AND challan_line_no = $2)
+			       THEN ($3::bigint)::numeric / 100 ELSE 0 END
+			 WHERE invoice_id = $1 AND challan_line_no = $2`, invoice, b.line, share); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameItem(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func itoa(n int) string {
