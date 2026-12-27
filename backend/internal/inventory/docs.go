@@ -43,9 +43,9 @@ type docs struct {
 }
 
 type docLineInput struct {
-	ItemID   uuid.UUID `json:"itemId"`
-	Quantity tax.Dec   `json:"quantity"`
-	Rate     tax.Dec   `json:"rate"`
+	ItemID   uuid.UUID  `json:"itemId"`
+	Quantity tax.Dec    `json:"quantity"`
+	Rate     tax.Dec    `json:"rate"`
 	Note     string     `json:"note"`
 	GodownID *uuid.UUID `json:"godownId"`
 }

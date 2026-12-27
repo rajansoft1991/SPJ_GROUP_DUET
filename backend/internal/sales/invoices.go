@@ -32,13 +32,13 @@ import (
 // ---- Input ----
 
 type lineInput struct {
-	ItemID      *uuid.UUID `json:"itemId"`
-	Description string     `json:"description"`
-	HSN         string     `json:"hsn"`
-	Quantity    tax.Dec    `json:"quantity"`
-	Unit        string     `json:"unit"`
-	Rate        tax.Dec    `json:"rate"`
-	DiscountPct tax.Dec    `json:"discountPct"`
+	ItemID        *uuid.UUID `json:"itemId"`
+	Description   string     `json:"description"`
+	HSN           string     `json:"hsn"`
+	Quantity      tax.Dec    `json:"quantity"`
+	Unit          string     `json:"unit"`
+	Rate          tax.Dec    `json:"rate"`
+	DiscountPct   tax.Dec    `json:"discountPct"`
 	GSTRate       tax.Dec    `json:"gstRate"`
 	ChallanLineNo *int       `json:"challanLineNo"`
 	GodownID      *uuid.UUID `json:"godownId"`
