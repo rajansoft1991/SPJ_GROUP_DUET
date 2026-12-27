@@ -230,7 +230,7 @@ func TestLineManufacturerPack(t *testing.T) {
 	if st, body := w.call("POST", w.base+"/purchase/bills", bill(bline(nil, nil), "D24B0")); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "lines.0.manufacturerId") {
 		t.Fatalf("bill without required maker: %d %s", st, body)
 	}
-	billID := w.field(w.must(http.StatusCreated, "POST", w.base+"/purchase/bills", bill(bline(makerA.String(), p1k.String()), "D24B1")), "id")
+	billID := w.field(w.must(http.StatusCreated, "POST", w.base+"/purchase/bills", bill(bline(makerA.String(), p500.String()), "D24B1")), "id")
 	var bv struct {
 		Version int
 		Lines   []struct{ ManufacturerID, PackID *string }
@@ -238,7 +238,7 @@ func TestLineManufacturerPack(t *testing.T) {
 	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/purchase/bills/"+billID, nil), &bv); err != nil {
 		t.Fatal(err)
 	}
-	if len(bv.Lines) != 1 || bv.Lines[0].ManufacturerID == nil || *bv.Lines[0].ManufacturerID != makerA.String() || bv.Lines[0].PackID == nil || *bv.Lines[0].PackID != p1k.String() {
+	if len(bv.Lines) != 1 || bv.Lines[0].ManufacturerID == nil || *bv.Lines[0].ManufacturerID != makerA.String() || bv.Lines[0].PackID == nil || *bv.Lines[0].PackID != p500.String() {
 		t.Fatalf("bill line ids: %+v", bv)
 	}
 	w.must(http.StatusOK, "POST", w.base+"/purchase/bills/"+billID+"/approve", map[string]any{"version": bv.Version})
@@ -353,6 +353,16 @@ func TestManufacturerPackChallanToInvoice(t *testing.T) {
 		t.Fatalf("transfer reopen: %+v", gtDoc)
 	}
 	w.must(http.StatusOK, "POST", w.base+"/inventory/godown-transfers/"+gtID+"/approve", map[string]any{"version": gtDoc.Version})
+
+	// The 500 g dispatch needs that pack on hand. The opening above was the 1 kg bag.
+	packed := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening",
+		"lines": []map[string]any{{"itemId": item, "quantity": "1.5", "rate": "40", "godownId": from.String(), "manufacturerId": makerA, "packId": p500}},
+	}), "id")
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+packed, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+packed+"/approve", map[string]any{"version": doc["version"]})
 
 	// Delivery challan: picked 3 packets of 500 g (1.5 kg) from maker A; kept on reopen.
 	dc := func(l map[string]any) (int, []byte) {

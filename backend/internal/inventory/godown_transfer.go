@@ -331,6 +331,48 @@ func (h *Handler) approveGodownTransfer(w http.ResponseWriter, r *http.Request) 
 				return conflict("godown_short", short)
 			}
 		}
+		makerRows, err := tx.Query(q.ctx, `
+			SELECT item_id, (quantity * 1000)::bigint, manufacturer_id, packing_size_id
+			  FROM godown_transfer_lines WHERE transfer_id = $1 ORDER BY line_no`, id)
+		if err != nil {
+			return err
+		}
+		type makerNeed struct {
+			item  uuid.UUID
+			qty   int64
+			maker *uuid.UUID
+			pack  *uuid.UUID
+		}
+		var makerNeeds []makerNeed
+		for makerRows.Next() {
+			var n makerNeed
+			if err := makerRows.Scan(&n.item, &n.qty, &n.maker, &n.pack); err != nil {
+				makerRows.Close()
+				return err
+			}
+			makerNeeds = append(makerNeeds, n)
+		}
+		makerRows.Close()
+		if err := makerRows.Err(); err != nil {
+			return err
+		}
+		grouped := map[string]makerNeed{}
+		for _, n := range makerNeeds {
+			k := n.item.String() + "|" + uuidText(n.maker) + "|" + uuidText(n.pack)
+			g := grouped[k]
+			g.item, g.maker, g.pack = n.item, n.maker, n.pack
+			g.qty += n.qty
+			grouped[k] = g
+		}
+		for _, n := range grouped {
+			short, err := stock.MakerShort(q.ctx, tx, branch, n.item, &from, n.maker, n.pack, n.qty)
+			if err != nil {
+				return err
+			}
+			if short != "" {
+				return conflict("maker_short", short)
+			}
+		}
 		var startMonth int
 		var branchCode string
 		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id

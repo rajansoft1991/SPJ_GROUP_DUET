@@ -214,6 +214,10 @@ func conflict(code, msg string) error {
 }
 
 func issueErr(err error) error {
+	var maker stock.MakerError
+	if errors.As(err, &maker) {
+		return conflict("maker_short", maker.Msg)
+	}
 	var short *stock.ShortError
 	if errors.As(err, &short) {
 		return conflict("short_stock", short.Msg)
