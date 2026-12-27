@@ -230,9 +230,15 @@ func TestChallanPartialCost(t *testing.T) {
 // cannot both take the last unit. Synthetic data only.
 func TestGodownTransferDemand(t *testing.T) {
 	w := newBillingWorld(t)
-	w.run(`CREATE TABLE godowns (
-		id uuid PRIMARY KEY, company_id uuid NOT NULL, branch_id uuid NOT NULL,
-		code text NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true)`)
+	var godowns bool
+	if err := w.pool.QueryRow(t.Context(), `SELECT to_regclass('public.godowns') IS NOT NULL`).Scan(&godowns); err != nil {
+		t.Fatal(err)
+	}
+	if !godowns {
+		w.run(`CREATE TABLE godowns (
+			id uuid PRIMARY KEY, company_id uuid NOT NULL, branch_id uuid NOT NULL,
+			code text NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true)`)
+	}
 	from, to := uuid.New(), uuid.New()
 	w.run(`INSERT INTO godowns (id, company_id, branch_id, code, name) VALUES ($1, $2, $3, 'GA', 'Source'), ($4, $2, $3, 'GB', 'Dest')`,
 		from, w.co, w.br, to)

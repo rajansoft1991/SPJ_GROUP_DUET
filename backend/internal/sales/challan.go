@@ -571,14 +571,14 @@ func allocateChallanCost(q *req, tx pgx.Tx, invoice uuid.UUID) error {
 		return err
 	}
 	for _, b := range bills {
-		var source, cost int64
+		var source int64
 		if err := tx.QueryRow(q.ctx, `
-			SELECT (cl.quantity * 1000)::bigint,
-			       (COALESCE((SELECT -sum(m.value) FROM stock_moves m
-			                   WHERE m.doc_type = 'sales.delivery_challan' AND m.doc_id = cl.challan_id
-			                     AND m.line_no = cl.line_no AND NOT m.reversal), 0) * 100)::bigint
-			  FROM delivery_challan_lines cl
-			 WHERE cl.challan_id = $1 AND cl.line_no = $2`, *challan, b.line).Scan(&source, &cost); err != nil {
+			SELECT (quantity * 1000)::bigint FROM delivery_challan_lines
+			 WHERE challan_id = $1 AND line_no = $2`, *challan, b.line).Scan(&source); err != nil {
+			return err
+		}
+		cost, err := stock.ChallanLineCost(q.ctx, tx, *challan, b.line)
+		if err != nil {
 			return err
 		}
 		var alreadyQty, alreadyCost int64

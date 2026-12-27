@@ -449,7 +449,7 @@ flowchart TD
 | ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
 | ledger-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | posting sources: reads the documents it turns into journals |
-| ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, delivery_challan_lines, delivery_challans, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
+| ledger-engine | sales | pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, delivery_challans, sales_invoice_lines, sales_invoices | posting sources: reads the documents it turns into journals |
 | ledger-engine | stock-engine | stock_moves | posting sources: reads the documents it turns into journals |
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |

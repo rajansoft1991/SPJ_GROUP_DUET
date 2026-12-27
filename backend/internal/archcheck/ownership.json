@@ -1099,7 +1099,6 @@
     "pos_sale_lines",
     "pos_sales",
     "pos_sessions",
-    "delivery_challan_lines",
     "delivery_challans",
     "sales_invoice_lines",
     "sales_invoices"

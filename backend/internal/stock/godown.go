@@ -79,6 +79,16 @@ func PlaceGodownTransfer(ctx context.Context, tx pgx.Tx, transferID uuid.UUID) e
 	return err
 }
 
+// ChallanLineCost is the cost, in paise, that a posted challan line took out of stock.
+func ChallanLineCost(ctx context.Context, tx pgx.Tx, challanID uuid.UUID, lineNo int) (int64, error) {
+	var cost int64
+	err := tx.QueryRow(ctx, `
+		SELECT (COALESCE(-sum(value), 0) * 100)::bigint FROM stock_moves
+		 WHERE doc_type = 'sales.delivery_challan' AND doc_id = $1 AND line_no = $2 AND NOT reversal`,
+		challanID, lineNo).Scan(&cost)
+	return cost, err
+}
+
 // GodownShort returns a message when a named godown does not hold the quantity being taken out.
 // A line with no godown is refused only when that item already has stock placed in a godown.
 func GodownShort(ctx context.Context, tx pgx.Tx, branch, item uuid.UUID, godown *uuid.UUID, qty int64) (string, error) {
