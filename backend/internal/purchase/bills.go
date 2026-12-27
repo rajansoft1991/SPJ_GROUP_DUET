@@ -158,46 +158,7 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
-	p.irn = strings.ToUpper(strings.Join(strings.Fields(in.SupplierIRN), ""))
-	if p.irn != "" && !supplierIRNPattern.MatchString(p.irn) {
-		f["supplierIrn"] = "Enter the 64-character IRN from the supplier's e-invoice."
-	}
-	if d := strings.TrimSpace(in.SupplierIRNDate); d != "" {
-		t, err := time.Parse(tax.DateLayout, d)
-		if err != nil {
-			f["supplierIrnDate"] = "Enter the IRN date."
-		} else if t.After(today) {
-			f["supplierIrnDate"] = "An IRN cannot be dated in the future."
-		} else if tax.BeforeBooksStart(t) {
-			f["supplierIrnDate"] = "Use a date on or after 1 January 2008."
-		} else {
-			p.irnDate = &t
-		}
-	} else if p.irn == "" && strings.TrimSpace(in.SupplierIRNDate) != "" {
-		f["supplierIrn"] = "Enter the IRN that belongs to this date."
-	}
-	if p.irnDate != nil && p.irn == "" {
-		f["supplierIrn"] = "Enter the IRN that belongs to this date."
-	}
-	p.ewbNo = strings.Join(strings.Fields(in.SupplierEWBNo), "")
-	if p.ewbNo != "" && !supplierEWBPattern.MatchString(p.ewbNo) {
-		f["supplierEwbNo"] = "Enter the 12-digit e-way bill number."
-	}
-	if d := strings.TrimSpace(in.SupplierEWBDate); d != "" {
-		t, err := time.Parse(tax.DateLayout, d)
-		if err != nil {
-			f["supplierEwbDate"] = "Enter the e-way bill date."
-		} else if t.After(today) {
-			f["supplierEwbDate"] = "An e-way bill cannot be dated in the future."
-		} else if tax.BeforeBooksStart(t) {
-			f["supplierEwbDate"] = "Use a date on or after 1 January 2008."
-		} else {
-			p.ewbDate = &t
-		}
-	}
-	if p.ewbDate != nil && p.ewbNo == "" {
-		f["supplierEwbNo"] = "Enter the e-way bill number that belongs to this date."
-	}
+	in.applyEvidence(p, f, today)
 	if len(in.Lines) == 0 {
 		f["lines"] = "Add at least one line."
 	}
@@ -237,6 +198,101 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 		p.lines = append(p.lines, pl)
 	}
 	return p, f
+}
+
+type evidenceKeys struct {
+	irn, irnDate, ewb, ewbDate bool
+}
+
+func readEvidenceKeys(raw []byte) evidenceKeys {
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &keys)
+	_, irn := keys["supplierIrn"]
+	_, irnDate := keys["supplierIrnDate"]
+	_, ewb := keys["supplierEwbNo"]
+	_, ewbDate := keys["supplierEwbDate"]
+	return evidenceKeys{irn: irn, irnDate: irnDate, ewb: ewb, ewbDate: ewbDate}
+}
+
+// keepOmittedEvidence leaves a saved supplier IRN or e-way bill in place when an older
+// request format does not send that field. An explicit empty value still clears it.
+func dropOmittedEvidenceErrors(fields map[string]string, keys evidenceKeys) {
+	if !keys.irn {
+		delete(fields, "supplierIrn")
+	}
+	if !keys.irnDate {
+		delete(fields, "supplierIrnDate")
+	}
+	if !keys.ewb {
+		delete(fields, "supplierEwbNo")
+	}
+	if !keys.ewbDate {
+		delete(fields, "supplierEwbDate")
+	}
+}
+
+func (in *billInput) keepOmittedEvidence(keys evidenceKeys, irn, irnDate, ewb, ewbDate string) {
+	if !keys.irn {
+		in.SupplierIRN = irn
+	}
+	if !keys.irnDate {
+		in.SupplierIRNDate = irnDate
+	}
+	if !keys.ewb {
+		in.SupplierEWBNo = ewb
+	}
+	if !keys.ewbDate {
+		in.SupplierEWBDate = ewbDate
+	}
+}
+
+func (in *billInput) applyEvidence(p *parsedBill, f map[string]string, today time.Time) {
+	p.irn = strings.ToUpper(strings.Join(strings.Fields(in.SupplierIRN), ""))
+	p.irnDate = nil
+	if p.irn != "" && !supplierIRNPattern.MatchString(p.irn) {
+		f["supplierIrn"] = "Enter the 64-character IRN from the supplier's e-invoice."
+	}
+	if d := strings.TrimSpace(in.SupplierIRNDate); d != "" {
+		t, err := time.Parse(tax.DateLayout, d)
+		if err != nil {
+			f["supplierIrnDate"] = "Enter the IRN date."
+		} else if t.After(today) {
+			f["supplierIrnDate"] = "An IRN cannot be dated in the future."
+		} else if tax.BeforeBooksStart(t) {
+			f["supplierIrnDate"] = "Use a date on or after 1 January 2008."
+		} else {
+			p.irnDate = &t
+		}
+	}
+	if p.irn != "" && strings.TrimSpace(in.SupplierIRNDate) == "" {
+		f["supplierIrnDate"] = "Enter the IRN date."
+	}
+	if p.irn == "" && strings.TrimSpace(in.SupplierIRNDate) != "" {
+		f["supplierIrn"] = "Enter the IRN that belongs to this date."
+	}
+	p.ewbNo = strings.Join(strings.Fields(in.SupplierEWBNo), "")
+	p.ewbDate = nil
+	if p.ewbNo != "" && !supplierEWBPattern.MatchString(p.ewbNo) {
+		f["supplierEwbNo"] = "Enter the 12-digit e-way bill number."
+	}
+	if d := strings.TrimSpace(in.SupplierEWBDate); d != "" {
+		t, err := time.Parse(tax.DateLayout, d)
+		if err != nil {
+			f["supplierEwbDate"] = "Enter the e-way bill date."
+		} else if t.After(today) {
+			f["supplierEwbDate"] = "An e-way bill cannot be dated in the future."
+		} else if tax.BeforeBooksStart(t) {
+			f["supplierEwbDate"] = "Use a date on or after 1 January 2008."
+		} else {
+			p.ewbDate = &t
+		}
+	}
+	if p.ewbNo != "" && strings.TrimSpace(in.SupplierEWBDate) == "" {
+		f["supplierEwbDate"] = "Enter the e-way bill date."
+	}
+	if p.ewbNo == "" && strings.TrimSpace(in.SupplierEWBDate) != "" {
+		f["supplierEwbNo"] = "Enter the e-way bill number that belongs to this date."
+	}
 }
 
 type branchRow struct {
@@ -398,40 +454,49 @@ var errDuplicate = invalid(map[string]string{"supplierInvoiceNo": "This supplier
 
 func matchSupplierEvidence(q *req, tx pgx.Tx, p *parsedBill, self uuid.UUID) error {
 	if p.irn != "" {
-		var other *string
-		err := tx.QueryRow(q.ctx, `
-			SELECT bill_no FROM purchase_bills
+		where, found, err := evidenceOwner(q, tx, `
+			SELECT bill_no, branch_id, business_type_id FROM purchase_bills
 			 WHERE company_id = $1 AND supplier_irn = $2 AND status <> 'cancelled' AND deleted_at IS NULL AND id <> $3
-			 LIMIT 1`, q.company, p.irn, self).Scan(&other)
-		if err == nil {
-			where := "another bill"
-			if other != nil {
-				where = "bill " + *other
-			}
-			return invalid(map[string]string{"supplierIrn": "This IRN is already recorded on " + where + "."})
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+			 LIMIT 1`, q.company, p.irn, self)
+		if err != nil {
 			return err
+		}
+		if found {
+			return invalid(map[string]string{"supplierIrn": "This IRN is already recorded on " + where + "."})
 		}
 	}
 	if p.ewbNo != "" {
-		var other *string
-		err := tx.QueryRow(q.ctx, `
-			SELECT bill_no FROM purchase_bills
+		where, found, err := evidenceOwner(q, tx, `
+			SELECT bill_no, branch_id, business_type_id FROM purchase_bills
 			 WHERE company_id = $1 AND supplier_ewb_no = $2 AND status <> 'cancelled' AND deleted_at IS NULL AND id <> $3
-			 LIMIT 1`, q.company, p.ewbNo, self).Scan(&other)
-		if err == nil {
-			where := "another bill"
-			if other != nil {
-				where = "bill " + *other
-			}
-			return invalid(map[string]string{"supplierEwbNo": "This e-way bill is already recorded on " + where + "."})
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
+			 LIMIT 1`, q.company, p.ewbNo, self)
+		if err != nil {
 			return err
+		}
+		if found {
+			return invalid(map[string]string{"supplierEwbNo": "This e-way bill is already recorded on " + where + "."})
 		}
 	}
 	return nil
+}
+
+func evidenceOwner(q *req, tx pgx.Tx, query string, args ...any) (string, bool, error) {
+	var number *string
+	var branch, typ uuid.UUID
+	err := tx.QueryRow(q.ctx, query, args...).Scan(&number, &branch, &typ)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !q.perms.CanSeeSaved(resBill, branch, &typ) {
+		return "another bill", true, nil
+	}
+	if number != nil {
+		return "bill " + *number, true, nil
+	}
+	return "a draft bill", true, nil
 }
 
 func duplicateEvidence(err error) map[string]string {
@@ -648,7 +713,9 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	keys := readEvidenceKeys(httpx.Raw(r))
 	p, fields := in.parse()
+	dropOmittedEvidenceErrors(fields, keys)
 	if len(fields) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
@@ -668,6 +735,19 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Version != s.version {
 			return conflict("stale", "Someone else saved this bill after you opened it. Reload it to see their changes.")
+		}
+		var savedIRN, savedIRNDate, savedEWB, savedEWBDate string
+		if err := tx.QueryRow(q.ctx, `
+			SELECT COALESCE(supplier_irn, ''), COALESCE(to_char(supplier_irn_date, 'YYYY-MM-DD'), ''),
+			       COALESCE(supplier_ewb_no, ''), COALESCE(to_char(supplier_ewb_date, 'YYYY-MM-DD'), '')
+			  FROM purchase_bills WHERE id = $1`, id).Scan(&savedIRN, &savedIRNDate, &savedEWB, &savedEWBDate); err != nil {
+			return err
+		}
+		in.keepOmittedEvidence(keys, savedIRN, savedIRNDate, savedEWB, savedEWBDate)
+		evidence := map[string]string{}
+		in.applyEvidence(p, evidence, tax.Today())
+		if len(evidence) > 0 {
+			return invalid(evidence)
 		}
 		p.receipt = s.receipt
 		// Changing a saved entry needs the right where it is saved, and one made from another

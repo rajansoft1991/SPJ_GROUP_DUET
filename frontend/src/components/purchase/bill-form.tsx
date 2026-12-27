@@ -398,7 +398,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   className="font-mono uppercase"
                   value={supplierIrn}
                   aria-invalid={!!errors.supplierIrn}
-                  onChange={(e) => setSupplierIrn(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    const next = e.target.value.toUpperCase();
+                    setSupplierIrn(next);
+                    if (!next.trim()) setSupplierIrnDate("");
+                  }}
                 />
               </Field>
               <Field label="IRN date" htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
@@ -418,7 +422,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   className="font-mono"
                   value={supplierEwbNo}
                   aria-invalid={!!errors.supplierEwbNo}
-                  onChange={(e) => setSupplierEwbNo(e.target.value.replace(/\D/g, ""))}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "");
+                    setSupplierEwbNo(next);
+                    if (!next) setSupplierEwbDate("");
+                  }}
                 />
               </Field>
               <Field label="E-way bill date" htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>

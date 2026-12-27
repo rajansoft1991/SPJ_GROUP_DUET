@@ -27,4 +27,16 @@ func TestT62SupplierIRNAndEWayBillParse(t *testing.T) {
 	if fields["supplierIrn"] == "" || fields["supplierEwbNo"] == "" {
 		t.Fatalf("bad evidence accepted: %v", fields)
 	}
+
+	missingDate := billInput{SupplierIRN: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", SupplierEWBNo: "123456789012"}
+	_, fields = missingDate.parse()
+	if fields["supplierIrnDate"] == "" || fields["supplierEwbDate"] == "" {
+		t.Fatalf("evidence without its date accepted: %v", fields)
+	}
+
+	clearedNumber := billInput{SupplierIRNDate: "2026-12-01", SupplierEWBDate: "2026-12-01"}
+	_, fields = clearedNumber.parse()
+	if fields["supplierIrn"] == "" || fields["supplierEwbNo"] == "" {
+		t.Fatalf("date without its evidence number accepted: %v", fields)
+	}
 }
