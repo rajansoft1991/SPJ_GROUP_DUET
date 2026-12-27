@@ -48,3 +48,5 @@ When `group_ledger_open` exists, journal and payment create, edit and approve re
 | Branch transfer | Existing `/inventory/transfers` | Same-state print stays the branch delivery challan, series `ST`. Interstate stays `TI`. Those prefixes are unchanged. |
 
 Manufacturer and pack masters stay on #121. The product-stock row returns the product's manufacturer id when the item is linked.
+
+When #121 lands, `ownership.json` must list the inventory and stock-engine reads of `godowns`. Party files stay on the protected routes above. Duet's JSON attachment upload is not kept.

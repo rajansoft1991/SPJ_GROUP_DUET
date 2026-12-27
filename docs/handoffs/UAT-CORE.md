@@ -35,4 +35,4 @@ Synthetic PostgreSQL: `TestPurchaseBillingHold`, `TestBillingHolds`, `TestSalesO
 
 ## Next
 
-#121 stays at `fad55358b305023f15ac60b65fc43b0957f85309` until Duet renumbers unapplied `00091`–`00095` to `00098`–`00102`, drops the second party-attachment table and route, and stops resetting saved product flags. Combined install of the real PR heads waits for that. Do not merge.
+#121 stays at `fad55358b305023f15ac60b65fc43b0957f85309` until Duet renumbers unapplied `00091`–`00095` to `00098`–`00102`, drops the second party-attachment table and route, and stops resetting saved product flags. A rehearsal tree that applied those changes installed schema 102 on a fresh synthetic database and upgraded schema 90 to 102. `TestCombinedGroupLedgerHold` refused create, edit and approve on a closed real group ledger and kept the posted journal readable. The real combined SHA of #122 and #121 is not available while #121 is unchanged. Do not merge.
