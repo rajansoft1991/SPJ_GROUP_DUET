@@ -7,9 +7,9 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 | Item | SHA or link |
 |---|---|
 | Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `1a0ddd6e0d71a891a35eae57c8732d2405a6bbd8` on `cursor-uat-core-9bfb`. |
+| C2 #122 | `1b7b6382169e2143ada0adabe9adb209b2ceb6d3` on `cursor-uat-core-9bfb`. |
 | Duet #121 | `fad55358b305023f15ac60b65fc43b0957f85309` on `duet-d2`. Still uses unapplied `00091`–`00095`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `1a0ddd6`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `1b7b638`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
@@ -25,13 +25,13 @@ A local rehearsal tree merged the local #122 draft with #121 `fad5535`, then app
 
 On synthetic PostgreSQL the rehearsal installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present. `TestCombinedCleanInstallAndUpgrade`, `TestCombinedGroupLedgerHold`, `TestDeliveryChallanAndGodown`, `TestProductStockContract`, `TestProductStockSettings`, `TestGroupLedgersNarrowing`, `TestPartyContactsAddressesFiles`, `TestGodownsBinsCostCentres`, `TestBillingHolds`, `TestPackConversion`, `TestUpgradeFromMerged118` and `TestNegativeStockFlags` passed. Combined `internal/db` and `internal/archcheck` passed after the reviewed `godowns` reads were listed.
 
-## C2 checks on #122 `1a0ddd6`
+## C2 checks on #122 `1b7b638`
 
-`TestPackConversion` passed: a new product starts with Allow Loose Sale No, and turning it off while loose stock is open returns 409 `loose_stock`. `TestGroupLedgerHoldContract` passed: create, edit and approve on a closed ledger return 409 `ledger_closed`, and the posted journal stays readable. `TestDeliveryChallanAndGodown` passed: challan approval writes one stock move, the linked invoice writes none, cancel of the billed challan returns 409, and a godown transfer before godown masters returns 422. Earlier C2 checks on this draft also passed. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
+`TestPackConversion` passed: a new product starts with Allow Loose Sale No, and turning it off while loose stock is open returns 409 `loose_stock`. `TestGroupLedgerHoldContract` passed: create, edit and approve on a closed ledger return 409 `ledger_closed`, and the posted journal stays readable. `TestDeliveryChallanAndGodown` passed: challan approval writes one stock move, the linked invoice writes none, cancel of the billed challan returns 409, and a godown transfer before godown masters returns 422. `TestChallanBillOnce` passed: duplicate lines and concurrent approvals of one challan unit return 409 `challan_overbilled`; the approved invoice leaves stock at 1, receivable 118.00, cost 60.00 and goods delivered 0; authorized cancel restores receivable 0, cost 0 and goods delivered 60.00, and stock stays 1. `internal/inventory/docs.go` and `internal/sales/invoices.go` are gofmt-clean. Earlier C2 checks on this draft also passed. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
 
 ## CI
 
-#121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. On #122 `b7aa051`, F07 passed and Backend failed Formatting on `internal/inventory/docs.go` and `internal/sales/invoices.go`. Those files are formatted on `1a0ddd6`. CI on `1a0ddd6` is recorded on the pull request after this push.
+#121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. On #122 `b7aa051`, F07 passed and Backend failed Formatting on `internal/inventory/docs.go` and `internal/sales/invoices.go`. Those files are formatted on `1a0ddd6` and stay formatted on `1b7b638`. CI on `1b7b638` is recorded on the pull request after this push.
 
 ## F56
 
@@ -65,6 +65,6 @@ F95 production: HOLD until an authorised release.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
-5. Confirm a delivery challan moves stock, a later linked invoice does not move it again, and a godown transfer keeps the branch quantity.
+5. Confirm a delivery challan moves stock, a later linked invoice does not move it again, a second invoice cannot bill the same challan unit, and a godown transfer keeps the branch quantity.
 6. Open receivable ageing on an earlier date and confirm a later receipt does not change that earlier balance.
 7. Keep F95 on HOLD.
