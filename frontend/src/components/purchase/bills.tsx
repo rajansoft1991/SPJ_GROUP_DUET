@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, ReceiptText, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, Printer, ReceiptText, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, formatAmount, usePurchase, type BillsResponse, type BillStatus } from "@/lib/purchase";
@@ -59,8 +59,9 @@ export function BillsView() {
   const list = usePurchase<BillsResponse>(`bills?${query}`, { keepPrevious: true });
 
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/purchase/bills/export?${p}`, branchId);
@@ -80,11 +81,21 @@ export function BillsView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
             <Link href={href("purchase/bills/new")} className={buttonClass("primary")}>

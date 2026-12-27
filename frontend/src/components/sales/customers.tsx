@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Pencil, Plus, Search, Users } from "lucide-react";
+import { History, Pencil, Plus, Search, Users } from "lucide-react";
 import { toast } from "sonner";
 import { formatAmount, STATES, stateName, useSales, useSalesCall, type Address, type Customer, type CustomersResponse } from "@/lib/sales";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identit
 import { CustomerImportButton } from "./customer-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -30,6 +31,8 @@ export function CustomersView() {
   const params = new URLSearchParams({ q, status, page: String(page), from: dates.from, to: dates.to });
   const list = useSales<CustomersResponse>(`customers?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Customer | "new" | null>(null);
+  const [history, setHistory] = useState<Customer | null>(null);
+  const historyQuery = useSales<{ history: MasterHistoryEntry[] }>(history ? `customers/${history.id}/history` : "customers", { enabled: !!history });
 
   return (
     <SalesPage
@@ -143,6 +146,9 @@ export function CustomersView() {
                           <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
                         <TD>
+                          <Button variant="ghost" size="icon-sm" aria-label={`History of ${c.code}`} onClick={() => setHistory(c)}>
+                            <History className="text-muted-foreground" />
+                          </Button>
                           {data.canEdit && (
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)}>
                               <Pencil className="text-muted-foreground" />
@@ -160,6 +166,7 @@ export function CustomersView() {
         </Loaded>
       </Card>
       {editing && <CustomerDialog customer={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {history && <MasterHistoryDialog title={`History of ${history.code}`} history={historyQuery.data?.history} onClose={() => setHistory(null)} />}
     </SalesPage>
   );
 }

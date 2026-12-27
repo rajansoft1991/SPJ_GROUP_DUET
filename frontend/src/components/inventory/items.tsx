@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { AlertTriangle, Boxes, Download, Link2, Pencil, Plus, Search } from "lucide-react";
+import { AlertTriangle, Boxes, Download, History, Link2, Pencil, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -31,6 +31,7 @@ import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identit
 import { ItemImportButton } from "./item-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 
 type StatusFilter = "active" | "inactive" | "all";
 type KindFilter = "" | ItemKind;
@@ -52,6 +53,8 @@ export function ItemsView() {
   if (low) params.set("low", "1");
   const list = useInventory<ItemsResponse>(`items?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Item | "new" | null>(null);
+  const [history, setHistory] = useState<Item | null>(null);
+  const historyQuery = useInventory<{ history: MasterHistoryEntry[] }>(history ? `items/${history.id}/history` : "items", { enabled: !!history });
   const canLedger = can(perms, "inventory.stock_ledger", "VIEW", branchId);
 
   const exportCsv = useMutation({
@@ -221,6 +224,9 @@ export function ItemsView() {
                           <Badge tone={it.isActive ? "success" : "outline"}>{it.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
                         <TD>
+                          <Button variant="ghost" size="icon-sm" aria-label={`History of ${it.code}`} onClick={() => setHistory(it)}>
+                            <History className="text-muted-foreground" />
+                          </Button>
                           {data.can.edit && (
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${it.name}`} onClick={() => setEditing(it)}>
                               <Pencil className="text-muted-foreground" />
@@ -240,6 +246,7 @@ export function ItemsView() {
       {editing && list.data && (
         <ItemDialog item={editing === "new" ? null : editing} units={list.data.units} gstRates={list.data.gstRates} onClose={() => setEditing(null)} />
       )}
+      {history && <MasterHistoryDialog title={`History of ${history.code}`} history={historyQuery.data?.history} onClose={() => setHistory(null)} />}
     </InventoryPage>
   );
 }

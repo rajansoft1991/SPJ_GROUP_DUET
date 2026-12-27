@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Pencil, Plus, Search, Truck } from "lucide-react";
+import { History, Pencil, Plus, Search, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { formatAmount, STATES, stateName, usePurchase, usePurchaseCall, type Address, type Supplier, type SuppliersResponse } from "@/lib/purchase";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identit
 import { SupplierImportButton } from "./supplier-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -30,6 +31,8 @@ export function SuppliersView() {
   const params = new URLSearchParams({ q, status, page: String(page), from: dates.from, to: dates.to });
   const list = usePurchase<SuppliersResponse>(`suppliers?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Supplier | "new" | null>(null);
+  const [history, setHistory] = useState<Supplier | null>(null);
+  const historyQuery = usePurchase<{ history: MasterHistoryEntry[] }>(history ? `suppliers/${history.id}/history` : "suppliers", { enabled: !!history });
 
   return (
     <PurchasePage
@@ -147,6 +150,9 @@ export function SuppliersView() {
                           <Badge tone={s.isActive ? "success" : "outline"}>{s.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
                         <TD>
+                          <Button variant="ghost" size="icon-sm" aria-label={`History of ${s.code}`} onClick={() => setHistory(s)}>
+                            <History className="text-muted-foreground" />
+                          </Button>
                           {data.canEdit && (
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}>
                               <Pencil className="text-muted-foreground" />
@@ -164,6 +170,7 @@ export function SuppliersView() {
         </Loaded>
       </Card>
       {editing && <SupplierDialog supplier={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
+      {history && <MasterHistoryDialog title={`History of ${history.code}`} history={historyQuery.data?.history} onClose={() => setHistory(null)} />}
     </PurchasePage>
   );
 }

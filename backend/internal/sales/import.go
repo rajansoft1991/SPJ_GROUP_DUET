@@ -64,9 +64,16 @@ type importedInvoice struct {
 
 var errDryRun = errors.New("dry run")
 
-// readImport parses the CSV into invoices, checking the columns.
+var importLineFields = []string{"Item code", "Description", "HSN/SAC", "Quantity", "Unit", "Rate", "Discount %", "GST %"}
+
+// readImport parses the CSV into invoices, checking the columns. A horizontal file, one row per
+// invoice with Item code 1, Quantity 1 and so on, is expanded to the same vertical rows first.
 func readImport(text string) ([]*csvimport.Group, []importError) {
-	return csvimport.Read(text, importColumns)
+	norm, herr := csvimport.ExpandHorizontal(text, "Invoice key", headerFields, importLineFields)
+	if len(herr) > 0 {
+		return nil, herr
+	}
+	return csvimport.Read(norm, importColumns)
 }
 
 // headerFields are read from an invoice's first row; later rows may leave them blank.
