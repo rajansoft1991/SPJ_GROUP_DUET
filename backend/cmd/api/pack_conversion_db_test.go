@@ -22,8 +22,18 @@ func TestPackConversion(t *testing.T) {
 
 	prod, pack := uuid.New(), uuid.New()
 	w.run(`INSERT INTO packing_sizes (id, group_id, code, name, pack_kind, quantity, unit_code) VALUES ($1, $2, 'PK1', 'One piece', 'Pack', 1, 'NOS')`, pack, w.g)
-	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, packing_size_id, approval_status) VALUES ($1, $2, 'PKPROD', 'Packed goods', 'goods', '8418', 18, 'NOS', $3, 'approved')`, prod, w.g, pack)
+	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, packing_size_id, approval_status, allow_loose_sale) VALUES ($1, $2, 'PKPROD', 'Packed goods', 'goods', '8418', 18, 'NOS', $3, 'approved', true)`, prod, w.g, pack)
 	w.run(`UPDATE items SET product_id = $2 WHERE id = $1`, w.item, prod)
+	var def string
+	if err := w.pool.QueryRow(t.Context(), `SELECT column_default FROM information_schema.columns WHERE table_name = 'products' AND column_name = 'allow_loose_sale'`).Scan(&def); err != nil || def != "false" {
+		t.Fatalf("new products must start with Allow Loose Sale No, default %q %v", def, err)
+	}
+	fresh := uuid.New()
+	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status) VALUES ($1, $2, 'NEWLOOSE', 'New goods', 'goods', '8418', 18, 'NOS', 'approved')`, fresh, w.g)
+	var loose bool
+	if err := w.pool.QueryRow(t.Context(), `SELECT allow_loose_sale FROM products WHERE id = $1`, fresh).Scan(&loose); err != nil || loose {
+		t.Fatalf("a new product must start with Allow Loose Sale No: %v %v", loose, err)
+	}
 
 	if st, b := w.call("PUT", w.base+"/masters/products/"+prod.String()+"/loose-sale", map[string]any{"allowLooseSale": false, "reason": "Pack only"}); st != http.StatusConflict || !strings.Contains(string(b), "loose_stock") {
 		t.Fatalf("loose stock still open: %d %s", st, b)

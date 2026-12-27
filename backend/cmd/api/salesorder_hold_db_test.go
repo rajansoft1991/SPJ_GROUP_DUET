@@ -81,7 +81,7 @@ func TestSalesOrderConvertBillingHold(t *testing.T) {
 	// Product Stop Billing on the order's linked product holds the conversion.
 	so3 := order()
 	prod := uuid.New()
-	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status) VALUES ($1, $2, 'SOPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved')`, prod, w.g)
+	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_loose_sale) VALUES ($1, $2, 'SOPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved', true)`, prod, w.g)
 	func() {
 		c, err := w.pool.Acquire(ctx)
 		if err != nil {

@@ -246,7 +246,7 @@ func TestBillingHolds(t *testing.T) {
 
 	// Product Stop Billing holds every company item made from the product.
 	prod := uuid.New()
-	run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status) VALUES ($1, $2, 'BHPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved')`, prod, g)
+	run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_loose_sale) VALUES ($1, $2, 'BHPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved', true)`, prod, g)
 	func() {
 		c, err := pool.Acquire(ctx)
 		if err != nil {

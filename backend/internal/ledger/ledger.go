@@ -368,6 +368,27 @@ func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
+	used := make([]uuid.UUID, 0, len(lines))
+	for _, l := range lines {
+		acc, ok := l.account, l.account != uuid.Nil
+		if !ok {
+			acc, ok = accounts[l.key]
+		}
+		if !ok {
+			return fmt.Errorf("ledger: the chart of accounts has no %q account", l.key)
+		}
+		used = append(used, acc)
+	}
+	var at *uuid.UUID
+	if e.branch != uuid.Nil {
+		branch := e.branch
+		at = &branch
+	}
+	if msg, err := HoldClosedLedgers(ctx, tx, e.company, at, used); err != nil {
+		return err
+	} else if msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return err

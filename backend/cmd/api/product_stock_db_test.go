@@ -44,4 +44,11 @@ func TestProductStockContract(t *testing.T) {
 	if st, b := w.call("GET", base+"&purpose=transfer", nil); st != http.StatusOK || !strings.Contains(string(b), `"quantity":"2"`) {
 		t.Fatalf("transfer after stock: %d %s", st, b)
 	}
+	godown := w.base + "/inventory/godown-stock?branch=" + w.br.String() + "&asOf=" + w.day
+	if st, b := w.call("GET", godown, nil); st != http.StatusOK || !strings.Contains(string(b), `"unassigned":true`) || !strings.Contains(string(b), `"quantity":"2"`) {
+		t.Fatalf("godown stock: %d %s", st, b)
+	}
+	if st, b := w.call("GET", w.base+"/inventory/godown-stock?asOf="+w.day, nil); st != http.StatusUnprocessableEntity || !strings.Contains(string(b), "branch") {
+		t.Fatalf("godown stock without branch: %d %s", st, b)
+	}
 }

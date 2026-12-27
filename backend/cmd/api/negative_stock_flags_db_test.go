@@ -67,8 +67,8 @@ func TestNegativeStockFlags(t *testing.T) {
 	}
 
 	prod := uuid.New()
-	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock)
-		VALUES ($1, $2, 'NFPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved', true)`, prod, w.g)
+	w.run(`INSERT INTO products (id, group_id, code, name, kind, hsn_code, gst_rate, unit_code, approval_status, allow_negative_stock, allow_loose_sale)
+		VALUES ($1, $2, 'NFPROD', 'Synthetic product', 'goods', '8418', 18, 'NOS', 'approved', true, true)`, prod, w.g)
 	w.run(`UPDATE items SET product_id = $2 WHERE id = $1`, w.item, prod)
 	w.must(http.StatusNoContent, "PUT", base+"/admin/company/negative-stock-allowed", map[string]any{"enabled": true})
 	w.must(http.StatusNoContent, "PUT", base+"/admin/branches/"+w.br.String()+"/negative-stock-allowed", map[string]any{"enabled": true})

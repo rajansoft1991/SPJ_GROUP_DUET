@@ -68,6 +68,14 @@ func TestUpgradeFromMerged118(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM companies WHERE allow_negative_stock) AND NOT EXISTS (SELECT 1 FROM branches WHERE allow_negative_stock)`).Scan(&flagsOff); err != nil || !flagsOff {
 		t.Fatalf("negative stock flags must stay No on upgrade: %v %v", flagsOff, err)
 	}
+	var looseDefault string
+	if err := pool.QueryRow(ctx, `SELECT column_default FROM information_schema.columns WHERE table_name = 'products' AND column_name = 'allow_loose_sale'`).Scan(&looseDefault); err != nil || looseDefault != "false" {
+		t.Fatalf("new products must start with Allow Loose Sale No: %q %v", looseDefault, err)
+	}
+	var keptLoose bool
+	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM products WHERE NOT allow_loose_sale)`).Scan(&keptLoose); err != nil || !keptLoose {
+		t.Fatalf("products that already existed must keep Allow Loose Sale Yes: %v %v", keptLoose, err)
+	}
 	var lookup, stillGST bool
 	if err := pool.QueryRow(ctx, `SELECT to_regprocedure('party_legacy_request_keys(uuid,uuid)') IS NOT NULL`).Scan(&lookup); err != nil || !lookup {
 		t.Fatalf("party legacy lookup missing: %v %v", lookup, err)
