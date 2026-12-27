@@ -420,7 +420,8 @@ func linkLedgerAccount(q *req, tx pgx.Tx, l GroupLedger) error {
 	var acc uuid.UUID
 	var group string
 	var other *uuid.UUID
-	err := tx.QueryRow(q.ctx, `SELECT id, group_code, group_ledger_id FROM accounts WHERE company_id = $1 AND upper(code) = $2 FOR UPDATE`, q.company, l.Code).Scan(&acc, &group, &other)
+	var system *string
+	err := tx.QueryRow(q.ctx, `SELECT id, group_code, group_ledger_id, system_key FROM accounts WHERE company_id = $1 AND upper(code) = $2 FOR UPDATE`, q.company, l.Code).Scan(&acc, &group, &other, &system)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		_, err = tx.Exec(q.ctx, `INSERT INTO accounts (id, company_id, code, name, group_code, nature, group_ledger_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -428,8 +429,8 @@ func linkLedgerAccount(q *req, tx pgx.Tx, l GroupLedger) error {
 		return err
 	case err != nil:
 		return err
-	case other != nil || group != l.GroupCode:
-		return fieldErrors{"enabled": fmt.Sprintf("This company already has account %s in another group, so the group ledger cannot use that code here.", l.Code)}
+	case other != nil || group != l.GroupCode || system != nil:
+		return fieldErrors{"enabled": fmt.Sprintf("This company already has account %s in another group or as a system account, so the group ledger cannot use that code here.", l.Code)}
 	}
 	_, err = tx.Exec(q.ctx, `UPDATE accounts SET group_ledger_id = $2 WHERE id = $1`, acc, l.ID)
 	return err
