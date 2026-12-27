@@ -270,28 +270,46 @@ func (h *Handler) approveGodownTransfer(w http.ResponseWriter, r *http.Request) 
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 			return err
 		}
-		rows, err := tx.Query(q.ctx, `SELECT item_id, (quantity * 1000)::bigint FROM godown_transfer_lines WHERE transfer_id = $1`, id)
+		rows, err := tx.Query(q.ctx, `
+			SELECT item_id, sum((quantity * 1000)::bigint)
+			  FROM godown_transfer_lines WHERE transfer_id = $1
+			 GROUP BY item_id ORDER BY item_id`, id)
 		if err != nil {
 			return err
 		}
+		type need struct {
+			item uuid.UUID
+			qty  int64
+		}
+		var needs []need
 		for rows.Next() {
-			var item uuid.UUID
-			var qty int64
-			if err := rows.Scan(&item, &qty); err != nil {
+			var n need
+			if err := rows.Scan(&n.item, &n.qty); err != nil {
 				rows.Close()
 				return err
 			}
-			short, err := stock.GodownShort(q.ctx, tx, branch, item, &from, qty)
+			needs = append(needs, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		ids := make([]uuid.UUID, len(needs))
+		for i, n := range needs {
+			ids[i] = n.item
+		}
+		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM items WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids); err != nil {
+			return err
+		}
+		for _, n := range needs {
+			short, err := stock.GodownShort(q.ctx, tx, branch, n.item, &from, n.qty)
 			if err != nil {
-				rows.Close()
 				return err
 			}
 			if short != "" {
-				rows.Close()
 				return conflict("godown_short", short)
 			}
 		}
-		rows.Close()
 		var startMonth int
 		var branchCode string
 		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id

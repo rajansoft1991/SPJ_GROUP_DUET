@@ -629,6 +629,9 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
 			return err
 		}
+		if err := allocateChallanCost(q, tx, id); err != nil {
+			return err
+		}
 		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}

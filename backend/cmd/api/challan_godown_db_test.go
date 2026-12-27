@@ -171,6 +171,145 @@ func TestChallanBillOnce(t *testing.T) {
 	assertChallanBooks(t, w, "1", "118.00", "60.00", "0.00")
 }
 
+// TestChallanPartialCost bills one unit costing 60.01 as two half quantities.
+// The two invoices together take the original challan cost, and Goods Delivered returns to zero.
+// Cancel and rebill use the stored share. Synthetic data only.
+func TestChallanPartialCost(t *testing.T) {
+	w := newBillingWorld(t)
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening",
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1", "rate": "60.01"}},
+	}), "id")
+	var doc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
+
+	ch := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/delivery-challans", map[string]any{
+		"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
+	}), "id")
+	var saved map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/delivery-challans/"+ch, nil), &saved); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/sales/delivery-challans/"+ch+"/approve", map[string]any{"version": saved["version"]})
+	assertChallanBooks(t, w, "0", "0.00", "0.00", "60.01")
+
+	half := func() string {
+		id := w.field(w.must(http.StatusCreated, "POST", w.base+"/sales/invoices", map[string]any{
+			"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": w.day, "dueDate": w.day, "challanId": ch,
+			"lines": []map[string]any{{"itemId": w.item, "description": "Synthetic goods", "hsn": "8418", "unit": "NOS", "quantity": "0.5", "rate": "100", "gstRate": "18", "challanLineNo": 1}},
+		}), "id")
+		var body map[string]any
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/sales/invoices/"+id, nil), &body); err != nil {
+			t.Fatal(err)
+		}
+		w.must(http.StatusOK, "POST", w.base+"/sales/invoices/"+id+"/approve", map[string]any{"version": body["version"]})
+		return id
+	}
+	first := half()
+	assertChallanBooks(t, w, "0", "59.00", "30.01", "30.00")
+	second := half()
+	assertChallanBooks(t, w, "0", "118.00", "60.01", "0.00")
+
+	w.must(http.StatusNoContent, "POST", w.base+"/sales/invoices/"+second+"/cancel", map[string]any{"reason": "Wrong half"})
+	assertChallanBooks(t, w, "0", "59.00", "30.01", "30.00")
+	half()
+	assertChallanBooks(t, w, "0", "118.00", "60.01", "0.00")
+
+	w.must(http.StatusNoContent, "POST", w.base+"/sales/invoices/"+first+"/cancel", map[string]any{"reason": "Wrong first half"})
+	assertChallanBooks(t, w, "0", "59.00", "30.00", "30.01")
+	half()
+	assertChallanBooks(t, w, "0", "118.00", "60.01", "0.00")
+}
+
+// TestGodownTransferDemand checks the source godown and item together on approval.
+// Two lines of one item cannot each pass against the same quantity, and two transfers
+// cannot both take the last unit. Synthetic data only.
+func TestGodownTransferDemand(t *testing.T) {
+	w := newBillingWorld(t)
+	w.run(`CREATE TABLE godowns (
+		id uuid PRIMARY KEY, company_id uuid NOT NULL, branch_id uuid NOT NULL,
+		code text NOT NULL, name text NOT NULL, is_active boolean NOT NULL DEFAULT true)`)
+	from, to := uuid.New(), uuid.New()
+	w.run(`INSERT INTO godowns (id, company_id, branch_id, code, name) VALUES ($1, $2, $3, 'GA', 'Source'), ($4, $2, $3, 'GB', 'Dest')`,
+		from, w.co, w.br, to)
+	adj := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/adjustments", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "reason": "opening",
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1", "rate": "60", "godownId": from.String()}},
+	}), "id")
+	var doc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc); err != nil {
+		t.Fatal(err)
+	}
+	w.must(http.StatusOK, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
+
+	dup := w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/godown-transfers", map[string]any{
+		"branchId": w.br.String(), "date": w.day, "fromGodownId": from.String(), "toGodownId": to.String(),
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "0.6"}, {"itemId": w.item, "quantity": "0.6"}},
+	}), "id")
+	var dupDoc map[string]any
+	if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/godown-transfers/"+dup, nil), &dupDoc); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", w.base+"/inventory/godown-transfers/"+dup+"/approve", map[string]any{"version": dupDoc["version"]}); st != http.StatusConflict || !strings.Contains(string(b), "godown_short") {
+		t.Fatalf("two lines of one item: %d %s", st, b)
+	}
+
+	makeDraft := func() string {
+		return w.field(w.must(http.StatusCreated, "POST", w.base+"/inventory/godown-transfers", map[string]any{
+			"branchId": w.br.String(), "date": w.day, "fromGodownId": from.String(), "toGodownId": to.String(),
+			"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}},
+		}), "id")
+	}
+	first, second := makeDraft(), makeDraft()
+	approve := func(id string) (int, []byte) {
+		var body map[string]any
+		if err := json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/inventory/godown-transfers/"+id, nil), &body); err != nil {
+			t.Fatal(err)
+		}
+		return w.call("POST", w.base+"/inventory/godown-transfers/"+id+"/approve", map[string]any{"version": body["version"]})
+	}
+	var wg sync.WaitGroup
+	results := make([]int, 2)
+	bodies := make([][]byte, 2)
+	ids := []string{first, second}
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			results[i], bodies[i] = approve(id)
+		}(i, id)
+	}
+	wg.Wait()
+	ok, refused := 0, 0
+	for i, st := range results {
+		switch st {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+			if !strings.Contains(string(bodies[i]), "godown_short") {
+				t.Fatalf("concurrent refuse: %d %s", st, bodies[i])
+			}
+			refused++
+		default:
+			t.Fatalf("concurrent transfer: %d %s", st, bodies[i])
+		}
+	}
+	if ok != 1 || refused != 1 {
+		t.Fatalf("concurrent transfers ok=%d refused=%d", ok, refused)
+	}
+	var left string
+	if err := w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND godown_id = $2`, w.item, from).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != "0" {
+		t.Fatalf("source godown left %s", left)
+	}
+}
+
 func assertChallanBooks(t *testing.T, w *billingWorld, stock, receivable, cogs, delivered string) {
 	t.Helper()
 	var gotStock, gotRecv, gotCOGS, gotDel string

@@ -8,9 +8,9 @@ Cursor owns posting, stock checks, numbering and this contract. Duet owns #121 s
 |---|---|---|
 | Applied on main | `00001`–`00090` | Do not edit. |
 | #122, keep | `00091`–`00097` | Unapplied. Cursor negative-stock columns, voucher categories, allocation events, identity attachments, pack conversion, intercompany pairs, delivery challan and godown moves. |
-| #121, renumber | `00091`–`00095` become `00098`–`00102` | Unapplied. Reference catalogues, party contacts, product stock settings, godowns and cost centres, group ledgers. |
+| #121, renumber | `00097`–`00101` become `00098`–`00102` | Unapplied. #121 already contains Cursor `00091`–`00096`. Its own files are reference catalogues, party contacts, product stock settings, godowns and cost centres, group ledgers. |
 
-Merge #122 before #121. Do not merge #121 while it still contains `00091`–`00095`. Final schema after both is `00102`.
+Merge #122 before #121. Keep Cursor `00097_delivery_godown.sql`. Do not merge #121 while it still contains `00097_reference_catalogues.sql`. Final schema after both is `00102`.
 
 `allow_negative_stock` on products, companies and branches is owned by #122 `00091`. The renumbered Duet product-settings migration must use `ADD COLUMN IF NOT EXISTS` and must not reset saved values.
 
@@ -43,8 +43,8 @@ When `group_ledger_open` exists, journal and payment create, edit and approve re
 | Godown stock | `GET /inventory/godown-stock?branch=&asOf=` | Branch total. Unassigned until a move names a godown. |
 | Historical ageing | `GET /reports/receivable-ageing?asOf=` and payable | `asOf` from 1 January 2008, not after today. A later receipt does not change an earlier balance. |
 | Protected export | `GET /reports/receivable-ageing/export` and the other report exports | Download right. Audited. |
-| DC | `GET/POST /sales/delivery-challans`, `GET /sales/delivery-challans/{id}`, approve, cancel, then invoice with `challanId` and `challanLineNo` | Series `sales.delivery_challan`, prefix `DC`. Create and approve check billing hold first, then stock. Approval moves stock. The linked invoice does not move stock again. Invoice approval locks the challan and refuses `challan_overbilled` when already billed plus this invoice exceeds a challan line, including duplicate lines and concurrent approvals. A billed challan cannot be cancelled first. |
-| GT | `GET/POST /inventory/godown-transfers`, `GET /inventory/godown-transfers/{id}`, approve | Series `inventory.godown_transfer`, prefix `GT`. Same branch, two godowns. Refused until `godowns` exists. Branch quantity stays the same. |
+| DC | `GET/POST /sales/delivery-challans`, `GET /sales/delivery-challans/{id}`, approve, cancel, then invoice with `challanId` and `challanLineNo` | Series `sales.delivery_challan`, prefix `DC`. Create and approve check billing hold first, then stock. Approval moves stock. The linked invoice does not move stock again. Invoice approval locks the challan and refuses `challan_overbilled` when already billed plus this invoice exceeds a challan line, including duplicate lines and concurrent approvals. Partial bills take a share of the challan cost; the last quantity takes the remainder, so full billing clears Goods Delivered to the original challan cost. Cancel reverses that stored share. A billed challan cannot be cancelled first. |
+| GT | `GET/POST /inventory/godown-transfers`, `GET /inventory/godown-transfers/{id}`, approve | Series `inventory.godown_transfer`, prefix `GT`. Same branch, two godowns. Approval checks the source godown and item together, including repeated lines. Concurrent approvals of the same quantity cannot both pass. Refused until `godowns` exists. Branch quantity stays the same. |
 | Branch transfer | Existing `/inventory/transfers` | Same-state print stays the branch delivery challan, series `ST`. Interstate stays `TI`. Those prefixes are unchanged. |
 
 Manufacturer and pack masters stay on #121. The product-stock row returns the product's manufacturer id when the item is linked.
