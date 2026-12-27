@@ -976,3 +976,39 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		t.Fatalf("measure checks: %v %+v", err, checks)
 	}
 }
+
+// TestPumpModuleSwitch is the Petroleum plug-in proof on synthetic data: the Fuel station module
+// switches off from the company's module settings, its screens and routes go, and switching it on
+// again shows every pump record as before. While a day is open it refuses to switch off.
+func TestPumpModuleSwitch(t *testing.T) {
+	w := newBillingWorld(t, "pump")
+	base := w.base + "/pump"
+	br := w.br.String()
+	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
+	modules := func(on bool) (int, []byte) {
+		return w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": on}})
+	}
+	w.must(201, "POST", base+"/compliance", map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": today})
+	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	if st, b := modules(false); st != 409 || !strings.Contains(string(b), "1 open day(s)") {
+		t.Fatalf("off with an open day: %d %s", st, b)
+	}
+	// The day closes (its full close is TestFixedPumpShift's); then the module may go.
+	w.run(`UPDATE pump_days SET status = 'closed' WHERE id = $1`, day)
+	if st, b := modules(false); st != 204 {
+		t.Fatalf("off: %d %s", st, b)
+	}
+	if st, _ := w.call("GET", base+"/compliance?branch="+br, nil); st != 403 && st != 404 {
+		t.Fatalf("pump route with the module off: %d", st)
+	}
+	if st, b := modules(true); st != 204 {
+		t.Fatalf("on: %d %s", st, b)
+	}
+	var reg []struct{ Reference string }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/compliance?branch="+br, nil), &reg); err != nil || len(reg) != 1 || reg[0].Reference != "PESO/P/9" {
+		t.Fatalf("records after switching on again: %v %+v", err, reg)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE company_id = '%s' AND action = 'settings.modules_saved'`, w.co)); n < 2 {
+		t.Fatalf("module switch audit: %d", n)
+	}
+}

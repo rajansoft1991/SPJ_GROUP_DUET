@@ -95,3 +95,15 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   overdue / due in 30 days / valid; the counted cash may be entered note by note (₹2000 to ₹1) and
   must add up to the counted cash; a margin a litre report sets billed value before tax against the
   cost a litre bought in the dates, or the last purchase before them. VAT on fuel waits on Rajan.
+- Petroleum as a plug-in (Rajan, 27 Dec: each business switched on or off from the admin
+  dashboard): the company's module setting switches Fuel station off and on. Off hides its menu and
+  refuses its routes; nothing is deleted, and on again shows every pump record and posted voucher
+  as before. It refuses to go off while the company has an open day or shift, a dip or tanker
+  receipt waiting for its check, or a booked delivery order (409 module_busy, with the counts).
+  Contract for Cursor: a small shared hook `internal/modguard` (a module registers a guard; the
+  module switch in `internal/admin/company.go` asks the guard of every module it turns off, by the
+  module's effective state before and after the change). Cursor's module on/off architecture may
+  replace it; the pump guard then moves with it.
+- VAT on fuel (Rajan, 27 Dec, "omc company jma kar deti hai"): in Jharkhand and Bihar the OMC
+  deposits the VAT, not the dealer. Fuel is billed at the VAT-inclusive pump price at GST 0 with no
+  tax line, and no dealer VAT ledger is kept. Built that way already; nothing more to build.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"spjerp/internal/modguard"
 	"strings"
 	"time"
 
@@ -1011,7 +1012,21 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changes := map[string]any{}
+	var refused string
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// What each module is now, so a business module switched off can refuse while its work is open.
+		const effective = `SELECT COALESCE(cm.enabled, EXISTS (SELECT 1 FROM company_business_types cbt
+			  JOIN business_type_enabled_modules tem ON tem.business_type_id = cbt.business_type_id
+			 WHERE cbt.company_id = $1 AND tem.module_id = $2))
+			  FROM (SELECT 1) one LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = $2`
+		was := map[string]bool{}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			was[code] = on
+		}
 		for code, v := range in.Modules {
 			if v == nil {
 				if _, err := tx.Exec(q.ctx, `DELETE FROM company_modules WHERE company_id = $1 AND module_id = $2`, q.company, ids[code]); err != nil {
@@ -1028,9 +1043,29 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			}
 			changes[code] = map[bool]string{true: "on", false: "off"}[*v]
 		}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			if was[code] && !on {
+				msg, err := modguard.Check(q.ctx, tx, q.company, code)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					refused = msg
+					return errModuleBusy
+				}
+			}
+		}
 		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
 		return nil
 	})
+	if errors.Is(err, errModuleBusy) {
+		httpx.Fail(w, http.StatusConflict, "module_busy", refused)
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -1038,3 +1073,6 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	h.engine.BumpEpoch()
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errModuleBusy stops a module switch that a business module refused (see internal/modguard).
+var errModuleBusy = errors.New("module busy")
