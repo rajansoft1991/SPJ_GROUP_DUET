@@ -3,7 +3,7 @@
 | Field | Entry |
 |---|---|
 | Assignment | Rajan, 27 December 2026: keep Manufacturer and Pack on the shared stock engine. Commits are for Duet to add to #121. No new PR. |
-| Branch | `cursor/maker-pack-stock-9bfb`, from #121 `0dc3e4ce853b9d818996fbc9e8e28d69bea0d1c3` |
+| Branch | `cursor-maker-pack-stock-9bfb`, from #121 `0dc3e4ce853b9d818996fbc9e8e28d69bea0d1c3` |
 | Migration | `00103_maker_pack_stock.sql` |
 | Current developer | Cursor |
 
