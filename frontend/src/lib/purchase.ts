@@ -124,6 +124,10 @@ export type Bill = {
   reverseCharge: boolean;
   reference: string;
   notes: string;
+  supplierIrn: string;
+  supplierIrnDate: string;
+  supplierEwbNo: string;
+  supplierEwbDate: string;
   lines: BillLine[];
   /** The goods receipt the bill was made from, if any. */
   receipt: { id: string; number: string | null; date: string } | null;
