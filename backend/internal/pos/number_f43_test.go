@@ -1,34 +1,29 @@
 package pos
 
 import (
-	"fmt"
 	"testing"
+	"time"
+
+	"spjerp/internal/codes"
 )
 
-// TestF43POSNumberLengths records the current counter-sale number length. Live numbers are not
-// rewritten. A branch code longer than four characters makes a number longer than 16 characters.
+// TestF43POSNumberLengths is T16: a four-character branch issues the approved 16-character series.
+// A retained branch code that is not four characters stays on its current series.
 func TestF43POSNumberLengths(t *testing.T) {
-	format := func(code string, serial int) string {
-		return fmt.Sprintf("%s/%s%s/%0*d", code, "C", "2627", 5, serial)
+	day := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	got, err := codes.IssueNumber("MH04", "PS", "2627", 1, day, "MH04/C2627/00001")
+	if err != nil || got != "MH04PS2627000001" || len(got) != 16 {
+		t.Fatalf("four-character POS number %q %v", got, err)
 	}
-	cases := []struct {
-		code string
-		want int
-	}{
-		{"MH04", 16},
-		{"MH042", 17},
-		{"MH0421", 18},
+	got, err = codes.IssueNumber("MH04", "PS", "2627", 999999, day, "MH04/C2627/999999")
+	if err != nil || got != "MH04PS2627999999" || len(got) != 16 {
+		t.Fatalf("last serial %q %v", got, err)
 	}
-	for _, c := range cases {
-		got := format(c.code, 1)
-		if len(got) != c.want {
-			t.Fatalf("%s: %q length %d, want %d", c.code, got, len(got), c.want)
-		}
+	if _, err := codes.IssueNumber("MH04", "PS", "2627", 1000000, day, "MH04/C2627/1000000"); err == nil {
+		t.Fatal("serial 1000000 was issued")
 	}
-	if got := format("MH04", 99999); len(got) != 16 {
-		t.Fatalf("last five-digit serial: %q", got)
-	}
-	if got := format("MH04", 100000); len(got) <= 16 {
-		t.Fatalf("serial overflow stayed within 16 characters: %q", got)
+	got, err = codes.IssueNumber("MH042", "PS", "2627", 1, day, "MH042/C2627/00001")
+	if err != nil || got != "MH042/C2627/00001" || len(got) != 17 {
+		t.Fatalf("five-character POS number %q %v", got, err)
 	}
 }

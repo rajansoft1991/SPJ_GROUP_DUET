@@ -60,6 +60,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resSupplier, authz.Create)).Post("/suppliers", h.createSupplier)
 		r.With(authz.Require(resSupplier, authz.Import)).Get("/suppliers/import/template", h.supplierTemplate)
 		r.With(authz.Require(resSupplier, authz.Import)).Post("/suppliers/import", h.importSuppliers)
+		r.With(authz.Require(resSupplier, authz.View)).Get("/suppliers/{supplierID}/history", h.supplierHistory)
 		r.With(authz.Require(resSupplier, authz.Edit)).Put("/suppliers/{supplierID}", h.updateSupplier)
 	})
 }

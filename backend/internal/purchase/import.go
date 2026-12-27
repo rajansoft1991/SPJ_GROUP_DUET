@@ -45,6 +45,16 @@ var importField = map[string]string{
 
 type importError = csvimport.Error
 
+var importLineFields = []string{"Item code", "Description", "HSN/SAC", "Quantity", "Unit", "Rate", "Discount %", "GST %"}
+
+func readBillImport(text string) ([]*csvimport.Group, []importError) {
+	norm, herr := csvimport.ExpandHorizontal(text, "Bill key", importHeader, importLineFields)
+	if len(herr) > 0 {
+		return nil, herr
+	}
+	return csvimport.Read(norm, importColumns)
+}
+
 var errDryRun = errors.New("dry run")
 var errImportReplay = errors.New("import replay")
 
@@ -245,7 +255,7 @@ func (h *Handler) importBills(w http.ResponseWriter, r *http.Request) {
 		}
 		key = k
 	}
-	groups, errs := csvimport.Read(in.CSV, importColumns)
+	groups, errs := readBillImport(in.CSV)
 	if !csvimport.Usable(groups) { // nothing to check row by row
 		httpx.JSON(w, http.StatusOK, map[string]any{"ok": false, "committed": false, "errors": errs, "bills": []importedBill{}})
 		return

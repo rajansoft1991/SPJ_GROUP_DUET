@@ -4,7 +4,11 @@ import { ChangedCell, ChangedHead, QtyCell, QtyHead } from "@/components/documen
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, PackageCheck, Plus, Search, X } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, PackageCheck, Plus, Printer, Search, X } from "lucide-react";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import { downloadFile } from "@/lib/documents";
 import { formatAmount, receiptHref, useReceipts, type ReceiptsResponse, type ReceiptTab } from "@/lib/receipts";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
@@ -16,7 +20,7 @@ import { BillingBadge, formatDate, Loaded, Pager, ReceiptPage, Segmented, Status
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
 export function ReceiptsView() {
-  const { company, branchId, href } = useCompany();
+  const { company, companyId, branchId, href } = useCompany();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -46,6 +50,16 @@ export function ReceiptsView() {
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, order: get("order"), sort, page: String(page) });
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useReceipts<ReceiptsResponse>(`?${query}`, { keepPrevious: true });
+  const exportCsv = useMutation({
+    mutationFn: (format: "csv" | "xlsx") => {
+      const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
+      p.delete("page");
+      p.delete("sort");
+      return downloadFile(`/c/${companyId}/purchase/receipts/export?${p}`, branchId);
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
 
   const filtered = !!(get("q") || period.from || period.to || get("branch") || get("order"));
   const counts = list.data?.counts;
@@ -58,12 +72,30 @@ export function ReceiptsView() {
       title="Goods receipts"
       description="Goods that came in against approved purchase orders. Each receipt puts the goods into stock; the supplier's bill is made from it."
       actions={
-        list.data?.can.create && (
-          <Link href={href(receiptHref("new"))} className={buttonClass("primary")}>
-            <Plus />
-            New goods receipt
-          </Link>
-        )
+        <>
+          {list.data?.can.download && (
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
+          )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
+          {list.data?.can.create && (
+            <Link href={href(receiptHref("new"))} className={buttonClass("primary")}>
+              <Plus />
+              New goods receipt
+            </Link>
+          )}
+        </>
       }
     >
       <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">

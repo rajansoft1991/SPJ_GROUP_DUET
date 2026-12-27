@@ -10,7 +10,7 @@ const spec: ImportSpec<ImportedBill> = {
   listKey: "bills",
   title: "Import purchase bills",
   description:
-    "One row per bill line. Rows with the same bill key make one bill. Bills are saved as drafts, to approve as usual; a supplier invoice already booked is refused.",
+    "Vertical: one row per bill line. Horizontal: one row per bill, with Item code 1, Quantity 1 and later lines. Both use the same check and save bills as drafts; a supplier invoice already booked is refused.",
   hint: "Item code fills the description, HSN, unit, rate and GST from the item. A blank bill date uses the invoice date, and a blank due date the supplier's credit days. Reverse charge is Y or N.",
   noun: ["bill", "bills"],
   columns: [

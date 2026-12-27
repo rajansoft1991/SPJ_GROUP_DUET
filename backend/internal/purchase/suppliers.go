@@ -323,6 +323,10 @@ func (h *Handler) updateSupplier(w http.ResponseWriter, r *http.Request) {
 		details := map[string]any{"supplier": in.Name}
 		if oldName != in.Name {
 			details["previousName"] = oldName
+			details["name"] = map[string]string{"from": oldName, "to": in.Name}
+		}
+		if oldGSTIN != in.GSTIN {
+			details["gstin"] = map[string]string{"from": maskGSTIN(oldGSTIN), "to": maskGSTIN(in.GSTIN)}
 		}
 		q.audit(tx, "purchase.supplier_updated", "supplier", sid.String(), details)
 		return nil

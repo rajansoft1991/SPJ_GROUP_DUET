@@ -402,7 +402,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "unbilledValue": unbilledValue,
-		"can": map[string]bool{"create": opscope.Offered(q.scope, resource, authz.Create)},
+		"can": map[string]bool{"create": opscope.Offered(q.scope, resource, authz.Create), "download": anywhere(q.scope, resource, authz.Download)},
 	})
 }
 
