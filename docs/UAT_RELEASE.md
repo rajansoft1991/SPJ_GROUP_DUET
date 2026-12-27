@@ -7,9 +7,9 @@ Recorded 27 December 2026. Synthetic evidence only. No live config, credential, 
 | Item | SHA or link |
 |---|---|
 | Main | `57631284e881496208025fa0a9c3ca3b9d37a637` (#119 merged). |
-| C2 #122 | `b7aa051145cb30e6f3d159db4d6634a49ef3b470` on `cursor-uat-core-9bfb`. |
+| C2 #122 | `1a0ddd6e0d71a891a35eae57c8732d2405a6bbd8` on `cursor-uat-core-9bfb`. |
 | Duet #121 | `fad55358b305023f15ac60b65fc43b0957f85309` on `duet-d2`. Still uses unapplied `00091`–`00095`. |
-| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `b7aa051`. |
+| This C3 branch | `cursor-uat-release-9bfb`, stacked on #122 `1a0ddd6`. |
 
 Rajan merges. This record does not merge, deploy or accept UAT.
 
@@ -25,13 +25,13 @@ A local rehearsal tree merged the local #122 draft with #121 `fad5535`, then app
 
 On synthetic PostgreSQL the rehearsal installed schema 102 on a fresh database and upgraded schema 90 to 102. `delivery_challans`, `godowns` and `group_ledgers` were present. `TestCombinedCleanInstallAndUpgrade`, `TestCombinedGroupLedgerHold`, `TestDeliveryChallanAndGodown`, `TestProductStockContract`, `TestProductStockSettings`, `TestGroupLedgersNarrowing`, `TestPartyContactsAddressesFiles`, `TestGodownsBinsCostCentres`, `TestBillingHolds`, `TestPackConversion`, `TestUpgradeFromMerged118` and `TestNegativeStockFlags` passed. Combined `internal/db` and `internal/archcheck` passed after the reviewed `godowns` reads were listed.
 
-## C2 checks on #122 `b7aa051`
+## C2 checks on #122 `1a0ddd6`
 
 `TestPackConversion` passed: a new product starts with Allow Loose Sale No, and turning it off while loose stock is open returns 409 `loose_stock`. `TestGroupLedgerHoldContract` passed: create, edit and approve on a closed ledger return 409 `ledger_closed`, and the posted journal stays readable. `TestDeliveryChallanAndGodown` passed: challan approval writes one stock move, the linked invoice writes none, cancel of the billed challan returns 409, and a godown transfer before godown masters returns 422. Earlier C2 checks on this draft also passed. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` were not changed.
 
 ## CI
 
-#121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. CI on #122 `b7aa051` is recorded on the pull request after this push.
+#121 `fad5535` is unchanged. CI on an exact combined SHA of the real PR heads is not recorded, because that SHA does not exist. On #122 `b7aa051`, F07 passed and Backend failed Formatting on `internal/inventory/docs.go` and `internal/sales/invoices.go`. Those files are formatted on `1a0ddd6`. CI on `1a0ddd6` is recorded on the pull request after this push.
 
 ## F56
 
