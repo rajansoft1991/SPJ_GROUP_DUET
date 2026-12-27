@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, HandCoins, Plus, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, HandCoins, Plus, Printer, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, KIND_LABEL, rupees, useFinance, type DocumentStatus, type PaymentKind, type PaymentsResponse } from "@/lib/finance";
@@ -56,9 +56,11 @@ export function PaymentsView() {
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useFinance<PaymentsResponse>(`payments?${query}`, { keepPrevious: true });
 
+  // Duet D2.6: CSV or XLSX of the same filters; both are checked and audited on the server.
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/finance/payments/export?${p}`, branchId);
@@ -78,11 +80,21 @@ export function PaymentsView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.create && (
             <>
               <Link href={href("finance/payments/new?kind=payment")} className={buttonClass("outline")}>

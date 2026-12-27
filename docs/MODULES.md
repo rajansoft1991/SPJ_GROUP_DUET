@@ -308,7 +308,7 @@ flowchart TD
 
 **Reports** (`reports`, layer 4). Read-only financial, GST, sales, purchase and inventory reports.
 
-- Go packages: `internal/reports`
+- Go packages: `internal/reports`, `internal/xlsx`
 - Tables: none
 - Frontend: `app/c/[companyId]/reports`, `components/reports`, `lib/reports.ts`
 

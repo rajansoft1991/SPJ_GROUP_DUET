@@ -40,6 +40,7 @@ import (
 	"spjerp/internal/release"
 	"spjerp/internal/reports"
 	"spjerp/internal/sales"
+	"spjerp/internal/xlsx"
 )
 
 // server is the API's router and the readiness monitor that run starts. newServer registers every
@@ -185,6 +186,8 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 
 						r.Route("/c/{companyID}", func(r chi.Router) {
 							r.Use(engine.CompanyScope)
+							// Every CSV export can also answer as XLSX (?format=xlsx), with the same check and audit.
+							r.Use(xlsx.Middleware)
 							r.Get("/me/permissions", authzH.Permissions)
 							adminH.Routes(r)
 							salesH.Routes(r)
@@ -208,6 +211,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)
+							r.Use(xlsx.Middleware)
 							mastersH.GroupRoutes(r)
 							reportsH.GroupRoutes(r)
 						})

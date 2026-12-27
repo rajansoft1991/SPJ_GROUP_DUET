@@ -131,6 +131,20 @@ func TestConsolidatedReport(t *testing.T) {
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE action = 'reports.exported' AND company_id = '%s' AND user_id = '%s' AND details->>'report' = 'Consolidated report'`, w.co, uid)); n != 1 {
 		t.Fatalf("export audit: %d", n)
 	}
+	// The same export as XLSX: same check and audit, a workbook in place of CSV.
+	if st, book := reader("GET", gbase+"/export?"+one+"&key="+r.Snapshot.Key+"&format=xlsx", nil); st != 200 || !strings.HasPrefix(string(book), "PK") {
+		t.Fatalf("xlsx: %d", st)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE action = 'reports.exported' AND company_id = '%s' AND user_id = '%s' AND details->>'report' = 'Consolidated report'`, w.co, uid)); n != 2 {
+		t.Fatalf("xlsx audit: %d", n)
+	}
+	// A register export as XLSX, and the reader's refusal stays a refusal.
+	if st, book := w.call("GET", w.base+"/purchase/bills/export?format=xlsx", nil); st != 200 || !strings.HasPrefix(string(book), "PK") {
+		t.Fatalf("bills xlsx: %d", st)
+	}
+	if st, _ := reader("GET", w.base+"/purchase/bills/export?format=xlsx", nil); st != 403 {
+		t.Fatalf("reader bills xlsx: %d", st)
+	}
 }
 
 func deref(s *string) string {

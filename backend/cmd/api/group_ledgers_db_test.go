@@ -112,7 +112,9 @@ func TestGroupLedgerPosting(t *testing.T) {
 		return map[string]any{"branchId": w.br.String(), "date": w.day, "narration": "Synthetic rent",
 			"lines": []map[string]any{{"accountId": rentAcc.String(), "debit": amount}, {"accountId": cash.String(), "credit": amount}}}
 	}
-	approve := func(id string) (int, []byte) { return w.call("POST", w.base+"/finance/journals/"+id+"/approve", map[string]any{}) }
+	approve := func(id string) (int, []byte) {
+		return w.call("POST", w.base+"/finance/journals/"+id+"/approve", map[string]any{})
+	}
 	// Open by default: a journal posts.
 	posted := w.field(w.must(201, "POST", w.base+"/finance/journals", journal("500.00")), "id")
 	if st, b := approve(posted); st != 200 {

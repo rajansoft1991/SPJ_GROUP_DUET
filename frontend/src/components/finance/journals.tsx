@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, BookOpen, Download, Plus, Search, Undo2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpDown, BookOpen, Download, Plus, Printer, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, rupees, SOURCE_LABEL, useFinance, type DocumentStatus, type JournalsResponse } from "@/lib/finance";
@@ -56,9 +56,11 @@ export function JournalsView() {
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useFinance<JournalsResponse>(`journals?${query}`, { keepPrevious: true });
 
+  // Duet D2.6: CSV or XLSX of the same filters; both are checked and audited on the server.
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/finance/journals/export?${p}`, branchId);
@@ -77,12 +79,22 @@ export function JournalsView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
           {list.data?.can.import && <JournalImportButton />}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.create && (
             <Link href={href("finance/journals/new?type=contra")} className={buttonClass("outline")}>
               <ArrowLeftRight />

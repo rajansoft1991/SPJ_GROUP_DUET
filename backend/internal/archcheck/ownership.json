@@ -157,6 +157,7 @@
   "internal/regression": "operations",
   "internal/release": "operations",
   "internal/reports": "reports",
+  "internal/xlsx": "reports",
   "internal/sales": "sales",
   "internal/seed": "operations",
   "internal/stock": "stock-engine",
