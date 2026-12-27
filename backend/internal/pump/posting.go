@@ -150,26 +150,18 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// postSummarySales posts each summary sale of a shift that is closing as an approved sales invoice
-// dated the pump day, one invoice per product, at the pump rate (a retail rate, tax included).
-func postSummarySales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day time.Time) ([]string, error) {
-	rows, err := tx.Query(q.ctx, `SELECT id, item_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, invoice_id
-		FROM pump_resolutions WHERE shift_id = $1 AND kind = 'summary_sale' ORDER BY item_id FOR UPDATE`, shift)
-	if err != nil {
-		return nil, err
-	}
-	type sale struct {
-		id, item             uuid.UUID
-		litres, rate, amount int64
-		invoice              *uuid.UUID
-	}
-	sales, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sale, error) {
-		var x sale
-		return x, r.Scan(&x.id, &x.item, &x.litres, &x.rate, &x.amount, &x.invoice)
-	})
-	if err != nil || len(sales) == 0 {
-		return nil, err
-	}
+// invoicer posts pump sales as approved sales invoices of one branch on one pump day, through the
+// shared invoice series and the stock and ledger engines.
+type invoicer struct {
+	q                    *req
+	tx                   pgx.Tx
+	branch, businessType uuid.UUID
+	code, name, state    string
+	day                  time.Time
+	fy                   string
+}
+
+func newInvoicer(q *req, tx pgx.Tx, branch uuid.UUID, day time.Time) (*invoicer, error) {
 	party, err := loadSummaryParty(q, tx, branch)
 	if err != nil {
 		return nil, err
@@ -177,143 +169,210 @@ func postSummarySales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day 
 	if party == nil {
 		return nil, problem(http.StatusConflict, "summary_party_missing", "Choose the party summary sales are billed to in Fuel station setup first.")
 	}
-	var b struct {
-		code, name, state, gstin, companyGSTIN string
-		active                                 bool
-		startMonth                             int
-	}
-	if err := tx.QueryRow(q.ctx, `SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), b.is_active, c.fiscal_year_start
+	in := &invoicer{q: q, tx: tx, branch: branch, businessType: party.businessType, day: day}
+	var st, gstin, companyGSTIN string
+	var startMonth int
+	if err := tx.QueryRow(q.ctx, `SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start
 		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).
-		Scan(&b.code, &b.name, &b.state, &b.gstin, &b.companyGSTIN, &b.active, &b.startMonth); err != nil {
+		Scan(&in.code, &in.name, &st, &gstin, &companyGSTIN, &startMonth); err != nil {
 		return nil, err
 	}
-	branchState := tax.BranchTaxState(b.state, b.gstin, b.companyGSTIN)
-	if branchState == "" {
-		return nil, problem(http.StatusConflict, "branch_state_missing", "Set the state of "+b.name+" in Administration › Branches first; the summary sale invoice needs it.")
+	if in.state = tax.BranchTaxState(st, gstin, companyGSTIN); in.state == "" {
+		return nil, problem(http.StatusConflict, "branch_state_missing", "Set the state of "+in.name+" in Administration › Branches first; the pump's invoices need it.")
 	}
-	var c struct {
-		code, name, gstin, stateCode, state, email, phone string
-		address                                           json.RawMessage
-		active                                            bool
-	}
-	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''),
-		COALESCE(address, '{}'), is_active FROM customers WHERE id = $1`, party.customer).
-		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active); err != nil {
-		return nil, err
-	}
-	c.state = tax.StateName(c.stateCode)
-	if !c.active {
-		return nil, problem(http.StatusConflict, "summary_party_inactive", c.name+", the summary sale party, is marked inactive. Choose another party in Fuel station setup.")
-	}
-	if _, err := opscope.ResolveType(q.ctx, tx, q.perms, ResShift, authz.Approve, branch, b.name, &party.businessType, nil, false); err != nil {
+	if _, err := opscope.ResolveType(q.ctx, tx, q.perms, ResShift, authz.Approve, branch, in.name, &party.businessType, nil, false); err != nil {
 		return nil, err
 	}
 	if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 		return nil, err
 	}
-	snapshot, _ := json.Marshal(map[string]any{"id": party.customer, "code": c.code, "name": c.name, "gstin": c.gstin,
-		"stateCode": c.stateCode, "state": c.state, "address": c.address, "email": c.email, "phone": c.phone})
-	pos := branchState // a walk-in sale at the pump is supplied where the pump is
-	fy := tax.FiscalYear(day, b.startMonth)
+	in.fy = tax.FiscalYear(day, startMonth)
+	return in, nil
+}
+
+// pumpSale is one sale the pump bills: litres of a product at the pump rate (tax included) to a customer.
+type pumpSale struct {
+	customer, item         uuid.UUID
+	litres, rate, amount   int64 // amount: the invoice total, to the rupee
+	reference, notes, what string
+	key                    uuid.UUID
+}
+
+// post bills one sale and answers its invoice and number. An invoice already made with the sale's
+// key is answered as it is, with no second one.
+func (in *invoicer) post(s pumpSale) (uuid.UUID, string, error) {
+	q, tx := in.q, in.tx
+	var id uuid.UUID
+	var no *string
+	if err := tx.QueryRow(q.ctx, `SELECT id, invoice_no FROM sales_invoices WHERE company_id = $1 AND idempotency_key = $2`, q.company, s.key).Scan(&id, &no); err == nil {
+		return id, deref(no), nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, "", err
+	}
+	var c struct {
+		code, name, gstin, stateCode, email, phone string
+		address                                    json.RawMessage
+		active                                     bool
+	}
+	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''),
+		COALESCE(address, '{}'), is_active FROM customers WHERE id = $1`, s.customer).
+		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active); err != nil {
+		return uuid.Nil, "", err
+	}
+	if !c.active {
+		return uuid.Nil, "", problem(http.StatusConflict, "party_inactive", c.name+" is marked inactive; "+s.what+" cannot be billed to it.")
+	}
+	snapshot, _ := json.Marshal(map[string]any{"id": s.customer, "code": c.code, "name": c.name, "gstin": c.gstin,
+		"stateCode": c.stateCode, "state": tax.StateName(c.stateCode), "address": c.address, "email": c.email, "phone": c.phone})
+	// A registered buyer is supplied in its own state; a walk-in sale where the pump is.
+	pos := in.state
+	if c.gstin != "" {
+		pos = c.stateCode
+	}
+	supply := "intra"
+	if pos != in.state {
+		supply = "inter"
+	}
+	var it struct {
+		name, hsn, unit string
+		gst             int64
+	}
+	if err := tx.QueryRow(q.ctx, `SELECT name, hsn_code, unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, s.item).
+		Scan(&it.name, &it.hsn, &it.unit, &it.gst); err != nil {
+		return uuid.Nil, "", err
+	}
+	gross := tax.MulDiv(s.litres, s.rate, 1, 1000)
+	var l tax.Line
+	l.Taxable = tax.MulDiv(gross, 10000, 1, 10000+it.gst)
+	gst := gross - l.Taxable
+	if supply == "intra" {
+		l.CGST = gst / 2
+		l.SGST = gst - l.CGST
+	} else {
+		l.IGST = gst
+	}
+	l.Total = gross
+	t := tax.ComputeTotals([]tax.Line{l})
+	if t.Total != s.amount {
+		return uuid.Nil, "", fmt.Errorf("pump: %s total %d differs from its amount %d", s.what, t.Total, s.amount)
+	}
+	id = uuid.Must(uuid.NewV7())
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''), $12::numeric, $13::numeric, $14::numeric, $15::numeric,
+		        $16::numeric, $17::numeric, $18, $19)`,
+		id, q.company, in.branch, in.businessType, in.day, s.customer, snapshot, pos, supply, s.reference, s.notes,
+		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), s.key, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	rate := tax.MulDiv(s.rate, 10000, 1, 10000+it.gst) // the rate before tax, as a sales line keeps it
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
+		                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+		VALUES ($1, 1, $2, $3, $4, NULLIF($5, ''), $6::numeric, $7, $8::numeric, 0, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric)`,
+		id, q.company, s.item, it.name, it.hsn, tax.FormatFixed(s.litres, tax.ScaleQty), it.unit, tax.Money(rate),
+		tax.Money(l.Taxable), tax.FormatFixed(it.gst, tax.ScalePct), tax.Money(l.CGST), tax.Money(l.SGST), tax.Money(l.IGST), tax.Money(l.Total)); err != nil {
+		return uuid.Nil, "", err
+	}
+	need, err := stock.InvoiceNeed(q.ctx, tx, id)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: in.branch, BranchName: in.name, TypeID: &in.businessType, On: in.day}, need); err != nil {
+		return uuid.Nil, "", err
+	}
+	if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
+		ON CONFLICT DO NOTHING`, q.company, in.branch, ledger.SourceSales, in.fy); err != nil {
+		return uuid.Nil, "", err
+	}
+	var n int
+	if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+		WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+		q.company, in.branch, ledger.SourceSales, in.fy).Scan(&n); err != nil {
+		return uuid.Nil, "", err
+	}
+	number, err := codes.IssueNumber(in.code, "SI", in.fy, n, in.day, fmt.Sprintf("%s/%s/%04d", in.code, in.fy, n))
+	if err != nil {
+		return uuid.Nil, "", problem(http.StatusConflict, "number_refused", err.Error())
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`,
+		id, number, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+		return uuid.Nil, "", err
+	}
+	if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
+		return uuid.Nil, "", err
+	}
+	if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	q.audit(tx, "invoice_posted", "sales_invoice", id.String(), map[string]any{"number": number, "what": s.what,
+		"litres": tax.FormatFixed(s.litres, tax.ScaleQty), "total": tax.Money(t.Total), "customer": c.name})
+	return id, number, nil
+}
+
+// postShiftSales posts a closing shift's credit slips, each as an approved sales invoice to its
+// customer, and its summary sales, each as an approved sales invoice to the branch's summary party;
+// all dated the pump day at the pump rate (a retail rate, tax included). Each keeps its invoice, so a
+// retry makes no second one.
+func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day time.Time) ([]string, error) {
+	type sale struct {
+		id, item, customer   uuid.UUID
+		litres, rate, amount int64
+		ref, notes, kind     string
+	}
+	rows, err := tx.Query(q.ctx, `
+		SELECT id, item_id, NULL::uuid, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, '', 'Summary sale of ' || trim_scale(litres)::text || ' L', 'summary'
+		  FROM pump_resolutions WHERE shift_id = $1 AND kind = 'summary_sale' AND invoice_id IS NULL
+		UNION ALL
+		SELECT id, item_id, customer_id, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint,
+		       'Slip ' || slip_no, 'Vehicle ' || vehicle, 'slip'
+		  FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NULL
+		 ORDER BY 9, 1`, shift)
+	if err != nil {
+		return nil, err
+	}
+	sales, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (sale, error) {
+		var x sale
+		var cust *uuid.UUID
+		err := r.Scan(&x.id, &x.item, &cust, &x.litres, &x.rate, &x.amount, &x.ref, &x.notes, &x.kind)
+		if cust != nil {
+			x.customer = *cust
+		}
+		return x, err
+	})
+	if err != nil || len(sales) == 0 {
+		return nil, err
+	}
+	in, err := newInvoicer(q, tx, branch, day)
+	if err != nil {
+		return nil, err
+	}
+	party, err := loadSummaryParty(q, tx, branch)
+	if err != nil {
+		return nil, err
+	}
 	var numbers []string
 	for _, s := range sales {
-		if s.invoice != nil { // posted already: a retry adds nothing
-			continue
-		}
-		key := pumpKey("summary", s.id)
-		var existing uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT id FROM sales_invoices WHERE company_id = $1 AND idempotency_key = $2`, q.company, key).Scan(&existing); err == nil {
-			if _, err := tx.Exec(q.ctx, `UPDATE pump_resolutions SET invoice_id = $2 WHERE id = $1`, s.id, existing); err != nil {
-				return nil, err
-			}
-			continue
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		var it struct {
-			name, hsn, unit string
-			gst             int64
-		}
-		if err := tx.QueryRow(q.ctx, `SELECT name, hsn_code, unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, s.item).
-			Scan(&it.name, &it.hsn, &it.unit, &it.gst); err != nil {
-			return nil, err
-		}
-		gross := tax.MulDiv(s.litres, s.rate, 1, 1000)
-		taxable := tax.MulDiv(gross, 10000, 1, 10000+it.gst)
-		var l tax.Line
-		l.Taxable = taxable
-		gst := gross - taxable
-		if pos == branchState {
-			l.CGST = gst / 2
-			l.SGST = gst - l.CGST
+		ps := pumpSale{customer: s.customer, item: s.item, litres: s.litres, rate: s.rate, amount: s.amount, reference: s.ref, notes: s.notes}
+		mark := `UPDATE pump_credit_slips SET invoice_id = $2 WHERE id = $1`
+		if s.kind == "summary" {
+			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station summary sale", "the summary sale", pumpKey("summary", s.id)
+			mark = `UPDATE pump_resolutions SET invoice_id = $2 WHERE id = $1`
 		} else {
-			l.IGST = gst
+			ps.what, ps.key = "the credit slip", pumpKey("slip", s.id)
 		}
-		l.Total = gross
-		t := tax.ComputeTotals([]tax.Line{l})
-		if t.Total != s.amount {
-			return nil, fmt.Errorf("pump: summary sale %s total %d differs from its amount %d", s.id, t.Total, s.amount)
-		}
-		id := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
-			       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
-			VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, 'intra', $9, $10, $11::numeric, $12::numeric, $13::numeric, $14::numeric,
-			        $15::numeric, $16::numeric, $17, $18)`,
-			id, q.company, branch, party.businessType, day, party.customer, snapshot, pos,
-			"Fuel station summary sale", fmt.Sprintf("Summary sale of %s L %s", tax.FormatFixed(s.litres, tax.ScaleQty), it.name),
-			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID); err != nil {
-			return nil, err
-		}
-		rate := tax.MulDiv(s.rate, 10000, 1, 10000+it.gst) // the rate before tax, as a sales line keeps it
-		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
-			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
-			VALUES ($1, 1, $2, $3, $4, NULLIF($5, ''), $6::numeric, $7, $8::numeric, 0, $9::numeric, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric)`,
-			id, q.company, s.item, it.name, it.hsn, tax.FormatFixed(s.litres, tax.ScaleQty), it.unit, tax.Money(rate),
-			tax.Money(l.Taxable), tax.FormatFixed(it.gst, tax.ScalePct), tax.Money(l.CGST), tax.Money(l.SGST), tax.Money(l.IGST), tax.Money(l.Total)); err != nil {
-			return nil, err
-		}
-		need, err := stock.InvoiceNeed(q.ctx, tx, id)
+		id, no, err := in.post(ps)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: branch, BranchName: b.name, TypeID: &party.businessType, On: day}, need); err != nil {
+		if _, err := tx.Exec(q.ctx, mark, s.id, id); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4)
-			ON CONFLICT DO NOTHING`, q.company, branch, ledger.SourceSales, fy); err != nil {
-			return nil, err
-		}
-		var n int
-		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
-			WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
-			q.company, branch, ledger.SourceSales, fy).Scan(&n); err != nil {
-			return nil, err
-		}
-		number, err := codes.IssueNumber(b.code, "SI", fy, n, day, fmt.Sprintf("%s/%s/%04d", b.code, fy, n))
-		if err != nil {
-			return nil, problem(http.StatusConflict, "number_refused", err.Error())
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`,
-			id, number, q.p.UserID); err != nil {
-			return nil, err
-		}
-		if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
-			return nil, err
-		}
-		if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
-			return nil, err
-		}
-		if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_resolutions SET invoice_id = $2 WHERE id = $1`, s.id, id); err != nil {
-			return nil, err
-		}
-		q.audit(tx, "summary_sale_posted", "sales_invoice", id.String(), map[string]any{"number": number, "shift": shift,
-			"litres": tax.FormatFixed(s.litres, tax.ScaleQty), "total": tax.Money(t.Total), "customer": c.name})
-		numbers = append(numbers, number)
+		numbers = append(numbers, no)
 	}
 	return numbers, nil
 }
@@ -465,27 +524,160 @@ func checkCashAccount(q *req, tx pgx.Tx, account, branch uuid.UUID) (string, err
 	return "", nil
 }
 
-// postTenderReceipts posts each cash, UPI and card tender of a shift that is closing as an approved
-// receipt from the summary sale party into the branch's cash or bank account, dated the pump day,
-// allocated to the shift's summary sale invoices in turn. A credit tender stays owed by the party.
-// Each tender keeps the receipt it made, so a retry makes no second one.
-func postTenderReceipts(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day time.Time) ([]string, error) {
-	rows, err := tx.Query(q.ctx, `SELECT id, mode, (amount * 100)::bigint, COALESCE(reference, '') FROM pump_tenders
-		WHERE shift_id = $1 AND mode <> 'credit' AND payment_id IS NULL ORDER BY mode, id FOR UPDATE`, shift)
-	if err != nil {
-		return nil, err
+// receiptDue is an invoice a receipt may settle, with what is still owed on it.
+type receiptDue struct {
+	id   uuid.UUID
+	left int64
+}
+
+// receiptSpec is one receipt the pump posts when a shift closes.
+type receiptSpec struct {
+	branch, customer, account uuid.UUID
+	customerName              string
+	day                       time.Time
+	amount                    int64
+	mode, ref, narration      string
+	key                       uuid.UUID
+}
+
+// postReceipt posts one approved receipt through the shared receipt series and ledger.Payment,
+// allocated to dues in turn (left unallocated, on account, when there are none). It answers the
+// receipt, its number and what it allocated; a receipt already made with the key is answered as it
+// is, with no second one.
+func postReceipt(q *req, tx pgx.Tx, r receiptSpec, dues []receiptDue) (uuid.UUID, string, error) {
+	var id uuid.UUID
+	var number *string
+	if err := tx.QueryRow(q.ctx, `SELECT id, payment_no FROM payments WHERE company_id = $1 AND idempotency_key = $2`, q.company, r.key).Scan(&id, &number); err == nil {
+		return id, deref(number), nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, "", err
 	}
+	if msg, err := checkCashAccount(q, tx, r.account, r.branch); err != nil {
+		return uuid.Nil, "", err
+	} else if msg != "" {
+		return uuid.Nil, "", problem(http.StatusConflict, "tender_account", msg+" Choose another in Fuel station setup.")
+	}
+	if msg, err := ledger.HoldClosedLedgers(q.ctx, tx, q.company, &r.branch, []uuid.UUID{r.account}); err != nil {
+		return uuid.Nil, "", err
+	} else if msg != "" {
+		return uuid.Nil, "", problem(http.StatusConflict, "ledger_closed", msg)
+	}
+	id = uuid.Must(uuid.NewV7())
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
+		                      mode, instrument_no, narration, idempotency_key, created_by)
+		VALUES ($1, $2, $3, 'receipt', 'customer', $4, $5, $6, $7, $8::numeric, $9, NULLIF($10, ''), $11, $12, $13)`,
+		id, q.company, r.branch, r.customer, r.customerName, r.account, r.day, tax.Money(r.amount), r.mode, r.ref, r.narration, r.key, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	left := r.amount
+	for i := range dues {
+		if left == 0 {
+			break
+		}
+		a := min(left, dues[i].left)
+		if a <= 0 {
+			continue
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO payment_allocations (payment_id, company_id, doc_type, doc_id, amount) VALUES ($1, $2, $3, $4, $5::numeric)`,
+			id, q.company, ledger.SourceSales, dues[i].id, tax.Money(a)); err != nil {
+			return uuid.Nil, "", err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET amount_paid = amount_paid + $2::numeric WHERE id = $1`, dues[i].id, tax.Money(a)); err != nil {
+			return uuid.Nil, "", err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO payment_allocation_events (company_id, payment_id, doc_type, doc_id, amount, direction, effective_on, created_by)
+			VALUES ($1, $2, $3, $4, $5::numeric, 1, $6, $7)`, q.company, id, ledger.SourceSales, dues[i].id, tax.Money(a), r.day, q.p.UserID); err != nil {
+			return uuid.Nil, "", err
+		}
+		dues[i].left -= a
+		left -= a
+	}
+	var code string
+	var startMonth int
+	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, r.branch).Scan(&code, &startMonth); err != nil {
+		return uuid.Nil, "", err
+	}
+	fy := tax.FiscalYear(r.day, startMonth)
+	if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, 'finance.receipt', $3)
+		ON CONFLICT DO NOTHING`, q.company, r.branch, fy); err != nil {
+		return uuid.Nil, "", err
+	}
+	var n int
+	if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
+		WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'finance.receipt' AND fiscal_year = $3 RETURNING next_no - 1`,
+		q.company, r.branch, fy).Scan(&n); err != nil {
+		return uuid.Nil, "", err
+	}
+	no, err := codes.IssueNumber(code, "RC", fy, n, r.day, fmt.Sprintf("%s/RV/%s/%04d", code, fy, n))
+	if err != nil {
+		return uuid.Nil, "", problem(http.StatusConflict, "number_refused", err.Error())
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE payments SET status = 'posted', payment_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`, id, no, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	if err := ledger.Payment(q.ctx, tx, id, q.p.UserID); err != nil {
+		return uuid.Nil, "", err
+	}
+	q.audit(tx, "receipt_posted", "payment", id.String(), map[string]any{"number": no, "mode": r.mode, "customer": r.customerName,
+		"amount": tax.Money(r.amount), "allocated": tax.Money(r.amount - left)})
+	return id, no, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// postShiftCash posts what a closing shift took in and paid out besides its summary sales: each
+// cash, UPI and card tender as a receipt from the summary sale party into the branch's cash or bank
+// account, allocated to the shift's summary sale invoices in turn (a credit tender stays owed by the
+// party); each collection as a receipt from its customer into the cash account, on account; and the
+// cash paid out (shortages, payments to employees, expenses, returns, transfers) as one entry
+// through ledger.PumpShift. Each source keeps what it made, so a retry makes nothing twice.
+func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day time.Time) ([]string, error) {
 	type tender struct {
 		id        uuid.UUID
 		mode, ref string
 		amount    int64
 	}
+	rows, err := tx.Query(q.ctx, `SELECT id, mode, (amount * 100)::bigint, COALESCE(reference, '') FROM pump_tenders
+		WHERE shift_id = $1 AND mode <> 'credit' AND payment_id IS NULL ORDER BY mode, id FOR UPDATE`, shift)
+	if err != nil {
+		return nil, err
+	}
 	tenders, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (tender, error) {
 		var x tender
 		return x, r.Scan(&x.id, &x.mode, &x.amount, &x.ref)
 	})
-	if err != nil || len(tenders) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	type cashLine struct {
+		id, customer uuid.UUID
+		name, note   string
+		amount       int64
+	}
+	rows, err = tx.Query(q.ctx, `SELECT l.id, l.customer_id, c.name, l.note, (l.amount * 100)::bigint FROM pump_cash_lines l
+		JOIN customers c ON c.id = l.customer_id WHERE l.shift_id = $1 AND l.kind = 'collection' AND l.payment_id IS NULL ORDER BY l.id FOR UPDATE OF l`, shift)
+	if err != nil {
+		return nil, err
+	}
+	collections, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cashLine, error) {
+		var x cashLine
+		return x, r.Scan(&x.id, &x.customer, &x.name, &x.note, &x.amount)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var paidOut int
+	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'`, shift).Scan(&paidOut); err != nil {
+		return nil, err
+	}
+	if len(tenders) == 0 && len(collections) == 0 && paidOut == 0 {
+		return nil, nil
 	}
 	var party struct {
 		customer   uuid.UUID
@@ -504,116 +696,67 @@ func postTenderReceipts(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int,
 	} else if msg != "" {
 		return nil, problem(http.StatusConflict, "category_held", msg)
 	}
-	// The shift's summary sale invoices with what is still owed on each.
-	type due struct {
-		id   uuid.UUID
-		left int64
+	needCash := len(collections) > 0 || paidOut > 0
+	for _, t := range tenders {
+		if t.mode == "cash" {
+			needCash = true
+		} else if party.bank == nil {
+			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the bank account for UPI and card in Fuel station setup first; the shift's "+strings.ToUpper(t.mode)+" tender is received there.")
+		}
+	}
+	if needCash && party.cash == nil {
+		return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the cash account in Fuel station setup first; the shift's cash is received and paid out there.")
 	}
 	rows, err = tx.Query(q.ctx, `SELECT i.id, ((i.total - i.amount_paid - i.amount_credited) * 100)::bigint FROM pump_resolutions r
 		JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1 AND i.status = 'posted' ORDER BY i.invoice_no FOR UPDATE OF i`, shift)
 	if err != nil {
 		return nil, err
 	}
-	dues, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
-		var x due
+	dues, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (receiptDue, error) {
+		var x receiptDue
 		return x, r.Scan(&x.id, &x.left)
 	})
 	if err != nil {
 		return nil, err
 	}
-	var code string
-	var startMonth int
-	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&code, &startMonth); err != nil {
-		return nil, err
-	}
-	fy := tax.FiscalYear(day, startMonth)
 	var numbers []string
 	for _, t := range tenders {
-		account, which := party.bank, "the bank account for UPI and card"
+		account := party.bank
 		if t.mode == "cash" {
-			account, which = party.cash, "the cash account"
+			account = party.cash
 		}
-		if account == nil {
-			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose "+which+" in Fuel station setup first; the shift's "+strings.ToUpper(t.mode)+" tender is received there.")
-		}
-		if msg, err := checkCashAccount(q, tx, *account, branch); err != nil {
-			return nil, err
-		} else if msg != "" {
-			return nil, problem(http.StatusConflict, "tender_account", msg+" Choose another in Fuel station setup.")
-		}
-		if msg, err := ledger.HoldClosedLedgers(q.ctx, tx, q.company, &branch, []uuid.UUID{*account}); err != nil {
-			return nil, err
-		} else if msg != "" {
-			return nil, problem(http.StatusConflict, "ledger_closed", msg)
-		}
-		key := pumpKey("tender", t.id)
-		var existing uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE company_id = $1 AND idempotency_key = $2`, q.company, key).Scan(&existing); err == nil {
-			if _, err := tx.Exec(q.ctx, `UPDATE pump_tenders SET payment_id = $2 WHERE id = $1`, t.id, existing); err != nil {
-				return nil, err
-			}
-			continue
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		id := uuid.Must(uuid.NewV7())
-		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
-			                      mode, instrument_no, narration, idempotency_key, created_by)
-			VALUES ($1, $2, $3, 'receipt', 'customer', $4, $5, $6, $7, $8::numeric, $9, NULLIF($10, ''), $11, $12, $13)`,
-			id, q.company, branch, party.customer, party.name, *account, day, tax.Money(t.amount), t.mode, t.ref,
-			fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, strings.ToUpper(t.mode)), key, q.p.UserID); err != nil {
-			return nil, err
-		}
-		left := t.amount
-		for i := range dues {
-			if left == 0 {
-				break
-			}
-			a := min(left, dues[i].left)
-			if a <= 0 {
-				continue
-			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO payment_allocations (payment_id, company_id, doc_type, doc_id, amount) VALUES ($1, $2, $3, $4, $5::numeric)`,
-				id, q.company, ledger.SourceSales, dues[i].id, tax.Money(a)); err != nil {
-				return nil, err
-			}
-			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET amount_paid = amount_paid + $2::numeric WHERE id = $1`, dues[i].id, tax.Money(a)); err != nil {
-				return nil, err
-			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO payment_allocation_events (company_id, payment_id, doc_type, doc_id, amount, direction, effective_on, created_by)
-				VALUES ($1, $2, $3, $4, $5::numeric, 1, $6, $7)`, q.company, id, ledger.SourceSales, dues[i].id, tax.Money(a), day, q.p.UserID); err != nil {
-				return nil, err
-			}
-			dues[i].left -= a
-			left -= a
-		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, 'finance.receipt', $3)
-			ON CONFLICT DO NOTHING`, q.company, branch, fy); err != nil {
-			return nil, err
-		}
-		var n int
-		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1
-			WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'finance.receipt' AND fiscal_year = $3 RETURNING next_no - 1`,
-			q.company, branch, fy).Scan(&n); err != nil {
-			return nil, err
-		}
-		number, err := codes.IssueNumber(code, "RC", fy, n, day, fmt.Sprintf("%s/RV/%s/%04d", code, fy, n))
+		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *account,
+			day: day, amount: t.amount, mode: t.mode, ref: t.ref, key: pumpKey("tender", t.id),
+			narration: fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, strings.ToUpper(t.mode))}, dues)
 		if err != nil {
-			return nil, problem(http.StatusConflict, "number_refused", err.Error())
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE payments SET status = 'posted', payment_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`, id, number, q.p.UserID); err != nil {
-			return nil, err
-		}
-		if err := ledger.Payment(q.ctx, tx, id, q.p.UserID); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_tenders SET payment_id = $2 WHERE id = $1`, t.id, id); err != nil {
 			return nil, err
 		}
-		q.audit(tx, "tender_receipt_posted", "payment", id.String(), map[string]any{"number": number, "shift": shift, "mode": t.mode,
-			"amount": tax.Money(t.amount), "allocated": tax.Money(t.amount - left)})
-		numbers = append(numbers, number)
+		numbers = append(numbers, no)
+	}
+	for _, c := range collections {
+		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: c.customer, customerName: c.name, account: *party.cash,
+			day: day, amount: c.amount, mode: "cash", key: pumpKey("collection", c.id),
+			narration: fmt.Sprintf("Fuel station shift %d collection: %s", shiftNo, c.note)}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_lines SET payment_id = $2 WHERE id = $1`, c.id, id); err != nil {
+			return nil, err
+		}
+		numbers = append(numbers, no)
+	}
+	if paidOut > 0 {
+		if msg, err := checkCashAccount(q, tx, *party.cash, branch); err != nil {
+			return nil, err
+		} else if msg != "" {
+			return nil, problem(http.StatusConflict, "tender_account", msg+" Choose another in Fuel station setup.")
+		}
+		if err := ledger.PumpShift(q.ctx, tx, shift, q.p.UserID); err != nil {
+			return nil, err
+		}
 	}
 	return numbers, nil
 }

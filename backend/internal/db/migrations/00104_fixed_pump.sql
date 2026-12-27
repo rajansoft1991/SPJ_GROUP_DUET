@@ -184,6 +184,26 @@ CREATE TABLE pump_resolutions (
   CHECK (invoice_id IS NULL OR kind = 'summary_sale')
 );
 
+-- Credit slips: litres a credit customer's vehicle took during the shift, at the pump rate. Each
+-- counts toward the shift like a bill and, when the shift closes, posts as an approved sales invoice
+-- to the customer. A slip number is used once at a branch.
+CREATE TABLE pump_credit_slips (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  branch_id   uuid NOT NULL,
+  slip_no     text NOT NULL CHECK (char_length(btrim(slip_no)) BETWEEN 1 AND 30),
+  customer_id uuid NOT NULL REFERENCES customers(id),
+  vehicle     text NOT NULL CHECK (char_length(btrim(vehicle)) BETWEEN 1 AND 20),
+  item_id     uuid NOT NULL REFERENCES items(id),
+  litres      numeric(14,3) NOT NULL CHECK (litres > 0),
+  rate        numeric(12,2) NOT NULL CHECK (rate > 0),
+  amount      numeric(14,2) NOT NULL CHECK (amount > 0),
+  invoice_id  uuid UNIQUE REFERENCES sales_invoices(id),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  UNIQUE (branch_id, slip_no)
+);
+
 -- The litres sold out of each tank; their sum per product equals the litres sold by meter.
 CREATE TABLE pump_tank_allocations (
   company_id  uuid NOT NULL,
@@ -207,16 +227,27 @@ CREATE TABLE pump_tenders (
   CHECK (payment_id IS NULL OR mode <> 'credit')
 );
 
--- Cash in and out of the drawer besides sales: previous collections in; expenses, employee
--- payments, returns and transfers out.
+-- Cash in and out of the drawer besides sales: a collection from a customer in; expenses, payments
+-- to an employee, returns, transfers out and a salesman's shortage out. Each names who or what it
+-- is for, and posts when the shift closes: a collection as a receipt from the customer, a payment
+-- to or shortage of an employee to Salary advances, the others to their account, all against the
+-- branch's cash account.
 CREATE TABLE pump_cash_lines (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL,
   shift_id    uuid NOT NULL,
-  kind        text NOT NULL CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out')),
+  kind        text NOT NULL CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out', 'shortage')),
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
   note        text NOT NULL CHECK (char_length(btrim(note)) BETWEEN 1 AND 120),
-  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+  customer_id uuid REFERENCES customers(id),   -- collection
+  employee_id uuid REFERENCES employees(id),   -- employee payment, shortage
+  account_id  uuid REFERENCES accounts(id),    -- expense, return, transfer out
+  payment_id  uuid UNIQUE REFERENCES payments(id),  -- the receipt a collection posted as
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  CHECK ((kind = 'collection') = (customer_id IS NOT NULL)),
+  CHECK ((kind IN ('employee_payment', 'shortage')) = (employee_id IS NOT NULL)),
+  CHECK ((kind IN ('expense', 'return', 'transfer_out')) = (account_id IS NOT NULL)),
+  CHECK (payment_id IS NULL OR kind = 'collection')
 );
 
 CREATE TABLE pump_dips (
@@ -236,12 +267,20 @@ CREATE TABLE pump_dips (
   CHECK (checked_by IS NULL OR checked_by <> measured_by)
 );
 
+-- A closed shift's cash movements post under their own source.
+ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
+ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
+  'manual','sales.invoice','purchase.bill','inventory.stock_adjustment','inventory.stock_transfer',
+  'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
+  'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
+  'pos.return','finance.allocation','sales.delivery_challan','pump.shift'));
+
 -- +goose StatementBegin
 DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['pump_tanks', 'pump_branches', 'pump_nozzles', 'pump_nozzle_tanks', 'pump_rates', 'pump_days', 'pump_shifts', 'pump_readings',
-                           'pump_shift_bills', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips'] LOOP
+                           'pump_shift_bills', 'pump_credit_slips', 'pump_resolutions', 'pump_tank_allocations', 'pump_tenders', 'pump_cash_lines', 'pump_dips'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -262,7 +301,13 @@ CREATE POLICY branch_limit ON pump_nozzles AS RESTRICTIVE
   USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]));
 
 -- +goose Down
-DROP TABLE pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_shift_bills,
+ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
+ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
+  'manual','sales.invoice','purchase.bill','inventory.stock_adjustment','inventory.stock_transfer',
+  'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
+  'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
+  'pos.return','finance.allocation','sales.delivery_challan'));
+DROP TABLE pump_dips, pump_cash_lines, pump_tenders, pump_tank_allocations, pump_resolutions, pump_credit_slips, pump_shift_bills,
   pump_readings, pump_shifts, pump_days, pump_branches, pump_rates, pump_nozzle_tanks, pump_nozzles, pump_tanks;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'pump.%');

@@ -45,6 +45,8 @@ Each line below names the automated test that proves it. A manual step is marked
 | C2 | Shift opening reading = last closed reading | TestFixedPumpShift |
 | C3 | Sold = meter minus testing returned, HSD and MS over three tanks; billed litres are approved invoice lines, each counted once (a second shift is refused); the rest is a summary sale at the pump rate or a variance with reason | TestFixedPumpShift, reconcile_test.go |
 | C4 | Close refused (409) and the screen lists why while litres, tank split, tenders, cash, a salesman or a pending dip is open | TestFixedPumpShift, pump.test.tsx |
+| C4b | Cash in and out besides sales names its customer, employee or account; a salesman shortage posts to Salary advances and shows in Salesman shortages; a collection posts as a receipt; a transfer out moves cash to the bank | TestFixedPumpShift |
+| C4c | A credit slip (slip no, customer, vehicle, litres) counts like a bill and becomes an approved invoice to that customer at close; a slip number used twice is refused | TestFixedPumpShift |
 | C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal) and each cash, UPI or card tender as an approved receipt into the chosen cash or bank account, settling those invoices; closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
 | C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |
@@ -60,7 +62,7 @@ Each line below names the automated test that proves it. A manual step is marked
 
 ## D. Not in this pack (named handoff to Cursor)
 
-- An employee shortage receivable, and the customer behind a credit tender: not built yet.
+- Tanker receipt, DSR, rate change inside a shift and Fuel On Call Delivery: not built yet.
 - Transaction-time stock, numbering, tax and authorisation engines: Cursor (#119 and later).
 - Outward picker, loose-pack opening, DC and GT documents: wait for Cursor's stock and numbering
   contract.

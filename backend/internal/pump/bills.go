@@ -271,3 +271,210 @@ func (h *Handler) salesmen(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
+
+// cashRef is who or what a cash line is for.
+type cashRef struct{ customer, employee, account *uuid.UUID }
+
+// cashLineRef checks who or what a cash line names for its kind and answers a message for the person
+// when it does not fit: a collection names an active customer, an employee payment or a shortage an
+// employee of the company still working on the day, an expense or a return an active account that is
+// not a party or cash account, and a transfer out a cash or bank account other than the branch's
+// cash account.
+func cashLineRef(q *req, tx pgx.Tx, branch uuid.UUID, day time.Time, kind, customer, employee, account string) (cashRef, string, error) {
+	var r cashRef
+	parse := func(v string) *uuid.UUID {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return nil
+		}
+		return &id
+	}
+	switch kind {
+	case "collection":
+		if r.customer = parse(customer); r.customer == nil {
+			return r, "Choose the customer who paid.", nil
+		}
+		var active bool
+		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM customers WHERE id = $1 AND company_id = $2`, *r.customer, q.company).Scan(&active); err != nil || !active {
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return r, "", err
+			}
+			return r, "Choose an active customer of this company.", nil
+		}
+	case "employee_payment", "shortage":
+		if r.employee = parse(employee); r.employee == nil {
+			return r, "Choose the employee.", nil
+		}
+		var working bool
+		err := tx.QueryRow(q.ctx, `SELECT joining_date <= $3 AND (leaving_date IS NULL OR leaving_date >= $3) FROM employees WHERE id = $1 AND company_id = $2`,
+			*r.employee, q.company, day).Scan(&working)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !working {
+			return r, "Choose an employee of this company working on the pump day.", nil
+		}
+		if err != nil {
+			return r, "", err
+		}
+	case "expense", "return", "transfer_out":
+		if r.account = parse(account); r.account == nil {
+			return r, "Choose the account it goes to.", nil
+		}
+		var group, name string
+		var key *string
+		var active bool
+		var owner *uuid.UUID
+		err := tx.QueryRow(q.ctx, `SELECT group_code, code || ' ' || name, system_key, is_active, owner_branch_id FROM accounts WHERE id = $1 AND company_id = $2`,
+			*r.account, q.company).Scan(&group, &name, &key, &active, &owner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return r, "Choose an account from this company's chart.", nil
+		}
+		if err != nil {
+			return r, "", err
+		}
+		var cash *uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT cash_account_id FROM pump_branches WHERE branch_id = $1`, branch).Scan(&cash); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return r, "", err
+		}
+		switch {
+		case !active:
+			return r, name + " is closed.", nil
+		case cash != nil && *cash == *r.account:
+			return r, name + " is the drawer's own cash account.", nil
+		case key != nil && (*key == "receivables" || *key == "payables"):
+			return r, name + " needs a party; enter a collection or a payment instead.", nil
+		case kind == "transfer_out" && group != "cash_bank":
+			return r, "A transfer out goes to a cash or bank account.", nil
+		case kind != "transfer_out" && group == "cash_bank":
+			return r, name + " is a cash or bank account; enter a transfer out instead.", nil
+		case owner != nil && *owner != branch:
+			return r, name + " belongs to another branch.", nil
+		}
+	default:
+		return r, "Choose collection, expense, employee payment, return, transfer out or shortage.", nil
+	}
+	return r, "", nil
+}
+
+// cashOptions lists who and what a shift's cash lines may name: the company's employees working on
+// the pump day at its branch first, its active customers, and its accounts that a line may go to.
+func (h *Handler) cashOptions(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	type option struct {
+		ID    uuid.UUID `json:"id"`
+		Name  string    `json:"name"`
+		Group string    `json:"group,omitempty"`
+	}
+	out := map[string][]option{"employees": {}, "customers": {}, "accounts": {}}
+	q := begin(r)
+	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		var day time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, d.day FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, id).Scan(&branch, &day); err != nil {
+			return err
+		}
+		lists := map[string]string{
+			"employees": `SELECT id, code || ' ' || name, '' FROM employees WHERE company_id = $1 AND joining_date <= $3 AND (leaving_date IS NULL OR leaving_date >= $3)
+				ORDER BY branch_id <> $2, name LIMIT 500`,
+			"customers": `SELECT id, code || ' ' || name, '' FROM customers WHERE company_id = $1 AND is_active AND ($2::uuid IS NOT NULL OR $3::date IS NOT NULL)
+				ORDER BY name LIMIT 500`,
+			"accounts": `SELECT id, code || ' ' || name, group_code FROM accounts WHERE company_id = $1 AND is_active
+				AND COALESCE(system_key, '') NOT IN ('receivables', 'payables') AND (owner_branch_id IS NULL OR owner_branch_id = $2) AND $3::date IS NOT NULL
+				ORDER BY code LIMIT 500`,
+		}
+		for k, sql := range lists {
+			rows, err := tx.Query(q.ctx, sql, q.company, branch, day)
+			if err != nil {
+				return err
+			}
+			list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (option, error) {
+				var x option
+				return x, r.Scan(&x.ID, &x.Name, &x.Group)
+			})
+			if err != nil {
+				return err
+			}
+			out[k] = append(out[k], list...)
+		}
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// shortages lists the cash shortages charged to salesmen in closed shifts of the branch in the dates,
+// with each employee's total; they are owed under Salary advances until payroll recovers them.
+func (h *Handler) shortages(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	v := r.URL.Query()
+	branch, err := uuid.Parse(v.Get("branch"))
+	f := fieldErrors{}
+	if err != nil {
+		f["branch"] = "Choose a branch."
+	}
+	from, err1 := time.Parse("2006-01-02", v.Get("from"))
+	to, err2 := time.Parse("2006-01-02", v.Get("to"))
+	if err1 != nil || err2 != nil || to.Before(from) || to.After(tax.Today()) || to.Sub(from) > 366*24*time.Hour {
+		f["to"] = "Choose dates up to today, at most a year apart."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	type row struct {
+		Day      string `json:"day"`
+		Shift    int    `json:"shift"`
+		Employee string `json:"employee"`
+		Amount   string `json:"amount"`
+		Note     string `json:"note"`
+	}
+	type total struct {
+		Employee string `json:"employee"`
+		Amount   string `json:"amount"`
+	}
+	out := struct {
+		Rows   []row   `json:"rows"`
+		Totals []total `json:"totals"`
+	}{Rows: []row{}, Totals: []total{}}
+	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT d.day::text, s.shift_no, e.code || ' ' || e.name, (l.amount * 100)::bigint, l.note
+			  FROM pump_cash_lines l JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id JOIN employees e ON e.id = l.employee_id
+			 WHERE l.kind = 'shortage' AND s.status = 'closed' AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3
+			 ORDER BY d.day, s.shift_no, e.name`, branch, from, to)
+		if err != nil {
+			return err
+		}
+		per := map[string]int64{}
+		var names []string
+		for rows.Next() {
+			var x row
+			var amount int64
+			if err := rows.Scan(&x.Day, &x.Shift, &x.Employee, &amount, &x.Note); err != nil {
+				rows.Close()
+				return err
+			}
+			x.Amount = tax.Money(amount)
+			out.Rows = append(out.Rows, x)
+			if _, seen := per[x.Employee]; !seen {
+				names = append(names, x.Employee)
+			}
+			per[x.Employee] += amount
+		}
+		rows.Close()
+		for _, n := range names {
+			out.Totals = append(out.Totals, total{Employee: n, Amount: tax.Money(per[n])})
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}

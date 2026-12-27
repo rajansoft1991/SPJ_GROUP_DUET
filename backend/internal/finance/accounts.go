@@ -444,9 +444,9 @@ var sourceLabels = map[string]string{
 	ledger.SourceCreditNote: "Credit note", ledger.SourceDebitNote: "Debit note", ledger.SourceReceipt: "Goods receipt",
 	ledger.SourcePayroll: "Payroll run", ledger.SourceProduction: "Production order",
 	ledger.SourcePOSSale: "Counter sale", ledger.SourcePOSSession: "Cash session",
-	ledger.SourceAllocation: "Expense allocation",
-	sourceContra:            "Contra",
-	sourceRefund:            "Refund",
+	ledger.SourceAllocation: "Expense allocation", ledger.SourcePumpShift: "Fuel station shift",
+	sourceContra: "Contra",
+	sourceRefund: "Refund",
 }
 
 // sourceContra and sourceRefund are not posting sources: they name a manual entry marked CT (a

@@ -143,6 +143,10 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("bill lines: %v %+v", err, lines)
 	}
 	bills := []map[string]any{{"invoiceId": invA, "lineNo": 1}, {"invoiceId": invA, "lineNo": 2}, {"invoiceId": invB, "lineNo": 1}}
+	// A salesman on the payroll, for a cash shortage charged to him.
+	emp := uuid.New()
+	w.run(`INSERT INTO employees (id, company_id, branch_id, code, name, joining_date, created_by)
+		SELECT $1, $2, $3, 'E001', 'Synthetic salesman A', DATE '2026-01-01', id FROM users LIMIT 1`, emp, w.co, w.br)
 	body := map[string]any{
 		"readings": []map[string]any{
 			{"nozzleId": n1, "closing": "10600", "testing": "5", "operator": "Synthetic salesman A"},
@@ -151,7 +155,15 @@ func TestFixedPumpShift(t *testing.T) {
 		},
 		"bills":       bills,
 		"allocations": []map[string]any{{"tankId": t1, "litres": "600"}, {"tankId": t2, "litres": "395"}, {"tankId": t3, "litres": "298"}},
-		"countedCash": "41000",
+		// Cash in and out besides sales: a ₹500 collection from a credit customer, ₹30,000 sent to
+		// the bank, and a ₹50 shortage charged to the salesman. Expected cash: 1,000 + 40,000 +
+		// 500 - 30,000 - 50 = 11,450.
+		"cashLines": []map[string]any{
+			{"kind": "collection", "amount": "500", "note": "Old dues", "customerId": w.cust},
+			{"kind": "transfer_out", "amount": "30000", "note": "Deposited at bank", "accountId": bankAcc},
+			{"kind": "shortage", "amount": "50", "note": "Short in drawer", "employeeId": emp.String()},
+		},
+		"countedCash": "11450",
 	}
 	// A line given twice counts once: refused.
 	body["bills"] = append(bills, map[string]any{"invoiceId": invB, "lineNo": 1})
@@ -160,6 +172,14 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("double line: %d %s", st, b)
 	}
 	body["bills"] = bills
+	// A shortage names its employee; an expense never goes to the drawer's own cash account.
+	cashLines := body["cashLines"]
+	body["cashLines"] = []map[string]any{{"kind": "shortage", "amount": "50", "note": "Short"}, {"kind": "expense", "amount": "10", "note": "Tea", "accountId": cashAcc}}
+	body["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift, body); st != 422 || !strings.Contains(string(b), "Choose the employee") || !strings.Contains(string(b), "own cash account") {
+		t.Fatalf("cash line refs: %d %s", st, b)
+	}
+	body["cashLines"] = cashLines
 	save(shift, body)
 	hsd0, ms0 := v.Check.Products[0], v.Check.Products[1] // by product name: High speed diesel, Motor spirit
 	if hsd0.Sold != "995.000" || hsd0.Billed != "700.000" || hsd0.Left != "295.000" || hsd0.Tanks != "995.000" ||
@@ -249,6 +269,19 @@ func TestFixedPumpShift(t *testing.T) {
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j JOIN pump_tenders t ON t.payment_id = j.source_id WHERE j.source = 'finance.payment' AND j.company_id = '%s'`, w.co)); n != 2 {
 		t.Fatalf("receipt journals: %d", n)
 	}
+	// The collection is a receipt from the credit customer, on account; the transfer and the
+	// shortage are one entry: Dr Bank 30,000 and Salary advances 50, Cr Cash 30,050.
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM payments p JOIN pump_cash_lines l ON l.payment_id = p.id WHERE p.party_id = '%s' AND p.amount = 500 AND p.status = 'posted' AND p.account_id = '%s'`, w.cust, cashAcc)); n != 1 {
+		t.Fatalf("collection receipt: %d", n)
+	}
+	cashOut := func() int {
+		return w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries WHERE source = 'pump.shift' AND company_id = '%s'`, w.co))
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+		WHERE j.source = 'pump.shift' AND j.company_id = '%s' AND ((a.system_key = 'bank' AND l.debit = 30000) OR (a.system_key = 'salary_advances' AND l.debit = 50)
+		OR (a.system_key = 'cash' AND l.credit = 30050))`, w.co)); n != 3 || cashOut() != 1 {
+		t.Fatalf("cash paid out entry: %d lines, %d entries", n, cashOut())
+	}
 	// A retry makes no second voucher.
 	if st, _ := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 {
 		t.Fatalf("closed again: %d", st)
@@ -256,8 +289,16 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, _ := w.call("PUT", base+"/shifts/"+shift, body); st != 409 {
 		t.Fatalf("closed shift changed: %d", st)
 	}
-	if summaryInvoices() != 2 || receipts() != 2 {
-		t.Fatalf("retry made a voucher: %d %d", summaryInvoices(), receipts())
+	if summaryInvoices() != 2 || receipts() != 2 || cashOut() != 1 {
+		t.Fatalf("retry made a voucher: %d %d %d", summaryInvoices(), receipts(), cashOut())
+	}
+	var short struct {
+		Rows   []struct{ Employee, Amount string }
+		Totals []struct{ Employee, Amount string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/shortages?branch="+br+"&from="+today+"&to="+today, nil), &short); err != nil ||
+		len(short.Rows) != 1 || short.Totals[0].Amount != "50.00" || !strings.Contains(short.Totals[0].Employee, "Synthetic salesman A") {
+		t.Fatalf("shortages: %v %+v", err, short)
 	}
 
 	// The register shows the closed shift by product, tank and tender; the drill-down by salesman.
@@ -305,15 +346,23 @@ func TestFixedPumpShift(t *testing.T) {
 		"readings":    []map[string]any{{"nozzleId": n1, "closing": "10700", "operator": "Synthetic salesman B"}, {"nozzleId": n2, "closing": "20400"}, {"nozzleId": n3, "closing": "5300"}},
 		"bills":       []map[string]any{{"invoiceId": invA, "lineNo": 1}},
 		"allocations": []map[string]any{{"tankId": t1, "litres": "100"}},
-		"countedCash": "9000",
+		"countedCash": "6300",
 	}
 	body2["version"] = v.Version
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "already counted in shift 1") {
 		t.Fatalf("bill counted twice: %d %s", st, b)
 	}
 	body2["bills"] = []map[string]any{}
-	body2["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in sales without bills"}}
-	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "9000"}}
+	// 30 L went on a credit slip to the customer's vehicle; a slip number is used once.
+	slip := map[string]any{"slipNo": "S-101", "customerId": w.cust, "vehicle": "jh01ab1234", "itemId": hsd, "litres": "30"}
+	body2["slips"] = []map[string]any{slip, slip}
+	body2["version"] = v.Version
+	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "Slip S-101 is already used") {
+		t.Fatalf("slip twice: %d %s", st, b)
+	}
+	body2["slips"] = []map[string]any{slip}
+	body2["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "70", "rate": "90", "reason": "Walk-in sales without bills"}}
+	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "6300"}}
 	save(shift2, body2)
 	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 1 || !strings.Contains(p, "1 tank dip(s)") {
 		t.Fatalf("dip should hold the close: %v", v.Check.Problems)
@@ -343,6 +392,11 @@ func TestFixedPumpShift(t *testing.T) {
 	w.must(200, "POST", base+"/shifts/"+shift2+"/close", nil)
 	if h := onHand(hsd); h != "18900" || summaryInvoices() != 3 || receipts() != 3 {
 		t.Fatalf("after shift 2: %s %d %d", h, summaryInvoices(), receipts())
+	}
+	// The slip is an approved invoice to the customer: 30 L at ₹90, the vehicle on it.
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
+		WHERE i.customer_id = '%s' AND i.status = 'posted' AND i.total = 2700 AND i.reference = 'Slip S-101' AND i.notes = 'Vehicle JH01AB1234'`, w.cust)); n != 1 {
+		t.Fatalf("credit slip invoice: %d", n)
 	}
 	// The next dip carries on from the checked level: 7,390 L less the 100 L shift 2 drew.
 	if err := json.Unmarshal(w.must(201, "POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "7290"}), &dip); err != nil {

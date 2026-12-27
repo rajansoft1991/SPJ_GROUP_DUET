@@ -22,5 +22,13 @@ on main after #121 (D2) and #122; draft PR #126. Migration 00104 (00103 is Curso
   voucher carries a key derived from its source and the pump keeps its id (unique), so a retry finds
   it. Reviewed cross-module writes are listed in archcheck/ownership.json.
 - Fuel is now in the item stock engine: bills, summary sales and dip adjustments move it.
-- Still open, not built: an employee shortage receivable, and naming the customer behind a credit
-  tender (today it stays owed by the summary party).
+- Cash in and out of the drawer besides sales posts at close too: a collection as a receipt from
+  its customer (on account), a salesman's shortage or a payment to an employee to Salary advances
+  (recovered through payroll), an expense, return or transfer out to its account, against the cash
+  account. That last entry uses a new ledger source, `pump.shift` (ledger.PumpShift), the one
+  engine addition in this demo; it belongs in the module posting contract Cursor will set.
+- Credit slips: the litres a credit customer's vehicle took (slip number, customer, vehicle number,
+  product, litres) count toward the shift like a bill, at the pump rate. At close each posts as an
+  approved sales invoice to that customer, the slip and vehicle on it, through the same invoice path
+  as the summary sale (one shared invoicer); a slip number is used once at a branch.
+- Still open, not built: tanker receipt, DSR, a rate change inside a shift, Fuel On Call Delivery.

@@ -39,7 +39,8 @@ type Shift = {
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null }[];
   allocations: { tankId: string; litres: string }[];
   tenders: { mode: string; amount: string; reference: string | null; receiptNo?: string | null }[];
-  cashLines: { kind: string; amount: string; note: string }[];
+  slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null }[];
+  cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
     summarySales: string; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
 };
@@ -335,14 +336,20 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const [allocations, setAllocations] = useState(shift.allocations);
   const [tenders, setTenders] = useState(shift.tenders.map((t) => ({ ...t, reference: t.reference ?? "" })));
   const [counted, setCounted] = useState(shift.countedCash ?? "");
+  const [cashLines, setCashLines] = useState(shift.cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
+    ref: c.customerId ?? c.employeeId ?? c.accountId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null })));
+  const [slips, setSlips] = useState((shift.slips ?? []).map((x) => ({ ...x })));
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
+      slips: slips.map((x) => ({ slipNo: x.slipNo, customerId: x.customerId, vehicle: x.vehicle, itemId: x.itemId, litres: x.litres })),
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
       allocations, tenders: tenders.map((t) => ({ mode: t.mode, amount: t.amount, reference: t.reference })),
-      cashLines: shift.cashLines, countedCash: counted }),
+      cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
+        ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
+      countedCash: counted }),
     onSuccess: () => { toast.success("Shift saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -378,6 +385,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       </Card>
       <div className="grid gap-4 lg:grid-cols-2">
         <BillLines shift={shift} open={open} chosen={bills} onChange={setBills} error={Object.entries(fe).filter(([k]) => k.startsWith("bills")).map(([, v]) => v)} />
+        <CreditSlips shift={shift} open={open} items={items} rows={slips} onChange={setSlips} errors={Object.entries(fe).filter(([k]) => k.startsWith("slips")).map(([, v]) => v)} />
         <ListCard title="Resolve the rest" open={open} rows={resolutions} onChange={setResolutions} blank={{ itemId: items[0]?.[0] ?? "", kind: "summary_sale", litres: "", rate: "", amount: null, reason: "" }}
           render={(x, set) => (<>
             <Select aria-label="Resolution kind" value={x.kind} onChange={(e) => set({ ...x, kind: e.target.value })}><option value="summary_sale">Summary sale</option><option value="variance">Variance</option></Select>
@@ -399,6 +407,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {x.receiptNo && <Badge tone="success">Receipt {x.receiptNo}</Badge>}
           </>)} />
       </div>
+      <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
       <Card className="p-3">
         <h2 className="mb-2 font-medium">Stock and cash check</h2>
         <Table>
@@ -416,6 +425,72 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           <Field label="Counted cash (₹)" htmlFor="sh-counted" error={fe.countedCash}><Input id="sh-counted" disabled={!open} inputMode="decimal" value={counted} onChange={(e) => setCounted(e.target.value)} /></Field>
         </div>
       </Card>
+    </div>
+  );
+}
+
+type SlipRow = NonNullable<Shift["slips"]>[number];
+
+// Credit slips: litres a credit customer's vehicle took. Each counts like a bill and becomes an
+// approved invoice to that customer, with the slip and vehicle on it, when the shift closes.
+function CreditSlips({ shift, open, items, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rows: SlipRow[]; onChange: (r: SlipRow[]) => void; errors: string[] }) {
+  const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
+  return (
+    <div className="space-y-1">
+      <ListCard title="Credit slips" open={open} rows={rows} onChange={onChange}
+        blank={{ slipNo: "", customerId: "", customer: "", vehicle: "", itemId: items[0]?.[0] ?? "", litres: "", rate: "", amount: "", invoiceNo: null }}
+        render={(x, set) => (<>
+          <Input aria-label="Slip number" value={x.slipNo} onChange={(e) => set({ ...x, slipNo: e.target.value })} />
+          {open ? (
+            <Select aria-label="Slip customer" value={x.customerId} onChange={(e) => set({ ...x, customerId: e.target.value })}>
+              <option value="">Customer</option>
+              {(q.data?.customers ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </Select>
+          ) : <span className="text-sm">{x.customer}</span>}
+          <Input aria-label="Vehicle number" value={x.vehicle} onChange={(e) => set({ ...x, vehicle: e.target.value })} />
+          <Select aria-label="Slip product" value={x.itemId} onChange={(e) => set({ ...x, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
+          <Input aria-label="Slip litres" inputMode="decimal" value={x.litres} onChange={(e) => set({ ...x, litres: e.target.value })} />
+          {x.amount && <span className="text-sm tabular-nums">₹{x.amount}</span>}
+          {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
+        </>)} />
+      {errors.map((e) => <p key={e} className="text-sm text-destructive">{e}</p>)}
+    </div>
+  );
+}
+
+type CashRow = { kind: string; amount: string; note: string; ref: string; label: string; receiptNo: string | null };
+type CashOptions = { employees: { id: string; name: string }[]; customers: { id: string; name: string }[]; accounts: { id: string; name: string; group?: string }[] };
+
+const cashKinds: [string, string][] = [["collection", "Collection"], ["expense", "Expense"], ["employee_payment", "Paid to employee"],
+  ["return", "Return"], ["transfer_out", "Transfer out"], ["shortage", "Salesman shortage"]];
+
+// Cash in and out of the drawer besides sales. Each line names who or what it is for, and posts
+// when the shift closes: a collection as a receipt, a shortage or employee payment to the employee,
+// the rest to its account.
+function CashLines({ shift, open, rows, onChange, errors }: { shift: Shift; open: boolean; rows: CashRow[]; onChange: (r: CashRow[]) => void; errors: string[] }) {
+  const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
+  const opts = q.data;
+  const choices = (kind: string) => !opts ? [] : kind === "collection" ? opts.customers : kind === "shortage" || kind === "employee_payment" ? opts.employees
+    : kind === "transfer_out" ? opts.accounts.filter((a) => a.group === "cash_bank") : opts.accounts.filter((a) => a.group !== "cash_bank");
+  return (
+    <div className="space-y-1">
+      <ListCard title="Cash in and out besides sales" open={open} rows={rows} onChange={onChange}
+        blank={{ kind: "expense", amount: "", note: "", ref: "", label: "", receiptNo: null }}
+        render={(c, set) => (<>
+          <Select aria-label="Cash line kind" value={c.kind} onChange={(e) => set({ ...c, kind: e.target.value, ref: "" })}>
+            {cashKinds.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </Select>
+          {open ? (
+            <Select aria-label="Cash line for" value={c.ref} onChange={(e) => set({ ...c, ref: e.target.value })}>
+              <option value="">Choose</option>
+              {choices(c.kind).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </Select>
+          ) : <span className="text-sm">{c.label}</span>}
+          <Input aria-label="Cash line amount" inputMode="decimal" value={c.amount} onChange={(e) => set({ ...c, amount: e.target.value })} />
+          <Input aria-label="Cash line note" value={c.note} onChange={(e) => set({ ...c, note: e.target.value })} />
+          {c.receiptNo && <Badge tone="success">Receipt {c.receiptNo}</Badge>}
+        </>)} />
+      {errors.map((e) => <p key={e} className="text-sm text-destructive">{e}</p>)}
     </div>
   );
 }
@@ -475,6 +550,7 @@ type Report = {
   tanks: { tank: string; product: string; litres: string }[];
   tenders: { mode: string; amount: string }[];
 };
+type Shortages = { rows: { day: string; shift: number; employee: string; amount: string; note: string }[]; totals: { employee: string; amount: string }[] };
 type Salesmen = {
   rows: { day: string; shift: number; salesman: string; product: string; nozzles: string; litres: string; value: string }[];
   totals: { salesman: string; litres: string; value: string }[];
@@ -489,6 +565,7 @@ export function PumpReportView() {
   const [to, setTo] = useState(today);
   const q = usePump<Report>(`report?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   const sm = usePump<Salesmen>(`report/salesmen?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
@@ -538,6 +615,17 @@ export function PumpReportView() {
               </tbody>
             </Table>
             {d.totals.map((t) => <div key={t.salesman} className="mt-1 text-sm">{t.salesman || "Not named"}: {t.litres} L · ₹{t.value}</div>)}
+          </Card>
+        )}
+      </Loaded>
+      <Loaded query={sh}>
+        {(d) => (
+          <Card className="p-3">
+            <h2 className="mb-2 font-medium">Salesman shortages</h2>
+            {d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No shortage in these dates.</p> : d.rows.map((r) => (
+              <div key={`${r.day}-${r.shift}-${r.employee}-${r.note}`} className="text-sm">{r.day.split("-").reverse().join("/")} · shift {r.shift} · {r.employee}: ₹{r.amount} ({r.note})</div>
+            ))}
+            {d.totals.map((t) => <div key={t.employee} className="mt-1 text-sm font-medium">{t.employee}: ₹{t.amount} owed under Salary advances</div>)}
           </Card>
         )}
       </Loaded>

@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
@@ -138,6 +139,7 @@ type shiftView struct {
 	Readings    []readingView  `json:"readings"`
 	Bills       []billView     `json:"bills"`
 	Resolutions []resolveView  `json:"resolutions"`
+	Slips       []slipView     `json:"slips"`
 	Allocations []allocateView `json:"allocations"`
 	Tenders     []tenderView   `json:"tenders"`
 	CashLines   []cashView     `json:"cashLines"`
@@ -173,6 +175,17 @@ type resolveView struct {
 	InvoiceID *uuid.UUID `json:"invoiceId"`
 	InvoiceNo *string    `json:"invoiceNo"`
 }
+type slipView struct {
+	SlipNo     string    `json:"slipNo"`
+	CustomerID uuid.UUID `json:"customerId"`
+	Customer   string    `json:"customer"`
+	Vehicle    string    `json:"vehicle"`
+	ItemID     uuid.UUID `json:"itemId"`
+	Litres     string    `json:"litres"`
+	Rate       string    `json:"rate"`
+	Amount     string    `json:"amount"`
+	InvoiceNo  *string   `json:"invoiceNo"`
+}
 type allocateView struct {
 	TankID uuid.UUID `json:"tankId"`
 	Litres string    `json:"litres"`
@@ -184,9 +197,14 @@ type tenderView struct {
 	ReceiptNo *string `json:"receiptNo"` // the receipt a cash, UPI or card tender posted as, once the shift closed
 }
 type cashView struct {
-	Kind   string `json:"kind"`
-	Amount string `json:"amount"`
-	Note   string `json:"note"`
+	Kind       string     `json:"kind"`
+	Amount     string     `json:"amount"`
+	Note       string     `json:"note"`
+	CustomerID *uuid.UUID `json:"customerId"`
+	EmployeeID *uuid.UUID `json:"employeeId"`
+	AccountID  *uuid.UUID `json:"accountId"`
+	For        string     `json:"for"`       // the customer, employee or account, by name
+	ReceiptNo  *string    `json:"receiptNo"` // a collection's receipt, once the shift closed
 }
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
@@ -231,6 +249,16 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
+		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no
+			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
+			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
+			var x slipView
+			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo)
+			v.Slips = append(v.Slips, x)
+			return err
+		})
+	}
+	if err == nil {
 		err = collect(`SELECT r.item_id, r.kind, trim_scale(r.litres)::text, r.rate::text, r.amount::text, r.reason, r.invoice_id, i.invoice_no
 			FROM pump_resolutions r LEFT JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1 ORDER BY r.kind DESC, r.item_id`, func(rows pgx.Rows) error {
 			var x resolveView
@@ -257,9 +285,13 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT kind, amount::text, note FROM pump_cash_lines WHERE shift_id = $1 ORDER BY kind`, func(rows pgx.Rows) error {
+		err = collect(`SELECT l.kind, l.amount::text, l.note, l.customer_id, l.employee_id, l.account_id,
+			       COALESCE(c.name, e.code || ' ' || e.name, a.code || ' ' || a.name, ''), p.payment_no
+			  FROM pump_cash_lines l LEFT JOIN customers c ON c.id = l.customer_id LEFT JOIN employees e ON e.id = l.employee_id
+			  LEFT JOIN accounts a ON a.id = l.account_id LEFT JOIN payments p ON p.id = l.payment_id
+			 WHERE l.shift_id = $1 ORDER BY l.kind, l.id`, func(rows pgx.Rows) error {
 			var x cashView
-			err := rows.Scan(&x.Kind, &x.Amount, &x.Note)
+			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo)
 			v.CashLines = append(v.CashLines, x)
 			return err
 		})
@@ -297,6 +329,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	for _, b := range v.Bills {
 		s.Billed[b.ItemID] += p(b.Litres, 3)
+	}
+	for _, sl := range v.Slips { // a credit slip is billed to its customer like a bill
+		s.Billed[sl.ItemID] += p(sl.Litres, 3)
 	}
 	for _, x := range v.Resolutions {
 		l := p(x.Litres, 3)
@@ -340,6 +375,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	if v.Resolutions == nil {
 		v.Resolutions = []resolveView{}
+	}
+	if v.Slips == nil {
+		v.Slips = []slipView{}
 	}
 	if v.Allocations == nil {
 		v.Allocations = []allocateView{}
@@ -387,6 +425,14 @@ type shiftInput struct {
 		InvoiceID string `json:"invoiceId"`
 		LineNo    int    `json:"lineNo"`
 	} `json:"bills"`
+	// Credit slips: litres a credit customer's vehicle took, at the pump rate in effect.
+	Slips []struct {
+		SlipNo     string  `json:"slipNo"`
+		CustomerID string  `json:"customerId"`
+		Vehicle    string  `json:"vehicle"`
+		ItemID     string  `json:"itemId"`
+		Litres     tax.Dec `json:"litres"`
+	} `json:"slips"`
 	Resolutions []struct {
 		ItemID string  `json:"itemId"`
 		Kind   string  `json:"kind"`
@@ -403,10 +449,15 @@ type shiftInput struct {
 		Amount    tax.Dec `json:"amount"`
 		Reference string  `json:"reference"`
 	} `json:"tenders"`
+	// Cash in and out besides sales, each naming who or what it is for: a collection its customer,
+	// an employee payment or a shortage the employee, an expense, return or transfer out its account.
 	CashLines []struct {
-		Kind   string  `json:"kind"`
-		Amount tax.Dec `json:"amount"`
-		Note   string  `json:"note"`
+		Kind       string  `json:"kind"`
+		Amount     tax.Dec `json:"amount"`
+		Note       string  `json:"note"`
+		CustomerID string  `json:"customerId"`
+		EmployeeID string  `json:"employeeId"`
+		AccountID  string  `json:"accountId"`
 	} `json:"cashLines"`
 	CountedCash tax.Dec `json:"countedCash"`
 }
@@ -469,7 +520,7 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, del := range []string{
-			`DELETE FROM pump_shift_bills WHERE shift_id = $1`, `DELETE FROM pump_resolutions WHERE shift_id = $1`,
+			`DELETE FROM pump_shift_bills WHERE shift_id = $1`, `DELETE FROM pump_credit_slips WHERE shift_id = $1`, `DELETE FROM pump_resolutions WHERE shift_id = $1`,
 			`DELETE FROM pump_tank_allocations WHERE shift_id = $1`, `DELETE FROM pump_tenders WHERE shift_id = $1`,
 			`DELETE FROM pump_cash_lines WHERE shift_id = $1`,
 		} {
@@ -492,6 +543,53 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				return err
 			} else if msg != "" {
 				f[key] = msg
+			}
+		}
+		for i, sl := range in.Slips {
+			key := fmt.Sprintf("slips.%d", i)
+			item, err1 := uuid.Parse(sl.ItemID)
+			cust, err2 := uuid.Parse(sl.CustomerID)
+			l := qty(sl.Litres, f, key)
+			no, vehicle := strings.TrimSpace(sl.SlipNo), strings.ToUpper(strings.TrimSpace(sl.Vehicle))
+			if err1 != nil || err2 != nil || !items[item] || l <= 0 || no == "" || vehicle == "" || len(no) > 30 || len(vehicle) > 20 {
+				f[key] = "Give the slip number, the customer, the vehicle number, a product of this shift and its litres."
+				continue
+			}
+			var active bool
+			if err := tx.QueryRow(q.ctx, `SELECT is_active FROM customers WHERE id = $1 AND company_id = $2`, cust, q.company).Scan(&active); err != nil || !active {
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				f[key] = "Choose an active customer of this company."
+				continue
+			}
+			var rate *string
+			if err := tx.QueryRow(q.ctx, `SELECT (SELECT rate::text FROM pump_rates WHERE branch_id = $1 AND item_id = $2 AND effective_from <= $3 ORDER BY effective_from DESC LIMIT 1)`,
+				v.BranchID, item, v.OpenedAt).Scan(&rate); err != nil {
+				return err
+			}
+			if rate == nil {
+				f[key] = "Set the pump rate of this product first."
+				continue
+			}
+			r, _ := tax.ParseFixed(*rate, tax.ScaleMoney)
+			amount := tax.MulDiv(tax.MulDiv(l, r, 1, 1000), 1, 1, 100) * 100
+			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, item_id, litres, rate, amount)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100)`,
+				q.company, id, v.BranchID, no, cust, vehicle, item, l, r, amount)
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23505" {
+				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {
+					return err
+				}
+				f[key] = "Slip " + no + " is already used at this branch."
+				continue
+			}
+			if err != nil {
+				return err
 			}
 		}
 		for i, x := range in.Resolutions {
@@ -580,9 +678,17 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = "Give the amount and what it was for."
 				continue
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note) VALUES ($1, $2, $3, $4::numeric / 100, $5)`,
-				q.company, id, c.Kind, a, note); err != nil {
-				f[key] = "Choose collection, expense, employee payment, return or transfer out."
+			ref, msg, err := cashLineRef(q, tx, v.BranchID, day, c.Kind, c.CustomerID, c.EmployeeID, c.AccountID)
+			if err != nil {
+				return err
+			}
+			if msg != "" {
+				f[key] = msg
+				continue
+			}
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id)
+				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account); err != nil {
+				return err
 			}
 		}
 		var counted any
@@ -644,11 +750,11 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if len(cancelled) > 0 {
 			return problem(http.StatusConflict, "bill_cancelled", "Invoice "+strings.Join(cancelled, ", ")+" is no longer approved. Remove it from the shift's bills and resolve its litres.")
 		}
-		numbers, err := postSummarySales(q, tx, id, v.BranchID, day)
+		numbers, err := postShiftSales(q, tx, id, v.BranchID, day)
 		if err != nil {
 			return postErr(err)
 		}
-		receipts, err := postTenderReceipts(q, tx, id, v.BranchID, v.No, day)
+		receipts, err := postShiftCash(q, tx, id, v.BranchID, v.No, day)
 		if err != nil {
 			return postErr(err)
 		}

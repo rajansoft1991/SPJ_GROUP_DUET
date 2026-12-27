@@ -316,6 +316,7 @@
   "pump_shifts": "inventory",
   "pump_readings": "inventory",
   "pump_shift_bills": "inventory",
+  "pump_credit_slips": "inventory",
   "pump_resolutions": "inventory",
   "pump_tank_allocations": "inventory",
   "pump_tenders": "inventory",
@@ -1118,6 +1119,7 @@
    "to": "hr",
    "via": "posting sources: reads the documents it turns into journals",
    "tables": [
+    "employees",
     "payroll_runs",
     "payslips"
    ]
@@ -1129,6 +1131,10 @@
    "tables": [
     "items",
     "production_orders",
+    "pump_branches",
+    "pump_cash_lines",
+    "pump_days",
+    "pump_shifts",
     "stock_doc_lines",
     "stock_docs"
    ]
@@ -1762,6 +1768,14 @@
    "via": "Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as",
    "tables": [
     "payments"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "hr",
+   "via": "Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company",
+   "tables": [
+    "employees"
    ]
   }
  ],
