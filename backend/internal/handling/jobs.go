@@ -187,6 +187,8 @@ type jobView struct {
 	HireAmt      string          `json:"hire"` // truck hire owed for the rake's trucks
 	Damaged      int             `json:"damagedBags"`
 	TransitShort string          `json:"transitShort"`
+	RlyFreeHours *int            `json:"railwayFreeHours"`
+	RlyOverHours *string         `json:"railwayOverHours"` // hours at the siding past the railway's free time: what demurrage is charged on
 	Wagons       []wagonView     `json:"wagons"`
 	Unloads      []unloadView    `json:"unloads"`
 	Loads        []loadView      `json:"loads"`
@@ -230,6 +232,17 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		if mins > int64(v.FreeHours)*60 {
 			l := tax.FormatFixed(tax.MulDiv(mins-int64(v.FreeHours)*60, 100, 1, 60), 2)
 			v.LateHours = &l
+		}
+	}
+	// Demurrage is charged on the hours past the railway's free time at this rake point.
+	if err := tx.QueryRow(q.ctx, `SELECT railway_free_hours FROM handling_sites WHERE id = $1`, v.SiteID).Scan(&v.RlyFreeHours); err != nil {
+		return nil, err
+	}
+	if v.ReleasedAt != nil && v.RlyFreeHours != nil {
+		mins := int64(v.ReleasedAt.Sub(v.PlacedAt)/time.Minute) - int64(*v.RlyFreeHours)*60
+		if mins > 0 {
+			o := tax.FormatFixed(tax.MulDiv(mins, 100, 1, 60), 2)
+			v.RlyOverHours = &o
 		}
 	}
 	// Wagons with what was unloaded from each.
@@ -1042,6 +1055,13 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, *godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
 				return fieldErrors{"godownId": "Choose an active warehouse or godown of the same branch."}
 			}
+			_, cust, err := jobVendor(q, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := storageLock(q, tx, branch, cust, day); err != nil {
+				return err
+			}
 		}
 		var vehicleKind string
 		var vehicleTransporter *uuid.UUID
@@ -1209,12 +1229,37 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			if table == "unloads" {
 				sql = `DELETE FROM handling_unloads WHERE id = $1 AND job_id = $2 AND labour_id IS NULL`
 			}
+			// A truck into custody: storage billed over its day, or goods of it already gone out, keep it.
+			var godown *uuid.UUID
+			var goods string
+			var day time.Time
+			if table == "loads" {
+				if err := tx.QueryRow(q.ctx, `SELECT godown_id, goods, COALESCE(received_on, load_date) FROM handling_loads WHERE id = $1 AND job_id = $2`, eid, id).Scan(&godown, &goods, &day); err != nil {
+					return err
+				}
+			}
 			tag, err := tx.Exec(q.ctx, sql, eid, id)
 			if err != nil {
 				return err
 			}
 			if tag.RowsAffected() == 0 {
 				return pgx.ErrNoRows
+			}
+			if godown != nil {
+				branch, cust, err := jobVendor(q, tx, id)
+				if err != nil {
+					return err
+				}
+				if err := storageLock(q, tx, branch, cust, day); err != nil {
+					return err
+				}
+				neg, err := custodyNegative(q, tx, branch, *godown, cust, goods)
+				if err != nil {
+					return err
+				}
+				if neg {
+					return problem(http.StatusConflict, "custody_used", "Goods of this truck have gone out of the godown since; cancel those deliveries first.")
+				}
 			}
 			q.audit(tx, table+"_removed", "handling_job", id.String(), map[string]any{"entry": eid})
 			return touch(q, tx, id)

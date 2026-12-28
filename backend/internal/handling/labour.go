@@ -254,7 +254,7 @@ func (h *Handler) expenseBills(w http.ResponseWriter, r *http.Request) {
 	}
 	type row struct {
 		ID        uuid.UUID `json:"id"`
-		Kind      string    `json:"kind"` // labour or hire
+		Kind      string    `json:"kind"` // labour, hire, railway or other
 		JobID     uuid.UUID `json:"jobId"`
 		JobNo     int       `json:"jobNo"`
 		Party     string    `json:"party"`
@@ -278,7 +278,13 @@ func (h *Handler) expenseBills(w http.ResponseWriter, r *http.Request) {
 			        UNION ALL
 			        SELECT b.id, 'hire', b.job_id, COALESCE(t.code || ' ' || t.name, v.vehicle_no || COALESCE(' (' || v.owner || ')', '')), b.entry_no, b.purchase_bill_id, b.amount, b.cancel_reason, b.created_at
 			          FROM handling_hire_bills b LEFT JOIN handling_transporters t ON t.id = b.transporter_id LEFT JOIN handling_vehicles v ON v.id = b.vehicle_id
-			         WHERE b.branch_id = $1) x
+			         WHERE b.branch_id = $1
+			        UNION ALL
+			        SELECT r.id, 'railway', r.job_id, sp.code || ' ' || sp.name || ' (' || r.kind || ')', r.entry_no, r.purchase_bill_id, r.amount, r.cancel_reason, r.created_at
+			          FROM handling_railway_charges r JOIN purchase_bills pb ON pb.id = r.purchase_bill_id JOIN suppliers sp ON sp.id = pb.supplier_id WHERE r.branch_id = $1
+			        UNION ALL
+			        SELECT e.id, 'other', e.job_id, sp.code || ' ' || sp.name || ' (' || e.description || ')', e.entry_no, e.purchase_bill_id, e.amount, e.cancel_reason, e.created_at
+			          FROM handling_job_expenses e JOIN suppliers sp ON sp.id = e.supplier_id WHERE e.branch_id = $1) x
 			  JOIN handling_jobs j ON j.id = x.job_id JOIN purchase_bills p ON p.id = x.purchase_bill_id
 			 ORDER BY x.created_at DESC LIMIT 300`, branch)
 		if err != nil {

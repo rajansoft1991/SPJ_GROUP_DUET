@@ -66,6 +66,7 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "job_cancelled", "This rake was cancelled.")
 		}
 		var loaded time.Time
+		var prevDay *time.Time
 		var loadedQty int64
 		var bags *int
 		var basis, toKind, goods string
@@ -73,8 +74,8 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		var billed bool
 		var rate *int64
 		if err := tx.QueryRow(q.ctx, `SELECT l.load_date, (l.quantity * 1000)::bigint, l.bags, COALESCE(l.hire_basis, ''), (l.hire_rate * 100)::bigint, l.hire_id IS NOT NULL,
-			l.to_kind, l.godown_id, l.goods FROM handling_loads l WHERE l.id = $1 AND l.job_id = $2 FOR UPDATE`, load, id).
-			Scan(&loaded, &loadedQty, &bags, &basis, &rate, &billed, &toKind, &godown, &goods); err != nil {
+			l.to_kind, l.godown_id, l.goods, l.received_on FROM handling_loads l WHERE l.id = $1 AND l.job_id = $2 FOR UPDATE`, load, id).
+			Scan(&loaded, &loadedQty, &bags, &basis, &rate, &billed, &toKind, &godown, &goods, &prevDay); err != nil {
 			return err
 		}
 		if billed {
@@ -82,6 +83,23 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		}
 		if day.Before(loaded) || day.After(istDate(time.Now())) {
 			return fieldErrors{"receivedOn": "Give a date from the loading day to today."}
+		}
+		if toKind == "godown" {
+			// Custody counts from the day received (or loaded, before a receipt): the earlier day is the one a storage bill may cover.
+			first := day
+			if prevDay != nil && prevDay.Before(first) {
+				first = *prevDay
+			}
+			if prevDay == nil && loaded.Before(first) {
+				first = loaded
+			}
+			_, cust, err := jobVendor(q, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := storageLock(q, tx, branch, cust, first); err != nil {
+				return err
+			}
 		}
 		if qty > loadedQty {
 			return fieldErrors{"receivedQty": "No more than the " + q3(loadedQty) + " MT loaded can be received."}
@@ -119,12 +137,16 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		}
 		// Goods already delivered out of custody cannot be taken back by a lower receipt.
 		if toKind == "godown" && godown != nil {
-			var held int64
-			if err := tx.QueryRow(q.ctx, `SELECT `+custodyHeldSQL, *godown, id, goods).Scan(&held); err != nil {
+			_, cust, err := jobVendor(q, tx, id)
+			if err != nil {
 				return err
 			}
-			if held < 0 {
-				return fieldErrors{"receivedQty": "More " + goods + " has been delivered out of that godown than this receipt leaves there."}
+			neg, err := custodyNegative(q, tx, branch, *godown, cust, goods)
+			if err != nil {
+				return err
+			}
+			if neg {
+				return fieldErrors{"receivedQty": "More " + goods + " has gone out of that godown than this receipt leaves there."}
 			}
 		}
 		q.audit(tx, "truck_received", "handling_job", id.String(), map[string]any{"load": load, "receivedOn": in.ReceivedOn, "quantity": q3(qty), "short": q3(loadedQty - qty)})
@@ -136,17 +158,6 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// custodyHeldSQL: what a godown holds of a vendor's goods ($1 godown, $2 a rake of the vendor, $3
-// goods), on received quantities, less deliveries.
-const custodyHeldSQL = `
-	COALESCE((SELECT (sum(COALESCE(l.received_qty, l.quantity)) * 1000)::bigint FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id
-	           JOIN handling_contracts c ON c.id = j.contract_id
-	          WHERE l.godown_id = $1 AND l.goods = $3 AND j.status <> 'cancelled'
-	            AND c.customer_id = (SELECT c2.customer_id FROM handling_jobs j2 JOIN handling_contracts c2 ON c2.id = j2.contract_id WHERE j2.id = $2)), 0)
-	- COALESCE((SELECT (sum(gi.quantity) * 1000)::bigint FROM handling_godown_issues gi
-	          WHERE gi.godown_id = $1 AND gi.goods = $3
-	            AND gi.customer_id = (SELECT c2.customer_id FROM handling_jobs j2 JOIN handling_contracts c2 ON c2.id = j2.contract_id WHERE j2.id = $2)), 0)`
 
 // addExtra records another service done for the vendor on an open rake, billed with it.
 func (h *Handler) addExtra(w http.ResponseWriter, r *http.Request) {

@@ -40,11 +40,12 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Active bool      `json:"active"`
 	}
 	type site struct {
-		ID     uuid.UUID `json:"id"`
-		Code   string    `json:"code"`
-		Name   string    `json:"name"`
-		Kind   string    `json:"kind"`
-		Active bool      `json:"active"`
+		ID      uuid.UUID `json:"id"`
+		Code    string    `json:"code"`
+		Name    string    `json:"name"`
+		Kind    string    `json:"kind"`
+		Active  bool      `json:"active"`
+		FreeHrs *int      `json:"railwayFreeHours"`
 	}
 	type gang struct {
 		ID        uuid.UUID `json:"id"`
@@ -162,13 +163,13 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active, railway_free_hours FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
 		if err != nil {
 			return err
 		}
 		sites, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (site, error) {
 			var x site
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active, &x.FreeHrs)
 		})
 		if err != nil {
 			return err
@@ -390,12 +391,16 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BranchID, Code, Name, Kind string
+		RailwayFreeHours           *int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	q := begin(r)
 	f := fieldErrors{}
+	if in.RailwayFreeHours != nil && (*in.RailwayFreeHours < 0 || *in.RailwayFreeHours > 240 || in.Kind != "rake_point") {
+		f["railwayFreeHours"] = "The railway's free hours (0 to 240) are given for a rake point only."
+	}
 	branch, err := uuid.Parse(in.BranchID)
 	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
 		f["branchId"] = "Choose a branch where you may set up Handling."
@@ -420,8 +425,8 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			id, q.company, branch, code, name, in.Kind, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, railway_free_hours, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			id, q.company, branch, code, name, in.Kind, in.RailwayFreeHours, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "site_created", "handling_site", id.String(), map[string]any{"code": code, "kind": in.Kind})

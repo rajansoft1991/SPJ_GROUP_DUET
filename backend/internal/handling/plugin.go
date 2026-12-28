@@ -111,6 +111,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/custody", h.custody)
 		r.With(authz.Require(ResJob, authz.View)).Get("/godown-issues", h.listIssues)
 		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/godown-issues/{issueID}/cancel", h.cancelIssue)
+		r.With(authz.Require(ResJob, authz.View)).Get("/custody-moves", h.custodyMoves)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves", h.addCustodyMove)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves/{moveID}/cancel", h.cancelCustodyMove)
 		// Billing
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage", h.storagePreview)
@@ -370,6 +374,8 @@ func duplicateField(constraint string) fieldErrors {
 	switch constraint {
 	case "handling_jobs_rr_key":
 		return fieldErrors{"rrNo": "A rake with this RR number is already entered at this branch."}
+	case "handling_loads_challan_key":
+		return fieldErrors{"challanNo": "This challan number is already used on this rake."}
 	case "handling_vehicles_no_key":
 		return fieldErrors{"vehicleNo": "This vehicle is already in the Vehicle Master."}
 	case "handling_distances_site_key", "handling_distances_place_key":

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -34,20 +35,18 @@ type godownRow struct {
 	Received   string    `json:"received"`
 	Delivered  string    `json:"delivered"`
 	Balance    string    `json:"balance"`
+	Bags       *int64    `json:"bags"` // bags held, where bags were counted
 }
 
+// godownCustodySQL: by warehouse or godown, vendor and goods, what came in, went out and is held.
 const godownCustodySQL = `
-WITH inward AS (
-  SELECT l.godown_id, c.customer_id, l.goods, sum(COALESCE(l.received_qty, l.quantity)) AS q
-    FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
-   WHERE l.to_kind = 'godown' AND j.branch_id = $1 AND j.status <> 'cancelled' GROUP BY 1, 2, 3),
-outward AS (
-  SELECT godown_id, customer_id, goods, sum(quantity) AS q FROM handling_godown_issues WHERE branch_id = $1 GROUP BY 1, 2, 3)
-SELECT i.godown_id, s.code || ' ' || s.name, i.customer_id, cu.name, i.goods, trim_scale(i.q)::text, trim_scale(COALESCE(o.q, 0))::text,
-       trim_scale(i.q - COALESCE(o.q, 0))::text
-  FROM inward i LEFT JOIN outward o ON o.godown_id = i.godown_id AND o.customer_id = i.customer_id AND o.goods = i.goods
-  JOIN handling_sites s ON s.id = i.godown_id JOIN customers cu ON cu.id = i.customer_id
- ORDER BY s.code, cu.name, i.goods`
+WITH ` + custodyMovesCTE + `
+SELECT cm.godown_id, s.code || ' ' || s.name, cm.customer_id, cu.name, cm.goods,
+       trim_scale(COALESCE(sum(cm.q) FILTER (WHERE cm.q > 0), 0))::text, trim_scale(COALESCE(-sum(cm.q) FILTER (WHERE cm.q < 0), 0))::text,
+       trim_scale(sum(cm.q))::text, sum(cm.b)::bigint
+  FROM cm JOIN handling_sites s ON s.id = cm.godown_id JOIN customers cu ON cu.id = cm.customer_id
+ GROUP BY cm.godown_id, s.code, s.name, cm.customer_id, cu.name, cm.goods
+ ORDER BY s.code, cu.name, cm.goods`
 
 func (h *Handler) custody(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
@@ -88,7 +87,7 @@ func (h *Handler) custody(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Godowns, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (godownRow, error) {
 			var x godownRow
-			return x, r.Scan(&x.GodownID, &x.Godown, &x.CustomerID, &x.Vendor, &x.Goods, &x.Received, &x.Delivered, &x.Balance)
+			return x, r.Scan(&x.GodownID, &x.Godown, &x.CustomerID, &x.Vendor, &x.Goods, &x.Received, &x.Delivered, &x.Balance, &x.Bags)
 		})
 		return err
 	})
@@ -117,13 +116,14 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		TruckNo     string    `json:"truckNo"`
 		Party       string    `json:"party"`
 		VendorOrder *string   `json:"vendorOrder"`
+		Cancelled   *string   `json:"cancelReason"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
 		if !q.branchAllowed(ResJob, authz.View, branch) {
 			return errNoAccess
 		}
-		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order
+		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason
 			FROM handling_godown_issues g JOIN handling_sites s ON s.id = g.godown_id JOIN customers cu ON cu.id = g.customer_id
 			WHERE g.branch_id = $1 ORDER BY g.issue_date DESC, g.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -131,7 +131,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder)
+			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled)
 		})
 		return err
 	})
@@ -197,16 +197,22 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM handling_sites WHERE id = $1 FOR UPDATE`, godown); err != nil {
 			return err
 		}
-		var balance int64
-		if err := tx.QueryRow(q.ctx, `SELECT
-			COALESCE((SELECT (sum(COALESCE(l.received_qty, l.quantity)) * 1000)::bigint FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
-			           WHERE l.godown_id = $1 AND c.customer_id = $2 AND l.goods = $3 AND j.status <> 'cancelled'), 0)
-			- COALESCE((SELECT (sum(quantity) * 1000)::bigint FROM handling_godown_issues WHERE godown_id = $1 AND customer_id = $2 AND goods = $3), 0)`,
-			godown, cust, goods).Scan(&balance); err != nil {
+		var gb uuid.UUID
+		var kind string
+		var active bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" {
+			return fieldErrors{"godownId": "Choose a warehouse or godown of the same branch."}
+		}
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
+			return err
+		}
+		// No more than is held that day, and nothing that later days still need.
+		balance, err := custodyAvailable(q, tx, branch, godown, cust, goods, day)
+		if err != nil {
 			return err
 		}
 		if qty > balance {
-			return fieldErrors{"quantity": "The godown holds only " + q3(max(balance, 0)) + " MT of this vendor's " + goods + "."}
+			return fieldErrors{"quantity": "On " + day.Format("02/01/2006") + " the godown can give out only " + q3(max(balance, 0)) + " MT of this vendor's " + goods + "."}
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_godown_issues (company_id, branch_id, godown_id, customer_id, goods, issue_date, quantity, bags, truck_no, party, vendor_order, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12) RETURNING id`,
@@ -221,4 +227,260 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// cancelIssue cancels a wrong delivery from custody, with a reason: the goods count as held again.
+func (h *Handler) cancelIssue(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "issueID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ Reason string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if len([]rune(reason)) < 3 || len([]rune(reason)) > 200 {
+		reply(w, r, fieldErrors{"reason": "Give the reason, 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
+		var branch, cust uuid.UUID
+		var day time.Time
+		var done bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, issue_date, cancelled_at IS NOT NULL FROM handling_godown_issues WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &cust, &day, &done); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResJob, authz.Approve, branch) {
+			return errNoAccess
+		}
+		if done {
+			return problem(http.StatusConflict, "already_cancelled", "This delivery is already cancelled.")
+		}
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_godown_issues SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
+			return err
+		}
+		q.audit(tx, "godown_issue_cancelled", "handling_godown_issue", id.String(), map[string]any{"reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// addCustodyMove shifts a vendor's goods between our warehouses and godowns, or records a shortage
+// or an excess found at a physical check, with the reason.
+func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		BranchID, CustomerID, Goods, Kind, MoveDate, FromGodownID, ToGodownID, Quantity, TruckNo, Reason string
+		Bags                                                                                             *int
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err := uuid.Parse(in.BranchID)
+	if err != nil || !q.branchAllowed(ResJob, authz.Approve, branch) {
+		f["branchId"] = "Choose a branch where you may approve custody changes."
+	}
+	cust, err := uuid.Parse(in.CustomerID)
+	if err != nil {
+		f["customerId"] = "Choose the vendor whose goods these are."
+	}
+	goods := strings.TrimSpace(in.Goods)
+	if goods == "" || len([]rune(goods)) > 60 {
+		f["goods"] = "Choose the goods."
+	}
+	day, err := time.Parse("2006-01-02", in.MoveDate)
+	if err != nil || day.After(istDate(time.Now())) {
+		f["moveDate"] = "Give the date; not in the future."
+	}
+	var from, to *uuid.UUID
+	parse := func(s, field, msg string) *uuid.UUID {
+		v, err := uuid.Parse(s)
+		if err != nil {
+			f[field] = msg
+			return nil
+		}
+		return &v
+	}
+	switch in.Kind {
+	case "transfer":
+		from = parse(in.FromGodownID, "fromGodownId", "Choose where the goods leave.")
+		to = parse(in.ToGodownID, "toGodownId", "Choose where the goods go.")
+		if from != nil && to != nil && *from == *to {
+			f["toGodownId"] = "Choose another warehouse or godown."
+		}
+	case "shortage":
+		from = parse(in.FromGodownID, "fromGodownId", "Choose where the goods were found short.")
+	case "excess":
+		to = parse(in.ToGodownID, "toGodownId", "Choose where the goods were found in excess.")
+	default:
+		f["kind"] = "Choose a shift between our places, or a shortage or excess found at a physical check."
+	}
+	qty := parseQty(in.Quantity, f, "quantity")
+	if in.Bags != nil && *in.Bags <= 0 {
+		f["bags"] = "Give the bags, or leave it empty."
+	}
+	truck := optText(strings.ToUpper(in.TruckNo))
+	reason := strings.TrimSpace(in.Reason)
+	if len([]rune(reason)) < 3 || len([]rune(reason)) > 200 {
+		f["reason"] = "Give the reason, 3 to 200 characters."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var id uuid.UUID
+	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
+		for _, g := range []*uuid.UUID{from, to} {
+			if g == nil {
+				continue
+			}
+			var gb uuid.UUID
+			var kind string
+			var active bool
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1 FOR UPDATE`, *g).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
+				return fieldErrors{"fromGodownId": "Choose active warehouses or godowns of the same branch."}
+			}
+		}
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
+			return err
+		}
+		if from != nil {
+			held, err := custodyAvailable(q, tx, branch, *from, cust, goods, day)
+			if err != nil {
+				return err
+			}
+			if qty > held {
+				return fieldErrors{"quantity": "On " + day.Format("02/01/2006") + " only " + q3(max(held, 0)) + " MT of this vendor's " + goods + " can leave there."}
+			}
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_custody_moves (company_id, branch_id, customer_id, goods, kind, move_date, from_godown_id, to_godown_id, quantity, bags, truck_no, reason, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13) RETURNING id`,
+			q.company, branch, cust, goods, in.Kind, day, from, to, q3(qty), in.Bags, truck, reason, q.p.UserID).Scan(&id); err != nil {
+			return err
+		}
+		q.audit(tx, "custody_"+in.Kind, "handling_custody_move", id.String(), map[string]any{"vendor": cust, "goods": goods, "quantity": q3(qty), "reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// cancelCustodyMove cancels a wrong shift, shortage or excess, with a reason.
+func (h *Handler) cancelCustodyMove(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "moveID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ Reason string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if len([]rune(reason)) < 3 || len([]rune(reason)) > 200 {
+		reply(w, r, fieldErrors{"reason": "Give the reason, 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
+		var branch, cust uuid.UUID
+		var to *uuid.UUID
+		var goods string
+		var day time.Time
+		var done bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, to_godown_id, goods, move_date, cancelled_at IS NOT NULL FROM handling_custody_moves WHERE id = $1 FOR UPDATE`, id).
+			Scan(&branch, &cust, &to, &goods, &day, &done); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResJob, authz.Approve, branch) {
+			return errNoAccess
+		}
+		if done {
+			return problem(http.StatusConflict, "already_cancelled", "This entry is already cancelled.")
+		}
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_custody_moves SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
+			return err
+		}
+		// Goods that came in by it may already have gone out again.
+		if to != nil {
+			neg, err := custodyNegative(q, tx, branch, *to, cust, goods)
+			if err != nil {
+				return err
+			}
+			if neg {
+				return problem(http.StatusConflict, "custody_used", "Goods that came in by this entry have been delivered or moved on since; cancel those first.")
+			}
+		}
+		q.audit(tx, "custody_move_cancelled", "handling_custody_move", id.String(), map[string]any{"reason": reason})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// custodyMoves lists the shifts, shortages and excesses of a branch, newest first.
+func (h *Handler) custodyMoves(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
+	if err != nil {
+		reply(w, r, fieldErrors{"branch": "Choose a branch."})
+		return
+	}
+	type row struct {
+		ID        uuid.UUID `json:"id"`
+		Date      string    `json:"date"`
+		Kind      string    `json:"kind"`
+		Vendor    string    `json:"vendor"`
+		Goods     string    `json:"goods"`
+		From      *string   `json:"from"`
+		To        *string   `json:"to"`
+		Qty       string    `json:"quantity"`
+		Bags      *int      `json:"bags"`
+		TruckNo   *string   `json:"truckNo"`
+		Reason    string    `json:"reason"`
+		Cancelled *string   `json:"cancelReason"`
+	}
+	out := []row{}
+	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
+		if !q.branchAllowed(ResJob, authz.View, branch) {
+			return errNoAccess
+		}
+		rows, err := tx.Query(q.ctx, `SELECT m.id, m.move_date::text, m.kind, cu.name, m.goods, f.code || ' ' || f.name, t.code || ' ' || t.name, trim_scale(m.quantity)::text, m.bags,
+			m.truck_no, m.reason, m.cancel_reason
+			FROM handling_custody_moves m JOIN customers cu ON cu.id = m.customer_id LEFT JOIN handling_sites f ON f.id = m.from_godown_id LEFT JOIN handling_sites t ON t.id = m.to_godown_id
+			WHERE m.branch_id = $1 ORDER BY m.move_date DESC, m.created_at DESC LIMIT 200`, branch)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+			var x row
+			return x, r.Scan(&x.ID, &x.Date, &x.Kind, &x.Vendor, &x.Goods, &x.From, &x.To, &x.Qty, &x.Bags, &x.TruckNo, &x.Reason, &x.Cancelled)
+		})
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"moves": out})
 }

@@ -197,7 +197,11 @@ func htPlay(ctx context.Context, e env) error {
 		site := func(code, name, kind string) string {
 			return adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind})
 		}
-		rp1, rp2 := site("RP1", "Synthetic goods shed", "rake_point"), site("RP2", "Synthetic private siding", "rake_point")
+		// The railway's free time to unload: 9 hours at the goods shed, 7 at the private siding.
+		rpt := func(code, name string, free int) string {
+			return adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": "rake_point", "railwayFreeHours": free})
+		}
+		rp1, rp2 := rpt("RP1", "Synthetic goods shed", 9), rpt("RP2", "Synthetic private siding", 7)
 		wh1, gd1 := site("WH1", "Synthetic warehouse", "warehouse"), site("GD1", "Synthetic godown", "godown")
 		gt := func(code, name string) string {
 			return adm.id(201, "POST", hb+"/gang-types", map[string]any{"code": code, "name": name})
@@ -331,6 +335,11 @@ func htPlay(ctx context.Context, e env) error {
 			fmt.Printf("  Expense bill %s (%s) to %s: ₹%s, unpaid (pay it in Finance > Payments).\n", b.PurchaseBillNo, b.Kind, b.Party, b.Amount)
 		}
 		fmt.Println("  Warehouse WH1 delivered 10 MT Urea for the fertiliser company (DO-SYN-55).")
+		// Inside custody: 5 MT Urea shifted to the godown, and 0.2 MT DAP found short at the godown check.
+		sup.must(201, "POST", hb+"/custody-moves", map[string]any{"branchId": br, "customerId": v1, "goods": "Urea", "kind": "transfer", "moveDate": day,
+			"fromGodownId": wh1, "toGodownId": gd1, "quantity": "5", "bags": 100, "truckNo": "JH02AB1001", "reason": "Space for the next rake in the warehouse"}, nil)
+		sup.must(201, "POST", hb+"/custody-moves", map[string]any{"branchId": br, "customerId": v1, "goods": "DAP", "kind": "shortage", "moveDate": day,
+			"fromGodownId": gd1, "quantity": "0.2", "bags": 4, "reason": "Physical check: 4 burst bags swept"}, nil)
 		var stor struct{ InvoiceNo, MTDays, Amount string }
 		sup.must(201, "POST", hb+"/storage-bills", map[string]any{"branchId": br, "customerId": v1, "from": day, "to": day}, &stor)
 		fmt.Printf("  Storage for today billed to the fertiliser company: %s tonne-days, invoice %s, ₹%s before GST.\n", stor.MTDays, stor.InvoiceNo, stor.Amount)

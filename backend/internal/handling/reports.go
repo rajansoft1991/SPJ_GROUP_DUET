@@ -111,18 +111,21 @@ func (h *Handler) clientReport(w http.ResponseWriter, r *http.Request) {
 		Unloaded   string    `json:"unloaded"`
 		Billed     string    `json:"billed"`   // invoice totals, GST included
 		Unbilled   int       `json:"unbilled"` // rakes closed or open, not yet billed
+		Storage    string    `json:"storage"`  // storage invoices for periods ending in the dates, GST included
 	}
 	h.report(w, r, ResBill, `
 		SELECT cu.id, cu.name, count(j.id)::int,
 		       COALESCE(trim_scale(sum((SELECT sum(quantity) FROM handling_unloads WHERE job_id = j.id))), 0)::text,
-		       (COALESCE(sum(i.total), 0) + COALESCE(sum(ti.total), 0))::text, (count(j.id) FILTER (WHERE j.status IN ('open', 'closed')))::int
+		       (COALESCE(sum(i.total), 0) + COALESCE(sum(ti.total), 0))::text, (count(j.id) FILTER (WHERE j.status IN ('open', 'closed')))::int,
+		       COALESCE((SELECT sum(i2.total) FROM handling_storage_bills sb JOIN sales_invoices i2 ON i2.id = sb.invoice_id
+		                  WHERE sb.branch_id = $1 AND sb.customer_id = cu.id AND sb.period_to BETWEEN $2 AND $3), 0)::text
 		  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
 		  LEFT JOIN sales_invoices i ON i.id = j.invoice_id LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		 WHERE j.branch_id = $1 AND (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2 AND $3 AND j.status <> 'cancelled'
 		 GROUP BY cu.id, cu.name ORDER BY cu.name`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.CustomerID, &x.Vendor, &x.Rakes, &x.Unloaded, &x.Billed, &x.Unbilled)
+			return x, r.Scan(&x.CustomerID, &x.Vendor, &x.Rakes, &x.Unloaded, &x.Billed, &x.Unbilled, &x.Storage)
 		})
 	})
 }
@@ -297,28 +300,26 @@ func (h *Handler) custodyStatement(w http.ResponseWriter, r *http.Request) {
 		In      string `json:"in"`
 		Out     string `json:"out"`
 		Closing string `json:"closing"`
+		Bags    *int64 `json:"closingBags"`
 	}
 	h.report(w, r, ResJob, `
-		WITH mv AS (
-		  SELECT c.customer_id, l.godown_id, l.goods, COALESCE(l.received_on, l.load_date) AS d, COALESCE(l.received_qty, l.quantity) AS q
-		    FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
-		   WHERE l.to_kind = 'godown' AND j.branch_id = $1 AND j.status <> 'cancelled'
-		  UNION ALL
-		  SELECT customer_id, godown_id, goods, issue_date, -quantity FROM handling_godown_issues WHERE branch_id = $1),
+		WITH `+custodyMovesCTE+`,
+		mv AS (SELECT customer_id, godown_id, goods, d, q, b FROM cm),
 		s AS (
 		  SELECT customer_id, godown_id, goods,
 		         COALESCE(sum(q) FILTER (WHERE d < $2), 0) AS opening,
 		         COALESCE(sum(q) FILTER (WHERE d BETWEEN $2 AND $3 AND q > 0), 0) AS inq,
-		         COALESCE(-sum(q) FILTER (WHERE d BETWEEN $2 AND $3 AND q < 0), 0) AS outq
+		         COALESCE(-sum(q) FILTER (WHERE d BETWEEN $2 AND $3 AND q < 0), 0) AS outq,
+		         sum(b) AS bags
 		    FROM mv WHERE d <= $3 GROUP BY 1, 2, 3)
 		SELECT cu.name, st.code || ' ' || st.name, s.goods, trim_scale(s.opening)::text, trim_scale(s.inq)::text, trim_scale(s.outq)::text,
-		       trim_scale(s.opening + s.inq - s.outq)::text
+		       trim_scale(s.opening + s.inq - s.outq)::text, s.bags::bigint
 		  FROM s JOIN customers cu ON cu.id = s.customer_id JOIN handling_sites st ON st.id = s.godown_id
 		 WHERE s.opening <> 0 OR s.inq <> 0 OR s.outq <> 0
 		 ORDER BY cu.name, st.code, s.goods`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.Vendor, &x.Godown, &x.Goods, &x.Opening, &x.In, &x.Out, &x.Closing)
+			return x, r.Scan(&x.Vendor, &x.Godown, &x.Goods, &x.Opening, &x.In, &x.Out, &x.Closing, &x.Bags)
 		})
 	})
 }

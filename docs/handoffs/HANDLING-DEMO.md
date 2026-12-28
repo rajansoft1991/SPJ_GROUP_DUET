@@ -60,12 +60,13 @@ Then as admin@spj.local: install H&T for SPJ H&T (demo), run `api -env .env.petr
 petrodemo -env .env.petrodemo htplay
 ```
 
-Expected (checked on 28 Dec, after the second gap round):
+Expected (checked on 28 Dec, after the third review):
 
 - Rake 1, RR-SYN-1001, fertiliser vendor at the goods shed: Urea 62 MT Direct (4 bags damaged), DAP 60 MT Indirect; four trucks (own, weighed, with e-way bill, to the warehouse; own to the godown; the local transporter's to the party 80 km away; a direct owner's to the warehouse, received 0.4 MT short). 40 bags stitched as an extra service. Closed and billed: invoice HTR1SI2627000001, ₹35,553 with GST.
 - Closing rake 1 made four purchase bills to party ledgers: Gang 1 ₹2,480, Gang 2 ₹3,900, the truck owner ₹1,480 (29.6 MT received × ₹50) and the local transporter ₹6,000 (one trip). Railway demurrage ₹300 and wharfage ₹900, and a JCB loader ₹4,400, are three more bills. All unpaid: pay them in Finance > Payments.
 - Rake 2, RR-SYN-2001, cement vendor (Bihar, IGST; transport GTA under RCM on a separate bill) at the private siding: left open (39 MT on the platform, three truck receipts and the release time missing) for the screen walkthrough. Bill so far ₹15,000.
-- Warehouse WH1 delivered 10 MT Urea for the fertiliser vendor. Storage for today billed to it: 79.6 tonne-days at ₹2.50, invoice HTR1SI2627000002, ₹199 before GST.
+- Warehouse WH1 delivered 10 MT Urea for the fertiliser vendor; 5 MT Urea shifted to GD1; 0.2 MT DAP found short at the GD1 check. Storage for today billed to it: 79.4 tonne-days at ₹2.50, invoice HTR1SI2627000002, ₹198.50 before GST.
+- Rake points carry the railway's free time (9 hours at the goods shed, 7 at the private siding); the rake shows the hours past it.
 
 Sign in as ht.supervisor@spj.local (Common demo password) to see only H&T work.
 

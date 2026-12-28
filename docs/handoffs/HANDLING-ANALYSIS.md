@@ -61,7 +61,26 @@ All eleven gaps G1 to G11 are built, tested in `TestHandlingRake` and played in 
 
 Duet defaults here (change on Rajan's word): a storage month is 30 days; storage has no free days; transit shortage is not billed or claimed; vendor transport is billed on the loaded quantity.
 
-## 4. Out of this round (open points for Rajan)
+## 4. Third review (same day): gaps found and fixed
+
+Rajan asked once more ("check again for any missing gap ... review handling and transporting business very deeply"). The second review looked at what happens after goods are in custody and at what a mistake does to the numbers:
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| R1 | A wrong delivery out of a godown could not be corrected. | Cancel a delivery with a reason (approve right); the goods count as held again. |
+| R2 | A delivery was checked against the godown's total, not by date: goods could go out on a day before they arrived. | Every outflow is checked day by day: no day's balance may go below nothing, then or later. |
+| R3 | A storage bill could be made wrong afterwards by a backdated receipt, delivery, truck or correction. | Once storage is billed up to a day, custody on or before that day cannot change (receipts, deliveries, cancels, trucks into custody, shifts, checks). |
+| R4 | No way to record goods found short or in excess at a physical check. | Shortage and excess entries with a reason; a shortage in our custody is our liability to the vendor. |
+| R5 | No shifting of a vendor's goods between our own warehouses and godowns. | Shift entries (from, to, truck, reason). |
+| R6 | Custody counted only MT; vendors count bags too. | Bags held shown in custody and the custody statement. |
+| R7 | No printed challan for a delivery out of custody. | Printable delivery challan with the vendor's order/DO. |
+| R8 | The same challan number could be typed twice on a rake. | Refused. |
+| R9 | Demurrage had no starting point on the rake. | Railway free time per rake point; the rake shows the hours past it and the wagons, for the demurrage entry. |
+| R10 | Railway and other rake costs were not on the bills page; storage was not in vendor billing. | Gang & Truck Bills lists all four kinds with cancel; Vendor billing shows storage billed. |
+
+All of it is one custody ledger in the code (trucks received, deliveries, shifts, checks), so balances, delivery checks, storage tonne-days and the statement always agree.
+
+## 5. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

@@ -57,7 +57,10 @@ func TestHandlingRake(t *testing.T) {
 	site := func(code, name, kind string) string {
 		return w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind}), "id")
 	}
-	rp, wh, gd := site("RP1", "Synthetic rake point", "rake_point"), site("WH1", "Synthetic warehouse", "warehouse"), site("GD1", "Synthetic godown", "godown")
+	// The railway gives this rake point 3 free hours to unload a rake.
+	rp := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "RP1", "name": "Synthetic rake point", "kind": "rake_point", "railwayFreeHours": 3}), "id")
+	refuse(422, "rake point only", "POST", base+"/sites", map[string]any{"branchId": br, "code": "WH9", "name": "X", "kind": "warehouse", "railwayFreeHours": 3})
+	wh, gd := site("WH1", "Synthetic warehouse", "warehouse"), site("GD1", "Synthetic godown", "godown")
 	refuse(422, "rake point, warehouse or godown", "POST", base+"/sites", map[string]any{"branchId": br, "code": "X1", "name": "X", "kind": "yard"})
 	// Party ledgers (suppliers): the gangs, a local transporter, a truck owner and the railway.
 	supplier := func(code, name string) string {
@@ -136,13 +139,14 @@ func TestHandlingRake(t *testing.T) {
 	refuse(422, "already entered at this branch", "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "rr-syn-1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W5", "goods": "Urea", "rrQty": "5"}}})
 	var rake struct {
-		Status   string
-		Wagons   []struct{ ID, WagonNo string }
-		Problems []string
-		Bill     []struct{ Kind, Basis, Quantity, Rate, Amount string }
-		Amount   string
-		Wages    string
-		Position []map[string]any
+		Status           string
+		Wagons           []struct{ ID, WagonNo string }
+		Problems         []string
+		RailwayOverHours *string
+		Bill             []struct{ Kind, Basis, Quantity, Rate, Amount string }
+		Amount           string
+		Wages            string
+		Position         []map[string]any
 	}
 	decode(w.must(200, "GET", jp, nil), &rake)
 	w1, w2 := rake.Wagons[0].ID, rake.Wagons[1].ID
@@ -199,6 +203,8 @@ func TestHandlingRake(t *testing.T) {
 	refuse(422, "active gang", "POST", jp+"/unloads", map[string]any{"wagonId": w1, "gangId": g3, "operation": "direct", "workDate": today, "quantity": "1"})
 	w.must(204, "PUT", base+"/masters/gangs/"+g3+"/active", map[string]any{"active": true})
 	refuse(404, "not found", "PUT", base+"/masters/accounts/"+g3+"/active", map[string]any{"active": false})
+	refuse(422, "already used on this rake", "POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "DAP", "source": "platform", "quantity": "29", "bags": 580,
+		"toKind": "godown", "godownId": wh, "distanceId": toWH, "challanNo": "r1/1"})
 	w.must(201, "POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "DAP", "source": "platform", "quantity": "29", "bags": 580,
 		"toKind": "godown", "godownId": wh, "distanceId": toWH})
 	refuse(409, "released", "POST", jp+"/close", nil)
@@ -238,6 +244,10 @@ func TestHandlingRake(t *testing.T) {
 	decode(w.must(200, "GET", jp, nil), &rake)
 	// Direct 60 MT x 120 = 7,200; Indirect 1,160 bags x 4 = 4,640; transport (30x12 + 30x80 + 58x12 =
 	// 3,456 MT-km) x 3.50 = 12,096. Wages: G1 60 MT x 40 = 2,400; G2 at RP1 1,160 bags x 1.50 = 1,740.
+	// Placed 6 hours ago, released 1 hour ago: 5 hours at the siding, 2 past the railway's free time.
+	if rake.RailwayOverHours == nil || *rake.RailwayOverHours != "2.00" {
+		t.Fatalf("railway hours over the free time: %v", rake.RailwayOverHours)
+	}
 	if len(rake.Problems) != 0 || rake.Amount != "24136.00" || rake.Wages != "4140.00" || len(rake.Bill) != 4 ||
 		rake.Bill[1].Basis != "BAG" || rake.Bill[1].Quantity != "1160.000" || rake.Bill[2].Basis != "MTKM" || rake.Bill[2].Quantity != "3456.000" {
 		t.Fatalf("rake before close: %+v", rake)
@@ -386,16 +396,36 @@ func TestHandlingRake(t *testing.T) {
 	if st, b := issue("50"); st != 422 {
 		t.Fatalf("over-issue: %d %s", st, b)
 	}
-	// Storage: today the warehouse ends with 30 MT Urea and 37.5 MT DAP = 67.5 tonne-days at Rs 2.
+	// Nothing goes out on a day before the goods arrived.
+	if st, b := w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": yesterday,
+		"quantity": "1", "truckNo": "BR01X1", "party": "Synthetic dealer"}); st != 422 || !strings.Contains(string(b), "can give out only 0.000 MT") {
+		t.Fatalf("delivery before arrival: %d %s", st, b)
+	}
+	// A wrong delivery is cancelled and the goods count as held again.
+	var wrong struct{ ID string }
+	decode(w.must(201, "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
+		"quantity": "1", "truckNo": "BR01X2", "party": "Synthetic dealer"}), &wrong)
+	w.must(204, "POST", base+"/godown-issues/"+wrong.ID+"/cancel", map[string]any{"reason": "Synthetic wrong truck"})
+	// Inside custody: 5 MT Urea shifted to the godown; 0.5 MT DAP found short at the warehouse check.
+	refuse(422, "only 30.000 MT", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
+		"fromGodownId": wh, "toGodownId": gd, "quantity": "31", "reason": "Synthetic shift"})
+	w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
+		"fromGodownId": wh, "toGodownId": gd, "quantity": "5", "truckNo": "JH02AB1234", "reason": "Synthetic space in the warehouse"})
+	w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "DAP", "kind": "shortage", "moveDate": today,
+		"fromGodownId": wh, "quantity": "0.5", "reason": "Synthetic monthly physical check"})
+	// Storage: today custody ends with 30 MT Urea (25 + 5 shifted) and 37 MT DAP = 67 tonne-days at Rs 2.
 	var stor struct{ MTDays, Amount, InvoiceNo string }
 	decode(w.must(200, "GET", base+"/storage?branch="+br+"&customer="+w.cust+"&from="+today+"&to="+today, nil), &stor)
-	if stor.MTDays != "67.500" || stor.Amount != "135.00" {
+	if stor.MTDays != "67.000" || stor.Amount != "134.00" {
 		t.Fatalf("storage preview: %+v", stor)
 	}
 	decode(w.must(201, "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today}), &stor)
-	if stor.InvoiceNo == "" || stor.Amount != "135.00" {
+	if stor.InvoiceNo == "" || stor.Amount != "134.00" {
 		t.Fatalf("storage bill: %+v", stor)
 	}
+	// Once storage is billed for today, today's custody can no longer change.
+	refuse(409, "billed up to", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "DAP", "kind": "shortage", "moveDate": today,
+		"fromGodownId": wh, "quantity": "0.1", "reason": "Synthetic late check"})
 	refuse(422, "is billed already", "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": yesterday, "to": today})
 
 	// Reports.

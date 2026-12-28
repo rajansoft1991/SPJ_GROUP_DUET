@@ -377,7 +377,8 @@
   "handling_truck_rates": "sales",
   "handling_job_expenses": "sales",
   "handling_job_extras": "sales",
-  "handling_storage_bills": "sales"
+  "handling_storage_bills": "sales",
+  "handling_custody_moves": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

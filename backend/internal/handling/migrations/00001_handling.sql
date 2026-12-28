@@ -43,6 +43,10 @@ CREATE TABLE handling_sites (
   code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
   kind        text NOT NULL CHECK (kind IN ('rake_point', 'warehouse', 'godown')),
+  -- At a rake point: the railway's free time for unloading a rake, in hours, from its rules; hours
+  -- past it are what demurrage is charged on.
+  railway_free_hours int CHECK (railway_free_hours IS NULL OR railway_free_hours BETWEEN 0 AND 240),
+  CHECK (railway_free_hours IS NULL OR kind = 'rake_point'),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -431,6 +435,7 @@ CREATE TABLE handling_loads (
   FOREIGN KEY (company_id, job_id) REFERENCES handling_jobs (company_id, id) ON DELETE CASCADE
 );
 CREATE INDEX handling_loads_job_idx ON handling_loads (job_id);
+CREATE UNIQUE INDEX handling_loads_challan_key ON handling_loads (job_id, upper(challan_no));
 
 -- Another cost of a rake (loader or JCB hire, tarpaulins, sweeping, watch and ward): a posted
 -- purchase bill to the party's ledger, at once.
@@ -520,7 +525,43 @@ CREATE TABLE handling_godown_issues (
   vendor_order text CHECK (vendor_order IS NULL OR char_length(btrim(vendor_order)) BETWEEN 1 AND 40),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
+  -- A wrong delivery is cancelled with a reason, never edited or deleted.
+  cancelled_at timestamptz,
+  cancelled_by uuid REFERENCES users(id),
+  cancel_reason text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
   FOREIGN KEY (godown_id, branch_id) REFERENCES handling_sites (id, branch_id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
+-- A vendor's goods moved inside custody: shifted from one warehouse or godown to another (transfer),
+-- or found short or in excess at a physical check (shortage, excess). A shortage in our custody is
+-- our liability to the vendor.
+CREATE TABLE handling_custody_moves (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id     uuid NOT NULL REFERENCES companies(id),
+  branch_id      uuid NOT NULL,
+  customer_id    uuid NOT NULL REFERENCES customers(id),
+  goods          text NOT NULL CHECK (char_length(btrim(goods)) BETWEEN 1 AND 60),
+  kind           text NOT NULL CHECK (kind IN ('transfer', 'shortage', 'excess')),
+  move_date      date NOT NULL,
+  from_godown_id uuid,
+  to_godown_id   uuid,
+  quantity       numeric(14,3) NOT NULL CHECK (quantity > 0),
+  bags           int CHECK (bags IS NULL OR bags > 0),
+  truck_no       text CHECK (truck_no IS NULL OR char_length(btrim(truck_no)) BETWEEN 1 AND 20),
+  reason         text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 3 AND 200),
+  cancelled_at   timestamptz,
+  cancelled_by   uuid REFERENCES users(id),
+  cancel_reason  text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
+  CHECK ((kind = 'transfer' AND from_godown_id IS NOT NULL AND to_godown_id IS NOT NULL AND from_godown_id <> to_godown_id)
+      OR (kind = 'shortage' AND from_godown_id IS NOT NULL AND to_godown_id IS NULL)
+      OR (kind = 'excess' AND from_godown_id IS NULL AND to_godown_id IS NOT NULL)),
+  created_by     uuid REFERENCES users(id),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (from_godown_id, branch_id) REFERENCES handling_sites (id, branch_id),
+  FOREIGN KEY (to_godown_id, branch_id) REFERENCES handling_sites (id, branch_id),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
 
@@ -530,7 +571,7 @@ DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['handling_services', 'handling_sites', 'handling_gang_types', 'handling_gangs', 'handling_labour_rates', 'handling_transporters', 'handling_truck_rates', 'handling_hire_bills', 'handling_vehicles', 'handling_distances', 'handling_railway_charges', 'handling_contracts', 'handling_contract_rates', 'handling_branches',
                            'handling_jobs', 'handling_wagons', 'handling_labour_bills', 'handling_unloads', 'handling_loads', 'handling_godown_issues',
-                           'handling_job_expenses', 'handling_job_extras', 'handling_storage_bills'] LOOP
+                           'handling_job_expenses', 'handling_job_extras', 'handling_storage_bills', 'handling_custody_moves'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -547,7 +588,7 @@ END $$;
 
 -- +goose Down
 DROP FUNCTION IF EXISTS handling_storage_no_overlap() CASCADE;
-DROP TABLE handling_storage_bills, handling_job_extras, handling_job_expenses, handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
+DROP TABLE handling_custody_moves, handling_storage_bills, handling_job_extras, handling_job_expenses, handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');

@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-733 routes are registered under /api/v1; 21 are in the contract. 56 frontend call sites name a path whose module could not be worked out and are not checked.
+737 routes are registered under /api/v1; 21 are in the contract. 56 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 54 | 0 | 25 |
+| c/handling | 58 | 0 | 27 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -185,12 +185,16 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/contracts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | PUT | `/c/{companyID}/handling/contracts/{contractID}/rates` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/custody` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| GET | `/c/{companyID}/handling/custody-moves` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| POST | `/c/{companyID}/handling/custody-moves` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| POST | `/c/{companyID}/handling/custody-moves/{moveID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/distances` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/expense-bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/gang-types` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/gangs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/godown-issues` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/godown-issues` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| POST | `/c/{companyID}/handling/godown-issues/{issueID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/hire/bills/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/jobs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/jobs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |

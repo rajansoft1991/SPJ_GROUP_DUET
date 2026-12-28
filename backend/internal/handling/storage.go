@@ -21,12 +21,8 @@ import (
 
 // storageMTDaysSQL: $1 branch, $2 vendor, $3 from, $4 to; tonne-days x1000.
 const storageMTDaysSQL = `
-	WITH mv AS (
-	  SELECT COALESCE(l.received_on, l.load_date) AS d, COALESCE(l.received_qty, l.quantity) AS q
-	    FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
-	   WHERE l.to_kind = 'godown' AND j.branch_id = $1 AND c.customer_id = $2 AND j.status <> 'cancelled'
-	  UNION ALL
-	  SELECT issue_date, -quantity FROM handling_godown_issues WHERE branch_id = $1 AND customer_id = $2),
+	WITH ` + custodyMovesCTE + `,
+	mv AS (SELECT d, q FROM cm WHERE customer_id = $2),
 	days AS (SELECT generate_series($3::date, $4::date, interval '1 day')::date AS d)
 	SELECT (COALESCE(sum(GREATEST((SELECT COALESCE(sum(q), 0) FROM mv WHERE mv.d <= days.d), 0)), 0) * 1000)::bigint FROM days`
 
