@@ -39,7 +39,6 @@ const LEGACY = [
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
-  "Masters:masters",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -76,7 +75,7 @@ describe("one table of pages", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(keys(b).sort()).toEqual(keys(m).sort());
     expect(new Set(keys(b)).size).toBe(keys(b).length);
-    expect(keys(m)).toHaveLength(DESTINATIONS.length);
+    expect(keys(m)).toHaveLength(DESTINATIONS.length - 1);
     for (const g of [...m, ...b]) expect(g.items.length, g.key).toBeGreaterThan(0);
     expect(keys(b, true)).toEqual(ACTIONS_NEW.map((a) => a.key));
   });
@@ -85,7 +84,9 @@ describe("one table of pages", () => {
     const masters = keys(menuFor("modules", full(), { branchId: null }, "masters"));
     const operations = keys(menuFor("modules", full(), { branchId: null }, "operations"));
     const admin = keys(menuFor("modules", full(), { branchId: null }, "admin"));
-    expect(masters).toEqual(expect.arrayContaining(["masters.dashboard", "sales.customers", "purchase.suppliers", "masters.units"]));
+    expect(masters).toEqual(expect.arrayContaining(["sales.customers", "purchase.suppliers", "masters.units"]));
+    expect(masters).not.toContain("masters.dashboard");
+    expect(menuFor("modules", full(), { branchId: null }, "masters").some((g) => g.key === "masters")).toBe(false);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "inventory")!.items.map((i) => i.key)).toEqual([
       "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
       "masters.manufacturers", "masters.packing-sizes", "masters.products", "inventory.items", "inventory.godowns",
@@ -107,10 +108,10 @@ describe("one table of pages", () => {
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Party Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Administration");
-    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).sort());
+    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard").sort());
     expect(keys(menuFor("business", full(), { branchId: null }, "operations"))).not.toContain("sales.customers");
     const customerOnly = p({ permissions: { "sales.customer": ["VIEW"] } });
-    expect(keys(menuFor("modules", customerOnly, null, "masters"))).toEqual(["sales.customers", "masters.dashboard"]);
+    expect(keys(menuFor("modules", customerOnly, null, "masters"))).toEqual(["sales.customers"]);
     expect(menuFor("modules", customerOnly, null, "admin")).toEqual([]);
   });
 
@@ -125,7 +126,7 @@ describe("one table of pages", () => {
     const masters = b.find((g) => g.title === "Masters")!;
     expect(masters.note).toMatch(/this company's/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
-      "masters.dashboard", "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
+      "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
       "masters.manufacturers", "masters.packing-sizes", "masters.products",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
@@ -389,16 +390,15 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   ];
   it.each(cases)("%s", (_, permissions, modules, shown) => {
     const q = p({ permissions, modules });
-    expect(dashboardIn(visibleMenu(q))).toBe(shown);
-    expect(dashboardIn(menuFor("modules", q, null, "masters"))).toBe(shown);
-    expect(dashboardIn(menuFor("business", q, null, "masters"))).toBe(shown);
+    expect(dashboardIn(visibleMenu(q))).toBe(false);
+    expect(menuFor("modules", q, null, "masters").length > 0).toBe(shown);
     expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(shown);
   });
 
   it("opens nothing else: with one new master, the Units page and the other masters stay hidden", () => {
     const q = p({ permissions: { "master.packing_size": ["VIEW"] } });
     for (const groups of [visibleMenu(q), menuFor("business", q, null, "masters")]) {
-      expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.dashboard", "masters.packing-sizes"]);
+      expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.packing-sizes"]);
     }
   });
 

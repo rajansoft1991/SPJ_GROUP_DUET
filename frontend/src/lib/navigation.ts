@@ -54,7 +54,7 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
   const branchId = ctx?.branchId ?? null;
   return BUSINESS_SECTIONS.map((s) => {
     const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
-    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
+    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.key !== "masters.dashboard" && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
       const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
       void _m;
       void _b;
@@ -122,6 +122,12 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   if (!p) return [];
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
+  const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
+  if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
+    const { module: _m, business: _b, area: _a, place: _p, ...item } = masterHome;
+    void _m; void _b; void _a; void _p;
+    out.push({ item, hint: "Master Dashboard" });
+  }
   for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
   return out;
 }

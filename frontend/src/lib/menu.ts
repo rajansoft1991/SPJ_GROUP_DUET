@@ -296,8 +296,6 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
-  // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
-  { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
   { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
@@ -328,7 +326,6 @@ function inModuleGroup(x: Destination, g: { key: string; module: string; busines
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
   if (g.key === "inventory") return x.module === "inventory" || INVENTORY_MASTER.has(x.key);
-  if (g.key === "masters") return x.module === "admin" && x.business === "masters" && !INVENTORY_MASTER.has(x.key);
   return x.module === g.module && (!g.business || x.business === g.business);
 }
 
