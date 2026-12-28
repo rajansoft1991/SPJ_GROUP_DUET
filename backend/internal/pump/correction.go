@@ -1,0 +1,293 @@
+package pump
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/einvoice"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/stock"
+	"spjerp/internal/tax"
+)
+
+// ---------- Taking back a closed shift, and the shift that corrects it (schema 2) ----------
+
+// A closed shift found wrong is taken back as a whole, never edited: everything its close posted is
+// reversed on today's date (the cancel date, so earlier reports stay as they were and a locked
+// period is never touched): its receipts, then its summary, counter-sale and delivery invoices (their
+// stock comes back), then its cash journal and any cash difference journal. The shift's rows stay,
+// marked reversed with who and why; delivery orders count only what other shifts delivered. The next
+// shift opened that day is its correction: it opens from the same meter readings and links back.
+//
+// Only the branch's latest shift is taken back, while its day is open, so meter readings stay in
+// order. Receipts and invoices are cancelled through commonCancelReceipt and commonCancelInvoice:
+// the adapter over Common's own engines described in docs/handoffs/DUET-D3.md (Cursor contract
+// C-REV-1), to be replaced by Common's exported cancel calls once they exist.
+
+func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 200 {
+		reply(w, r, fieldErrors{"reason": "Say what was wrong, in 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	var out struct {
+		Receipts []string `json:"receipts"` // the receipts cancelled
+		Invoices []string `json:"invoices"` // the invoices cancelled
+		Journals int      `json:"journals"` // the shift's own journals reversed
+	}
+	out.Receipts, out.Invoices = []string{}, []string{}
+	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		var s struct {
+			branch, day uuid.UUID
+			no          int
+			status      string
+			dayOpen     bool
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.day_id, s.shift_no, s.status, d.status = 'open' FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE s.id = $1 FOR UPDATE OF s`, id).Scan(&s.branch, &s.day, &s.no, &s.status, &s.dayOpen); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResDay, authz.Approve, s.branch) {
+			return errNoAccess
+		}
+		switch {
+		case s.status == "reversed":
+			return problem(http.StatusConflict, "already_reversed", "This shift is already taken back.")
+		case s.status != "closed":
+			return problem(http.StatusConflict, "shift_open", "Only a closed shift is taken back; correct an open shift and save it.")
+		case !s.dayOpen:
+			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; a closed day's shifts are not taken back.")
+		}
+		var later *int
+		if err := tx.QueryRow(q.ctx, `SELECT l.shift_no FROM pump_shifts l JOIN pump_shifts s ON s.id = $1
+			WHERE l.branch_id = s.branch_id AND l.id <> s.id AND l.status <> 'reversed' AND l.opened_at > s.opened_at ORDER BY l.opened_at DESC LIMIT 1`, id).Scan(&later); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if later != nil {
+			return problem(http.StatusConflict, "later_shift", fmt.Sprintf("Shift %d opened after this one; take it back first, so the meter readings stay in order.", *later))
+		}
+		today := tax.Today()
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL
+			UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 AND payment_id IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		pays, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, p := range pays {
+			no, err := commonCancelReceipt(q, tx, p, "Fuel station shift taken back: "+reason, today)
+			if err != nil {
+				return err
+			}
+			out.Receipts = append(out.Receipts, no)
+		}
+		rows, err = tx.Query(q.ctx, `SELECT invoice_id FROM pump_resolutions WHERE shift_id = $1 AND invoice_id IS NOT NULL
+			UNION SELECT invoice_id FROM pump_counter_sales WHERE shift_id = $1 AND invoice_id IS NOT NULL
+			UNION SELECT invoice_id FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		invs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, inv := range invs {
+			no, err := commonCancelInvoice(q, tx, inv, "Fuel station shift taken back: "+reason, today)
+			if err != nil {
+				return err
+			}
+			out.Invoices = append(out.Invoices, no)
+		}
+		for _, src := range []struct {
+			source string
+			id     uuid.UUID
+		}{{SourcePumpShift, id}} {
+			if posted, err := ledger.Posted(q.ctx, tx, src.source, src.id); err != nil {
+				return err
+			} else if posted {
+				if err := ledger.ReverseOn(q.ctx, tx, src.source, src.id, q.p.UserID, reason, &today); err != nil {
+					return err
+				}
+				out.Journals++
+			}
+		}
+		rows, err = tx.Query(q.ctx, `SELECT id FROM pump_cash_handovers WHERE shift_id = $1 AND resolved_at IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		diffs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, d := range diffs {
+			if posted, err := ledger.Posted(q.ctx, tx, SourcePumpCashDiff, d); err != nil {
+				return err
+			} else if posted {
+				if err := ledger.ReverseOn(q.ctx, tx, SourcePumpCashDiff, d, q.p.UserID, reason, &today); err != nil {
+					return err
+				}
+				out.Journals++
+			}
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'reversed', reversed_by = $2, reversed_at = now(), reverse_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
+			return err
+		}
+		// Delivery orders count what the shifts still standing delivered.
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres = 0 THEN 'booked' WHEN d.litres + o.cancelled_litres >= o.litres THEN 'delivered' ELSE 'part_delivered' END
+			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status = 'closed'), 0) AS litres
+			        FROM pump_orders x WHERE x.id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1 AND order_id IS NOT NULL)) d
+			WHERE o.id = d.id AND o.status IN ('part_delivered', 'delivered')`, id); err != nil {
+			return err
+		}
+		q.audit(tx, "shift_reversed", "pump_shift", id.String(), map[string]any{"shiftNo": s.no, "reason": reason, "receipts": out.Receipts, "invoices": out.Invoices, "journals": out.Journals})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// ---------- Common adapter (Cursor contract C-REV-1) ----------
+
+// commonCancelReceipt cancels a posted receipt a pump shift made, inside the shift's transaction and
+// on the given date, the way Common's own receipt cancel does (internal/finance, cancelPayment): its
+// allocations come off the invoices with their events, and its journal is reversed on that date.
+// Common refuses cancelling a module's receipt from Finance, and exports no call to cancel one inside
+// another transaction; until it does, this adapter uses only Common's engines and tables in the same
+// order. Refunds against the receipt stop it.
+func commonCancelReceipt(q *req, tx pgx.Tx, id uuid.UUID, reason string, on time.Time) (string, error) {
+	var status string
+	var no *string
+	if err := tx.QueryRow(q.ctx, `SELECT status, payment_no FROM payments WHERE id = $1 FOR UPDATE`, id).Scan(&status, &no); err != nil {
+		return "", err
+	}
+	if status != "posted" {
+		return deref(no), nil // already cancelled
+	}
+	var refunds int
+	if err := tx.QueryRow(q.ctx, `SELECT `+ledger.RefundsOf("$1::uuid"), id).Scan(&refunds); err != nil {
+		return "", err
+	}
+	if refunds > 0 {
+		return "", problem(http.StatusConflict, "has_refunds", "Refund vouchers pay back part of receipt "+deref(no)+"; cancel them first.")
+	}
+	rows, err := tx.Query(q.ctx, `SELECT doc_type, doc_id, amount::text FROM payment_allocations WHERE payment_id = $1 ORDER BY doc_id FOR UPDATE`, id)
+	if err != nil {
+		return "", err
+	}
+	type alloc struct {
+		docType string
+		doc     uuid.UUID
+		amount  string
+	}
+	allocs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (alloc, error) {
+		var x alloc
+		return x, r.Scan(&x.docType, &x.doc, &x.amount)
+	})
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE payments SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3, cancel_effective_on = $4,
+		version = version + 1 WHERE id = $1`, id, q.p.UserID, trimTo(reason, 200), on); err != nil {
+		return "", err
+	}
+	for _, a := range allocs {
+		if a.docType != ledger.SourceSales {
+			return "", fmt.Errorf("fuel station: receipt %s settles a %s", id, a.docType)
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET amount_paid = amount_paid - $2::numeric WHERE id = $1`, a.doc, a.amount); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO payment_allocation_events (company_id, payment_id, doc_type, doc_id, amount, direction, effective_on, created_by)
+			VALUES ($1, $2, $3, $4, $5::numeric, -1, $6, $7)`, q.company, id, a.docType, a.doc, a.amount, on, q.p.UserID); err != nil {
+			return "", err
+		}
+	}
+	if err := ledger.ReverseOn(q.ctx, tx, ledger.SourcePayment, id, q.p.UserID, trimTo(reason, 200), &on); err != nil {
+		return "", err
+	}
+	q.audit(tx, "receipt_cancelled", "payment", id.String(), map[string]any{"number": deref(no), "reason": reason, "effectiveDate": on.Format(tax.DateLayout)})
+	return deref(no), nil
+}
+
+// commonCancelInvoice cancels a posted invoice a pump shift made, the way Common's own invoice cancel
+// does (internal/sales, cancelInvoice): refused while an e-invoice or e-way bill is live, a receipt
+// still settles it, or a note reduces it; then cancelled, its stock returned by the stock engine and
+// its journal reversed on the given date.
+func commonCancelInvoice(q *req, tx pgx.Tx, id uuid.UUID, reason string, on time.Time) (string, error) {
+	var status string
+	var no *string
+	if err := tx.QueryRow(q.ctx, `SELECT status, invoice_no FROM sales_invoices WHERE id = $1 FOR UPDATE`, id).Scan(&status, &no); err != nil {
+		return "", err
+	}
+	if status != "posted" {
+		return deref(no), nil
+	}
+	if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
+		return "", err
+	} else if irn != "" {
+		return "", problem(http.StatusConflict, "einvoice_active", "Invoice "+deref(no)+" has an e-invoice on the GST portal; cancel it there first.")
+	}
+	if ewb, err := einvoice.ActiveEWB(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
+		return "", err
+	} else if ewb != "" {
+		return "", problem(http.StatusConflict, "ewaybill_active", "Invoice "+deref(no)+" has e-way bill "+ewb+"; cancel it first.")
+	}
+	if paid, err := ledger.Settled(q.ctx, tx, id); err != nil {
+		return "", err
+	} else if len(paid) > 0 {
+		return "", problem(http.StatusConflict, "has_payments", "Receipts settle part of invoice "+deref(no)+" ("+strings.Join(paid, ", ")+"); cancel them, or allocate them elsewhere, first.")
+	}
+	if notes, err := ledger.Notes(q.ctx, tx, id); err != nil {
+		return "", err
+	} else if len(notes) > 0 {
+		return "", problem(http.StatusConflict, "has_notes", "Approved notes reduce invoice "+deref(no)+" ("+strings.Join(notes, ", ")+"); cancel them first.")
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3, version = version + 1 WHERE id = $1`,
+		id, q.p.UserID, trimTo(reason, 200)); err != nil {
+		return "", err
+	}
+	if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, true); err != nil {
+		return "", err
+	}
+	if err := ledger.ReverseOn(q.ctx, tx, ledger.SourceSales, id, q.p.UserID, trimTo(reason, 200), &on); err != nil {
+		return "", err
+	}
+	q.audit(tx, "invoice_cancelled", "sales_invoice", id.String(), map[string]any{"number": deref(no), "reason": reason, "effectiveDate": on.Format(tax.DateLayout)})
+	return deref(no), nil
+}
+
+func trimTo(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}

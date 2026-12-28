@@ -131,7 +131,7 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 			  FROM pump_orders o JOIN customers c ON c.id = o.customer_id JOIN items i ON i.id = o.item_id
 			  CROSS JOIN LATERAL (
 			    SELECT COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'closed'), 0) AS closed, COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'open'), 0) AS open,
-			           COALESCE(array_agg(si.invoice_no ORDER BY si.invoice_no) FILTER (WHERE si.invoice_no IS NOT NULL), '{}') AS invoices
+			           COALESCE(array_agg(si.invoice_no ORDER BY si.invoice_no) FILTER (WHERE si.invoice_no IS NOT NULL AND sh.status <> 'reversed'), '{}') AS invoices
 			      FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id LEFT JOIN sales_invoices si ON si.id = s.invoice_id
 			     WHERE s.order_id = o.id) d
 			 WHERE o.branch_id = $1
@@ -240,6 +240,9 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.ID = uuid.New()
+		if err := partyHold(q, tx, cust); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_orders (id, company_id, branch_id, order_no, customer_id, site, vehicle, item_id, litres, wanted_at, note, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric / 1000, $10, NULLIF($11, ''), $12)`,
 			out.ID, q.company, branch, out.No, cust, site, vehicle, item, litres, in.WantedAt, note, q.p.UserID); err != nil {
@@ -486,7 +489,7 @@ func lockOrder(q *req, tx pgx.Tx, id uuid.UUID) (orderState, error) {
 	var o orderState
 	err := tx.QueryRow(q.ctx, `
 		SELECT o.branch_id, o.status, (o.litres * 1000)::bigint, (o.cancelled_litres * 1000)::bigint,
-		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s WHERE s.order_id = o.id), 0),
+		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status <> 'reversed'), 0),
 		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status = 'open'), 0)
 		  FROM pump_orders o WHERE o.id = $1 FOR UPDATE`, id).Scan(&o.branch, &o.status, &o.litres, &o.given, &o.onSlips, &o.onOpen)
 	return o, err

@@ -407,6 +407,14 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 	if err != nil || len(sales) == 0 {
 		return nil, err
 	}
+	// A credit delivery is billed only to a party Common lets bill on credit now (Cursor contract C-HOLD-1).
+	for _, s := range sales {
+		if s.kind == "slip" {
+			if err := partyHold(q, tx, s.customer); err != nil {
+				return nil, err
+			}
+		}
+	}
 	in, err := newInvoicer(q, tx, branch, day)
 	if err != nil {
 		return nil, err

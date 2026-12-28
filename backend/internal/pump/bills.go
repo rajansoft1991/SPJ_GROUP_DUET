@@ -450,10 +450,16 @@ func (h *Handler) shortages(w http.ResponseWriter, r *http.Request) {
 	}{Rows: []row{}, Totals: []total{}}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT d.day::text, s.shift_no, e.code || ' ' || e.name, (l.amount * 100)::bigint, l.note
+			SELECT * FROM (
+			SELECT d.day::text AS day, s.shift_no, e.code || ' ' || e.name AS employee, (l.amount * 100)::bigint, l.note
 			  FROM pump_cash_lines l JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id JOIN employees e ON e.id = l.employee_id
 			 WHERE l.kind = 'shortage' AND s.status = 'closed' AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3
-			 ORDER BY d.day, s.shift_no, e.name`, branch, from, to)
+			UNION ALL
+			-- a handover shortage another manager resolved as recovered from the employee (schema 2)
+			SELECT d.day::text, s.shift_no, e.code || ' ' || e.name, (-h.difference * 100)::bigint, 'Handover: ' || h.resolution_note
+			  FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN pump_days d ON d.id = s.day_id JOIN employees e ON e.id = h.responsible_employee_id
+			 WHERE h.resolution = 'recover' AND s.status = 'closed' AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3) x
+			 ORDER BY 1, 2, 3`, branch, from, to)
 		if err != nil {
 			return err
 		}

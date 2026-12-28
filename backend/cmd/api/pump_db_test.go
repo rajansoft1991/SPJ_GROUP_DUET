@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/auth"
 	"spjerp/internal/backup"
+	"spjerp/internal/pump"
 )
 
 // TestFixedPumpShift is the Duet D3 proof of the Fixed Pump full flow on synthetic data (Rajan,
@@ -903,6 +905,16 @@ func TestFixedPumpShift(t *testing.T) {
 			t.Fatalf("resolved handover view: %+v", h)
 		}
 	}
+	// Payroll's list of what to recover (Cursor contract C-PAY-1): E001 owes the ₹50 shift shortage and
+	// the ₹100 handover shortage, ₹150 together.
+	var owed struct {
+		Rows   []struct{ Employee, Amount string }
+		Totals []struct{ Employee, Amount string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/report/shortages?branch="+br+"&from="+today+"&to="+today, nil), &owed); err != nil ||
+		len(owed.Rows) != 2 || len(owed.Totals) != 1 || owed.Totals[0].Amount != "150.00" {
+		t.Fatalf("recoverables: %v %+v", err, owed)
+	}
 	w.must(204, "POST", base+"/days/"+day+"/close", nil)
 	// The stock check sets the shared stock of each fuel against its tanks' books.
 	var sc []struct {
@@ -1318,6 +1330,19 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		"wantedAt": time.Now().Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "no active bowser") {
 		t.Fatalf("order at a branch without a bowser: %d %s", st, b)
 	}
+	// A party Common holds from credit billing (Cursor contract C-HOLD-1, registered here as Common
+	// will) is booked no order; with the hold gone it is.
+	pump.SetPartyHold(func(ctx context.Context, tx pgx.Tx, company, customer uuid.UUID) (string, error) {
+		if customer.String() == w.cust {
+			return "Synthetic hold: a bill of this party is overdue more than 60 days.", nil
+		}
+		return "", nil
+	})
+	if st, b := w.call("POST", base+"/orders", order); st != 409 || !strings.Contains(string(b), "overdue more than 60 days") {
+		pump.SetPartyHold(nil)
+		t.Fatalf("order for a held party: %d %s", st, b)
+	}
+	pump.SetPartyHold(nil)
 	var o1, o2 struct {
 		ID string
 		No int

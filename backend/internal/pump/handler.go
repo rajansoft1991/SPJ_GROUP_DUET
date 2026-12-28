@@ -56,6 +56,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/cash-options", h.cashOptions)
 		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}", h.saveShift)
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/shifts/{shiftID}/reverse", h.reverseShift)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)

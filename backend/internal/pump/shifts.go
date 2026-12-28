@@ -100,7 +100,11 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shifts (id, company_id, day_id, branch_id, shift_no, opening_cash, opened_by) VALUES ($1, $2, $3, $4, $5, $6::numeric / 100, $7)`,
+		// The first shift opened after one was taken back corrects it: it opens from the same meter
+		// readings (the last closed shift's) and links back to it.
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shifts (id, company_id, day_id, branch_id, shift_no, opening_cash, opened_by, corrects_shift_id)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric / 100, $7, (SELECT r.id FROM pump_shifts r WHERE r.day_id = $3 AND r.status = 'reversed'
+			  AND NOT EXISTS (SELECT 1 FROM pump_shifts c WHERE c.corrects_shift_id = r.id) ORDER BY r.reversed_at DESC LIMIT 1))`,
 			id, q.company, day, branch, next, cash, q.p.UserID); err != nil {
 			return err
 		}
