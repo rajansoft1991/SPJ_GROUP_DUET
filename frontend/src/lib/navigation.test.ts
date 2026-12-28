@@ -180,7 +180,7 @@ describe("rights decide; a menu style never adds access", () => {
       scopedBranchPermissions: { "b-pl": { "sales.invoice": ["VIEW", "CREATE"] }, "b-pc": { "sales.invoice": ["VIEW"] } },
     });
     for (const b of ["b-pl", "b-pc", null]) same(perm, b);
-    expect(keys(businessMenu(perm, { branchId: "b-pl" }), true)).toEqual(["new.sales-invoice"]);
+    expect(keys(businessMenu(perm, { branchId: "b-pl" }), true)).toEqual(["new.sales-invoice", "new.delivery-challan"]);
     expect(keys(businessMenu(perm, { branchId: "b-pc" }), true)).toEqual([]);
   });
 
@@ -196,7 +196,7 @@ describe("rights decide; a menu style never adds access", () => {
     const enforced = p({ permissions: { "sales.invoice": ["VIEW", "CREATE"] }, scopedPermissions: { "sales.invoice": ["VIEW"] } }, false);
     expect(keys(businessMenu(enforced, { branchId: null }), true)).toEqual([]);
     const off = p({ permissions: { "sales.invoice": ["VIEW", "CREATE"] }, scopedPermissions: { "sales.invoice": ["VIEW"] } });
-    expect(keys(businessMenu(off, { branchId: null }), true)).toEqual(["new.sales-invoice"]);
+    expect(keys(businessMenu(off, { branchId: null }), true)).toEqual(["new.sales-invoice", "new.delivery-challan"]);
   });
 
   it("search lists each page and entry once, whatever menu style is shown", () => {
@@ -265,7 +265,7 @@ describe("where each new entry is made (point 1)", () => {
     for (const a of ACTIONS_NEW) {
       const src = await formOf(a.path);
       const sendsType = /businessTypeId/.test(src);
-      const working = /startBranch\(|useEntryContext\(/.test(src);
+      const working = /startBranch\(|useEntryContext\(|label="Branch"/.test(src);
       const fromSource = /params\.get\("(order|document)"\)/.test(src);
       const session = /cash session/i.test(src);
       const actual: EntryScope = sendsType && working ? "branch-type" : working ? "branch" : fromSource ? "source" : session ? "cash-session" : (null as never);
@@ -276,7 +276,7 @@ describe("where each new entry is made (point 1)", () => {
   it("the fourteen shortcuts split 5 / 5 / 3 / 1, and only the five typed entries promise a line of business", () => {
     const by = (e: EntryScope) => ACTIONS_NEW.filter((a) => a.entry === e).map((a) => a.key);
     expect(by("branch-type")).toEqual(["new.sales-invoice", "new.purchase-bill", "new.quotation", "new.sales-order", "new.purchase-order"]);
-    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.contra", "new.refund", "new.stock-transfer", "new.stock-adjustment"]);
+    expect(by("branch")).toEqual(["new.receipt", "new.payment", "new.journal", "new.contra", "new.refund", "new.stock-transfer", "new.stock-adjustment", "new.delivery-challan", "new.godown-transfer", "new.pack-conversion"]);
     expect(by("source")).toEqual(["new.credit-note", "new.debit-note", "new.goods-receipt"]);
     expect(by("cash-session")).toEqual(["new.pos-sale"]);
     for (const e of ["branch", "cash-session"] as EntryScope[]) expect(ENTRY_HINT[e]).toMatch(/No business type is recorded/);
@@ -294,7 +294,7 @@ describe("where each new entry is made (point 1)", () => {
       const q = p({ permissions: branchAll.permissions, scopedPermissions: branchAll.scopedPermissions }, off);
       for (const branchId of [null, "b-pl", "b-gw"]) {
         const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.flatMap((i) => i.creates ?? []));
-        expect(creates.length, `${off} ${branchId}`).toBe(16);
+        expect(creates.length, `${off} ${branchId}`).toBe(19);
         for (const i of creates) expect(i.entry).toBe(ACTIONS_NEW.find((a) => a.key === i.key)!.entry);
         const hints = searchEntries(q, { branchId }).filter((e) => e.item.create).map((e) => [e.item.key, e.hint]);
         expect(Object.fromEntries(hints)).toEqual(Object.fromEntries(ACTIONS_NEW.map((a) => [a.key, ENTRY_LABEL[a.entry]])));

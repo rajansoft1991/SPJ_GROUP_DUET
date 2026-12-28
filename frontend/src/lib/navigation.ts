@@ -81,9 +81,24 @@ const REPORT_ORDER = [
   "reports.consolidated", "sales.einvoices", "sales.ewaybills",
 ];
 
-/** Business Operations menu: module groups for vouchers, and Reports for reports and reporting registers. */
+/** Business Operations menu: Business groups by purpose, Modules by module. Reports keep the reporting registers. */
 export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
+  const branchId = ctx?.branchId ?? null;
+  if (style === "business") {
+    return BUSINESS_SECTIONS.flatMap((s) => {
+      const pages: MenuItem[] = DESTINATIONS.filter((x) => x.area === "operations" && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
+        const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
+        void _m;
+        void _b;
+        void _a;
+        void _p;
+        return item;
+      });
+      const items = withCreates(pages, p, branchId);
+      return items.length ? [{ key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items }] : [];
+    });
+  }
   const registers: MenuItem[] = [];
   const groups = visibleAreaMenu(p, "operations").flatMap((g) => {
     const keep = g.items.filter((i) => {
@@ -99,7 +114,6 @@ export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefi
     if (reports) reports.items = items;
     else groups.push({ key: "reports", title: "Reports", module: "reports", icon: MENU.find((g) => g.key === "reports")!.icon, sectionId: "insights", items });
   }
-  const branchId = ctx?.branchId ?? null;
   return groups.map((g) => ({ ...g, items: withCreates(g.items, p, branchId) })).filter((g) => g.items.length > 0);
 }
 

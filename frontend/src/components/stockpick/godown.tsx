@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Truck, Warehouse } from "lucide-react";
@@ -82,8 +83,9 @@ function LinesTable({ lines, godowns, onChange }: { lines: Line[]; godowns?: God
 
 type Challan = { id: string; status: string; number: string | null; version: number; branchId: string; customerId: string; customerName?: string; challanDate: string };
 
-export function DeliveryChallansView() {
+export function DeliveryChallansView({ fresh = false }: { fresh?: boolean }) {
   const { company, companyId, branchId: working, href, perms } = useCompany();
+  const router = useRouter();
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["challans", companyId], queryFn: ({ signal }) => api<{ challans: Challan[] }>(`/c/${companyId}/sales/delivery-challans`, { signal }) });
   const [branch, setBranch] = useState(working ?? company.branches[0]?.id ?? "");
@@ -98,7 +100,7 @@ export function DeliveryChallansView() {
   const create = useMutation({
     mutationFn: () => api<{ id: string }>(`/c/${companyId}/sales/delivery-challans`, { method: "POST", headers: { "Idempotency-Key": key },
       body: { branchId: branch, customerId: customer?.id, challanDate: date, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, godownId: l.godownId || null, manufacturerId: l.manufacturerId, packId: l.packId })) } }),
-    onSuccess: () => { toast.success("Delivery challan saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); },
+    onSuccess: () => { toast.success("Delivery challan saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); if (fresh) router.push(href("sales/delivery-challans")); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const act = useMutation({
@@ -114,7 +116,7 @@ export function DeliveryChallansView() {
   };
   return (
     <div className="space-y-4">
-      <PageHeader title="Delivery challans" description="Goods sent to a customer before the bill. Approval moves the stock; the invoice made from the challan later does not move it again." />
+      <PageHeader title={fresh ? "New delivery challan" : "Delivery challans"} description="Goods sent to a customer before the bill. Approval moves the stock; the invoice made from the challan later does not move it again." />
       <Card className="grid gap-3 p-4 sm:grid-cols-3">
         <BranchField id="dc-branch" value={branch} onChange={(v) => { setBranch(v); setLines([]); }} />
         <Field label="Customer" htmlFor="dc-customer" error={fe.customerId}>
@@ -132,7 +134,7 @@ export function DeliveryChallansView() {
         <div className="sm:col-span-3"><Button loading={create.isPending} disabled={!customer || lines.length === 0} onClick={() => create.mutate()}>Save challan</Button></div>
       </Card>
       {picking && <StockPicker branchId={branch} asOf={date} purpose="sale" onPick={onPick} onClose={() => setPicking(false)} />}
-      <Card className="overflow-x-auto">
+      {!fresh && <Card className="overflow-x-auto">
         {(list.data?.challans ?? []).length === 0 ? (
           <EmptyState icon={<Truck />} title="No delivery challan yet">Saved challans show here.</EmptyState>
         ) : (
@@ -156,7 +158,7 @@ export function DeliveryChallansView() {
             </tbody>
           </Table>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }
@@ -165,8 +167,9 @@ export function DeliveryChallansView() {
 
 type GodownTransfer = { id: string; status: string; number: string | null; version: number; branchId: string; fromGodownId: string; toGodownId: string; date: string };
 
-export function GodownTransfersView() {
-  const { company, companyId, branchId: working } = useCompany();
+export function GodownTransfersView({ fresh = false }: { fresh?: boolean }) {
+  const { company, companyId, branchId: working, href } = useCompany();
+  const router = useRouter();
   const qc = useQueryClient();
   const [branch, setBranch] = useState(working ?? company.branches[0]?.id ?? "");
   const godowns = useGodowns(branch);
@@ -181,7 +184,7 @@ export function GodownTransfersView() {
   const create = useMutation({
     mutationFn: () => api(`/c/${companyId}/inventory/godown-transfers`, { method: "POST", headers: { "Idempotency-Key": key },
       body: { branchId: branch, date, fromGodownId: from, toGodownId: to, lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, manufacturerId: l.manufacturerId, packId: l.packId })) } }),
-    onSuccess: () => { toast.success("Godown transfer saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); },
+    onSuccess: () => { toast.success("Godown transfer saved as a draft."); setLines([]); setKey(crypto.randomUUID()); refresh(); if (fresh) router.push(href("inventory/godown-transfers")); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const approve = useMutation({
@@ -194,7 +197,7 @@ export function GodownTransfersView() {
   const active = (godowns.data?.godowns ?? []).filter((g) => g.active);
   return (
     <div className="space-y-4">
-      <PageHeader title="Godown transfers" description="Move goods between two godowns of one branch. The branch's total stays the same." />
+      <PageHeader title={fresh ? "New godown transfer" : "Godown transfers"} description="Move goods between two godowns of one branch. The branch's total stays the same." />
       <Card className="grid gap-3 p-4 sm:grid-cols-4">
         <BranchField id="gt-branch" value={branch} onChange={(v) => { setBranch(v); setFrom(""); setTo(""); setLines([]); }} />
         <Field label="From godown" htmlFor="gt-from" error={fe.fromGodownId}>
@@ -214,7 +217,7 @@ export function GodownTransfersView() {
         <div className="sm:col-span-4"><Button loading={create.isPending} disabled={!from || !to || lines.length === 0} onClick={() => create.mutate()}>Save transfer</Button></div>
       </Card>
       {picking && <StockPicker branchId={branch} asOf={date} purpose="transfer" godownId={from || undefined} onPick={(p) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]); setPicking(false); }} onClose={() => setPicking(false)} />}
-      <Card className="overflow-x-auto">
+      {!fresh && <Card className="overflow-x-auto">
         {(list.data?.transfers ?? []).length === 0 ? (
           <EmptyState icon={<Warehouse />} title="No godown transfer yet">Saved transfers show here.</EmptyState>
         ) : (
@@ -229,7 +232,7 @@ export function GodownTransfersView() {
             </tbody>
           </Table>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }

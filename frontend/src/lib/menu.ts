@@ -284,6 +284,9 @@ export const ACTIONS_NEW: CreateAction[] = [
   n("sales.orders", "branch-type", { key: "new.sales-order", title: "New sales order", path: "sales/orders/new", business: "orders", description: "The same form as Sales orders › New." }),
   n("purchase.orders", "branch-type", { key: "new.purchase-order", title: "New purchase order", path: "purchase/orders/new", business: "orders", description: "The same form as Purchase orders › New." }),
   n("purchase.receipts", "source", { key: "new.goods-receipt", title: "New goods receipt", path: "purchase/receipts/new", business: "orders", description: "The same form as Goods receipts › New." }),
+  n("sales.challans", "branch", { key: "new.delivery-challan", title: "Delivery challan", path: "sales/delivery-challans/new", icon: Truck, description: "New delivery challan (the same form as Delivery challans › New)." }),
+  n("inventory.godown-transfers", "branch", { key: "new.godown-transfer", title: "Godown transfer", path: "inventory/godown-transfers/new", icon: ArrowLeftRight, description: "New godown transfer (the same form as Godown transfers › New)." }),
+  n("inventory.packs", "branch", { key: "new.pack-conversion", title: "Pack conversion", path: "inventory/packs/new", icon: PackageOpen, description: "Open or count packs (the same form as Open or count packs)." }),
 ];
 
 /** The Modules menu: module groups in their familiar order (routes and bookmarks unchanged). */
