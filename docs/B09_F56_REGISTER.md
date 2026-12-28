@@ -57,7 +57,7 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T47 | Verification status | verified | Format check is separate from an evidenced PAN check. Outside provider stays inactive until source and date are given. | Cursor |
 | T48 | Mobile/WhatsApp | verified | Indian mobile 10 digits starting 6–9. WhatsApp separate. Other country needs its country code. | Cursor |
 | T49 | Party identity and roles | draft evidence | Proof only: `TestPartyAccounts` and `TestPartyIdentity` passed. Same PAN is refused; names are not merged; a pending party takes no accounts. Party alias review stays T21. Not verified on main. | Cursor |
-| T50 | Multiple contacts/addresses | draft evidence | `TestPartyContactsAddressesFiles` and `TestF56CommonGaps`. `TestF56PartySnapshots` on #124: Common documents and conversions keep saved party contacts and addresses in detail, print and export. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
+| T50 | Multiple contacts/addresses | draft evidence | `TestPartyContactsAddressesFiles` and `TestF56CommonGaps`. `TestF56PartySnapshots` and `TestF56BackdatedPartySnapshots` on #124: Common documents and conversions keep saved party contacts and addresses in detail, print and export. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
 | T51 | Extra contact toggle | verified | Hidden mobile2 survived an edit that did not send it. | Cursor |
 | T52 | Photo/doc each ≤100 KB | verified | Oversize refused. JPEG accepted. UI states 100 KB and no Aadhaar. | Cursor |
 | T53 | G7 separate locations | verified | `TestF47CompanyLocations` passed. Two companies at one address stay two records. | Cursor |
@@ -168,7 +168,7 @@ Recorded 28 December 2026 on this #124 branch from checkpoint `52f40a1`. Details
 |---|---|---|---|
 | T21 | draft evidence | `TestF56PartyAliasReview`; `f56-remaining.test.tsx`; browser: propose, approve, reject, history and alias search. | Verification on main. |
 | T40 | draft evidence | `TestF56DatedTaxReferences`; `taxref` unit tests; browser: dated HSN and TDS references, overlap refusal, form defaults. | Verification on main. Opening rates and open tax policy need owner or accountant approval. |
-| T50 | draft evidence | `TestF56PartySnapshots`; browser: saved contacts on invoice detail and print after a master change. | Verification on main. |
+| T50 | draft evidence | `TestF56PartySnapshots`; `TestF56BackdatedPartySnapshots`; browser: saved contacts on invoice detail and print after a master change. | Verification on main. |
 | T03 | gap | `TestF49G1Access`, `TestF23ScopeModes`, `TestF55ScopeRehearsal`. | Approved rollout of `ACCESS_SCOPE` and `OPERATIONAL_SCOPE`. |
 | T12 | gap | `TestPartyAttachmentLimit`, `TestPartyContactsAddressesFiles`, `TestPartyAttachmentDownloadExpiry`. | Approved staging drill. |
 | T14 | blocked | Final evidence pack not assembled. | Approved staging, a real mailbox and physical devices. |

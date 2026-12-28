@@ -49,6 +49,7 @@ Masters > HSN and SAC codes and Masters > TDS sections each show **Dated tax ref
 | Payments and receipts | Saved on creation; print and the TDS register use saved values. |
 | POS sales with a buyer GSTIN | Saved on sale; the e-invoice reads it. |
 
+- Only group party addresses and contacts valid on the voucher's own date are saved, with both `valid_from` and `valid_to` included. A backdated voucher never takes an entry whose validity starts later.
 - The database refuses any change to a snapshot after the document leaves draft.
 - Detail and print screens and the invoice PDF show the saved details.
 - Group party addresses and contacts are shown only to readers with `master.party` View in that company. Others see them as withheld.
