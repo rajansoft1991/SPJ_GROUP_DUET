@@ -654,11 +654,19 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 		return 0, rest, nil
 	}
 	batch := &pgx.Batch{}
+	var created []struct {
+		id              uuid.UUID
+		cat, code, name string
+	}
 	for _, p := range ready {
 		id, err := uuid.NewV7()
 		if err != nil {
 			return 0, nil, err
 		}
+		created = append(created, struct {
+			id              uuid.UUID
+			cat, code, name string
+		}{id, p.cat, p.code, p.name})
 		c, _ := refByCat(p.cat)
 		var parentID *uuid.UUID
 		if c.ParentRequired {
@@ -687,9 +695,6 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 			id, group, p.cat, parentID, p.code, p.name, NameKey(p.name), ref, aliases, user,
 			g("state_type"), g("capital"), g("capital_role"), g("additional_capital"), g("additional_capital_role"),
 			g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"))
-		details, _ := json.Marshal(map[string]any{"catalogue": p.cat, "code": p.code, "name": p.name, "import": true})
-		batch.Queue(`INSERT INTO audit_log (user_id, company_id, action, entity, entity_id, details, result)
-			VALUES ($1, NULL, 'master.reference_created', 'reference_entry', $2, $3, 'success')`, user, id.String(), details)
 	}
 	br := tx.SendBatch(ctx, batch)
 	for i := 0; i < batch.Len(); i++ {
@@ -700,6 +705,10 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 	}
 	if err := br.Close(); err != nil {
 		return 0, nil, err
+	}
+	for _, c := range created {
+		audit.Write(ctx, tx, audit.Entry{UserID: user, Action: "master.reference_created", Entity: "reference_entry", EntityID: c.id.String(),
+			Details: map[string]any{"catalogue": c.cat, "code": c.code, "name": c.name, "import": true}})
 	}
 	return len(ready), rest, nil
 }
