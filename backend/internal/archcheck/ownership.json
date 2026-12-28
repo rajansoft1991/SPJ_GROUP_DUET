@@ -492,7 +492,8 @@
   "proxy.ts": "identity",
   "test": "client-shell",
   "lib/menu-pump.ts": "inventory",
-  "lib/modules-build.ts": "client-shell"
+  "lib/modules-build.ts": "client-shell",
+  "lib/modules-build.test.ts": "client-shell"
  },
  "calls": [
   {

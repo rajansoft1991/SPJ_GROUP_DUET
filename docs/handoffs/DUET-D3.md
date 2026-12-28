@@ -225,3 +225,96 @@ Built on demo, synthetic data only. Acceptance rows C5a-C5r in docs/uat/DUET-UAT
     with an allow and a deny proof once it exists.
   - Frontend: one bundle still carries the pump screens; a Common-only frontend bundle is not built
     (menus and routes are hidden when the module is off or not installed).
+
+## Second review of e828fd6 (Rajan, 28 Dec): same draft PR #126 on demo
+
+Built on demo with synthetic data only. Acceptance rows C6a-C6v in docs/uat/DUET-UAT-PACK.md.
+
+### Base and migrations
+
+- duet-d3 now contains Common main `63d7e87` (#128: maker/pack stock 00103, supplier IRN and
+  E-Way Bill 00104, challan-billed stock returned to the dispatch godown), merged in (no rewrite).
+  The demo base `4acfc14` lacks those; #126 targets `demo`, so the PR diff against `demo` also
+  shows #125, #127 and #128 until `demo` is moved to main. Nothing in the combined build was
+  changed on the Common side for them; the full Common suite passes on the combined head.
+- Common migration for the plug-in registry: `00105_plugin_registry.sql` (was 00104 in
+  e828fd6, which Common has since used). Business module schemas stay outside Common's
+  migrations: Fuel station schema 1 `internal/pump/migrations/00001_fixed_pump.sql` (unchanged)
+  and schema 2 `00002_review_two.sql` (new), tracked in `plugin_pump_db_version`.
+- Old demo database (made by e828fd6): the release step first adopts it (plugin.AdoptLegacyDemo):
+  its version 104 records (goose and checksum, filename 00104_plugin_registry.sql) move to
+  `migration_history_archive` with the reason, and one `module.legacy_adopted` audit row is
+  written, in one transaction; the registry tables and every record stay. Common 00103 and 00104
+  then apply, and 00105 takes over the registry tables because the archive says they were
+  adopted; without that record it stops with the database's error (drift is never hidden). A
+  database from before the registry (00104_fixed_pump.sql) is refused unchanged.
+  Proof: TestDuetDemoUpgrade (real e828fd6 binary, demo seed, Fuel station schema 1 and pump rows,
+  then this build: every table keeps its rows, vouchers and pump rows exactly, migration history
+  kept, a second release changes nothing). TestDuetCleanInstallThenModule: clean install has no
+  module table; a module asked for afterwards is applied by the next release.
+- Fix found on the way: the release step applied a requested module install only when Common
+  also had a migration pending. It now applies it on every release. Apply refuses a missing
+  dependency or a database schema newer than the build, with a plain reason.
+
+### Module Administration
+
+- Frontend: pump pages are `page.mod-pump.tsx`; `next.config.ts` reads them as pages only when
+  `SPJ_MODULES` carries `pump` (default `pump`, the demo). `npm run build:common` builds Common
+  only; `npm run check:common-bundle` proves no pump or yard route, screen or menu entry is in it.
+  Backend: `go build -tags commononly` (TestCommonOnlyBuild).
+- Remove names a backup file in the deployment's backup folder. It must be from the last day,
+  readable by pg_restore, and hold the data of every table of the module and its migration
+  history. Every check, passed or failed, is a `plugin_backup_checks` row (size, SHA-256, tables
+  found) with an audit row; the remove records its passed check.
+- Safe order: module work holds a shared advisory lock for its transaction and checks installed,
+  company and branch state again under it; company or branch switch-off and remove take the
+  exclusive lock first. Proven both ways in TestBusinessModules (a running posting finishes and
+  the switch-off then refuses; a switch-off in progress makes the new day wait, then refuse with
+  module_state_changed, saving nothing).
+- Ledger and history: the day book reads pump vouchers with the module off, removed and
+  reinstalled; a build without the module labels them "Business module entry (source)".
+
+### Settlement and cash
+
+- A settlement takes no more than its mode's tenders of closed shifts up to its day, less its live
+  settlements; a shared bank account's balance or another mode's money is no measure (₹50,000 of
+  unrelated money in the same bank in TestFixedPumpShift). The list shows tendered, settled,
+  outstanding, reversed and the account balance apart. The same request key with another day,
+  destination, amount, number or charges account is a conflict; an exact retry returns the first.
+- A day manager's count that differs names who answers for it (a name or an employee); another
+  manager approves the resolution (recover from the employee under Salary advances, write off to
+  an expense, or take cash over as income), which posts one `pump.cashdiff` journal. The day
+  closes only once every difference is resolved.
+
+### Tanks, trips and corrections
+
+- One calculation (`tankFlow`) behind the dip book, the stock check and the DSR: receipts,
+  closed-shift sales, testing fuel poured into another tank (out of one, into the other), and
+  stock transfers out of a product's only tank at a branch. A waiting dip opens nothing.
+- Opening of a product in several tanks: each tank's first dip waits until one person proposes
+  the allocation (every tank, each with its first dip as evidence, the product's stock beside it)
+  and another approves it.
+- Bowser trip: start, filled, delivered, brought back, returned to a pump tank, still on the
+  bowser and remaining; failed and returned drops bill nothing. Fuel actually returned is linked
+  once to the pump tank receipt of the Common stock transfer that carried it back.
+- A closed shift found wrong is taken back as a whole (the branch's latest shift, its day open):
+  receipts and invoices cancelled on today's date (stock back, journals reversed), its cash and
+  cash-difference journals reversed, rows kept and marked reversed, orders count only standing
+  shifts. The next shift that day corrects it from the same readings and links back.
+
+### Contracts for Cursor (exact adapters in demo, synthetic proof)
+
+| Contract | What the module needs from Common | Adapter now | Proof |
+|---|---|---|---|
+| C-REG-1 | Common migration number for the plug-in registry, and the adoption rule for a demo database made before it was renumbered | 00105_plugin_registry.sql; plugin.AdoptLegacyDemo in release.Run before db.Migrate | TestDuetDemoUpgrade, TestReadinessSchemaDriftIsNotMasked |
+| C-REV-1 | Cancel a posted receipt and a posted invoice that a module made, inside the module's transaction, on a given date (today Common refuses module vouchers from Finance and Sales, and exports no such call) | commonCancelReceipt, commonCancelInvoice in internal/pump/correction.go: Common's own steps and engines in Common's order (allocations and events, stock.SalesInvoice, ledger.ReverseOn, e-invoice/e-way bill, settled and notes guards) | TestPumpShiftReversal |
+| C-HOLD-1 | Party credit hold (Rajan D4: manual block, credit limit, bill overdue more than 60 days, one-bill override) | pump.SetPartyHold: Common registers one function; the module asks before booking an order and billing a credit slip | TestFuelOnCallDelivery (synthetic hold) |
+| C-PAY-1 | Payroll reads what each employee owes under Salary advances (shift shortages, handover shortages recovered) instead of a typed other deduction | the Shortages list carries both, per employee | TestFixedPumpShift (E001 owes ₹150) |
+| C-POST-1 | A registered list of journal sources instead of the journal_entries source CHECK, so a Common migration that redefines the CHECK cannot drop a module's sources | Fuel station schema 2 adds its source to whatever the CHECK allows (never replacing Common's) | TestDuetDemoUpgrade, release suite |
+| C-BAK-1 | Backup folder contents check for a module remove | backup.Store.Contents (pg_restore --list), passed to moduleadmin as an interface | TestBusinessModules |
+
+### External dependencies, not tested here
+
+- The GST portal (e-invoice, e-way bill) and bank or oil company settlement files: none called.
+- Real devices and browsers for the screens: the cloud browser cannot open localhost; the screens
+  are covered by component tests (pump.test.tsx) and the API by the tests above.

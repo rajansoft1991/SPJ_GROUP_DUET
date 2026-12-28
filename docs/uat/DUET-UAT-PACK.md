@@ -91,6 +91,33 @@ Synthetic data, demo branch. Results are from the local runs on the final head; 
 | C5p | Work in flight holds company off, branch off and remove; the blocker shows on the screen | Administration > Business modules | TestBusinessModules | Pass |
 | C5q | Off and on keeps every record; remove needs a backup reference, keeps every table and row, and a compatible reinstall shows them again | POST /business-modules/{code}/remove, /install | TestBusinessModules | Pass |
 | C5r | A Common-only build carries no module package, table, row, permission, menu, route or journal source | go test -tags commononly ./cmd/api -run TestCommonOnlyBuild | TestCommonOnlyBuild | Pass |
+
+### Second review of PR #126 (28 Dec)
+
+| ID | Check | Screen or route | Test evidence | Result |
+|---|---|---|---|---|
+| C6a | Clean install on latest Common: Common 103, 104 and registry 105, no module table | api -release | TestDuetCleanInstallThenModule | Pass |
+| C6b | A module asked for is applied by the next release with no Common migration pending | Administration › Business modules › Install | TestDuetCleanInstallThenModule | Pass |
+| C6c | Old demo database (e828fd6) upgrades: rows, vouchers, pump data and migration history kept; old 104 record archived with reason and audit; second release changes nothing | api -release | TestDuetDemoUpgrade | Pass |
+| C6d | Registry tables present without an adopted record stop the release with the database's error | api -release | TestReadinessSchemaDriftIsNotMasked | Pass |
+| C6e | Common-only frontend build has no pump or yard page, route, screen or menu entry | npm run build:common; npm run check:common-bundle | check-common-bundle.mjs, modules-build.test.ts | Pass |
+| C6f | Remove refused without a backup, with a missing, unreadable, older than a day, or module-less backup; each check recorded | Business modules › Remove | TestBusinessModules | Pass |
+| C6g | Remove with a fresh real backup records its passed check (SHA-256, module tables) | Business modules › Remove | TestBusinessModules | Pass |
+| C6h | Running posting then switch-off: the switch-off waits, then refuses (open day) | PUT /admin/company/modules | TestBusinessModules | Pass |
+| C6i | Switch-off in progress then new day: the day waits, then refuses, nothing saved | POST /pump/days | TestBusinessModules | Pass |
+| C6j | Day book reads pump vouchers with the module off, removed and reinstalled | Finance › Day Book | TestFixedPumpShift | Pass |
+| C6k | Settlement limit is the mode's unsettled tenders, not a shared bank balance holding ₹50,000 of other money | Fuel station › Days › Settlements | TestFixedPumpShift | Pass |
+| C6l | Same request key with another amount, day, account or number is a conflict; exact retry returns the first | POST /pump/settlements | TestFixedPumpShift | Pass |
+| C6m | Settlement list shows tendered, settled, outstanding, reversed and balance | Settlements | TestFixedPumpShift | Pass |
+| C6n | Day manager's differing count needs a reason and who answers for it | Shift › Cash handover › Accept | TestFixedPumpShift | Pass |
+| C6o | Unresolved difference blocks day close; another manager approves recovery, posting one journal; day closes | Cash handover › Resolve difference | TestFixedPumpShift | Pass |
+| C6p | Testing fuel poured into another tank: DSR, tank book and stock check agree (T1 -5, T2 +5) | Reports › DSR; Tank dips | TestFixedPumpShift | Pass |
+| C6q | First dips of a two-tank product wait; allocation proposed by one, approved by another; proposer cannot approve | Tank dips › Opening allocation | TestFixedPumpShift | Pass |
+| C6r | Trip shows brought back 200 L, still on bowser 200 L, no invoice for failed or returned drops | Shift › Trip reconciliation | TestFuelOnCallDelivery | Pass |
+| C6s | Returned fuel linked once to the pump tank receipt of the return transfer; bowser book and stock 1,350 L | Trip reconciliation | TestFuelOnCallDelivery | Pass |
+| C6t | Closed shift taken back: receipt and invoice cancelled today, stock back, rows kept; earlier shift not past a later one | Shift › Take back | TestPumpShiftReversal | Pass |
+| C6u | Correcting shift opens from the same readings and links back; tank book never counts the reversed shift | Shift | TestPumpShiftReversal | Pass |
+| C6v | Party credit hold (synthetic, C-HOLD-1) refuses an order; payroll list shows ₹150 owed (C-PAY-1) | Delivery orders; Shortages | TestFuelOnCallDelivery, TestFixedPumpShift | Pass |
 | C4a | Closing posts each summary sale as an approved sales invoice to the cash party (stock and journal) and each cash, UPI or card tender as an approved receipt into the chosen cash or bank account, settling those invoices; closing again makes no second voucher | TestFixedPumpShift |
 | C5 | Day closes only after at least one shift and all shifts closed | TestFixedPumpShift |
 | C6 | Dip difference stays pending until a different user checks it; approving posts one stock adjustment; the next dip carries on from the checked level | TestFixedPumpShift |
