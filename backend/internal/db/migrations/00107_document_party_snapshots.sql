@@ -5,13 +5,13 @@
 -- challans and POS sales gain a snapshot of their own. Rows saved before this migration are left
 -- as they are: nothing is back-filled from today's masters.
 
+-- Only the addresses and contacts valid on the document's own date are taken, both ends included.
 -- +goose StatementBegin
 CREATE FUNCTION document_group_party(p_company uuid, p_party uuid, p_role text, p_date date) RETURNS jsonb
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
   g uuid;
   pcode text;
-  today date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
   addrs jsonb;
   conts jsonb;
 BEGIN
@@ -33,7 +33,7 @@ BEGIN
     INTO addrs
     FROM party_addresses a
    WHERE a.group_id = g AND a.party_id = p_party
-     AND a.valid_from <= GREATEST(p_date, today) AND (a.valid_to IS NULL OR a.valid_to >= p_date);
+     AND a.valid_from <= p_date AND (a.valid_to IS NULL OR a.valid_to >= p_date);
   SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
            'id', k.id, 'purpose', k.purpose, 'name', k.name, 'designation', k.designation,
            'countryCode', k.country_code, 'mobile', k.mobile1, 'mobile2', k.mobile2, 'mobile3', k.mobile3, 'mobile4', k.mobile4, 'whatsapp', k.whatsapp,
@@ -41,7 +41,7 @@ BEGIN
     INTO conts
     FROM party_contacts k
    WHERE k.group_id = g AND k.party_id = p_party
-     AND k.valid_from <= GREATEST(p_date, today) AND (k.valid_to IS NULL OR k.valid_to >= p_date);
+     AND k.valid_from <= p_date AND (k.valid_to IS NULL OR k.valid_to >= p_date);
   RETURN jsonb_build_object('status', 'captured', 'partyId', p_party, 'partyCode', pcode,
                             'addresses', addrs, 'contacts', conts);
 END

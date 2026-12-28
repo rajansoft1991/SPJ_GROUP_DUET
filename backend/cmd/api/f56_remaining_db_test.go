@@ -521,3 +521,88 @@ func TestF56PartySnapshots(t *testing.T) {
 		t.Fatalf("another company read the invoice: %s", b)
 	}
 }
+
+// TestF56BackdatedPartySnapshots: a backdated voucher takes only the addresses and contacts valid
+// on its own date, both ends of a validity included, and a conversion keeps its source's snapshot.
+func TestF56BackdatedPartySnapshots(t *testing.T) {
+	w := newBillingWorld(t)
+	f56Stock(t, w)
+	party, _ := f56Party(t, w)
+	addr := func(line, from string, to any) {
+		w.run(`INSERT INTO party_addresses (group_id, party_id, purpose, line1, valid_from, valid_to) VALUES ($1, $2, 'billing', $3, $4, $5)`, w.g, party, line, from, to)
+	}
+	contact := func(name, from string, to any) {
+		w.run(`INSERT INTO party_contacts (group_id, party_id, purpose, name, mobile1, valid_from, valid_to) VALUES ($1, $2, 'main', $3, '9876500001', $4, $5)`, w.g, party, name, from, to)
+	}
+	addr("StartsThatDay", w.day, nil)
+	addr("EndsThatDay", "2026-04-01", w.day)
+	addr("ExpiredBefore", "2026-04-01", "2026-06-14")
+	addr("StartsAfter", "2026-06-16", nil)
+	contact("StartsThatDayContact", w.day, w.day)
+	contact("ExpiredContact", "2026-04-01", "2026-06-14")
+	// Added later with the default validity, which is the day it is entered.
+	w.run(`INSERT INTO party_contacts (group_id, party_id, purpose, name, mobile1) VALUES ($1, $2, 'main', 'LaterContact', '9876500002')`, w.g, party)
+
+	check := func(what, snap string) {
+		t.Helper()
+		for _, want := range []string{"StartsThatDay\"", "EndsThatDay", "StartsThatDayContact"} {
+			if !strings.Contains(snap, want) {
+				t.Fatalf("%s lacks %s: %s", what, want, snap)
+			}
+		}
+		for _, not := range []string{"ExpiredBefore", "StartsAfter", "ExpiredContact", "LaterContact", "AddedLater"} {
+			if strings.Contains(snap, not) {
+				t.Fatalf("%s holds %s: %s", what, not, snap)
+			}
+		}
+	}
+	create := func(path string, body any) string {
+		t.Helper()
+		return w.field(w.must(201, "POST", w.base+path, body), "id")
+	}
+	opts := f56JSON(t, w.must(200, "GET", w.base+"/finance/payments/options", nil))
+	acct := opts["accounts"].([]any)[0].(map[string]any)["id"]
+	quo := create("/sales/quotations", w.quote)
+	po := create("/purchase/orders", w.purchaseOrder)
+	inv := create("/sales/invoices", w.invoice)
+	bill := create("/purchase/bills", w.bill)
+	ch := create("/sales/delivery-challans", map[string]any{"branchId": w.br.String(), "customerId": w.cust, "challanDate": w.day,
+		"lines": []map[string]any{{"itemId": w.item, "quantity": "1"}}})
+	pay := create("/finance/payments", map[string]any{"kind": "receipt", "branchId": w.br.String(), "partyId": w.cust, "accountId": acct,
+		"date": w.day, "amount": "100", "mode": "cash"})
+	for _, d := range []struct{ table, col, id string }{
+		{"orders", "party", quo}, {"orders", "party", po}, {"sales_invoices", "customer", inv}, {"purchase_bills", "supplier", bill},
+		{"delivery_challans", "customer", ch}, {"payments", "party_snapshot", pay},
+	} {
+		check(d.table, f56Text(t, w, `SELECT `+d.col+`::text FROM `+d.table+` WHERE id = $1`, d.id))
+	}
+	for _, d := range []struct{ path, id string }{{"/sales/quotations", quo}, {"/purchase/orders", po}, {"/sales/invoices", inv}, {"/purchase/bills", bill}} {
+		f56Approve(t, w, d.path, d.id)
+	}
+	posted := f56Text(t, w, `SELECT customer::text FROM sales_invoices WHERE id = $1`, inv)
+
+	// A contact entered afterwards with a validity reaching back does not reach posted or converted vouchers.
+	contact("AddedLater", "2026-04-01", nil)
+	later := "2026-06-20"
+	so := create("/sales/quotations/"+quo+"/convert", map[string]any{"documentDate": later})
+	f56Approve(t, w, "/sales/orders", so)
+	convInv := create("/sales/orders/"+so+"/convert", map[string]any{"documentDate": later})
+	convBill := create("/purchase/orders/"+po+"/convert", map[string]any{"documentDate": later, "supplierInvoiceNo": "BD1", "supplierInvoiceDate": later})
+	cn := create("/sales/credit-notes", map[string]any{"docId": inv, "noteDate": later, "reason": "return", "notes": "Synthetic",
+		"lines": []map[string]any{{"docLineNo": 1, "quantity": "1", "rate": "100"}}})
+	for _, d := range []struct{ table, col, id string }{
+		{"orders", "party", so}, {"sales_invoices", "customer", convInv}, {"purchase_bills", "supplier", convBill}, {"notes", "party", cn},
+	} {
+		check("converted "+d.table, f56Text(t, w, `SELECT `+d.col+`::text FROM `+d.table+` WHERE id = $1`, d.id))
+	}
+	if f56Text(t, w, `SELECT customer::text FROM sales_invoices WHERE id = $1`, inv) != posted {
+		t.Fatal("a posted snapshot changed")
+	}
+
+	// A new voucher on the later date takes what is valid then.
+	fresh := create("/sales/invoices", map[string]any{"branchId": w.br.String(), "customerId": w.cust, "invoiceDate": later, "dueDate": later, "lines": w.line})
+	snap := f56Text(t, w, `SELECT customer::text FROM sales_invoices WHERE id = $1`, fresh)
+	if !strings.Contains(snap, "StartsAfter") || !strings.Contains(snap, "AddedLater") || strings.Contains(snap, "EndsThatDay") || strings.Contains(snap, "StartsThatDayContact") {
+		t.Fatalf("later voucher: %s", snap)
+	}
+}
