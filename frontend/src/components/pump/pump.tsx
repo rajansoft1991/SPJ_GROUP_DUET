@@ -37,10 +37,12 @@ type Setup = {
   lossLimits?: { itemId: string; item: string; pct: string }[];
   expenseAccounts?: { id: string; name: string }[];
   recoveryAccounts?: { id: string; name: string }[];
+  incomeAccounts?: { id: string; name: string }[];
   dayManagers?: { id: string; name: string }[];
 };
 type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
-  counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null };
+  counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null;
+  responsible?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
@@ -586,9 +588,10 @@ export function PumpDaysView() {
 }
 
 type SettlementList = { rows: { id: string; day: string; mode: string; reversed: string | null; from: string; to: string; gross: string; charges: string; net: string; reference: string | null; entryNo: string | null }[];
-  pending: { mode: string; account: string; tendered: string; settled: string; balance: string }[] };
+  pending: { mode: string; account: string; tendered: string; settled: string; outstanding?: string; reversed?: string; balance: string }[] };
 
 const modeNames: Record<string, string> = { upi: "UPI", card: "Card", fleet: "Fleet card" };
+const resolutionNames: Record<string, string> = { recover: "recovered from the employee", write_off: "written off", excess_income: "taken as income" };
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : "");
 
 // Card, UPI and fleet card settlements: the bank or oil company paying out a clearing account, less
@@ -621,7 +624,7 @@ function Settlements({ branch }: { branch: string }) {
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-1 text-sm">
-            {d.pending.map((p) => <div key={p.mode} data-pending-mode={p.mode}>{modeNames[p.mode]} ({p.account}): tendered ₹{p.tendered}, settled ₹{p.settled}, the account holds ₹{p.balance}</div>)}
+            {d.pending.map((p) => <div key={p.mode} data-pending-mode={p.mode}>{modeNames[p.mode]} ({p.account}): tendered ₹{p.tendered}, settled ₹{p.settled}, outstanding ₹{p.outstanding ?? "—"}, reversed ₹{p.reversed ?? "0.00"}; the account holds ₹{p.balance} (a settlement takes no more than the outstanding)</div>)}
             {d.rows.map((r) => (
               <div key={r.id} data-settlement-row={r.id} className={r.reversed ? "text-muted-foreground line-through" : undefined}>
                 {r.day.split("-").reverse().join("/")} · {modeNames[r.mode]} · {r.from} → {r.to}: ₹{r.gross} less ₹{r.charges} = ₹{r.net}{r.reference ? ` · ${r.reference}` : ""}{r.entryNo ? ` · ${r.entryNo}` : ""}
@@ -677,6 +680,23 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
             {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
             {h.counted !== null ? ` · counted ₹${h.counted}${h.difference && h.difference !== "0.00" ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
             {h.note ? ` · ${h.note}` : ""}
+            {h.responsible ? ` · answers for it: ${h.responsible}` : ""}
+            {h.resolution ? ` · resolved: ${resolutionNames[h.resolution] ?? h.resolution}${h.resolvedBy ? ` by ${h.resolvedBy}` : ""}${h.entryNo ? ` (${h.entryNo})` : ""}` : ""}
+            {h.stage === "day" && h.acceptedAt && h.difference && h.difference !== "0.00" && !h.resolution && (
+              <Button size="sm" variant="ghost" className="ml-2" data-resolve={h.id} onClick={() => {
+                const short = h.difference!.startsWith("-");
+                const kind = short ? window.prompt("Settle the shortage: type recover (from the employee) or write_off", "recover") : "excess_income";
+                if (!kind) return;
+                const accounts = kind === "write_off" ? setup.data?.expenseAccounts ?? [] : kind === "excess_income" ? setup.data?.incomeAccounts ?? [] : [];
+                let accountId = "";
+                if (accounts.length) {
+                  const pick = window.prompt(`Account: ${accounts.map((a, i) => `${i + 1}. ${a.name}`).join("  ")}`, "1");
+                  accountId = accounts[Number(pick) - 1]?.id ?? "";
+                }
+                const note = window.prompt("What was decided") ?? "";
+                run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
+              }}>Resolve difference</Button>
+            )}
           </div>
         ))}
       </div>
@@ -703,8 +723,10 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
           {toDay && (
             <Button size="sm" variant="ghost" onClick={() => {
               const counted = window.prompt("The amount you counted"); if (!counted) return;
-              const note = counted === toDay.amount ? "" : window.prompt("Why your count differs") ?? "";
-              run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: { counted, note } });
+              const differs = counted !== toDay.amount;
+              const note = differs ? window.prompt("Why your count differs") ?? "" : "";
+              const responsible = differs ? window.prompt("Who answers for the difference (name)") ?? "" : "";
+              run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: { counted, note, responsible } });
             }}>Accept as day manager</Button>
           )}
         </div>
@@ -844,6 +866,11 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const waiting = shift.check.problems.some((p) => p.includes("waits for approval"));
+  const takeBack = useMutation({
+    mutationFn: (reason: string) => call<{ receipts: string[]; invoices: string[] }>(`shifts/${shift.id}/reverse`, "POST", { reason }),
+    onSuccess: (r) => { toast.success(`Shift taken back: ${r.invoices.length} invoice(s) and ${r.receipts.length} receipt(s) cancelled today. Open the next shift to correct it.`); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   const close = useMutation({
     mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
     onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); },
@@ -855,7 +882,11 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   return (
     <div className="space-y-4">
       <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${open ? "Open" : "Closed"}.`}
-        actions={!open ? <Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button> : <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
+        actions={!open ? <><Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>
+          {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
+            const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
+            if (reason) takeBack.mutate(reason);
+          }}>Take back</Button>}</> : <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
       <Card className="overflow-x-auto p-3">
@@ -999,6 +1030,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       )}
       <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
       <CashHandovers shift={shift} salesmen={salesmen} />
+      {shift.delivery && shift.status !== "open" && <TripCard shiftId={shift.id} />}
       <Card className="p-3">
         <h2 className="mb-2 font-medium">Stock and cash check</h2>
         <Table>
@@ -1302,7 +1334,7 @@ type Report = {
 };
 type Trip = { shiftId: string; day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
 type Dsr = {
-  rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; sales: string;
+  rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; testingTransfer?: string; sales: string;
     book: string | null; closing: string | null; variation: string | null; variationPct: string | null; limitPct?: string | null; beyond?: boolean }[];
   totals: { tank: string; product: string; receipts: string; sales: string; testing: string; variation: string; variationPct: string | null; beyond?: boolean }[];
 };
@@ -1420,13 +1452,13 @@ export function PumpReportView() {
               <Button size="sm" variant="outline" className="print:hidden" onClick={() => downloadFile(`/c/${companyId}/pump/report/dsr?branch=${branch}&from=${from}&to=${to}&format=xlsx`, branchId).catch((e) => toast.error(errorMessage(e)))}>Excel</Button></div>
             {d.rows.length === 0 ? <p className="text-sm text-muted-foreground">No pump day in these dates.</p> : (
               <Table>
-                <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening dip</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH><TH>Allowed</TH></tr></THead>
+                <THead><tr><TH>Day</TH><TH>Tank</TH><TH>Opening</TH><TH>Receipts</TH><TH>Meter</TH><TH>Testing</TH><TH>Testing between tanks</TH><TH>Sales</TH><TH>Book</TH><TH>Closing dip</TH><TH>Variation</TH><TH>%</TH><TH>Allowed</TH></tr></THead>
                 <tbody>
                   {d.rows.map((r) => (
                     <TR key={`${r.day}-${r.tank}`} data-dsr={`${r.day}-${r.tank}`}>
                       <TD>{r.day.split("-").reverse().join("/")}</TD><TD><code>{r.tank}</code> · {r.product}</TD>
                       <TD className="tabular-nums">{r.opening ?? "—"}</TD><TD className="tabular-nums">{r.receipts}</TD><TD className="tabular-nums">{r.meter}</TD>
-                      <TD className="tabular-nums">{r.testing}</TD><TD className="tabular-nums">{r.sales}</TD><TD className="tabular-nums">{r.book ?? "—"}</TD>
+                      <TD className="tabular-nums">{r.testing}</TD><TD className="tabular-nums">{r.testingTransfer ?? "0.000"}</TD><TD className="tabular-nums">{r.sales}</TD><TD className="tabular-nums">{r.book ?? "—"}</TD>
                       <TD className="tabular-nums">{r.closing ?? "—"}</TD><TD className="tabular-nums">{r.variation ?? "—"}</TD><TD className="tabular-nums">{r.variationPct ?? ""}</TD>
                       <TD>{r.limitPct ? `${r.limitPct}%` : ""} {r.beyond && <Badge tone="danger">Beyond</Badge>}</TD>
                     </TR>
@@ -1434,7 +1466,7 @@ export function PumpReportView() {
                   {d.totals.map((t) => (
                     <TR key={`total-${t.tank}`}>
                       <TD className="font-medium">Total</TD><TD><code>{t.tank}</code> · {t.product}</TD><TD /><TD className="tabular-nums font-medium">{t.receipts}</TD><TD />
-                      <TD className="tabular-nums">{t.testing}</TD><TD className="tabular-nums font-medium">{t.sales}</TD><TD /><TD />
+                      <TD className="tabular-nums">{t.testing}</TD><TD /><TD className="tabular-nums font-medium">{t.sales}</TD><TD /><TD />
                       <TD className="tabular-nums font-medium">{t.variation}</TD><TD className="tabular-nums">{t.variationPct ?? ""}</TD>
                       <TD>{t.beyond && <Badge tone="danger">Beyond</Badge>}</TD>
                     </TR>
@@ -1481,6 +1513,109 @@ export function PumpReportView() {
         )}
       </Loaded>
     </div>
+  );
+}
+
+type TripView = { shift: number; status: string; slips: number; invoices: number; failedAttempts: number;
+  tanks: { tank: string; start: string | null; filled: string; delivered: string; returnedOn: string; returned: string; stillOn: string; remaining: string | null }[];
+  attempts: { id: string; orderNo: number; outcome: string; litres: string; reason: string; returned: string | null }[] };
+
+// A bowser trip: what it held and was filled with, delivered, brought back from returned drops, and
+// what of that reached a pump tank again by a stock transfer, linked once to that tank's receipt.
+function TripCard({ shiftId }: { shiftId: string }) {
+  const { company } = useCompany();
+  const q = usePump<TripView>(`shifts/${shiftId}/trip`, true);
+  const [pumpBranch, setPumpBranch] = useState("");
+  const receipts = usePump<Receipt[]>(`receipts?branch=${pumpBranch}`, !!pumpBranch);
+  const { call, refresh } = usePumpCall();
+  const link = useMutation({
+    mutationFn: ({ attempt, receiptId, litres }: { attempt: string; receiptId: string; litres: string }) => call(`attempts/${attempt}/return`, "POST", { receiptId, litres }),
+    onSuccess: () => { toast.success("Returned fuel linked to the tank receipt."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  void company;
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Trip reconciliation</h2>
+      <Loaded query={q}>
+        {(t) => (
+          <div className="space-y-1 text-sm">
+            <div>{t.slips} delivery slip(s), {t.invoices} invoice(s); {t.failedAttempts} failed drop(s), never billed.</div>
+            {t.tanks.map((b) => (
+              <div key={b.tank} data-trip-tank={b.tank}>
+                <code>{b.tank}</code>: started {b.start ?? "—"} L, filled {b.filled} L, delivered {b.delivered} L, brought back {b.returnedOn} L, returned to a pump tank {b.returned} L,
+                still on the bowser {b.stillOn} L; book at the end {b.remaining ?? "—"} L
+              </div>
+            ))}
+            {t.attempts.filter((a) => a.outcome === "returned").map((a) => (
+              <div key={a.id} data-trip-attempt={a.id} className="flex flex-wrap items-center gap-2">
+                <span>Order {a.orderNo}: {a.litres} L brought back ({a.reason}){a.returned ? `, ${a.returned} L returned to a tank` : ""}</span>
+                {!a.returned && (
+                  <>
+                    <BranchPick value={pumpBranch} onChange={setPumpBranch} />
+                    <Select aria-label={`Receipt for order ${a.orderNo}`} defaultValue="" onChange={(e) => { if (e.target.value) link.mutate({ attempt: a.id, receiptId: e.target.value, litres: a.litres }); }}>
+                      <option value="">Tank receipt of the return transfer</option>
+                      {(receipts.data ?? []).filter((r) => r.supplier.startsWith("Transfer from")).map((r) => <option key={r.id} value={r.id}>{r.tank} · {r.billNo} · {r.received} L</option>)}
+                    </Select>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Loaded>
+    </Card>
+  );
+}
+
+type OpeningRow = { id: string; item: string; itemId: string; tank: string; litres: string; dipAt: string; bookLitres: string; status: string; proposedBy: string; checkedBy: string | null };
+
+// Opening stock of a product held in several tanks: each tank's first dip waits until one person
+// proposes the allocation (every tank with its first dip) and another approves it.
+function OpeningAllocation({ branch, tanks, dips }: { branch: string; tanks: Setup["tanks"]; dips: Dip[] }) {
+  const q = usePump<OpeningRow[]>(`opening-allocations?branch=${branch}`, !!branch);
+  const { call, refresh } = usePumpCall();
+  const run = useMutation({
+    mutationFn: ({ path, body }: { path: string; body: Record<string, unknown> }) => call(path, "POST", body),
+    onSuccess: () => { toast.success("Opening allocation saved."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const byItem = new Map<string, Setup["tanks"]>();
+  for (const t of tanks.filter((t) => t.active)) byItem.set(t.itemId, [...(byItem.get(t.itemId) ?? []), t]);
+  const multi = [...byItem.entries()].filter(([, ts]) => ts.length > 1);
+  if (multi.length === 0) return null;
+  return (
+    <Card className="p-3">
+      <h2 className="mb-1 font-medium">Opening allocation</h2>
+      <p className="mb-2 text-sm text-muted-foreground">A product in several tanks: each tank&apos;s first dip opens its book only once the allocation is proposed by one person and approved by another.</p>
+      <Loaded query={q}>
+        {(rows) => (
+          <div className="space-y-2 text-sm">
+            {multi.map(([itemId, ts]) => {
+              const mine = rows.filter((r) => r.itemId === itemId && r.status !== "rejected");
+              const firsts = ts.map((t) => dips.filter((d) => d.tank === t.code && d.status === "pending").sort((a, b) => a.measuredAt.localeCompare(b.measuredAt))[0]);
+              return (
+                <div key={itemId} data-opening={itemId}>
+                  <div className="font-medium">{ts[0].item}</div>
+                  {mine.map((r) => <div key={r.id}><code>{r.tank}</code>: {r.litres} L (stock then {r.bookLitres} L) · {r.status} · proposed by {r.proposedBy}{r.checkedBy ? `, checked by ${r.checkedBy}` : ""}</div>)}
+                  {mine.length === 0 && (firsts.every(Boolean) ? (
+                    <Button size="sm" onClick={() => run.mutate({ path: "opening-allocations", body: { branchId: branch, itemId, lines: ts.map((t, i) => ({ tankId: t.id, dipId: firsts[i]!.id })) } })}>
+                      Propose from the first dips ({ts.map((t, i) => `${t.code} ${firsts[i]!.measured} L`).join(", ")})
+                    </Button>
+                  ) : <div className="text-muted-foreground">Take the first dip of every tank of this product first.</div>)}
+                  {mine.some((r) => r.status === "proposed") && (
+                    <div className="mt-1 flex gap-2">
+                      <Button size="sm" onClick={() => { const reason = window.prompt("What did you check?"); if (reason) run.mutate({ path: "opening-allocations/check", body: { branchId: branch, itemId, approve: true, reason } }); }}>Approve</Button>
+                      <Button size="sm" variant="ghost" onClick={() => { const reason = window.prompt("Why reject it?"); if (reason) run.mutate({ path: "opening-allocations/check", body: { branchId: branch, itemId, approve: false, reason } }); }}>Reject</Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Loaded>
+    </Card>
   );
 }
 
@@ -1564,6 +1699,7 @@ export function PumpDipsView() {
           </Card>
         )}
       </Loaded>
+      {branch && q.data && <OpeningAllocation branch={branch} tanks={setup.data?.tanks ?? []} dips={q.data} />}
       {branch && <StockCheck branch={branch} />}
       <TankerReceipts branch={branch} tanks={(setup.data?.tanks ?? []).filter((t) => t.active)} />
       <ShortageClaims branch={branch} setup={setup.data} />

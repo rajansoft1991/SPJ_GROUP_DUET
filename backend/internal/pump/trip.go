@@ -130,6 +130,14 @@ func (h *Handler) tripReconcile(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
+	type attempt struct {
+		ID       uuid.UUID `json:"id"`
+		OrderNo  int       `json:"orderNo"`
+		Outcome  string    `json:"outcome"`
+		Litres   string    `json:"litres"`
+		Reason   string    `json:"reason"`
+		Returned *string   `json:"returned"` // litres linked to a pump tank's receipt
+	}
 	type tankLine struct {
 		Tank       string  `json:"tank"`
 		Start      *string `json:"start"`      // the bowser's book when the trip opened
@@ -147,7 +155,8 @@ func (h *Handler) tripReconcile(w http.ResponseWriter, r *http.Request) {
 		Invoices       int        `json:"invoices"`       // invoices its deliveries posted as
 		FailedAttempts int        `json:"failedAttempts"` // drops that found nobody: never billed
 		Tanks          []tankLine `json:"tanks"`
-	}{Tanks: []tankLine{}}
+		Attempts       []attempt  `json:"attempts"`
+	}{Tanks: []tankLine{}, Attempts: []attempt{}}
 	q := begin(r)
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		var branch uuid.UUID
@@ -161,6 +170,18 @@ func (h *Handler) tripReconcile(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := tx.QueryRow(q.ctx, `SELECT (SELECT count(*) FROM pump_credit_slips WHERE shift_id = $1), (SELECT count(DISTINCT invoice_id) FROM pump_credit_slips WHERE shift_id = $1 AND invoice_id IS NOT NULL),
 			(SELECT count(*) FROM pump_delivery_attempts WHERE shift_id = $1 AND outcome = 'failed')`, shift).Scan(&out.Slips, &out.Invoices, &out.FailedAttempts); err != nil {
+			return err
+		}
+		arows, err := tx.Query(q.ctx, `SELECT x.id, o.order_no, x.outcome, trim_scale(x.litres)::text, x.reason, trim_scale(k.litres)::text
+			FROM pump_delivery_attempts x JOIN pump_orders o ON o.id = x.order_id LEFT JOIN pump_return_links k ON k.attempt_id = x.id
+			WHERE x.shift_id = $1 ORDER BY x.created_at`, shift)
+		if err != nil {
+			return err
+		}
+		if out.Attempts, err = pgx.CollectRows(arows, func(r pgx.CollectableRow) (attempt, error) {
+			var x attempt
+			return x, r.Scan(&x.ID, &x.OrderNo, &x.Outcome, &x.Litres, &x.Reason, &x.Returned)
+		}); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `SELECT id, code FROM pump_tanks WHERE branch_id = $1 AND kind = 'bowser' ORDER BY code`, branch)

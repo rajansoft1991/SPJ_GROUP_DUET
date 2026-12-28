@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import { PLUGIN_MODULES } from "./modules-build";
 import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
@@ -207,7 +208,9 @@ describe("no link to an unbuilt feature", () => {
   it("every page and new-entry link has its own built screen (never the generic placeholder frame)", async () => {
     const { existsSync } = await import("node:fs");
     for (const x of [...DESTINATIONS, ...ACTIONS_NEW]) {
-      const file = `src/app/c/[companyId]/${x.path.split("?")[0]}/page.tsx`;
+      // A plug-in module's pages are page.mod-<module>.tsx, read as pages only in a build with it.
+      const dir = `src/app/c/[companyId]/${x.path.split("?")[0]}`;
+      const file = (PLUGIN_MODULES as readonly string[]).includes(x.module) ? `${dir}/page.mod-${x.module}.tsx` : `${dir}/page.tsx`;
       expect(existsSync(file), `${x.key}: ${file}`).toBe(true);
     }
   });

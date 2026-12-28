@@ -233,7 +233,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/modules-build.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
@@ -292,13 +292,13 @@ flowchart TD
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
 - Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_settlements`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
+- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_loss_limits`, `pump_measure_checks`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_bills`, `pump_shifts`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
+- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
 - Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/moduleadmin`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_branches`, `plugin_installs`, `voucher_number_rewrites`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_backup_checks`, `plugin_branches`, `plugin_installs`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -468,7 +468,7 @@ flowchart TD
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
 | operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
-| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches | company, branch and business type context |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
 | operations | sales | customers | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
@@ -517,10 +517,10 @@ flowchart TD
 | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
 | hr | masters | identity_attachments | employee papers use the shared identity attachment table |
 | inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
-| inventory | accounting | payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as |
+| inventory | accounting | payment_allocations, payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1) |
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
-| shared-libraries | organisation | plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed |
+| shared-libraries | organisation | modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
 | shared-libraries | platform | migration_checksums | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its old version 104 record) |
 
 ### Existing cross-module writes (reviewed exceptions)

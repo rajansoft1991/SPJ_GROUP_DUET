@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -24,7 +25,6 @@ import (
 	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
-	"spjerp/internal/backup"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/plugin"
@@ -33,12 +33,18 @@ import (
 // Handler serves the business module dashboard.
 type Handler struct {
 	pool    *pgxpool.Pool
-	backups *backup.Store
+	backups Backups
 }
 
-// New makes the handler. backups is the deployment's backup folder, where the backup a remove names
-// must be (nil: removes are refused).
-func New(pool *pgxpool.Pool, backups *backup.Store) *Handler {
+// Backups is the deployment's backup folder as a remove checks it (internal/backup's Store, passed
+// in by the composition root so this package does not call the operations module).
+type Backups interface {
+	Path(name string) (string, error)                          // the full path of a backup file there
+	Contents(ctx context.Context, path string) (string, error) // pg_restore's table of contents of it
+}
+
+// New makes the handler. backups is where the backup a remove names must be (nil: removes are refused).
+func New(pool *pgxpool.Pool, backups Backups) *Handler {
 	return &Handler{pool: pool, backups: backups}
 }
 
@@ -465,7 +471,7 @@ func (h *Handler) checkBackup(ctx context.Context, m plugin.Module, name string,
 		}
 		return uuid.Nil, &httpx.Problem{Status: http.StatusUnprocessableEntity, Code: "backup_not_verified", Message: reason}
 	}
-	if h.backups == nil {
+	if h.backups == nil || reflectNil(h.backups) {
 		return refuse(0, "", nil, "This server has no backup folder set, so the backup cannot be checked; nothing was removed.", 0)
 	}
 	path, err := h.backups.Path(name)
@@ -578,4 +584,9 @@ func removeBlock(ctx context.Context, tx pgx.Tx, code string) error {
 		return &httpx.Problem{Status: http.StatusConflict, Code: "still_on", Message: "Switch it off for every company first; it is on for " + strings.Join(on, ", ") + "."}
 	}
 	return nil
+}
+
+func reflectNil(b Backups) bool {
+	v := reflect.ValueOf(b)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }

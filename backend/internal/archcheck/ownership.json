@@ -348,7 +348,10 @@
   "plugin_installs": "organisation",
   "plugin_branches": "organisation",
   "yard_notes": "operations",
-  "migration_history_archive": "platform"
+  "migration_history_archive": "platform",
+  "plugin_backup_checks": "organisation",
+  "pump_opening_allocations": "inventory",
+  "pump_return_links": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -487,7 +490,9 @@
   "lib/use-document-title.ts": "client-shell",
   "lib/utils.ts": "client-shell",
   "proxy.ts": "identity",
-  "test": "client-shell"
+  "test": "client-shell",
+  "lib/menu-pump.ts": "inventory",
+  "lib/modules-build.ts": "client-shell"
  },
  "calls": [
   {
@@ -1335,8 +1340,7 @@
     "companies",
     "company_groups",
     "locations",
-    "modules",
-    "plugin_branches"
+    "modules"
    ]
   },
   {
@@ -1797,8 +1801,9 @@
   {
    "from": "inventory",
    "to": "accounting",
-   "via": "Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as",
+   "via": "Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1)",
    "tables": [
+    "payment_allocations",
     "payments"
    ]
   },
@@ -1822,8 +1827,10 @@
   {
    "from": "shared-libraries",
    "to": "organisation",
-   "via": "Duet D3: the plug-in module registry reads and records which modules are installed",
+   "via": "Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches",
    "tables": [
+    "modules",
+    "plugin_branches",
     "plugin_installs"
    ]
   },

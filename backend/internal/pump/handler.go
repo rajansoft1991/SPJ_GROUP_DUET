@@ -342,7 +342,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		}
 		out["tenderAccounts"] = accounts
 		// Where settlement charges go (expenses), and where a recovered claim is credited (income or expenses).
-		for key, groups := range map[string][]string{"expenseAccounts": {"direct_expenses", "indirect_expenses"}, "recoveryAccounts": {"other_income", "direct_expenses", "indirect_expenses"}} {
+		for key, groups := range map[string][]string{"expenseAccounts": {"direct_expenses", "indirect_expenses"}, "recoveryAccounts": {"other_income", "direct_expenses", "indirect_expenses"}, "incomeAccounts": {"other_income"}} {
 			rows, err := tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM accounts WHERE company_id = $1 AND group_code = ANY ($2) AND is_active ORDER BY code`, q.company, groups)
 			if err != nil {
 				return err

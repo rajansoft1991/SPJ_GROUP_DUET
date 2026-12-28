@@ -9,6 +9,24 @@
 --     version, or removed (its data kept; a compatible reinstall shows it again).
 --   * plugin_branches: inside a company that has a module on, the branches it is switched on at.
 -- +goose Up
+-- The registry's tables already there are taken over only when the release adopted them from an
+-- earlier Duet demo build (its archived version 104 record says so). Otherwise they are drift, and
+-- the migration stops with the database's error rather than hide it.
+-- +goose StatementBegin
+DO $$
+DECLARE adopted boolean := false;
+BEGIN
+  IF to_regclass('plugin_installs') IS NOT NULL THEN
+    IF to_regclass('migration_history_archive') IS NOT NULL THEN
+      EXECUTE $q$SELECT EXISTS (SELECT 1 FROM migration_history_archive WHERE version_id = 104 AND filename = '00104_plugin_registry.sql')$q$ INTO adopted;
+    END IF;
+    IF NOT adopted THEN
+      RAISE EXCEPTION 'plugin_installs already exists, but no earlier Duet demo build''s registry was adopted; the schema has drifted'
+        USING ERRCODE = 'duplicate_table';
+    END IF;
+  END IF;
+END $$;
+-- +goose StatementEnd
 CREATE TABLE IF NOT EXISTS plugin_installs (
   code          text PRIMARY KEY CHECK (code ~ '^[a-z][a-z0-9_]{1,30}$'),
   version       text NOT NULL CHECK (char_length(version) BETWEEN 1 AND 20),
