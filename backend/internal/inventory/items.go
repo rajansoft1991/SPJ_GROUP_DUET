@@ -57,6 +57,8 @@ type item struct {
 	Product   *itemProduct `json:"product"`
 	CreatedAt time.Time    `json:"createdAt"`
 	UpdatedAt *time.Time   `json:"updatedAt"`
+	CreatedBy string       `json:"createdBy"`
+	UpdatedBy *string      `json:"updatedBy"`
 }
 
 // Units come from the group's Unit of Measure master (MASTER-02, package masters). An item keeps the
@@ -86,6 +88,8 @@ func unitMissing(unit string) string {
 // itemFilter: $1 search, $2 kind, $3 status, $4 working branch, $5 low stock only.
 var itemFrom = `
 	FROM items i
+	LEFT JOIN users cu ON cu.id = i.created_by
+	LEFT JOIN users uu ON uu.id = i.updated_by
 	LEFT JOIN LATERAL (SELECT sum(m.qty) AS q, count(*) AS n FROM stock_moves m
 	                    WHERE m.item_id = i.id AND ($4::uuid IS NULL OR m.branch_id = $4)) s ON true
 	WHERE ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
@@ -104,14 +108,15 @@ var itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, i.sale_price::
 	i.reorder_level::text, COALESCE((SELECT jsonb_object_agg(bl.branch_id::text, bl.reorder_level::text) FROM item_branch_levels bl WHERE bl.item_id = i.id), '{}'::jsonb),
 	i.is_active, COALESCE(s.q, 0)::text, ` + itemLow + `,
 	EXISTS (SELECT 1 FROM stock_moves x WHERE x.item_id = i.id), i.created_at, i.updated_at,
-	(SELECT json_build_object('id', p.id, 'code', p.code, 'name', p.name) FROM products p WHERE p.id = i.product_id)`
+	(SELECT json_build_object('id', p.id, 'code', p.code, 'name', p.name) FROM products p WHERE p.id = i.product_id),
+	COALESCE(cu.full_name, ''), uu.full_name`
 
 func scanItem(row pgx.CollectableRow) (item, error) {
 	var it item
 	var onHand string
 	var levels, product []byte
 	err := row.Scan(&it.ID, &it.Code, &it.Name, &it.Kind, &it.HSN, &it.Unit, &it.SalePrice, &it.PurchasePrice, &it.GSTRate,
-		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt, &product)
+		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt, &product, &it.CreatedBy, &it.UpdatedBy)
 	it.BranchLevels = map[string]string{}
 	_ = json.Unmarshal(levels, &it.BranchLevels)
 	if len(product) > 0 {
@@ -258,7 +263,7 @@ func (in *itemInput) check() (*parsedItem, map[string]string) {
 	if in.Code != "" && !itemCode.MatchString(in.Code) {
 		f["code"] = "Use up to 20 capital letters, digits or -."
 	}
-	if len(in.Name) < 2 || len(in.Name) > 120 {
+	if httpx.CharCount(in.Name) < 2 || httpx.CharCount(in.Name) > 120 {
 		f["name"] = "Use 2 to 120 characters."
 	}
 	switch in.Kind {

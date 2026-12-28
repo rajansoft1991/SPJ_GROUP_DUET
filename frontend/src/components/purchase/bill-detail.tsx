@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -159,6 +160,7 @@ function Detail({ bill: b }: { bill: Bill }) {
                   <span className="text-muted-foreground">{s.stateCode === "96" ? "Foreign supplier" : "Unregistered supplier"}</span>
                 )}
               </p>
+              <PartySnapshot party={s} />
             </div>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
               <Row label="Supplier invoice" value={<span className="font-mono">{b.supplierInvoiceNo}</span>} />

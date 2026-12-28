@@ -44,6 +44,8 @@ export type Item = {
   product: { id: string; code: string; name: string } | null;
   createdAt: string;
   updatedAt: string | null;
+  createdBy: string;
+  updatedBy: string | null;
 };
 
 export type Unit = { code: string; name: string };

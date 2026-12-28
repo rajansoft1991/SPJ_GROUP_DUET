@@ -1,6 +1,7 @@
 package sales
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
 )
 
@@ -34,16 +36,17 @@ type billableLine struct {
 }
 
 type billableChallan struct {
-	ID           uuid.UUID      `json:"id"`
-	Number       *string        `json:"number"`
-	Status       string         `json:"status"`
-	BranchID     uuid.UUID      `json:"branchId"`
-	CustomerID   uuid.UUID      `json:"customerId"`
-	CustomerCode string         `json:"customerCode"`
-	CustomerName string         `json:"customerName"`
-	ChallanDate  string         `json:"challanDate"`
-	Lines        []billableLine `json:"lines"`
-	CanBill      bool           `json:"canBill"`
+	ID           uuid.UUID       `json:"id"`
+	Number       *string         `json:"number"`
+	Status       string          `json:"status"`
+	BranchID     uuid.UUID       `json:"branchId"`
+	CustomerID   uuid.UUID       `json:"customerId"`
+	CustomerCode string          `json:"customerCode"`
+	CustomerName string          `json:"customerName"`
+	ChallanDate  string          `json:"challanDate"`
+	Lines        []billableLine  `json:"lines"`
+	CanBill      bool            `json:"canBill"`
+	Customer     json.RawMessage `json:"customer"`
 }
 
 func (h *Handler) billableChallan(w http.ResponseWriter, r *http.Request) {
@@ -56,15 +59,16 @@ func (h *Handler) billableChallan(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resInvoice, authz.Read, func(tx pgx.Tx) error {
 		var day time.Time
 		if err := tx.QueryRow(q.ctx, `
-			SELECT c.id, c.challan_no, c.status, c.branch_id, c.customer_id, cu.code, cu.name, c.challan_date
+			SELECT c.id, c.challan_no, c.status, c.branch_id, c.customer_id, cu.code, COALESCE(c.customer->>'name', cu.name), c.challan_date, c.customer
 			  FROM delivery_challans c JOIN customers cu ON cu.id = c.customer_id
-			 WHERE c.id = $1`, id).Scan(&out.ID, &out.Number, &out.Status, &out.BranchID, &out.CustomerID, &out.CustomerCode, &out.CustomerName, &day); err != nil {
+			 WHERE c.id = $1`, id).Scan(&out.ID, &out.Number, &out.Status, &out.BranchID, &out.CustomerID, &out.CustomerCode, &out.CustomerName, &day, &out.Customer); err != nil {
 			return err
 		}
 		if !q.perms.CanSeeSaved(resInvoice, out.BranchID, nil) {
 			return forbidden("You cannot read this delivery challan.")
 		}
 		out.ChallanDate = day.Format(tax.DateLayout)
+		out.Customer = partysnap.Whole(out.Customer, q.perms.Can(partysnap.Resource, authz.View))
 		rows, err := tx.Query(q.ctx, `
 			SELECT l.line_no, l.item_id, COALESCE(it.code, ''), COALESCE(it.name, ''), COALESCE(it.unit, ''), l.godown_id, l.manufacturer_id, l.packing_size_id,
 			       trim_scale(l.quantity)::text,

@@ -66,10 +66,3 @@ export function refCode(raw: string) {
   return raw.trim().toUpperCase();
 }
 
-/** IST date and time as DD/MM/YYYY HH:mm:ss, or empty. */
-export function istDateTime(iso: string | null | undefined) {
-  if (!iso) return "";
-  const d = new Date(new Date(iso).getTime() + 330 * 60_000);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
-}

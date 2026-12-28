@@ -80,7 +80,7 @@ function LinesTable({ lines, godowns, onChange }: { lines: Line[]; godowns?: God
 
 // ---------- Delivery challans ----------
 
-type Challan = { id: string; status: string; number: string | null; version: number; branchId: string; customerId: string; challanDate: string };
+type Challan = { id: string; status: string; number: string | null; version: number; branchId: string; customerId: string; customerName?: string; challanDate: string };
 
 export function DeliveryChallansView() {
   const { company, companyId, branchId: working, href, perms } = useCompany();
@@ -142,7 +142,7 @@ export function DeliveryChallansView() {
               {(list.data?.challans ?? []).map((c) => (
                 <TR key={c.id} data-challan={c.number ?? c.id}>
                   <TD className="font-mono">{c.number ?? "Draft"}</TD><TD>{ddmmyyyy(c.challanDate)}</TD><TD>{branchName(c.branchId)}</TD>
-                  <TD>{names.get(c.customerId) ?? "Customer on the challan"}</TD>
+                  <TD>{c.customerName || names.get(c.customerId) || "Customer on the challan"}</TD>
                   <TD><Badge tone={c.status === "posted" ? "success" : c.status === "cancelled" ? "neutral" : "warning"}>{c.status === "posted" ? "Approved" : c.status === "cancelled" ? "Cancelled" : "Draft"}</Badge></TD>
                   <TD>
                     {c.status === "draft" && <Button variant="ghost" size="sm" onClick={() => act.mutate({ c, what: "approve" })}>Approve</Button>}

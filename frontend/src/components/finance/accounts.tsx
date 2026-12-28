@@ -26,6 +26,7 @@ import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { useCompany } from "@/components/shell/context";
 import { Balance, fieldErrors, FinancePage, formatDate, formError, Loaded, Segmented, useDebounced } from "./shared";
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
@@ -165,6 +166,7 @@ export function AccountsView() {
                       <th className="px-2 py-2.5 text-right font-medium">Debits</th>
                       <th className="px-2 py-2.5 text-right font-medium">Credits</th>
                       <th className="px-2 py-2.5 text-right font-medium">Balance</th>
+                      <ChangedHead />
                       <th className="w-12 px-2 py-2.5">
                         <span className="sr-only">Edit</span>
                       </th>
@@ -176,7 +178,7 @@ export function AccountsView() {
                     return (
                       <tbody key={n}>
                         <tr className="border-t bg-muted/30">
-                          <th colSpan={6} className="px-4 py-2 text-left text-[0.75rem] font-semibold uppercase tracking-wide">
+                          <th colSpan={7} className="px-4 py-2 text-left text-[0.75rem] font-semibold uppercase tracking-wide">
                             {NATURE_LABEL[n]}
                           </th>
                         </tr>
@@ -228,7 +230,7 @@ function GroupRows({
   return (
     <>
       <tr className="border-t">
-        <td colSpan={6} className="px-4 pb-1 pt-3 text-[0.8125rem] font-medium text-muted-foreground">
+        <td colSpan={7} className="px-4 pb-1 pt-3 text-[0.8125rem] font-medium text-muted-foreground">
           {group.name}
         </td>
       </tr>
@@ -264,6 +266,7 @@ function GroupRows({
           <td className="px-2 py-2.5 text-right tabular-nums text-muted-foreground">{a.moved ? amountOrBlank(a.debit) : ""}</td>
           <td className="px-2 py-2.5 text-right tabular-nums text-muted-foreground">{a.moved ? amountOrBlank(a.credit) : ""}</td>
           <td className="px-2 py-2.5 text-right font-medium">{a.moved ? <Balance value={a.balance} nature={a.nature} /> : <span className="text-muted-foreground">—</span>}</td>
+          <ChangedCell by={a.updatedBy} at={a.updatedAt} createdBy={a.createdBy} createdAt={a.createdAt} />
           <td className="px-2 py-1.5 text-right">
             {canEdit && (
               <Button variant="ghost" size="icon-sm" aria-label={`Edit ${a.name}`} onClick={() => onEdit(a)}>

@@ -406,7 +406,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 	if _, ok := CancelReasons[in.Reason]; !ok {
 		bad["reason"] = "Choose a reason."
 	}
-	if len(in.Remark) < 3 || len(in.Remark) > 100 {
+	if httpx.CharCount(in.Remark) < 3 || httpx.CharCount(in.Remark) > 100 {
 		bad["remark"] = "Give a remark of 3 to 100 characters."
 	}
 	if len(bad) > 0 {

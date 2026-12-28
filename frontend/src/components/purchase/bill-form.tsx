@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -167,7 +169,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
       const line: LineDraft = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit,
-        rate: it.rate, gstRate: it.gstRate, quantity: p.quantity, manufacturerId: p.manufacturerId, packId: p.packId };
+        rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate || billDate, it.gstRate), quantity: p.quantity, manufacturerId: p.manufacturerId, packId: p.packId };
       setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
       setPicking(false);
     } catch (e) {
@@ -647,7 +649,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
                           setLine(l.key, {
-                            itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate === ZERO ? l.rate : it.rate, gstRate: it.gstRate,
+                            itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate === ZERO ? l.rate : it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate || billDate, it.gstRate),
                             manufacturerId: null, packId: null,
                           })
                         }
@@ -741,13 +743,14 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         aria-invalid={!!lineError(i, "gstRate")}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
-                        {options.gstRates.map((r) => (
+                        {slabsOn(options.gstRates, options.taxRules, invoiceDate || billDate, l.gstRate).map((r) => (
                           <option key={r} value={r}>
                             {trimZeros(r)}%
                           </option>
                         ))}
                       </Select>
                       <CellError text={lineError(i, "gstRate")} />
+                      {!noGst && <TaxHint rules={options.taxRules} hsn={l.hsn} date={invoiceDate || billDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />}
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>

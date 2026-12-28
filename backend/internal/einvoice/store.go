@@ -223,9 +223,14 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		       s.subtotal::text, s.cgst::text, s.sgst::text, s.igst::text, s.round_off::text, s.total::text, s.branch_id,
 		       NULL::text, NULL::date
 		  FROM pos_sales s
-		  LEFT JOIN LATERAL (SELECT c.name, c.state_code, c.address FROM customers c
-		         WHERE c.company_id = s.company_id AND upper(c.gstin) = upper(s.customer_gstin)
-		         ORDER BY c.is_active DESC, c.created_at LIMIT 1) cu ON s.customer_gstin <> ''
+		  LEFT JOIN LATERAL (SELECT s.customer_snapshot->>'name' AS name, s.customer_snapshot->>'stateCode' AS state_code,
+		                            s.customer_snapshot->'address' AS address
+		         WHERE s.customer_snapshot IS NOT NULL
+		         UNION ALL
+		         -- A sale saved before T50 has no snapshot and is read as before.
+		         (SELECT c.name, c.state_code, c.address FROM customers c
+		         WHERE s.customer_snapshot IS NULL AND c.company_id = s.company_id AND upper(c.gstin) = upper(s.customer_gstin)
+		         ORDER BY c.is_active DESC, c.created_at LIMIT 1)) cu ON s.customer_gstin <> ''
 		 WHERE s.id = $1`
 		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit,
 		       (ceil(l.price * 10000 / (100 + l.gst_rate)) / 100)::numeric(18,2)::text,

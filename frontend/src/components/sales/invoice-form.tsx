@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -201,7 +203,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : seed
-        ? seed.lines
+        ? seed.lines.map((l) => ({ ...l, gstRate: defaultGST(options.taxRules, l.hsn, yearDates.max, l.gstRate) }))
         : [blankLine()],
   );
   const identity = useRequestIdentity();
@@ -235,7 +237,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), quantity: p.quantity,
         manufacturerId: p.manufacturerId, packId: p.packId };
       setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
       setPicking(false);
@@ -584,7 +586,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
-                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, manufacturerId: null, packId: null })
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), manufacturerId: null, packId: null })
                         }
                         render={(it) => (
                           <>
@@ -671,12 +673,14 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         aria-invalid={!!lineError(i, "gstRate")}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
-                        {options.gstRates.map((r) => (
+                        {slabsOn(options.gstRates, options.taxRules, invoiceDate, l.gstRate).map((r) => (
                           <option key={r} value={r}>
                             {trimZeros(r)}%
                           </option>
                         ))}
                       </Select>
+                      <CellError text={lineError(i, "gstRate")} />
+                      <TaxHint rules={options.taxRules} hsn={l.hsn} date={invoiceDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
