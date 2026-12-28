@@ -40,6 +40,25 @@ CREATE POLICY company_isolation ON plugin_branches
   USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
   WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
 
+-- Each check of a backup file made before a module is removed: the file, its size and SHA-256, and
+-- whether pg_restore could read it and found the module's schema in it. A remove names a passed
+-- check of the last day whose file is unchanged.
+CREATE TABLE IF NOT EXISTS plugin_backup_checks (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  code          text NOT NULL REFERENCES plugin_installs(code),
+  backup_name   text NOT NULL CHECK (char_length(backup_name) BETWEEN 1 AND 200),
+  size_bytes    bigint,
+  sha256        text,
+  file_time     timestamptz,
+  result        text NOT NULL CHECK (result IN ('passed', 'failed')),
+  reason        text CHECK (reason IS NULL OR char_length(reason) <= 300),
+  module_tables int NOT NULL DEFAULT 0,  -- the module's tables the backup holds data of
+  checked_by    uuid REFERENCES users(id),
+  checked_at    timestamptz NOT NULL DEFAULT now()
+);
+GRANT SELECT, INSERT ON plugin_backup_checks TO erp_app;
+ALTER TABLE plugin_installs ADD COLUMN IF NOT EXISTS backup_check_id uuid REFERENCES plugin_backup_checks(id);
+
 -- Migration records that an adoption moved aside, kept as they were with why and when.
 CREATE TABLE IF NOT EXISTS migration_history_archive (
   id          bigserial PRIMARY KEY,
@@ -53,5 +72,6 @@ CREATE TABLE IF NOT EXISTS migration_history_archive (
 GRANT SELECT, INSERT, UPDATE, DELETE ON plugin_branches TO erp_app;
 
 -- +goose Down
-DROP TABLE plugin_branches, plugin_installs;
+ALTER TABLE plugin_installs DROP COLUMN IF EXISTS backup_check_id;
+DROP TABLE plugin_branches, plugin_backup_checks, plugin_installs;
 -- migration_history_archive stays: it is history.

@@ -9,6 +9,8 @@
     "preinstall": "node scripts/check-node.mjs",
     "dev": "node scripts/check-node.mjs && next dev",
     "build": "node scripts/check-node.mjs && next build",
+    "build:common": "node scripts/check-node.mjs && node scripts/build-common.mjs",
+    "check:common-bundle": "node scripts/check-common-bundle.mjs",
     "start": "node scripts/check-node.mjs && next start",
     "lint": "node scripts/check-node.mjs && eslint",
     "typecheck": "node scripts/check-node.mjs && next typegen && tsc --noEmit",

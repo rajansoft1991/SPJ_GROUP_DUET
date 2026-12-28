@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"spjerp/internal/plugin"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ type billingWorld struct {
 	field                                                   func(b []byte, key string) string
 	call                                                    func(method, path string, body any) (int, []byte)
 	callH                                                   func(method, path string, body any, hdr map[string]string) (int, []byte)
+	backupDir, dbURL                                        string
 	baseURL                                                 string
 }
 
@@ -123,12 +125,16 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	t.Setenv("DATABASE_URL", dbURL)
 	t.Setenv("JWT_SECRET", "document-identity-secret-0123456789abcdef")
 	t.Setenv("APP_ENV", "development")
-	t.Setenv("BACKUP_DIR", t.TempDir())
+	backupDir := t.TempDir()
+	t.Setenv("BACKUP_DIR", backupDir)
 	cfg, err := config.Load("does-not-exist.env")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.MFAForAdmins = false
+	// Backups of this world's own database, for the checks that need a real one (Duet D3 module remove).
+	cfg.PGBin = os.Getenv("SPJ_PG_BIN")
+	cfg.MaintenanceDatabaseURL = dbURL
 	srv, err := newServer(cfg, pool, time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +189,7 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	purchaseOrder := map[string]any{"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine}
 	adjust := map[string]any{"branchId": br.String(), "date": day, "reason": "opening", "lines": []map[string]any{{"itemId": item, "quantity": "2", "rate": "60"}}}
 
-	return &billingWorld{t: t, pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
+	return &billingWorld{t: t, backupDir: backupDir, dbURL: dbURL, pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
 		line: line, billLine: billLine, invoice: invoice, bill: bill, quote: quote, salesOrder: salesOrder, purchaseOrder: purchaseOrder, adjust: adjust,
 		run: run, count: count, must: must, field: field,
 		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },

@@ -45,6 +45,9 @@ type Module struct {
 	// Migrations are the module's own goose migrations, at the root of the FS. They are tracked in
 	// their own version table, so they never mix with Common's.
 	Migrations fs.FS
+	// TablePrefix names the module's tables ("pump_"); a backup taken before a remove must hold the
+	// data of every table with it.
+	TablePrefix string
 	// Mount adds the module's routes under the company router (/c/{companyID}).
 	Mount func(pool *pgxpool.Pool, r chi.Router)
 	// Guard says why the module cannot be switched off or removed for a company now ("" when it can).
@@ -339,4 +342,59 @@ func orText(s, alt string) string {
 		return alt
 	}
 	return s
+}
+
+// The order between a module's work and a change of its state. A request that reads or posts module
+// work holds UseLock for its transaction; switching the module off for a company or a branch holds
+// ChangeLock for that company, and a remove holds ChangeLock for the whole deployment. So a change
+// waits for work already running, work that starts after a change sees it, and each side checks the
+// state again under its lock: the result is the same as if they had run one after the other.
+
+// UseLock takes the shared lock of a module's work at a company, for the transaction.
+func UseLock(ctx context.Context, tx pgx.Tx, code string, company uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('plugin:' || $1::text), 0),
+		pg_advisory_xact_lock_shared(hashtext('plugin:' || $1::text), hashtext($2::text))`, code, company.String())
+	return err
+}
+
+// ChangeLock takes the exclusive lock of a module's state at a company (uuid.Nil: the whole
+// deployment, for install and remove), for the transaction.
+func ChangeLock(ctx context.Context, tx pgx.Tx, code string, company uuid.UUID) error {
+	if company == uuid.Nil {
+		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('plugin:' || $1::text), 0)`, code)
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('plugin:' || $1::text), 0),
+		pg_advisory_xact_lock(hashtext('plugin:' || $1::text), hashtext($2::text))`, code, company.String())
+	return err
+}
+
+// ActiveState says, under UseLock, whether a module is installed and on for a company, and at which
+// of the given branches it is switched on. reason is "" when the module is installed and on.
+func ActiveState(ctx context.Context, tx pgx.Tx, code string, company uuid.UUID, branches []uuid.UUID) (on map[uuid.UUID]bool, reason string, err error) {
+	var installed, companyOn bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed'),
+		EXISTS (SELECT 1 FROM company_enabled_modules em JOIN modules m ON m.id = em.module_id WHERE em.company_id = $2 AND m.code = $1)`,
+		code, company).Scan(&installed, &companyOn); err != nil {
+		return nil, "", err
+	}
+	switch {
+	case !installed:
+		return nil, "module_not_installed", nil
+	case !companyOn:
+		return nil, "module_off", nil
+	}
+	rows, err := tx.Query(ctx, `SELECT branch_id FROM plugin_branches WHERE company_id = $1 AND code = $2 AND enabled AND branch_id = ANY($3)`, company, code, branches)
+	if err != nil {
+		return nil, "", err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, "", err
+	}
+	on = map[uuid.UUID]bool{}
+	for _, id := range ids {
+		on[id] = true
+	}
+	return on, "", nil
 }

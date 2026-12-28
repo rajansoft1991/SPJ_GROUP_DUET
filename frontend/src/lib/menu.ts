@@ -8,6 +8,8 @@
  *
  * The menu only shows what the user may open; the server stays authoritative for every action.
  */
+import { PUMP_DESTINATIONS } from "./menu-pump";
+import { moduleBuilt } from "./modules-build";
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Puzzle, Receipt, Ruler,
@@ -151,7 +153,7 @@ export const GROUP_MASTER_RESOURCES = [
 ] as const;
 
 /** Every page, once. Order inside a module is the Modules menu order. */
-export const DESTINATIONS: Destination[] = [
+const ALL_DESTINATIONS: Destination[] = [
   // Sales
   d("sales", "orders", "branch", { key: "sales.quotations", title: "Quotations", path: "sales/quotations", resource: "sales.quotation", icon: FileText, description: "Price offers sent to customers." }),
   d("sales", "orders", "branch", { key: "sales.orders", title: "Sales orders", path: "sales/orders", resource: "sales.order", icon: ClipboardList, description: "Confirmed customer orders to deliver." }),
@@ -183,12 +185,11 @@ export const DESTINATIONS: Destination[] = [
   d("pos", "registers", "branch", { key: "pos.sales", title: "POS sales", path: "pos/sales", resource: "pos.sale", icon: CreditCard, description: "Counter sales at stores." }),
   d("pos", "registers", "branch", { key: "pos.returns", title: "Counter returns", path: "pos/returns", resource: "pos.sale", icon: Undo2, description: "Goods taken back at the counter, with the money paid back." }),
   d("pos", "orders", "branch", { key: "pos.sessions", title: "Cash sessions", path: "pos/sessions", resource: "pos.session", icon: Wallet, description: "Open and close cash drawers." }),
-  // Fuel station (Duet D3, specialist module, off unless enabled)
-  d("pump", "registers", "branch", { key: "pump.days", title: "Pump days and shifts", path: "pump/days", resource: "pump.day", icon: Fuel, description: "Open and close pump days and shifts, with meter readings and the close check." }),
-  d("pump", "registers", "branch", { key: "pump.orders", title: "Delivery orders", path: "pump/orders", resource: "pump.shift", icon: Fuel, description: "Fuel On Call deliveries booked before a trip." }),
-  d("pump", "registers", "branch", { key: "pump.dips", title: "Tank dips", path: "pump/dips", resource: "pump.dip", icon: Fuel, description: "Tank dips against the book, checked by a second person." }),
-  d("pump", "reports", "branch", { key: "pump.report", title: "Pump register", path: "pump/report", resource: "pump.shift", icon: Fuel, description: "Closed shifts by product, tank, tender and salesman." }),
-  d("pump", "masters", "branch", { key: "pump.setup", title: "Pump setup", path: "pump/setup", resource: "pump.setup", icon: Fuel, description: "Tanks, nozzles and pump rates of a branch." }),
+  // Fuel station (Duet D3, plug-in module): left out of a build without it, code and all, because
+  // next.config.ts inlines NEXT_PUBLIC_SPJ_MODULE_PUMP and the dead branch is dropped.
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [
+    ...PUMP_DESTINATIONS.map(([business, x]) => d("pump", business, "branch", x)),
+  ]),
   // Finance
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
@@ -247,6 +248,9 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "admin", "company", { key: "admin.business-modules", title: "Business modules", path: "admin/business-modules", resource: "admin.company", icon: Puzzle, description: "Install business modules, such as the Fuel station, and switch them on at branches." }),
 ];
 
+/** The pages this build carries: a plug-in module not built (lib/modules-build.ts) has none. */
+export const DESTINATIONS: Destination[] = ALL_DESTINATIONS.filter((x) => moduleBuilt(x.module));
+
 /**
  * Direct create entry points: each opens exactly the editor route that its page's own Add button
  * opens (same form, validation, numbering and API). Shown when the user may CREATE there.
@@ -289,7 +293,7 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
-  { key: "pump", title: "Fuel station", module: "pump", icon: Fuel, sectionId: "modules" },
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [{ key: "pump", title: "Fuel station", module: "pump", icon: Fuel, sectionId: "modules" as const }]),
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
   { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
@@ -308,7 +312,7 @@ function strip(x: Destination): MenuItem {
   return item;
 }
 
-export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => ({
+export const MENU: MenuGroup[] = MODULE_GROUPS.filter((g) => moduleBuilt(g.module)).map(({ business, ...g }) => ({
   ...g,
   items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business)).map(strip),
 }));

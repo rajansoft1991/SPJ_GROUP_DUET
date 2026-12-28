@@ -451,7 +451,12 @@ var sourceLabels = map[string]string{
 
 // sourceLabel names a journal source: the ledger's own, or one a plug-in business module registered.
 func sourceLabel(s string) string {
-	l, _ := sourceLabelOK(s)
+	l, ok := sourceLabelOK(s)
+	if !ok && s != "" {
+		// Duet D3 (demo): a voucher a business module posted, read by a build that does not carry
+		// that module (Common only, or after a remove): still listed, under a plain label.
+		return "Business module entry (" + s + ")"
+	}
 	return l
 }
 

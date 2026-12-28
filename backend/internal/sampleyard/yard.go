@@ -33,7 +33,7 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	plugin.Register(plugin.Module{Code: "yard", Name: "Sample yard", Version: "0.1.0", Migrations: sub,
+	plugin.Register(plugin.Module{Code: "yard", Name: "Sample yard", Version: "0.1.0", Migrations: sub, TablePrefix: "yard_",
 		Mount: func(pool *pgxpool.Pool, r chi.Router) {
 			h := &handler{pool: pool}
 			r.Route("/yard", func(r chi.Router) {
@@ -62,9 +62,12 @@ func on(r *http.Request, tx pgx.Tx, company, branch uuid.UUID, a authz.Action) (
 	if !allowed {
 		return false, nil
 	}
-	var enabled bool
-	err := tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM plugin_branches WHERE company_id = $1 AND branch_id = $2 AND code = 'yard' AND enabled)`, company, branch).Scan(&enabled)
-	return enabled, err
+	// Under the module's lock, so a switch-off or remove and this request run one after the other.
+	if err := plugin.UseLock(r.Context(), tx, "yard", company); err != nil {
+		return false, err
+	}
+	on, reason, err := plugin.ActiveState(r.Context(), tx, "yard", company, []uuid.UUID{branch})
+	return reason == "" && on[branch], err
 }
 
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {

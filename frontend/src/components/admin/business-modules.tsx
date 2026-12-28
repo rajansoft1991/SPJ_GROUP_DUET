@@ -16,7 +16,8 @@ import { AdminPage } from "./shared";
 
 type BranchRow = { id: string; code: string; name: string; types: string[]; eligible: boolean; reason?: string; enabled: boolean; blocker?: string };
 type ModuleRow = { code: string; name: string; version: string; compiled: boolean; requires: string[]; status: string; installedVersion: string | null;
-  schemaVersion: number; packageSchema: number; companyOn: boolean; blocker: string; installedAt: string | null; removedAt: string | null; backupRef: string | null; branches: BranchRow[] };
+  schemaVersion: number; packageSchema: number; companyOn: boolean; blocker: string; installedAt: string | null; removedAt: string | null; backupRef: string | null; branches: BranchRow[];
+  lastBackupCheck: { name: string; result: "passed" | "failed"; reason: string | null; moduleTables: number; checkedAt: string } | null };
 
 const statusText: Record<string, string> = { not_installed: "Not installed", install_requested: "Install asked; applied at the next release", installed: "Installed", removed: "Removed (data kept)" };
 
@@ -57,6 +58,11 @@ function Body() {
             {m.requires.length > 0 && ` Needs ${m.requires.join(", ")}.`}
             {m.backupRef && ` Backup before removal: ${m.backupRef}.`}
           </p>
+          {m.lastBackupCheck && (
+            <p className="text-sm" data-backup-check={m.lastBackupCheck.result}>
+              Last backup check: {m.lastBackupCheck.name}, {m.lastBackupCheck.result === "passed" ? `passed (${m.lastBackupCheck.moduleTables} module tables found)` : `failed: ${m.lastBackupCheck.reason ?? ""}`}
+            </p>
+          )}
           {m.blocker && <Alert tone="info" title="Cannot be switched off now">{m.blocker}</Alert>}
           {perms.superAdmin && (
             <div className="flex gap-2">
@@ -65,8 +71,8 @@ function Body() {
               )}
               {m.status === "installed" && (
                 <Button size="sm" variant="ghost" onClick={() => {
-                  const backupRef = window.prompt("Take a database backup first. Give its name or reference:");
-                  if (backupRef) act.mutate({ path: `/c/${companyId}/business-modules/${m.code}/remove`, method: "POST", body: { backupRef } });
+                  const backupName = window.prompt("Take a database backup first (Administration › Backups). Give the backup file's name; it is checked before anything is removed:");
+                  if (backupName) act.mutate({ path: `/c/${companyId}/business-modules/${m.code}/remove`, method: "POST", body: { backupName } });
                 }}>Remove</Button>
               )}
             </div>

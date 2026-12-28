@@ -1033,6 +1033,27 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	changes := map[string]any{}
 	var refused string
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Duet D3 (demo): a plug-in module's state lock for the company first, so its running work
+		// finishes before the guard below reads it and work that starts later sees the switch; a
+		// module switched on is checked again for being installed, under the same lock.
+		for code, v := range in.Modules {
+			if _, compiled := plugin.Get(code); !compiled {
+				continue
+			}
+			if err := plugin.ChangeLock(q.ctx, tx, code, q.company); err != nil {
+				return err
+			}
+			if v != nil && *v {
+				var installed bool
+				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed')`, code).Scan(&installed); err != nil {
+					return err
+				}
+				if !installed {
+					refused = "Install the " + code + " module before switching it on."
+					return errModuleBusy
+				}
+			}
+		}
 		// What each module is now, so a business module switched off can refuse while its work is open.
 		const effective = `SELECT COALESCE(cm.enabled, EXISTS (SELECT 1 FROM company_business_types cbt
 			  JOIN business_type_enabled_modules tem ON tem.business_type_id = cbt.business_type_id

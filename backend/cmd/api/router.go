@@ -212,7 +212,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							mastersH.PickRoutes(r) // Duet D2.4: picker options for any voucher user
 							placesH.Routes(r)
 							plugin.MountAll(pool, r) // Duet D3: the plug-in business modules this build carries
-							moduleadmin.New(pool).Routes(r)
+							moduleadmin.New(pool, backupStore).Routes(r)
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)

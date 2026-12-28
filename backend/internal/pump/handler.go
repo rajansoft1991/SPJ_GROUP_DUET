@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/plugin"
 	"spjerp/internal/tax"
 )
 
@@ -150,8 +151,31 @@ func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) 
 	if len(on) == 0 {
 		return errNoAccess
 	}
-	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, on, fn)
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, on, func(tx pgx.Tx) error {
+		// The module's state, checked again under its lock: a switch-off or remove that committed
+		// after this request was let in stops it here; one that starts now waits for it to finish.
+		if err := plugin.UseLock(q.ctx, tx, "pump", q.company); err != nil {
+			return err
+		}
+		now, reason, err := plugin.ActiveState(q.ctx, tx, "pump", q.company, on)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return errStateChanged
+		}
+		for _, b := range on {
+			if !now[b] {
+				return errStateChanged
+			}
+		}
+		return fn(tx)
+	})
 }
+
+// errStateChanged: the module was switched off or removed while the request was on its way.
+var errStateChanged = &httpx.Problem{Status: http.StatusConflict, Code: "module_state_changed",
+	Message: "The Fuel station was switched off or removed here just now, so nothing was saved. Reload the page."}
 
 func contains(ids []uuid.UUID, id uuid.UUID) bool {
 	for _, x := range ids {

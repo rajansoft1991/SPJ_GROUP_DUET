@@ -7,8 +7,12 @@ package moduleadmin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -20,16 +24,23 @@ import (
 	"spjerp/internal/audit"
 	"spjerp/internal/auth"
 	"spjerp/internal/authz"
+	"spjerp/internal/backup"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 	"spjerp/internal/plugin"
 )
 
 // Handler serves the business module dashboard.
-type Handler struct{ pool *pgxpool.Pool }
+type Handler struct {
+	pool    *pgxpool.Pool
+	backups *backup.Store
+}
 
-// New makes the handler.
-func New(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
+// New makes the handler. backups is the deployment's backup folder, where the backup a remove names
+// must be (nil: removes are refused).
+func New(pool *pgxpool.Pool, backups *backup.Store) *Handler {
+	return &Handler{pool: pool, backups: backups}
+}
 
 // Routes adds the dashboard under the company router.
 func (h *Handler) Routes(r chi.Router) {
@@ -67,7 +78,17 @@ type moduleView struct {
 	InstalledAt      *time.Time   `json:"installedAt"`
 	RemovedAt        *time.Time   `json:"removedAt"`
 	BackupRef        *string      `json:"backupRef"`
+	LastBackupCheck  *backupCheck `json:"lastBackupCheck"` // the newest check of a backup before a remove
 	Branches         []branchView `json:"branches"`
+}
+
+type backupCheck struct {
+	Name      string    `json:"name"`
+	Result    string    `json:"result"`
+	Reason    *string   `json:"reason"`
+	Tables    int       `json:"moduleTables"`
+	SHA256    *string   `json:"sha256"`
+	CheckedAt time.Time `json:"checkedAt"`
 }
 
 func company(r *http.Request) uuid.UUID { return authz.ScopeFrom(r.Context()).Perms.Company.ID }
@@ -107,6 +128,14 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 				Scan(&status, &v.InstalledVersion, &v.InstalledAt, &v.RemovedAt, &v.BackupRef)
 			if err == nil {
 				v.Status = status
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			var bc backupCheck
+			err = tx.QueryRow(ctx, `SELECT backup_name, result, reason, module_tables, sha256, checked_at FROM plugin_backup_checks WHERE code = $1 ORDER BY checked_at DESC LIMIT 1`, v.Code).
+				Scan(&bc.Name, &bc.Result, &bc.Reason, &bc.Tables, &bc.SHA256, &bc.CheckedAt)
+			if err == nil {
+				v.LastBackupCheck = &bc
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -280,59 +309,43 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	code := chi.URLParam(r, "code")
 	var in struct {
-		BackupRef string `json:"backupRef"`
+		BackupName string `json:"backupName"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
-	ref := strings.TrimSpace(in.BackupRef)
-	if n := len([]rune(ref)); n < 3 || n > 200 {
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{"backupRef": "Take a backup first and give its name or reference."})
+	m, ok := plugin.Get(code)
+	if !ok {
+		fail(w, r, &httpx.Problem{Status: http.StatusNotFound, Code: "unknown_module", Message: "This build does not carry that module."})
+		return
+	}
+	name := strings.TrimSpace(in.BackupName)
+	if name == "" {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"backupName": "Take a database backup first (Administration › Backups) and give its file name."})
+		return
+	}
+	// The state is checked first, so a remove that would be refused anyway takes no backup check;
+	// it is checked again, under the row lock, after the backup is verified.
+	if err := db.WithTx(r.Context(), h.pool, func(tx pgx.Tx) error { return removeBlock(r.Context(), tx, code) }); err != nil {
+		fail(w, r, err)
+		return
+	}
+	check, err := h.checkBackup(r.Context(), m, name, p.UserID)
+	if err != nil {
+		fail(w, r, err)
 		return
 	}
 	ctx := r.Context()
-	err := db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1 FOR UPDATE`, code).Scan(&status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return &httpx.Problem{Status: http.StatusConflict, Code: "not_installed", Message: "This module is not installed."}
-			}
+	err = db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
+		if err := removeBlock(ctx, tx, code); err != nil {
 			return err
 		}
-		if status != "installed" {
-			return &httpx.Problem{Status: http.StatusConflict, Code: "not_installed", Message: "Only an installed module is removed."}
-		}
-		for _, m := range plugin.All() {
-			for _, dep := range m.Requires {
-				if dep != code {
-					continue
-				}
-				var on bool
-				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed')`, m.Code).Scan(&on); err != nil {
-					return err
-				}
-				if on {
-					return &httpx.Problem{Status: http.StatusConflict, Code: "required", Message: m.Name + " needs this module; remove it first."}
-				}
-			}
-		}
-		rows, err := tx.Query(ctx, `SELECT c.short_name FROM company_enabled_modules em JOIN modules m ON m.id = em.module_id JOIN companies c ON c.id = em.company_id
-			WHERE m.code = $1 ORDER BY c.short_name LIMIT 5`, code)
-		if err != nil {
-			return err
-		}
-		on, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		if len(on) > 0 {
-			return &httpx.Problem{Status: http.StatusConflict, Code: "still_on", Message: "Switch it off for every company first; it is on for " + strings.Join(on, ", ") + "."}
-		}
-		if _, err := tx.Exec(ctx, `UPDATE plugin_installs SET status = 'removed', removed_by = $2, removed_at = now(), backup_ref = $3 WHERE code = $1`, code, p.UserID, ref); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE plugin_installs SET status = 'removed', removed_by = $2, removed_at = now(), backup_ref = $3, backup_check_id = $4 WHERE code = $1`, code, p.UserID, name, check); err != nil {
 			return err
 		}
 		uid := p.UserID
-		return audit.Record(ctx, tx, audit.Entry{UserID: &uid, Action: "module.remove", Entity: "business_module", EntityID: code, Details: map[string]any{"backup": ref}})
+		return audit.Record(ctx, tx, audit.Entry{UserID: &uid, Action: "module.remove", Entity: "business_module", EntityID: code, Details: map[string]any{"backup": name, "backupCheck": check}})
 	})
 	if err != nil {
 		fail(w, r, err)
@@ -362,6 +375,11 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 	p := auth.FromContext(ctx)
 	m, compiled := plugin.Get(code)
 	err = db.InCompanyTx(ctx, h.pool, p.UserID, []uuid.UUID{co}, nil, func(tx pgx.Tx) error {
+		// The module's state lock for the company first: work running there finishes before the
+		// check below reads it, and work that starts after this sees the new switch.
+		if err := plugin.ChangeLock(ctx, tx, code, co); err != nil {
+			return err
+		}
 		var installed, companyOn, eligible, exists bool
 		if err := tx.QueryRow(ctx, `SELECT
 			EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed'),
@@ -418,4 +436,146 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	default:
 		httpx.Internal(w, r, err)
 	}
+}
+
+// backupMaxAge is how old the backup a remove names may be.
+const backupMaxAge = 24 * time.Hour
+
+// checkBackup verifies the backup a remove names and records the check, passed or failed, so the
+// record stays whatever the remove does next. The file must be in the deployment's backup folder,
+// taken in the last day, readable by pg_restore, and hold the data of every table of the module
+// (its own migration history included). It answers the passed check's id.
+func (h *Handler) checkBackup(ctx context.Context, m plugin.Module, name string, by uuid.UUID) (uuid.UUID, error) {
+	record := func(size int64, sum string, at *time.Time, result, reason string, tables int) (uuid.UUID, error) {
+		var id uuid.UUID
+		err := db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `INSERT INTO plugin_backup_checks (code, backup_name, size_bytes, sha256, file_time, result, reason, module_tables, checked_by)
+				VALUES ($1, $2, NULLIF($3, 0::bigint), NULLIF($4, ''), $5, $6, NULLIF($7, ''), $8, $9) RETURNING id`,
+				m.Code, name, size, sum, at, result, reason, tables, by).Scan(&id); err != nil {
+				return err
+			}
+			return audit.Record(ctx, tx, audit.Entry{UserID: &by, Action: "module.backup_check", Entity: "business_module", EntityID: m.Code,
+				Details: map[string]any{"backup": name, "result": result, "reason": reason, "moduleTables": tables}})
+		})
+		return id, err
+	}
+	refuse := func(size int64, sum string, at *time.Time, reason string, tables int) (uuid.UUID, error) {
+		if _, err := record(size, sum, at, "failed", reason, tables); err != nil {
+			return uuid.Nil, err
+		}
+		return uuid.Nil, &httpx.Problem{Status: http.StatusUnprocessableEntity, Code: "backup_not_verified", Message: reason}
+	}
+	if h.backups == nil {
+		return refuse(0, "", nil, "This server has no backup folder set, so the backup cannot be checked; nothing was removed.", 0)
+	}
+	path, err := h.backups.Path(name)
+	if err != nil {
+		return refuse(0, "", nil, "There is no backup file named "+name+" in the backup folder; nothing was removed.", 0)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	at := info.ModTime()
+	f, err := os.Open(path)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, f)
+	f.Close()
+	if err != nil {
+		return uuid.Nil, err
+	}
+	sum := hex.EncodeToString(hash.Sum(nil))
+	if time.Since(at) > backupMaxAge {
+		return refuse(info.Size(), sum, &at, "That backup is more than a day old; take a new one just before the remove. Nothing was removed.", 0)
+	}
+	toc, err := h.backups.Contents(ctx, path)
+	if err != nil {
+		return refuse(info.Size(), sum, &at, "pg_restore cannot read that file as a database backup; nothing was removed.", 0)
+	}
+	rows, err := h.pool.Query(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND (starts_with(tablename, $1) OR tablename = $2) ORDER BY 1`,
+		m.TablePrefix, "plugin_"+m.Code+"_db_version")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return uuid.Nil, err
+	}
+	have := map[string]bool{}
+	for _, line := range strings.Split(toc, "\n") {
+		if i := strings.Index(line, " TABLE DATA public "); i >= 0 {
+			if f := strings.Fields(line[i+len(" TABLE DATA public "):]); len(f) > 0 {
+				have[f[0]] = true
+			}
+		}
+	}
+	var missing []string
+	for _, t := range tables {
+		if !have[t] {
+			missing = append(missing, t)
+		}
+	}
+	found := len(tables) - len(missing)
+	if len(tables) == 0 || len(missing) > 0 {
+		if len(missing) > 3 {
+			missing = append(missing[:3], "…")
+		}
+		return refuse(info.Size(), sum, &at, "That backup does not hold this module's data (missing "+orNone(strings.Join(missing, ", "))+"); take a new backup now. Nothing was removed.", found)
+	}
+	return record(info.Size(), sum, &at, "passed", "", found)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "its tables"
+	}
+	return s
+}
+
+// removeBlock says why a module cannot be removed now, locking its registry row: not installed, an
+// installed module needs it, or a company still has it on.
+func removeBlock(ctx context.Context, tx pgx.Tx, code string) error {
+	if err := plugin.ChangeLock(ctx, tx, code, uuid.Nil); err != nil {
+		return err
+	}
+	var status string
+	if err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1 FOR UPDATE`, code).Scan(&status); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &httpx.Problem{Status: http.StatusConflict, Code: "not_installed", Message: "This module is not installed."}
+		}
+		return err
+	}
+	if status != "installed" {
+		return &httpx.Problem{Status: http.StatusConflict, Code: "not_installed", Message: "Only an installed module is removed."}
+	}
+	for _, m := range plugin.All() {
+		for _, dep := range m.Requires {
+			if dep != code {
+				continue
+			}
+			var on bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed')`, m.Code).Scan(&on); err != nil {
+				return err
+			}
+			if on {
+				return &httpx.Problem{Status: http.StatusConflict, Code: "required", Message: m.Name + " needs this module; remove it first."}
+			}
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT c.short_name FROM company_enabled_modules em JOIN modules m ON m.id = em.module_id JOIN companies c ON c.id = em.company_id
+		WHERE m.code = $1 ORDER BY c.short_name LIMIT 5`, code)
+	if err != nil {
+		return err
+	}
+	on, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	if len(on) > 0 {
+		return &httpx.Problem{Status: http.StatusConflict, Code: "still_on", Message: "Switch it off for every company first; it is on for " + strings.Join(on, ", ") + "."}
+	}
+	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"spjerp/internal/auth"
+	"spjerp/internal/backup"
 )
 
 // TestFixedPumpShift is the Duet D3 proof of the Fixed Pump full flow on synthetic data (Rajan,
@@ -1037,6 +1039,42 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE company_id = '%s' AND action LIKE 'pump.%%'`, w.co)); n < 20 {
 		t.Fatalf("audit rows: %d", n)
+	}
+
+	// The module switched off for the company and removed from the deployment (after a verified
+	// backup), then reinstalled: the Common ledger reads its posted vouchers all along.
+	postedN := w.count(`SELECT count(*) FROM journal_entries WHERE source LIKE 'pump%' AND status = 'posted'`)
+	if postedN == 0 {
+		t.Fatal("no pump vouchers to read")
+	}
+	readLedger := func(stage string) {
+		t.Helper()
+		b := w.must(200, "GET", w.base+"/finance/day-book?from="+today+"&to="+today, nil)
+		if !strings.Contains(string(b), "Fuel station shift") {
+			t.Fatalf("day book %s: no Fuel station shift voucher: %.300s", stage, b)
+		}
+	}
+	readLedger("with the module on")
+	w.run(`UPDATE pump_days SET status = 'closed', closed_at = COALESCE(closed_at, now()) WHERE company_id = $1`, w.co)
+	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}}); st != 204 {
+		t.Fatalf("off: %d %s", st, b)
+	}
+	readLedger("with the module off")
+	store, err := backup.NewStore(w.backupDir, os.Getenv("SPJ_PG_BIN"), w.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk, err := store.Create(context.Background(), "manual-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.must(204, "POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": bk.Name})
+	readLedger("after the remove")
+	w.must(200, "POST", w.base+"/business-modules/pump/install", nil)
+	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}})
+	readLedger("after the reinstall")
+	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source LIKE 'pump%' AND status = 'posted'`); n != postedN {
+		t.Fatalf("pump vouchers %d, then %d", postedN, n)
 	}
 }
 

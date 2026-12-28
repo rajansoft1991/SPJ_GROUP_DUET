@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"spjerp/internal/backup"
 	"spjerp/internal/plugin"
 )
 
@@ -146,10 +149,82 @@ func TestBusinessModules(t *testing.T) {
 	if m = modules(); !strings.Contains(m["pump"].Blocker, "open day") {
 		t.Fatalf("blocker shown: %+v", m["pump"])
 	}
-	if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupRef": "synthetic-backup-1"}); st != 409 || !strings.Contains(string(b), "Switch it off for every company") {
+	if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": "synthetic-backup-1.dump"}); st != 409 || !strings.Contains(string(b), "Switch it off for every company") {
 		t.Fatalf("remove while on: %d %s", st, b)
 	}
 	w.run(`UPDATE pump_days SET status = 'closed', closed_at = now() WHERE id = $1`, day) // the synthetic day is finished
+
+	// 5b. A switch-off and new work at the same moment run one after the other, never half and half.
+	// (a) Work already running (holding the module's lock, as a posting does) opens a day; the
+	// switch-off sent meanwhile waits for it, then sees the open day and refuses.
+	held, err := w.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx) //nolint:errcheck // committed below; this only frees it if the test stops early
+	if err := plugin.UseLock(ctx, held, "pump", w.co); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		st int
+		b  []byte
+	}
+	off := make(chan answer, 1)
+	go func() {
+		st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}})
+		off <- answer{st, b}
+	}()
+	select {
+	case a := <-off:
+		t.Fatalf("the switch-off did not wait for running work: %d %s", a.st, a.b)
+	case <-time.After(700 * time.Millisecond):
+	}
+	tomorrow := time.Now().In(time.FixedZone("IST", 5*3600+1800)).AddDate(0, 0, 1).Format("2006-01-02")
+	var raceDay string
+	if err := held.QueryRow(ctx, `INSERT INTO pump_days (company_id, branch_id, day, status) VALUES ($1, $2, $3, 'open') RETURNING id::text`, w.co, w.br, tomorrow).Scan(&raceDay); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a := <-off; a.st != 409 || !strings.Contains(string(a.b), "open day") {
+		t.Fatalf("switch-off after the running work opened a day: %d %s", a.st, a.b)
+	}
+	w.run(`DELETE FROM pump_days WHERE id = $1`, raceDay)
+	// (b) A switch-off already under way (holding the company's lock) commits first; a new day asked
+	// for meanwhile waits for it, then finds the module off and saves nothing.
+	chg, err := w.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chg.Rollback(ctx) //nolint:errcheck // committed below
+	if err := plugin.ChangeLock(ctx, chg, "pump", w.co); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chg.Exec(ctx, `UPDATE plugin_branches SET enabled = false WHERE branch_id = $1 AND code = 'pump'`, w.br); err != nil {
+		t.Fatal(err)
+	}
+	yesterday := time.Now().In(time.FixedZone("IST", 5*3600+1800)).AddDate(0, 0, -1).Format("2006-01-02")
+	open := make(chan answer, 1)
+	go func() {
+		st, b := w.call("POST", w.base+"/pump/days", map[string]any{"branchId": br, "day": yesterday})
+		open <- answer{st, b}
+	}()
+	select {
+	case a := <-open:
+		t.Fatalf("the new day did not wait for the switch-off: %d %s", a.st, a.b)
+	case <-time.After(700 * time.Millisecond):
+	}
+	if err := chg.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a := <-open; a.st != 409 || !strings.Contains(string(a.b), "module_state_changed") {
+		t.Fatalf("new day after the switch-off: %d %s", a.st, a.b)
+	}
+	if n := w.count(`SELECT count(*) FROM pump_days WHERE day = '` + yesterday + `'`); n != 0 {
+		t.Fatalf("a day was saved after the switch-off: %d", n)
+	}
+	w.must(204, "PUT", w.base+"/business-modules/pump/branches/"+br, map[string]any{"enabled": true})
 
 	// 6. Off and on again: every record is where it was. Off, the routes refuse.
 	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}})
@@ -168,13 +243,59 @@ func TestBusinessModules(t *testing.T) {
 		t.Fatalf("days after off and on: %d", n)
 	}
 
-	// 7. Remove: refused without a backup reference; then marked removed, its routes answer "not
-	// installed", and nothing is deleted. Sample yard keeps working.
+	// 7. Remove: refused without a backup, with a name that is not in the backup folder, with a file
+	// pg_restore cannot read, with an old backup, and with a backup taken before the module existed;
+	// each refusal is recorded. Then a real backup of this database taken now passes its check, the
+	// module is marked removed, its routes answer "not installed", and nothing is deleted. Sample
+	// yard keeps working.
 	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}})
-	if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupRef": ""}); st != 422 || !strings.Contains(string(b), "backup") {
+	if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": ""}); st != 422 || !strings.Contains(string(b), "backup") {
 		t.Fatalf("remove without a backup: %d %s", st, b)
 	}
-	w.must(204, "POST", w.base+"/business-modules/pump/remove", map[string]any{"backupRef": "synthetic-backup-before-remove.dump"})
+	store, err := backup.NewStore(w.backupDir, os.Getenv("SPJ_PG_BIN"), w.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.backupDir, "not-a-backup.dump"), []byte("synthetic, not a pg_dump file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := store.Create(ctx, "manual-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(w.backupDir, stale.Name), old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, want string }{
+		{"no-such-backup.dump", "no backup file named"},
+		{"not-a-backup.dump", "cannot read that file"},
+		{stale.Name, "more than a day old"},
+	} {
+		if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": c.name}); st != 422 || !strings.Contains(string(b), c.want) {
+			t.Fatalf("remove with %s: %d %s", c.name, st, b)
+		}
+	}
+	// A backup without the module's data: its tables are left out of the dump.
+	partial := filepath.Join(w.backupDir, "without-pump.dump")
+	if out, err := exec.Command(filepath.Join(os.Getenv("SPJ_PG_BIN"), "pg_dump"), "--format=custom", "--exclude-table-data=pump_*", "--file="+partial, w.dbURL).CombinedOutput(); err != nil {
+		t.Fatalf("pg_dump: %v %s", err, out)
+	}
+	if st, b := w.call("POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": "without-pump.dump"}); st != 422 || !strings.Contains(string(b), "does not hold this module") {
+		t.Fatalf("remove with a backup lacking the module: %d %s", st, b)
+	}
+	if n := w.count(`SELECT count(*) FROM plugin_backup_checks WHERE code = 'pump' AND result = 'failed'`); n != 4 {
+		t.Fatalf("failed backup checks recorded: %d", n)
+	}
+	good, err := store.Create(ctx, "manual-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.must(204, "POST", w.base+"/business-modules/pump/remove", map[string]any{"backupName": good.Name})
+	if n := w.count(`SELECT count(*) FROM plugin_installs i JOIN plugin_backup_checks c ON c.id = i.backup_check_id
+		WHERE i.code = 'pump' AND i.status = 'removed' AND c.result = 'passed' AND c.module_tables > 20 AND length(c.sha256) = 64 AND i.backup_ref = '` + good.Name + `'`); n != 1 {
+		t.Fatal("the remove does not name its passed backup check")
+	}
 	if st, b := w.call("GET", w.base+"/pump/days?branch="+br, nil); st != 403 || !strings.Contains(string(b), "module_not_installed") {
 		t.Fatalf("pump route after remove: %d %s", st, b)
 	}
