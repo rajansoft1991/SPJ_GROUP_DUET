@@ -168,7 +168,8 @@
   "internal/stock": "stock-engine",
   "internal/tax": "shared-libraries",
   "internal/testdb": "platform",
-  "internal/xlsx": "reports"
+  "internal/xlsx": "reports",
+  "cmd/petrodemo": "operations"
  },
  "tables": {
   "accounts": "ledger-engine",
@@ -1317,7 +1318,13 @@
    "tables": [
     "boms",
     "items",
-    "stock_docs"
+    "stock_docs",
+    "pump_days",
+    "pump_nozzles",
+    "pump_orders",
+    "pump_resolutions",
+    "pump_tanks",
+    "pump_tenders"
    ]
   },
   {
@@ -1341,7 +1348,9 @@
     "companies",
     "company_groups",
     "locations",
-    "modules"
+    "modules",
+    "plugin_branches",
+    "plugin_installs"
    ]
   },
   {
@@ -1357,7 +1366,8 @@
    "to": "sales",
    "via": "release backfill and demo seed checks",
    "tables": [
-    "customers"
+    "customers",
+    "sales_invoices"
    ]
   },
   {
@@ -1843,6 +1853,22 @@
     "migration_checksums",
     "migration_history_archive"
    ]
+  },
+  {
+   "from": "operations",
+   "to": "hr",
+   "via": "Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it",
+   "tables": [
+    "employees"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "accounting",
+   "via": "Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it",
+   "tables": [
+    "payments"
+   ]
   }
  ],
  "write_exceptions": [
@@ -2205,6 +2231,86 @@
    "package": "internal/plugin",
    "table": "migration_history_archive",
    "reason": "Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason"
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "branch_business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "branches",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_categories",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_category_modules",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_sub_categories",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "companies",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_financial_years",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_modules",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "employees",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "locations",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "role_assignments",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "role_permissions",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "roles",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "users",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
   }
  ],
  "dynamic_writers": [

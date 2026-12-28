@@ -1,0 +1,175 @@
+# Petroleum client walkthrough (Duet D3, demo branch, PR #126)
+
+A short, repeatable demo of the Fuel station module on synthetic data, for Rajan to run on his own
+PC as a separate demo instance. Nothing here touches the normal `spj_group_duet` database, live
+data or production.
+
+- **Code:** the app is exactly the reviewed `3d22ac8`. The commit that adds this handoff adds only
+  the demo tool (`backend/cmd/petrodemo`), `scripts/petro-demo.ps1`, `.gitignore` lines and this
+  file. No API, screen or migration changed.
+- **Isolation:** its own database `spj_petro_demo` on the dev cluster from `scripts\dev-db.ps1`
+  (port 5433), its own settings file `backend\.env.petrodemo`, API on port **8091**, web on
+  port **3091**. The tool refuses any database whose name does not end in `_demo`, and refuses to
+  run outside `APP_ENV=development`.
+- **Data:** the Common demo seed, plus one synthetic company *SPJ Fuels (demo)* (code SPJP) with
+  two branches: **PMP1** Demo fixed pump and **FOC1** Demo fuel on call. All names, GSTIN and
+  vehicle numbers are made up.
+
+## 1. One-time setup
+
+Use a separate folder, so the demo's web build and settings never mix with your daily work:
+
+```powershell
+cd D:\SPJ_GROUP_DUET
+git fetch origin duet-d3
+git worktree add D:\SPJ_PETRO_DEMO origin/duet-d3
+cd D:\SPJ_PETRO_DEMO
+copy D:\SPJ_GROUP_DUET\backend\.env backend\.env
+cd frontend; npm install; cd ..
+.\scripts\dev-db.ps1 start
+.\scripts\petro-demo.ps1 init
+.\scripts\petro-demo.ps1 reset
+```
+
+`backend\.env` is copied only so `init` can read the dev cluster's address and `PG_BIN` from it.
+`init` writes `backend\.env.petrodemo`, which is used from then on. `reset` asks you to type RESET.
+
+## 2. Start
+
+Open two PowerShell windows in `D:\SPJ_PETRO_DEMO`:
+
+```powershell
+.\scripts\petro-demo.ps1 api    # window 1: http://localhost:8091
+.\scripts\petro-demo.ps1 web    # window 2: http://localhost:3091
+```
+
+Open **http://localhost:3091** and choose the company **SPJ Fuels (demo)** after signing in.
+
+## 3. Sign-in by role
+
+Every demo user has the Common demo password (`DemoPassword` in
+`backend/internal/seed/seed.go`, the same one as for `admin@spj.local`).
+
+| User | Role in the demo | Does |
+|---|---|---|
+| admin@spj.local | Super admin (owner) | Installs, switches and removes the module; resolves the cash difference |
+| fuel.shift@spj.local | Fuel shift manager (company SPJP) | Dips, invoices, shifts, cash from salesmen, transfers, delivery orders |
+| fuel.day@spj.local | Fuel day manager (company SPJP) | Approves the variance, the shortage, the opening allocation and dips; accepts cash; closes days; settlements |
+| fuel.accounts@spj.local | Accountant (company SPJP) | Reads the vouchers and ledgers |
+| fuel.audit@spj.local | Auditor (company SPJP) | Reads everything, changes nothing |
+
+The day manager approves what the shift manager entered: the module refuses an approval by the
+person who made the entry.
+
+## 4. Flow 1: Administration, Common-only, install, branch ON/OFF, history kept
+
+| Step | Who and where | Do | Expected |
+|---|---|---|---|
+| 1 | admin, Administration > Business modules | Look at Fuel station | Status *Not installed*. No Fuel station menu entries anywhere. This is the Common-only state. |
+| 2 | same | Press **Install** | *Install requested*. Then stop the API (Ctrl+C in window 1), run `.\scripts\petro-demo.ps1 release`, and start the API again. |
+| 3 | same | Refresh | *Installed 1.1.0*, schema 2. |
+| 4 | admin, Administration > Type of Business | Edit *Fixed pump (demo)* and *Fuel on call (demo)*: add Fuel station to their modules | Both types now serve the module. |
+| 5 | admin, Administration > Company settings | Switch Fuel station on for SPJ Fuels (demo) | The company has the module. |
+| 6 | admin, Business modules | Switch it on at PMP1 and FOC1. Optionally switch FOC1 off and on again. | The Pump menus appear: Pump days and shifts, Delivery orders, Tank dips, Pump register, Pump setup. |
+| 7 | PowerShell | `.\scripts\petro-demo.ps1 masters` | Products HSD and MS, delivery charge, opening stock, tanks, nozzles, rates, parties and accounts are loaded (list below). |
+
+**History proof, at the end of the demo, after flows 2 and 3:**
+
+| Step | Do | Expected |
+|---|---|---|
+| a | While a pump day is still open, switch the branch off | Refused: "The Fuel station has 1 open day at this branch; finish them before switching it off here." |
+| b | After both days are closed, switch PMP1 and FOC1 off, then the company | Done. The Pump menus go away. |
+| c | Administration > Database Backup: take a backup | A new backup file is listed. |
+| d | Business modules > **Remove**, giving that backup file's name | *Removed*. The backup check is recorded first. Pump screens and API answer "This business module is not installed." |
+| e | Finance > Day book for today | Still lists the Fuel station shift, the cash difference and the settlements. Nothing was deleted. |
+| f | Install again, then switch on the company and both branches | *Installed* at once (compatible reinstall). Pump days and shifts shows today's closed days and shift 1 exactly as before. |
+
+## 5. Flow 2: HSD and MS shift and day closing at PMP1
+
+Choose branch PMP1 on each pump screen. Pump days run in real time: everything here is dated today.
+
+| Step | Who and where | Do | Expected |
+|---|---|---|---|
+| 1 | shift, Tank dips | Record dips: T1 11,000 L, T2 9,000 L, T3 10,000 L | HSD is in two tanks, so T1 and T2 wait for the opening allocation. T3 (MS, one tank) matches its book. |
+| 2 | shift, then day, Tank dips > Opening allocation | Shift: **Propose from the first dips**. Day: **Approve** with a reason. | Tank books T1 11,000, T2 9,000 (20,000 L HSD, the opening stock), T3 10,000 L. |
+| 3 | shift, Sales > Invoices | Credit invoice to *Synthetic transport company* at PMP1: HSD 500 L at ₹90, MS 48 L at ₹100; approve | Invoice PMP1SI…0001, ₹49,800.00, no tax line. |
+| 4 | shift, Pump days and shifts | **Open today**, then **Open shift**: opening cash ₹1,000; meters N1 10,000, N2 20,000, N3 5,000 | Shift 1 open. |
+| 5 | shift, shift screen | Meter readings: N1 10,600 with 5 L testing (salesman A), N2 20,400 (salesman B), N3 5,300 with 2 L testing (salesman A). Litres already on bills: both lines of step 3's invoice. By tank: T1 595, T2 400, T3 298. Summary sales: HSD 490 L at ₹90 and MS 250 L at ₹100; variance HSD 5 L ("Meter drift, under review"). Tenders: cash ₹50,000, UPI ₹15,000, card ₹4,100. Cash lines: collection ₹500 from the transport company, ₹30,000 sent to the bank, ₹50 shortage of salesman A. Counted cash ₹21,450. Save. | HSD sold 995 L = billed 500 + summary 490 + variance 5. MS sold 298 L = billed 48 + summary 250. Cash ₹1,000 + 50,000 + 500 - 30,000 - 50 = ₹21,450. |
+| 6 | shift, Cash handover | Take cash: salesman A gives ₹11,000, counted ₹10,950 (note "₹50 short"); salesman B ₹10,500 | Waiting for someone else: the 5 L variance and the ₹50 shortage. |
+| 7 | day, shift screen | **Approve** | Nothing left to resolve. |
+| 8 | shift, shift screen | **Close shift** | Summary invoices to the walk-in party: ₹44,100 (HSD) and ₹25,000 (MS). Receipts: cash ₹50,000, UPI ₹15,000, card ₹4,100. Journals: collection, bank deposit, ₹50 to Salary advances (salesman A). |
+| 9 | shift, Tank dips | Closing dips T1 10,405, T2 8,600, T3 9,702. Density register for each tank. 5-litre measure check of N1 to N3 (5,005 ml each). | Each closing dip matches its book. |
+| 10 | shift, shift screen | **Hand over** ₹21,450 to the day manager | The handover waits for the day manager. |
+| 11 | day, shift screen | **Accept as day manager**: counted ₹21,400, note, responsible salesman B. Then **Close day**. | Close refused: "The cash difference at handover of shift 1 (-50.00) is not resolved…" |
+| 12 | admin, shift screen | **Resolve difference**: recover from the salesman | Journal: ₹50 from cash to Salary advances (salesman B). |
+| 13 | day, Pump days and shifts | **Close day** | Day closed. |
+| 14 | day, Pump days > Card, UPI and fleet card settlements | UPI ₹15,000 from *UPI and card clearing (demo)* to the bank. Card ₹4,100 with ₹41 charges to *UPI and card charges (demo)*. Then try UPI ₹1 more. | Both settled. The extra rupee is refused: "Unsettled UPI tenders at this branch up to that day come to ₹0.00; a settlement takes no more than that, whatever else the account holds." |
+| 15 | shift, then day, Tank dips | Dip T1 at 10,393 L. Day: approve with cause *evaporation*. | Difference -12 L waits. On approval, stock adjustment PMP1SA…0002 (-12 L HSD) posts. On a real next day this is the morning's opening dip. In a same-day demo it is a check dip after the close; the check works the same way. |
+
+Reports to show (Pump register): Daily Stock Register per tank (opening, sales, testing, closing,
+loss), Salesman wise, Salesman shortages (₹50 each for A and B), Card, UPI and fleet card
+settlements. Stock at PMP1 after flow 2: HSD 18,998 L (20,000 - 990 billed - 12 evaporation), MS
+9,702 L. The 5 L variance stays in the tank books and shows in the DSR.
+
+## 6. Flow 3: Fuel On Call at FOC1
+
+| Step | Who and where | Do | Expected |
+|---|---|---|---|
+| 1 | shift, Inventory > Stock transfers | PMP1 to FOC1: HSD 2,000 L at ₹85; approve; receive at FOC1 | Transfer PMP1ST…0001 received. |
+| 2 | shift, Tank dips (FOC1) > Tanker receipts | Record receipt for bowser B1 from that transfer: dips before 0 and after 2,000; densities 830 and 830.5 | Matched. The bowser holds 2,000 L. |
+| 3 | shift, Delivery orders (FOC1) | Book order 1: *Synthetic brick kiln*, 600 L, DG set 1. Book order 2: *Synthetic transport company*, 200 L, Truck 7. | Two booked orders. |
+| 4 | shift, Pump days and shifts (FOC1) | **Open today**, **Open shift** (trip 1): opening cash 0, meter BM1 0. Reading BM1 300 (Synthetic driver). Credit slip D-1 for order 1, 300 L. By tank: B1 300. Trip: driver, helper, km 12,000 to 12,046.5. Counted cash 0. **Close shift**. | Invoice FOC1SI…0001 to the brick kiln, ₹27,354 (300 L at ₹90 + delivery charge 300 × ₹1.18). Order 1 is part delivered. |
+| 5 | shift, same | **Open shift** (trip 2). Credit slips: choose order 2, **Not delivered** > *returned*, 200 L, reason. Again **Not delivered** > *failed*, reason. Reading BM1 300. Trip km 12,046.5 to 12,080. **Close shift**. | No invoice. Trip reconciliation: 1 failed attempt, 200 L brought back and still on the bowser. |
+| 6 | shift, Inventory > Stock transfers, then Tank dips (PMP1) > Tanker receipts | FOC1 to PMP1: HSD 200 L; approve; receive at PMP1. Record receipt into T1 from that transfer: dip before = T1's book, after = book + 200. | Transfer FOC1ST…0001. T1 receipt matched. |
+| 7 | shift, trip 2's screen > Trip reconciliation | Receipt for order 2: choose the T1 receipt | Linked once: 200 L returned, 0 still on the bowser. A second link is refused. |
+| 8 | shift, Delivery orders | Order 1 **Close short** with a reason; order 2 **Cancel** with a reason | Order 1 short closed, order 2 cancelled. |
+| 9 | shift, then day | Closing dip of B1 1,500 L, density, measure check of BM1; day: **Close day** | Fuel on call day closed. |
+
+After flow 3: FOC1 HSD 1,500 L (2,000 - 300 delivered - 200 returned), PMP1 HSD 17,198 L, one
+invoice at FOC1. Pump register shows both trips under Fuel On Call trips.
+
+## 7. Repeat or prepare it in advance
+
+- **Reset:** stop the API, run `.\scripts\petro-demo.ps1 reset`, start the API. You are back
+  at the start of flow 1.
+- **Prefilled:** after flow 1 and `masters`, `.\scripts\petro-demo.ps1 play` plays flows 2
+  and 3 through the API as the demo users, checks every expected result above, and prints them.
+  Use it to show finished screens, or to check an instance before the client arrives.
+  `.\scripts\petro-demo.ps1 check` prints where the instance stands.
+
+**What masters loads:** HSD (₹90) and MS (₹100), billed at the pump price with no tax line (the
+oil company deposits VAT); delivery charge, a service item with 18% GST, ₹1.18 a litre tax included;
+opening stock at PMP1 of 20,000 L HSD and 10,000 L MS; tanks T1 and T2 (HSD) and T3 (MS) of
+15,000 L with nozzles N1 to N3; bowser B1 (4,000 L) with meter BM1 at FOC1; customers CASHP and
+CASHF (walk-in), CUST1 and CUST2 (30 days' credit); supplier OMC1; accounts UPICARD (UPI and card
+clearing) and MDRFEE (charges); salesmen FS01 and FS02 and driver FD01.
+
+## 8. Demo values, not statutory limits
+
+These are Duet's defaults or values chosen for the demo. They are not legal or oil company limits.
+Set each branch's own values before real use.
+
+- Testing a nozzle may return without approval: 5 L a shift (branch setting).
+- Density difference before a tanker receipt waits for a check: 3 kg/m³.
+- 5-litre measure check pass band: ±25 ml.
+- Delivery charge ₹1.18 a litre, credit 30 days, rates ₹90 and ₹100, opening stock and every
+  quantity and amount above.
+
+## 9. Common dependencies (Cursor's contracts)
+
+| Contract | What the demo shows | What waits on Common |
+|---|---|---|
+| C-REV-1 | A closed shift can be taken back as a whole (*Take back* on the shift screen; not in the flows above). It cancels the module's invoices and receipts through Duet's adapter, which repeats Common's own steps. | Common has no call to cancel a voucher a module made. Finance and Sales screens refuse module vouchers on purpose. |
+| C-HOLD-1 | Nothing in the flows: no party is held. | Common has the item and branch billing hold only. It has no party credit hold (manual block, credit limit, overdue bills). In the demo, a customer over the limit is not stopped. |
+| C-PAY-1 | Salesman shortages lists what each employee owes (₹50 each for A and B), posted to Salary advances. | Common payroll does not read Salary advances; the deduction is typed by hand. |
+| C-POST-1 | The module's journals show in the Day book with their own labels. | The module adds its journal sources to Common's source check. A later Common migration that rewrites that check could drop them. Common needs a registered list of sources. |
+
+## 10. Evidence and limits
+
+- The whole walkthrough ran on a local demo instance built from this branch with PostgreSQL 16,
+  through the real API: `reset`, `api -release`, `stage`, flow 1 through the admin API calls the
+  screens use, `masters`, then `play`, where every expected result above matched; then the history
+  proof (off, backup, remove, day book, reinstall, history back), also through the API. Audit
+  shows the install, backup check, remove and branch switches.
+- No browser capture: the cloud browser here cannot open a local address. The screen steps above
+  follow the screens' own labels, and the API steps behind them are the ones checked.

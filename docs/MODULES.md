@@ -327,7 +327,7 @@ flowchart TD
 
 **Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
 
-- Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/sampleyard`, `internal/seed`
+- Go packages: `cmd/petrodemo`, `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/sampleyard`, `internal/seed`
 - Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`, `yard_notes`
 - Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.test.ts`, `lib/backup.ts`
 
@@ -466,11 +466,11 @@ flowchart TD
 | masters | purchase | suppliers | PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances |
 | masters | sales | customers | PARTY-02/03: a company's customers offered for and linked to a group party, and their balances |
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
-| operations | inventory | boms, items, stock_docs | release backfill and demo seed checks |
+| operations | inventory | boms, items, stock_docs, pump_days, pump_nozzles, pump_orders, pump_resolutions, pump_tanks, pump_tenders | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
-| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules | company, branch and business type context |
+| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches, plugin_installs | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
-| operations | sales | customers | release backfill and demo seed checks |
+| operations | sales | customers, sales_invoices | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
 | organisation | accounting | payments | read-only voucher rewrite preflight |
 | organisation | hr | payroll_runs | read-only voucher rewrite preflight |
@@ -522,6 +522,8 @@ flowchart TD
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
 | shared-libraries | organisation | modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
 | shared-libraries | platform | migration_checksums, migration_history_archive | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum) |
+| operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
+| operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -599,6 +601,22 @@ flowchart TD
 | internal/plugin | audit_log | platform | Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction |
 | internal/plugin | migration_checksums | platform | Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else) |
 | internal/plugin | migration_history_archive | platform | Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason |
+| cmd/petrodemo | branch_business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | branches | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | business_categories | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | business_category_modules | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | business_sub_categories | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | companies | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | company_business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | company_financial_years | accounting | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | company_modules | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | employees | hr | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | locations | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | role_assignments | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | role_permissions | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 
 ### Writes whose table is chosen at run time
 
