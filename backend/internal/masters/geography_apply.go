@@ -566,7 +566,7 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 	if err := rows.Err(); err != nil {
 		return 0, nil, err
 	}
-	nrows, err := tx.Query(ctx, `SELECT e.catalogue, COALESCE(upper(p.code), ''), lower(e.name), COALESCE(e.source_id, ''), COALESCE(e.lgd_code, ''), COALESCE(e.record_type, '')
+	nrows, err := tx.Query(ctx, `SELECT e.catalogue, upper(e.code), COALESCE(upper(p.code), ''), lower(e.name), COALESCE(e.source_id, ''), COALESCE(e.lgd_code, ''), COALESCE(e.record_type, '')
 		FROM reference_entries e
 		LEFT JOIN reference_entries p ON p.id = e.parent_id
 		WHERE e.group_id = $1 AND e.deleted_at IS NULL AND e.catalogue = ANY($2) AND lower(e.name) = ANY($3)`, group, cats, rowNames)
@@ -575,14 +575,14 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 	}
 	nameIDs := map[string][]string{}
 	for nrows.Next() {
-		var cat, parent, name, sourceID, lgd, recordType string
-		if err := nrows.Scan(&cat, &parent, &name, &sourceID, &lgd, &recordType); err != nil {
+		var cat, code, parent, name, sourceID, lgd, recordType string
+		if err := nrows.Scan(&cat, &code, &parent, &name, &sourceID, &lgd, &recordType); err != nil {
 			nrows.Close()
 			return 0, nil, err
 		}
 		key := cat + "|" + parent + "|" + name
 		names[key] = true
-		nameIDs[key] = append(nameIDs[key], sourceIdentity(sourceID, lgd, recordType))
+		nameIDs[key] = append(nameIDs[key], sourceIdentity(cat, code, sourceID, lgd, recordType))
 	}
 	nrows.Close()
 	shorts := map[string]bool{}
@@ -640,7 +640,7 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 		shortTaken := p.meta["short_code"] != "" && shorts[p.meta["short_code"]]
 		lgdKey := p.cat + "|" + p.meta["record_type"] + "|" + p.meta["lgd_code"]
 		lgdTaken := p.meta["lgd_code"] != "" && lgds[lgdKey]
-		incoming := sourceIdentity(p.meta["source_id"], p.meta["lgd_code"], p.meta["record_type"])
+		incoming := sourceIdentity(p.cat, p.code, p.meta["source_id"], p.meta["lgd_code"], p.meta["record_type"])
 		nameTaken := false
 		if names[nameKey] {
 			if !sameOfficialName(p.cat) || incoming == "" {

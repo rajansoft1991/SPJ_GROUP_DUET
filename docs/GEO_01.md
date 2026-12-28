@@ -43,6 +43,10 @@ villages and panchayats. `local_name` and `previous_name` are saved as other nam
 columns are kept in the source field, including the raw `district_match`. `district_match` of
 `OFFICIAL` sets link basis `OFFICIAL`. `COORDINATE` and `STATE_AND_COORDINATES` set `COORDINATE`.
 An explicit valid `link_basis` is kept. Any other `district_match` is not promoted to `OFFICIAL`.
+The approved post-office file uses `ref` for the PIN and has no `source_id` or `lgd_code`. Its
+stable identity is the established code `PO-` plus 24 hexadecimal characters, from archive SHA-256
+`347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`. That code is the namespaced
+fallback identity. An explicit `source_id` still wins. A generic code is not a verified identity.
 
 Villages (`V-`, `VILLAGE`) and panchayats (`GP-`, `PANCHAYAT`) share one list and may use the same
 numeric LGD code. Limits: 1,114,600 data rows, 919,603 in one data file. Report and review rows do
@@ -70,7 +74,8 @@ Rules:
   panchayats, police stations, post offices.
 - The existing `IN` country and exact code matches are reused. A row is never matched or merged by a
   similar name. A village, panchayat, town or post office is kept beside the same official name only
-  when both rows are verified source rows and their stable source ids differ. A missing source id, a
+  when both rows are verified source rows and their stable source ids differ. For a post office with
+  no `source_id`, the established `PO-` code is that id. A missing source id, a generic code, a
   repeated source id, and every other catalogue still treat that shared name as a conflict. The same
   code twice stays a conflict. Manual create, edit and restore keep the ordinary duplicate-name rule.
 - Police confidence keeps `HIGH`, `MEDIUM` and `LOW`, and also keeps a numeric score from the source.

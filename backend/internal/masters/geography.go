@@ -61,6 +61,10 @@ var (
 	shortCodePat    = regexp.MustCompile(`^[A-Z]{2}-[A-Z0-9]{1,10}$`)
 	lgdPat          = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	confidenceScore = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+	// postalCode is the stable post-office identity assigned in the approved India archive
+	// SPJ-GEOGRAPHY-INDIA-2026.zip (SHA-256 347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074):
+	// PO- and 24 hexadecimal characters. Any other catalogue code is not that identity.
+	postalCode = regexp.MustCompile(`^PO-[0-9A-F]{24}$`)
 )
 
 // sameOfficialName reports catalogues whose verified source rows may share a name under one parent
@@ -69,9 +73,26 @@ func sameOfficialName(cat string) bool {
 	return cat == "village" || cat == "town" || cat == "post_office"
 }
 
-// sourceIdentity is the stable id of a verified source row. The package source_id wins; otherwise
-// the LGD code, kept apart by record type. A bare catalogue code is not a source id.
-func sourceIdentity(sourceID, lgd, recordType string) string {
+// postalIdentity is the namespaced fallback for a verified post-office code. A generic code is empty.
+func postalIdentity(cat, code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if cat == "post_office" && postalCode.MatchString(code) {
+		return "postal:" + code
+	}
+	return ""
+}
+
+// sourceIdentity is the stable id of a verified source row. An explicit source_id wins. Otherwise
+// the LGD code, kept apart by record type, then the established postal code. A generic catalogue
+// code is not a source id.
+func sourceIdentity(cat, code, sourceID, lgd, recordType string) string {
+	postal := postalIdentity(cat, code)
+	if sourceID != "" && sourceID != strings.TrimPrefix(postal, "postal:") && sourceID != postal {
+		return "id:" + sourceID
+	}
+	if postal != "" {
+		return postal
+	}
 	if sourceID != "" {
 		return "id:" + sourceID
 	}
@@ -581,7 +602,7 @@ func (l *geoLive) add(cat string, e liveEntry) {
 	if !seenName {
 		l.byName[nameKey] = append(l.byName[nameKey], code)
 	}
-	if id := sourceIdentity(e.Geo["source_id"], e.Geo["lgd_code"], e.Geo["record_type"]); id != "" {
+	if id := sourceIdentity(cat, e.Code, e.Geo["source_id"], e.Geo["lgd_code"], e.Geo["record_type"]); id != "" {
 		l.bySource[cat+"|"+id] = code
 	}
 	if e.Geo["short_code"] != "" {
@@ -687,6 +708,9 @@ func metaOf(r geoRow) (map[string]string, string) {
 			return nil, "source_id is longer than 80 characters."
 		}
 		m["source_id"] = v
+	} else if id := postalIdentity(r.Catalogue, r.Code); id != "" {
+		// The approved postal file has no source_id. Keep the established code as that identity.
+		m["source_id"] = strings.TrimPrefix(id, "postal:")
 	}
 	for _, k := range []string{"metadata_source_url", "source_url", "source_kind", "district_match"} {
 		delete(m, k)
@@ -809,12 +833,15 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 			}
 		}
 	}
-	incoming := sourceIdentity(m["source_id"], m["lgd_code"], m["record_type"])
+	incoming := sourceIdentity(r.Catalogue, r.Code, m["source_id"], m["lgd_code"], m["record_type"])
 	if incoming != "" {
 		if other, ok := l.bySource[r.Catalogue+"|"+incoming]; ok && other != r.Code {
 			shown := m["source_id"]
 			if shown == "" {
 				shown = m["lgd_code"]
+			}
+			if shown == "" {
+				shown = r.Code
 			}
 			return "CONFLICT", "Source id " + shown + " is already used by " + other + ".", m
 		}
@@ -825,7 +852,7 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 				continue
 			}
 			saved := l.byCode[r.Catalogue+"|"+other]
-			savedID := sourceIdentity(saved.Geo["source_id"], saved.Geo["lgd_code"], saved.Geo["record_type"])
+			savedID := sourceIdentity(r.Catalogue, saved.Code, saved.Geo["source_id"], saved.Geo["lgd_code"], saved.Geo["record_type"])
 			if sameOfficialName(r.Catalogue) && incoming != "" && savedID != "" && incoming != savedID {
 				continue
 			}

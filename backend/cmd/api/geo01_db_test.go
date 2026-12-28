@@ -630,6 +630,89 @@ func TestGeo01DistrictMatchAndDuplicates(t *testing.T) {
 	}
 }
 
+// TestGeo01PostalIdentity uses the real post-office header. Distinct PO- identities may share a
+// name in one district. A repeated postal identity and a generic code stay conflicts.
+func TestGeo01PostalIdentity(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID string `json:"id"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID})
+
+	const first = "PO-6668DB10A492623EB2F95D5B"
+	const second = "PO-AAAAAAAAAAAAAAAAAAAAAAAA"
+	pkg := geoPackage(t, map[string]string{
+		"09-post-offices.csv": "code,name,parent_code,ref,office_type,delivery,state_code,source_state,source_district,circle,region,division,district_match\n" +
+			first + ",Hussainabad,PALAMU,822116,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,STATE_AND_COORDINATES\n" +
+			second + ",Hussainabad,PALAMU,822117,B.O,Non Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			first + ",Hussainabad again,PALAMU,822118,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			"PO1,Generic office,PALAMU,822119,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			"PO2,Generic office,PALAMU,822120,B.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Additions, Conflicts int
+			Notes                []struct{ Code, Reason string }
+			CoordinateNotes      []struct{ Code, Parent, Pin, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 3 || imp.Summary.Conflicts != 2 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	reasons := map[string]string{}
+	for _, n := range imp.Summary.Notes {
+		reasons[n.Code] = n.Reason
+	}
+	if reasons[first] == "" || !strings.Contains(reasons["PO2"], "same name") {
+		t.Fatalf("conflict reasons: %+v", reasons)
+	}
+	if len(imp.Summary.CoordinateNotes) != 1 || imp.Summary.CoordinateNotes[0].Code != first || imp.Summary.CoordinateNotes[0].Parent != "PALAMU" || imp.Summary.CoordinateNotes[0].Pin != "822116" || imp.Summary.CoordinateNotes[0].LinkBasis != "COORDINATE" {
+		t.Fatalf("coordinate identity: %+v", imp.Summary.CoordinateNotes)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+
+	var name, pin, parent, basis, source, sourceID string
+	if err := w.pool.QueryRow(t.Context(), `SELECT e.name, e.ref, p.code, e.link_basis, e.source, COALESCE(e.source_id, '')
+		FROM reference_entries e JOIN reference_entries p ON p.id = e.parent_id WHERE e.code = $1`, first).Scan(&name, &pin, &parent, &basis, &source, &sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Hussainabad" || pin != "822116" || parent != "PALAMU" || basis != "COORDINATE" || sourceID != first || !strings.Contains(source, "district_match=STATE_AND_COORDINATES") {
+		t.Fatalf("postal row: %s %s %s %s %s %s", name, pin, parent, basis, sourceID, source)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'post_office' AND lower(name) = 'hussainabad'`) != 2 {
+		t.Fatal("same-name postal rows were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PO2') OR name = 'Hussainabad again'`) != 0 {
+		t.Fatal("a repeated or generic conflict row was written")
+	}
+	if st, body := w.call("POST", base+"/ref/post-offices", map[string]any{"code": "POMAN", "name": "Hussainabad", "parentId": pal.ID, "ref": "822121", "confirmLookalike": true}); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "already") {
+		t.Fatalf("manual post office duplicate: %d %s", st, body)
+	}
+}
+
 var geoClient *http.Client
 
 // geoLogin signs in again as the synthetic super admin, for multipart uploads.
