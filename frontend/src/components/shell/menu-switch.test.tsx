@@ -157,7 +157,7 @@ describe("what each menu shows", () => {
     expect(within(nav()).getByText("Vouchers & transactions")).toBeTruthy();
     expect(within(nav()).getByText("Registers")).toBeTruthy();
     expect(within(nav()).getByText("Reports")).toBeTruthy();
-    expect(within(nav()).getByText("E-Documents")).toBeTruthy();
+    expect(within(nav()).getByText("Reports")).toBeTruthy();
     expect(within(nav()).queryByRole("link", { name: /^Customers$/ })).toBeNull();
     expect(within(nav()).queryByText("Administration")).toBeNull(); // no admin right: not shown in either menu
     const link = within(nav()).getByRole("link", { name: /^Sales invoice$/ });

@@ -37,10 +37,9 @@ const LEGACY = [
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
-  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated",
-  "E-Documents:sales/einvoices,sales/ewaybills",
-  "Party Masters:sales/customers,purchase/suppliers",
-  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
+  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
+  "Party Masters:sales/customers,purchase/suppliers,masters/parties",
+  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -90,6 +89,10 @@ describe("one table of pages", () => {
     expect(operations).toEqual(expect.arrayContaining(["sales.quotations", "sales.orders", "sales.invoices", "sales.challans", "sales.credit-notes", "sales.einvoices", "purchase.bills"]));
     expect(operations).not.toContain("sales.customers");
     expect(operations).not.toContain("purchase.suppliers");
+    expect(operations).not.toContain("inventory.items");
+    expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
+    expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Masters");
+    expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Party Masters");
     expect([...masters, ...operations].sort()).toEqual(DESTINATIONS.map((d) => d.key).sort());
     expect(keys(menuFor("business", full(), { branchId: null }, "operations"))).not.toContain("sales.customers");
     const customerOnly = p({ permissions: { "sales.customer": ["VIEW"] } });
@@ -99,7 +102,7 @@ describe("one table of pages", () => {
   it("Business groups daily work by purpose, frequent entries first", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
-      "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "E-Documents", "Masters", "Party Masters", "Group Business", "Administration",
+      "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Group Business", "Administration",
     ]);
     expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Contra"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -108,13 +111,13 @@ describe("one table of pages", () => {
     expect(masters.note).toMatch(/this company's/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
       "masters.dashboard", "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
-      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties", "masters.ledgers",
+      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.ledgers",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
     );
-    expect(b.find((g) => g.title === "Party Masters")!.items.map((i) => i.key)).toEqual(["sales.customers", "purchase.suppliers"]);
-    expect(b.find((g) => g.title === "E-Documents")!.items.map((i) => i.key)).toEqual(["sales.einvoices", "sales.ewaybills"]);
+    expect(b.find((g) => g.title === "Party Masters")!.items.map((i) => i.key)).toEqual(["sales.customers", "purchase.suppliers", "masters.parties"]);
+    expect(b.find((g) => g.title === "Reports")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["sales.einvoices", "sales.ewaybills"]));
   });
 });
 

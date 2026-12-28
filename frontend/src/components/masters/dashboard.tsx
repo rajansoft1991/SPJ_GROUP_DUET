@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
-import { GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
+import { DESTINATIONS, GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
 import { can, moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -60,37 +60,48 @@ function CompanyMasterDashboard() {
   }
   return (
     <>
-      <PageHeader title="Master Dashboard" description="Party Masters for this company, and the group's shared masters." crumbs={[{ label: "Master Dashboard" }]} />
-      <PartyMasters href={href} />
+      <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Operations." crumbs={[{ label: "Master Dashboard" }]} />
+      <CompanyMasterSections href={href} />
       {group ? <DashboardBody /> : null}
     </>
   );
 }
 
-function PartyMasters({ href }: { href: (path: string) => string }) {
+const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
+  { title: "Party Masters", keys: ["sales.customers", "purchase.suppliers"], testId: "party-masters" },
+  { title: "Product masters", keys: ["inventory.items", "manufacturing.boms"], testId: "product-masters" },
+  { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
+];
+
+function CompanyMasterSections({ href }: { href: (path: string) => string }) {
   const { perms } = useCompany();
-  const rows = [
-    moduleEnabled(perms, "sales") && can(perms, "sales.customer", "VIEW") ? { title: "Customers", path: "sales/customers", text: "Customer master with credit terms." } : null,
-    moduleEnabled(perms, "purchase") && can(perms, "purchase.supplier", "VIEW") ? { title: "Suppliers", path: "purchase/suppliers", text: "Supplier master with payment terms." } : null,
-  ].filter((r) => r !== null);
-  if (!rows.length) return null;
   return (
-    <section className="mb-6 space-y-3" data-testid="party-masters">
-      <h2 className="text-sm font-semibold">Party Masters</h2>
-      <div className="grid gap-4 sm:grid-cols-2">
-        {rows.map((r) => (
-          <Card key={r.path}>
-            <CardHeader title={r.title} description={r.text} />
-            <CardBody>
-              <Link href={href(r.path)} className={buttonClass("outline", "sm")}>
-                Open {r.title}
-                <ArrowRight />
-              </Link>
-            </CardBody>
-          </Card>
-        ))}
-      </div>
-    </section>
+    <>
+      {COMPANY_SECTIONS.map((section) => {
+        const rows = section.keys
+          .map((key) => DESTINATIONS.find((d) => d.key === key))
+          .filter((d) => d && mayOpen(perms, d.module, d));
+        if (!rows.length) return null;
+        return (
+          <section key={section.title} className="mb-6 space-y-3" data-testid={section.testId}>
+            <h2 className="text-sm font-semibold">{section.title}</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {rows.map((r) => (
+                <Card key={r!.path}>
+                  <CardHeader title={r!.title} description={r!.description} />
+                  <CardBody>
+                    <Link href={href(r!.path)} className={buttonClass("outline", "sm")}>
+                      Open {r!.title}
+                      <ArrowRight />
+                    </Link>
+                  </CardBody>
+                </Card>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </>
   );
 }
 
