@@ -24,6 +24,8 @@ export type Supplier = {
   isActive: boolean;
   createdAt: string;
   updatedAt: string | null;
+  createdBy: string;
+  updatedBy: string | null;
   bills: number;
   purchased: string;
 };

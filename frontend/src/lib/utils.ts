@@ -14,7 +14,7 @@ export function initials(name: string) {
 
 export function formatDateTime(value: string | null | undefined) {
   if (!value) return "—";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(value));
 }
 
 /** An audit time in Indian Standard Time, whatever the browser's zone (B05 F27, owner decision 3). */

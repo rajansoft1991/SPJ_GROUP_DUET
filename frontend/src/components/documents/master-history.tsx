@@ -2,6 +2,7 @@
 
 import { FormDialog } from "@/components/ui/controls";
 import { Button } from "@/components/ui/button";
+import { formatIST } from "@/lib/utils";
 
 export type MasterHistoryEntry = {
   at: string;
@@ -50,7 +51,7 @@ export function MasterHistoryDialog({
                 V{history.length - i} · {e.action}
               </div>
               <div className="text-[0.8125rem] text-muted-foreground">
-                {e.userName ?? "—"} · {new Date(e.at).toLocaleString()}
+                {e.userName ?? "—"} · {formatIST(e.at)}
               </div>
               {changeText(e.details) && <div className="mt-1 text-[0.8125rem]">{changeText(e.details)}</div>}
             </li>

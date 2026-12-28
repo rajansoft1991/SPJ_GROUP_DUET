@@ -16,6 +16,8 @@ const files = [
   "src/components/sales/customers.tsx",
   "src/components/purchase/suppliers.tsx",
   "src/components/inventory/items.tsx",
+  "src/components/hr/employees.tsx",
+  "src/components/manufacturing/boms.tsx",
 ];
 
 describe("Common register page size", () => {

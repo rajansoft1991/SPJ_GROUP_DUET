@@ -41,18 +41,25 @@ type customer struct {
 	IsActive   bool       `json:"isActive"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	UpdatedAt  *time.Time `json:"updatedAt"`
+	CreatedBy  string     `json:"createdBy"`
+	UpdatedBy  *string    `json:"updatedBy"`
 	Invoices   int        `json:"invoices"` // approved invoices
 	Billed     string     `json:"billed"`   // their total
 }
 
+const customerFrom = ` FROM customers c
+	LEFT JOIN users cu ON cu.id = c.created_by
+	LEFT JOIN users uu ON uu.id = c.updated_by`
+
 const customerCols = `c.id, c.code, c.name, COALESCE(c.gstin, ''), c.state_code, c.address, COALESCE(c.email, ''),
-	COALESCE(c.phone, ''), c.credit_days, c.is_active, c.created_at, c.updated_at`
+	COALESCE(c.phone, ''), c.credit_days, c.is_active, c.created_at, c.updated_at,
+	COALESCE(cu.full_name, ''), uu.full_name`
 
 func scanCustomer(row pgx.Row, extra ...any) (customer, error) {
 	var c customer
 	var addr []byte
 	dest := append([]any{&c.ID, &c.Code, &c.Name, &c.GSTIN, &c.StateCode, &addr, &c.Email, &c.Phone,
-		&c.CreditDays, &c.IsActive, &c.CreatedAt, &c.UpdatedAt}, extra...)
+		&c.CreditDays, &c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.CreatedBy, &c.UpdatedBy}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return c, err
 	}
@@ -84,7 +91,7 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 			SELECT `+customerCols+`,
 			       (SELECT count(*) FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted'),
 			       (SELECT COALESCE(sum(i.total), 0)::text FROM sales_invoices i WHERE i.customer_id = c.id AND i.status = 'posted')
-			  FROM customers c WHERE `+where+`
+			  `+customerFrom+` WHERE `+where+`
 			 ORDER BY c.name LIMIT $5 OFFSET $6`, search, status, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
@@ -342,7 +349,7 @@ func (h *Handler) lookupCustomers(w http.ResponseWriter, r *http.Request) {
 	var list []customer
 	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT `+customerCols+` FROM customers c
+			SELECT `+customerCols+customerFrom+`
 			 WHERE c.is_active AND ($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%')
 			 ORDER BY c.name LIMIT 20`, search)
 		if err != nil {

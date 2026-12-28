@@ -200,7 +200,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	}
 
 	var c customer
-	c, err = scanCustomer(tx.QueryRow(q.ctx, `SELECT `+customerCols+` FROM customers c WHERE c.id = $1`, p.in.CustomerID))
+	c, err = scanCustomer(tx.QueryRow(q.ctx, `SELECT `+customerCols+customerFrom+` WHERE c.id = $1`, p.in.CustomerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"customerId": "Choose a customer of this company."})
 	}

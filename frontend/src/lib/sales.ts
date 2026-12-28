@@ -24,6 +24,8 @@ export type Customer = {
   isActive: boolean;
   createdAt: string;
   updatedAt: string | null;
+  createdBy: string;
+  updatedBy: string | null;
   invoices: number;
   billed: string;
 };

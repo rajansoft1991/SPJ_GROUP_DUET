@@ -38,6 +38,10 @@ type account struct {
 	Balance       string     `json:"balance"`
 	Moved         bool       `json:"moved"`
 	OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
+	CreatedBy     string     `json:"createdBy"`
+	UpdatedBy     *string    `json:"updatedBy"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     *time.Time `json:"updatedAt"`
 	dr, cr        int64
 	created       time.Time
 }
@@ -97,15 +101,19 @@ func loadAccounts(q *req, tx pgx.Tx, from *time.Time, to time.Time, branch *uuid
 		     AND ($3::uuid IS NULL OR l.branch_id = $3)
 		   GROUP BY l.account_id)
 		SELECT a.id, a.code, a.name, a.group_code, a.nature, a.system_key, a.is_active, COALESCE(a.description, ''),
-		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL, a.created_at
+		       (COALESCE(bal.dr, 0) * 100)::bigint, (COALESCE(bal.cr, 0) * 100)::bigint, bal.account_id IS NOT NULL, a.created_at,
+		       COALESCE(cu.full_name, ''), uu.full_name, a.updated_at
 		  FROM accounts a LEFT JOIN bal ON bal.account_id = a.id
+		  LEFT JOIN users cu ON cu.id = a.created_by
+		  LEFT JOIN users uu ON uu.id = a.updated_by
 		 ORDER BY a.code`, from, to, branch)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
 		var a account
-		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved, &a.created)
+		err := r.Scan(&a.ID, &a.Code, &a.Name, &a.Group, &a.Nature, &a.SystemKey, &a.Active, &a.Description, &a.dr, &a.cr, &a.Moved, &a.created, &a.CreatedBy, &a.UpdatedBy, &a.UpdatedAt)
+		a.CreatedAt = a.created
 		g, _ := ledger.GroupOf(a.Group)
 		a.GroupName = g.Name
 		if a.SystemKey != nil {
@@ -312,11 +320,11 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	g, _ := ledger.GroupOf(in.Group)
 	err := h.companyTx(q, func(tx pgx.Tx) error {
-		var code, name, group string
+		var code, name, group, description string
 		var key *string
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT code, name, group_code, system_key, is_active FROM accounts WHERE id = $1 FOR UPDATE`, id).
-			Scan(&code, &name, &group, &key, &active); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT code, name, group_code, system_key, is_active, COALESCE(description, '') FROM accounts WHERE id = $1 FOR UPDATE`, id).
+			Scan(&code, &name, &group, &key, &active, &description); err != nil {
 			return err
 		}
 		newActive := active
@@ -339,6 +347,9 @@ func (h *Handler) updateAccount(w http.ResponseWriter, r *http.Request) {
 			if len(f) > 0 {
 				return invalid(f)
 			}
+		}
+		if name == in.Name && group == in.Group && description == in.Description && active == newActive {
+			return nil
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE accounts SET code = $2, name = $3, group_code = $4, nature = $5, description = NULLIF($6, ''), is_active = $7,

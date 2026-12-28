@@ -331,7 +331,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 		return invalid(map[string]string{"branchId": "Set the state of " + p.branch.Name + " in Administration › Branches first; GST depends on it."})
 	}
 
-	s, err := scanSupplier(tx.QueryRow(q.ctx, `SELECT `+supplierCols+` FROM suppliers s WHERE s.id = $1`, p.in.SupplierID))
+	s, err := scanSupplier(tx.QueryRow(q.ctx, `SELECT `+supplierCols+supplierFrom+` WHERE s.id = $1`, p.in.SupplierID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"supplierId": "Choose a supplier of this company."})
 	}

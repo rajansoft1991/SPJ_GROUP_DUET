@@ -16,6 +16,7 @@ import { CustomerImportButton } from "./customer-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -110,6 +111,7 @@ export function CustomersView() {
                       <TH className="text-right">Credit</TH>
                       <TH className="text-right">Approved invoices</TH>
                       <TH>Status</TH>
+                      <ChangedHead />
                       <TH className="w-12">
                         <span className="sr-only">Edit</span>
                       </TH>
@@ -146,6 +148,7 @@ export function CustomersView() {
                         <TD>
                           <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
+                        <ChangedCell by={c.updatedBy} at={c.updatedAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${c.code}`} onClick={() => setHistory(c)}>
                             <History className="text-muted-foreground" />
