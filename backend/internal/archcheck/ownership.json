@@ -164,6 +164,7 @@
   "internal/reports": "reports",
   "internal/sales": "sales",
   "internal/sampleyard": "operations",
+  "internal/handling": "sales",
   "internal/seed": "operations",
   "internal/stock": "stock-engine",
   "internal/tax": "shared-libraries",
@@ -350,10 +351,26 @@
   "plugin_installs": "organisation",
   "plugin_branches": "organisation",
   "yard_notes": "operations",
+  "handling_services": "sales",
+  "handling_sites": "sales",
+  "handling_gangs": "sales",
+  "handling_contracts": "sales",
+  "handling_contract_rates": "sales",
+  "handling_branches": "sales",
+  "handling_jobs": "sales",
+  "handling_wagons": "sales",
+  "handling_labour_bills": "sales",
+  "handling_unloads": "sales",
+  "handling_loads": "sales",
+  "handling_godown_issues": "sales",
   "migration_history_archive": "platform",
   "plugin_backup_checks": "organisation",
   "pump_opening_allocations": "inventory",
-  "pump_return_links": "inventory"
+  "pump_return_links": "inventory",
+  "handling_distances": "sales",
+  "handling_gang_types": "sales",
+  "handling_labour_rates": "sales",
+  "handling_vehicles": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -379,6 +396,7 @@
   "app/c/[companyId]/payroll": "hr",
   "app/c/[companyId]/pos": "sales",
   "app/c/[companyId]/pump": "inventory",
+  "app/c/[companyId]/handling": "sales",
   "app/c/[companyId]/purchase": "purchase",
   "app/c/[companyId]/purchase/debit-notes": "trade-documents",
   "app/c/[companyId]/purchase/orders": "trade-documents",
@@ -426,6 +444,7 @@
   "components/payroll": "hr",
   "components/pos": "sales",
   "components/pump": "inventory",
+  "components/handling": "sales",
   "components/purchase": "purchase",
   "components/receipts": "purchase",
   "components/reports": "reports",
@@ -494,6 +513,8 @@
   "proxy.ts": "identity",
   "test": "client-shell",
   "lib/menu-pump.ts": "inventory",
+  "lib/menu-handling.ts": "sales",
+  "lib/menu-handling.test.ts": "sales",
   "lib/modules-build.ts": "client-shell",
   "lib/modules-build.test.ts": "client-shell"
  },
@@ -1368,6 +1389,7 @@
    "via": "release backfill and demo seed checks",
    "tables": [
     "customers",
+    "handling_jobs",
     "sales_invoices"
    ]
   },
@@ -1588,6 +1610,7 @@
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
+    "accounts",
     "journal_entries"
    ]
   },
@@ -1599,6 +1622,7 @@
     "branches",
     "business_types",
     "companies",
+    "plugin_branches",
     "voucher_number_rewrites"
    ]
   },
@@ -2312,6 +2336,11 @@
    "package": "cmd/petrodemo",
    "table": "users",
    "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "internal/handling",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series."
   }
  ],
  "dynamic_writers": [

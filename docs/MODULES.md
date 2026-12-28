@@ -315,9 +315,9 @@ flowchart TD
 
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
-- Go packages: `internal/pos`, `internal/sales`
-- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
-- Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
+- Go packages: `internal/handling`, `internal/pos`, `internal/sales`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_branches`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_gang_types`, `handling_gangs`, `handling_godown_issues`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_services`, `handling_sites`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Frontend: `app/c/[companyId]/handling`, `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/handling`, `components/pos`, `components/sales`, `lib/menu-handling.test.ts`, `lib/menu-handling.ts`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
 
@@ -470,7 +470,7 @@ flowchart TD
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
 | operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches, plugin_installs | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
-| operations | sales | customers, sales_invoices | release backfill and demo seed checks |
+| operations | sales | customers, handling_jobs, sales_invoices | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
 | organisation | accounting | payments | read-only voucher rewrite preflight |
 | organisation | hr | payroll_runs | read-only voucher rewrite preflight |
@@ -494,8 +494,8 @@ flowchart TD
 | reports | trade-documents | note_lines, notes | report data |
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
-| sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
+| sales | ledger-engine | accounts, journal_entries | journal and account balances |
+| sales | organisation | branches, business_types, companies, plugin_branches, voucher_number_rewrites | company, branch and business type context |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
 | stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
 | stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
@@ -617,6 +617,7 @@ flowchart TD
 | cmd/petrodemo | role_permissions | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| internal/handling | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series. |
 
 ### Writes whose table is chosen at run time
 

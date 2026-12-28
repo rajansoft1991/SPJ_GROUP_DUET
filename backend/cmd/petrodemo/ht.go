@@ -1,0 +1,287 @@
+package main
+
+// Handling & Transporting (H&T) walkthrough on the same synthetic demo database (local demo, not
+// pushed; Rajan, 28 Dec). A second synthetic company runs a rake siding: vendors' rakes are unloaded
+// Direct (wagon to truck) or Indirect (dumped on the platform, then loaded), trucks carry the goods
+// to a warehouse (custody stays with us) or to the vendor's party, and the vendor is billed for the
+// service only. Steps:
+//
+//	petrodemo -env .env.petrodemo htstage   the H&T company SPJH, its branch HTR1 and the H&T supervisor
+//	(install H&T, run api -release, switch it on for SPJH and at HTR1)
+//	petrodemo -env .env.petrodemo htplay    masters, two vendors' rakes, bills, gang wages and a delivery
+//
+// Rates and units are Duet's demo assumptions (docs/handoffs/HANDLING-DEMO.md), not real ones.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/auth"
+	"spjerp/internal/seed"
+)
+
+const (
+	htCompany = "SPJH"
+	htBranch  = "HTR1"
+)
+
+var htRoles = []roleDef{
+	{"HT_SUPERVISOR", "H&T supervisor", "Runs rakes, gangs, trucks, custody, bills and wages at a rake siding (demo).", []string{
+		"handling.%:*", "sales.%:VIEW,READ,PRINT", "finance.%:VIEW,READ", "inventory.item:VIEW,READ", "reports.%:VIEW,READ,DOWNLOAD"}},
+}
+
+func htStage(ctx context.Context, e env) error {
+	conn, err := pgx.Connect(ctx, e.db)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var group uuid.UUID
+	if err := conn.QueryRow(ctx, `SELECT group_id FROM demo_installations LIMIT 1`).Scan(&group); err != nil {
+		return fmt.Errorf("the Common demo seed is not there (run api -release with SEED_DEMO=true first): %w", err)
+	}
+	var have bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM companies WHERE group_id = $1 AND code = $2)`, group, htCompany).Scan(&have); err != nil {
+		return err
+	}
+	if have {
+		fmt.Println("The synthetic H&T company is already staged; nothing changed.")
+		return nil
+	}
+	hash, err := auth.HashPassword(seed.DemoPassword)
+	if err != nil {
+		return err
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // committed below
+	cat, sub, typ, co, loc, br, role, uid := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	modules := []string{"admin", "masters", "finance", "sales", "purchase", "inventory", "hr", "payroll", "reports"}
+	steps := []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO business_categories (id, group_id, code, name) VALUES ($1, $2, 'LOGISTICS_DEMO', 'Logistics services (demo)')`, []any{cat, group}},
+		{`INSERT INTO business_sub_categories (id, category_id, code, name) VALUES ($1, $2, 'HT_DEMO', 'Handling and transporting (demo)')`, []any{sub, cat}},
+		{`INSERT INTO business_types (id, sub_category_id, code, name) VALUES ($1, $2, 'RAKE_HANDLING_DEMO', 'Rake handling (demo)')`, []any{typ, sub}},
+		{`INSERT INTO business_category_modules (category_id, module_id) SELECT $1, id FROM modules WHERE code = ANY($2)`, []any{cat, modules}},
+		{`INSERT INTO companies (id, group_id, code, legal_name, short_name, base_currency, fiscal_year_start, tax_id)
+			VALUES ($1, $2, $3, 'SPJ Handling and Transport Demo Private Limited', 'SPJ H&T (demo)', 'INR', 4, $4)`, []any{co, group, htCompany, gstin("20", 7201)}},
+		{`INSERT INTO company_business_types (company_id, business_type_id, is_primary) VALUES ($1, $2, true)`, []any{co, typ}},
+		{`INSERT INTO company_financial_years (id, company_id, fiscal_year, start_date, end_date)
+			SELECT gen_random_uuid(), $1, lpad((y % 100)::text, 2, '0') || lpad(((y + 1) % 100)::text, 2, '0'), make_date(y, 4, 1), make_date(y + 1, 3, 31)
+			  FROM generate_series(2025, CASE WHEN extract(month FROM current_date) < 4 THEN extract(year FROM current_date)::int - 1
+			       ELSE extract(year FROM current_date)::int END) AS y`, []any{co}},
+		{`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, $4, 'Demo rake siding')`, []any{loc, group, co, htBranch}},
+		{`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'Demo rake siding', 'branch', '{"state":"Jharkhand","city":"Synthetic town"}'::jsonb)`, []any{br, co, loc, htBranch}},
+		{`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, []any{br, co, typ}},
+		{`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code = ANY($2)`, []any{co, modules}},
+		{`INSERT INTO roles (id, group_id, code, name, description, is_system) VALUES ($1, $2, $3, $4, $5, false)`, []any{role, group, htRoles[0].code, htRoles[0].name, htRoles[0].desc}},
+		{`INSERT INTO users (id, email, full_name, password_hash, is_super_admin, must_change_password) VALUES ($1, 'ht.supervisor@spj.local', 'Synthetic H&T supervisor', $2, false, false)`, []any{uid, hash}},
+		{`INSERT INTO role_assignments (id, user_id, role_id, company_id) VALUES ($1, $2, $3, $4)`, []any{uuid.New(), uid, role, co}},
+	}
+	for _, s := range steps {
+		if _, err := tx.Exec(ctx, s.q, s.args...); err != nil {
+			return fmt.Errorf("%w\n%s", err, s.q)
+		}
+	}
+	if err := grantHTPerms(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	fmt.Printf("Staged: company %s (SPJ H&T (demo)) with branch %s (Demo rake siding), H&T not installed.\n", htCompany, htBranch)
+	fmt.Println("User (password as the Common demo users): ht.supervisor@spj.local (H&T supervisor)")
+	return nil
+}
+
+func grantHTPerms(ctx context.Context, tx pgx.Tx) error {
+	saved := demoRoles
+	demoRoles = htRoles
+	defer func() { demoRoles = saved }()
+	return grantRolePerms(ctx, tx)
+}
+
+func htPlay(ctx context.Context, e env) error {
+	conn, err := pgx.Connect(ctx, e.db)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var co, br string
+	if err := conn.QueryRow(ctx, `SELECT c.id::text, b.id::text FROM companies c JOIN branches b ON b.company_id = c.id AND b.code = $2
+		WHERE c.code = $1 AND c.group_id IN (SELECT group_id FROM demo_installations)`, htCompany, htBranch).Scan(&co, &br); err != nil {
+		return fmt.Errorf("the synthetic H&T company is not staged (run petrodemo htstage): %w", err)
+	}
+	var ready bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = 'handling' AND status = 'installed')
+		AND EXISTS (SELECT 1 FROM company_enabled_modules em JOIN modules m ON m.id = em.module_id WHERE em.company_id = $1 AND m.code = 'handling')
+		AND EXISTS (SELECT 1 FROM plugin_branches WHERE company_id = $1 AND code = 'handling' AND enabled)`, co).Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("first install H&T, run api -release, and switch it on for SPJ H&T (demo) and at HTR1")
+	}
+	var played bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM handling_jobs WHERE company_id = $1)`, co).Scan(&played); err != nil {
+		return err
+	}
+	if played {
+		fmt.Println("The H&T walkthrough is already played; nothing changed.")
+		return nil
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if err := grantHTPerms(ctx, tx); err != nil {
+		tx.Rollback(ctx) //nolint:errcheck // failed already
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return guarded(func() {
+		adm, err := login(e, "admin@spj.local")
+		if err != nil {
+			fail(err)
+		}
+		sup, err := login(e, "ht.supervisor@spj.local")
+		if err != nil {
+			fail(err)
+		}
+		base := "/c/" + co
+		hb := base + "/handling"
+		day, yday := today(), yesterday()
+		// Common masters: two vendors (customers) and the service items the bill uses.
+		addr := map[string]string{"line1": "Synthetic road", "city": "Synthetic town", "postalCode": "825001"}
+		vendor := func(code, name, state string) string {
+			return adm.id(201, "POST", base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": state, "address": addr, "creditDays": 15})
+		}
+		v1 := vendor("VFERT", "Synthetic fertiliser company", "20")
+		v2 := vendor("VCEM", "Synthetic cement company", "10")
+		svcItem := func(code, name string) string {
+			return adm.id(201, "POST", base+"/inventory/items", map[string]any{"code": code, "name": name, "kind": "service", "hsn": "996719",
+				"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"})
+		}
+		unlItem, trnItem := svcItem("HUNL", "Rake handling service"), svcItem("HTRN", "Goods transport service")
+		// H&T masters.
+		svc := func(code, name, kind, item string) string {
+			return adm.id(201, "POST", hb+"/services", map[string]any{"code": code, "name": name, "kind": kind, "itemId": item})
+		}
+		sD, sI, sT := svc("UNL-D", "Direct unloading", "direct", unlItem), svc("UNL-I", "Indirect unloading", "indirect", unlItem), svc("TRN", "Transport", "transport", trnItem)
+		site := func(code, name, kind string) string {
+			return adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind})
+		}
+		rp1, rp2 := site("RP1", "Synthetic goods shed", "rake_point"), site("RP2", "Synthetic private siding", "rake_point")
+		wh1, gd1 := site("WH1", "Synthetic warehouse", "warehouse"), site("GD1", "Synthetic godown", "godown")
+		gt := func(code, name string) string {
+			return adm.id(201, "POST", hb+"/gang-types", map[string]any{"code": code, "name": name})
+		}
+		unload, loadT := gt("UNLOAD", "Unloading gang"), gt("LOADING", "Loading gang")
+		gang := func(code, name, typ, leader string, n int) string {
+			return adm.id(201, "POST", hb+"/gangs", map[string]any{"branchId": br, "code": code, "name": name, "gangTypeId": typ, "leader": leader, "headcount": n})
+		}
+		g1 := gang("G1", "Gang 1", unload, "Synthetic sardar A", 14)
+		g2 := gang("G2", "Gang 2", unload, "Synthetic sardar B", 12)
+		g3 := gang("G3", "Gang 3", loadT, "Synthetic sardar C", 10)
+		lr := func(siteID, typ, op, basis, rate string) {
+			adm.must(201, "POST", hb+"/labour-rates", map[string]any{"branchId": br, "siteId": siteID, "gangTypeId": typ, "operation": op, "basis": basis, "rate": rate, "validFrom": yday}, nil)
+		}
+		// The goods shed pays a tonne; the private siding pays Indirect a bag.
+		lr("", unload, "direct", "MT", "40")
+		lr("", unload, "indirect", "MT", "65")
+		lr(rp2, unload, "indirect", "BAG", "1.50")
+		lr("", loadT, "direct", "MT", "35")
+		lr("", loadT, "indirect", "MT", "55")
+		veh := func(no, kind, owner, cap string) string {
+			return adm.id(201, "POST", hb+"/vehicles", map[string]any{"branchId": br, "vehicleNo": no, "kind": kind, "owner": owner, "capacity": cap})
+		}
+		t1, t2, t3 := veh("JH02AB1001", "own", "", "30"), veh("JH02AB1002", "own", "", "30"), veh("BR26GA7777", "hired", "Synthetic transporter", "25")
+		dist := func(from, toSite, place, km string) string {
+			return adm.id(201, "POST", hb+"/distances", map[string]any{"branchId": br, "fromSiteId": from, "toSiteId": toSite, "toPlace": place, "km": km})
+		}
+		r1wh, r1gd, r1town := dist(rp1, wh1, "", "12"), dist(rp1, gd1, "", "6"), dist(rp1, "", "Synthetic market town", "80")
+		r2wh := dist(rp2, wh1, "", "18")
+		// Two vendors, two ways of billing: the fertiliser company pays a tonne and a tonne-km; the
+		// cement company pays a bag for unloading and a trip for transport.
+		c1 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v1, "code": "VFERT-26", "name": "Fertiliser handling 2026-27", "validFrom": yday, "freeHours": 9,
+			"rates": []map[string]any{{"serviceId": sD, "basis": "MT", "clientRate": "120"}, {"serviceId": sI, "basis": "MT", "clientRate": "175"}, {"serviceId": sT, "basis": "MTKM", "clientRate": "3.50"}}})
+		c2 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v2, "code": "VCEM-26", "name": "Cement handling 2026-27", "validFrom": yday, "freeHours": 7,
+			"rates": []map[string]any{{"serviceId": sD, "basis": "BAG", "clientRate": "3"}, {"serviceId": sI, "basis": "BAG", "clientRate": "4.50"}, {"serviceId": sT, "basis": "TRIP", "clientRate": "1800"}}})
+		var setup struct {
+			ExpenseAccounts, LiabilityAccounts []struct{ ID, Name string }
+		}
+		adm.must(200, "GET", hb+"/setup?branch="+br, nil, &setup)
+		if len(setup.ExpenseAccounts) == 0 || len(setup.LiabilityAccounts) == 0 {
+			fail(errors.New("no expense or liability account to book gang wages to"))
+		}
+		adm.must(204, "PUT", hb+"/branches/"+br, map[string]any{"labourAccountId": setup.ExpenseAccounts[0].ID, "payableAccountId": setup.LiabilityAccounts[0].ID}, nil)
+
+		// Rake 1: fertiliser at the goods shed. W1 Urea Direct; W2 DAP Indirect.
+		placed := time.Now().Add(-10 * time.Hour).UTC().Format(time.RFC3339)
+		type rake struct {
+			Wagons        []struct{ ID, WagonNo string }
+			Amount, Wages string
+			Problems      []string
+		}
+		openRake := func(c, rp, rr string, wagons []map[string]any) (string, rake) {
+			id := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "contractId": c, "siteId": rp, "rrNo": rr, "placedAt": placed, "wagons": wagons})
+			var r rake
+			sup.must(200, "GET", hb+"/jobs/"+id, nil, &r)
+			return id, r
+		}
+		j1, r1 := openRake(c1, rp1, "RR-SYN-1001", []map[string]any{{"wagonNo": "BCN-101", "goods": "Urea", "rrQty": "62", "rrBags": 1240}, {"wagonNo": "BCN-102", "goods": "DAP", "rrQty": "60", "rrBags": 1200}})
+		un := func(job, wagon, g, op, qty string, bags int) {
+			sup.must(201, "POST", hb+"/jobs/"+job+"/unloads", map[string]any{"wagonId": wagon, "gangId": g, "operation": op, "workDate": day, "quantity": qty, "bags": bags}, nil)
+		}
+		ld := func(job, src, goods, qty string, bags int, veh, toKind, godown, party, route string) {
+			sup.must(201, "POST", hb+"/jobs/"+job+"/loads", map[string]any{"loadDate": day, "vehicleId": veh, "goods": goods, "source": src, "quantity": qty, "bags": bags,
+				"toKind": toKind, "godownId": godown, "party": party, "distanceId": route}, nil)
+		}
+		un(j1, r1.Wagons[0].ID, g1, "direct", "62", 1240)
+		un(j1, r1.Wagons[1].ID, g2, "indirect", "60", 1200)
+		ld(j1, "wagon", "Urea", "30", 600, t1, "godown", wh1, "", r1wh)
+		ld(j1, "wagon", "Urea", "32", 640, t3, "party", "", "Synthetic dealer, market town", r1town)
+		ld(j1, "platform", "DAP", "30", 600, t2, "godown", gd1, "", r1gd)
+		ld(j1, "platform", "DAP", "30", 600, t1, "godown", wh1, "", r1wh)
+		sup.must(204, "POST", hb+"/jobs/"+j1+"/release", map[string]any{"releasedAt": time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, nil)
+		sup.must(200, "POST", hb+"/jobs/"+j1+"/close", nil, nil)
+		var bill1 struct{ InvoiceNo, Total string }
+		sup.must(200, "POST", hb+"/jobs/"+j1+"/bill", nil, &bill1)
+
+		// Rake 2: cement at the private siding, inter-state vendor: one wagon Direct, one Indirect;
+		// the platform is still being cleared, so it stays open for the walkthrough.
+		j2, r2 := openRake(c2, rp2, "RR-SYN-2001", []map[string]any{{"wagonNo": "BCN-201", "goods": "Cement", "rrQty": "64", "rrBags": 1280}, {"wagonNo": "BCN-202", "goods": "Cement", "rrQty": "64", "rrBags": 1280}})
+		un(j2, r2.Wagons[0].ID, g1, "direct", "64", 1280)
+		un(j2, r2.Wagons[1].ID, g2, "indirect", "64", 1280)
+		ld(j2, "wagon", "Cement", "32", 640, t1, "godown", wh1, "", r2wh)
+		ld(j2, "wagon", "Cement", "32", 640, t2, "godown", wh1, "", r2wh)
+		ld(j2, "platform", "Cement", "25", 500, t3, "godown", wh1, "", r2wh)
+		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &r2)
+
+		// Gang wages for rake 1's gangs; a delivery out of the warehouse for the fertiliser company.
+		var prev struct {
+			Gangs []struct{ GangID, Gang, Wages string }
+		}
+		sup.must(200, "GET", hb+"/labour?branch="+br+"&from="+yday+"&to="+day, nil, &prev)
+		sup.must(201, "POST", hb+"/godown-issues", map[string]any{"branchId": br, "godownId": wh1, "customerId": v1, "goods": "Urea", "issueDate": day,
+			"quantity": "10", "bags": 200, "truckNo": "JH01ZZ0001", "party": "Synthetic retailer", "vendorOrder": "DO-SYN-55"}, nil)
+		_ = g3
+		fmt.Printf("H&T played for %s at %s:\n", htCompany, htBranch)
+		fmt.Printf("  Rake 1 (RR-SYN-1001, fertiliser, goods shed): closed and billed, invoice %s, ₹%s with GST.\n", bill1.InvoiceNo, bill1.Total)
+		fmt.Printf("  Rake 2 (RR-SYN-2001, cement, private siding): open, %s on the bill so far; %v\n", r2.Amount, r2.Problems)
+		for _, g := range prev.Gangs {
+			fmt.Printf("  Unpaid wages, %s: ₹%s (post them on the Gang wages page).\n", g.Gang, g.Wages)
+		}
+		fmt.Println("  Warehouse WH1 delivered 10 MT Urea for the fertiliser company (DO-SYN-55).")
+	})
+}

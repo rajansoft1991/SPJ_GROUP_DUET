@@ -1,0 +1,346 @@
+// Package handling is Handling & Transporting (H&T), a plug-in business module (Duet, local demo): loading,
+// unloading, stacking and shifting of a client's goods at rake points, godowns and plants, by
+// labour gangs at a contract rate. A job collects the work by service and gang; a closed job is
+// billed as an approved sales invoice through the shared engines, and gang wages post as a journal
+// through the shared ledger. The module never writes Common's tables except through those engines.
+package handling
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/audit"
+	"spjerp/internal/auth"
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
+	"spjerp/internal/plugin"
+	"spjerp/internal/tax"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// Version is the Handling & Transporting (H&T) package's version.
+const Version = "0.1.0"
+
+// Code is the module's code in the modules table.
+const Code = "handling"
+
+const (
+	ResSetup  = "handling.setup"
+	ResJob    = "handling.job"
+	ResBill   = "handling.bill"
+	ResLabour = "handling.labour"
+)
+
+// SourceLabour is a gang's wages for a period, posted as one journal.
+const SourceLabour = "handling.labour"
+
+var codePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,19}$`)
+
+func init() {
+	sub, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		panic(err)
+	}
+	plugin.Register(plugin.Module{
+		Code: Code, Name: "Handling & Transporting (H&T)", Version: Version, Migrations: sub, TablePrefix: "handling_",
+		Mount: func(pool *pgxpool.Pool, r chi.Router) { (&Handler{pool: pool}).Routes(r) },
+		Guard: offGuard, BranchGuard: branchGuard,
+	})
+	modguard.Register(Code, offGuard)
+	modguard.RegisterCancel(cancelGuard)
+	ledger.RegisterSource(SourceLabour, "Handling gang wages")
+}
+
+// Handler serves the module's routes under /c/{companyID}/handling.
+type Handler struct{ pool *pgxpool.Pool }
+
+func (h *Handler) Routes(r chi.Router) {
+	r.Route("/handling", func(r chi.Router) {
+		r.Use(h.activeBranches)
+		// Masters
+		r.With(authz.Require(ResSetup, authz.View)).Get("/setup", h.setup)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/services", h.createService)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/sites", h.createSite)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/gang-types", h.createGangType)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/gangs", h.createGang)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/labour-rates", h.createLabourRate)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/vehicles", h.createVehicle)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/distances", h.createDistance)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/contracts", h.createContract)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/contracts/{contractID}/rates", h.setRates)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
+		// Rakes: wagons, unloading, truck loading
+		r.With(authz.Require(ResJob, authz.View)).Get("/jobs", h.listJobs)
+		r.With(authz.Require(ResJob, authz.Create)).Post("/jobs", h.openJob)
+		r.With(authz.Require(ResJob, authz.View)).Get("/jobs/{jobID}", h.getJob)
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/wagons", h.addWagon)
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/unloads", h.addUnload)
+		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/unloads/{entryID}", h.deleteEntry("unloads"))
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/loads", h.addLoad)
+		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/loads/{entryID}", h.deleteEntry("loads"))
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/release", h.releaseJob)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/close", h.closeJob)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/cancel", h.cancelJob)
+		// Vendor goods in custody: platform and godowns, and deliveries out of a godown
+		r.With(authz.Require(ResJob, authz.View)).Get("/custody", h.custody)
+		r.With(authz.Require(ResJob, authz.View)).Get("/godown-issues", h.listIssues)
+		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
+		// Billing
+		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
+		// Gang wages
+		r.With(authz.Require(ResLabour, authz.View)).Get("/labour", h.labourPreview)
+		r.With(authz.Require(ResLabour, authz.Approve)).Post("/labour", h.postLabour)
+		r.With(authz.Require(ResLabour, authz.View)).Get("/labour/bills", h.labourBills)
+		// Reports
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/jobs", h.jobRegister)
+		r.With(authz.Require(ResBill, authz.View)).Get("/reports/clients", h.clientReport)
+		r.With(authz.Require(ResLabour, authz.View)).Get("/reports/gangs", h.gangReport)
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/turnaround", h.turnaround)
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vehicles", h.vehicleReport)
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vouchers", h.vouchers)
+	})
+}
+
+type activeKey struct{}
+
+// activeBranches puts in the request the company's branches Handling is switched on at; a list or
+// report asked for another branch is refused.
+func (h *Handler) activeBranches(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := begin(r)
+		active := map[uuid.UUID]bool{}
+		if q.p != nil && q.perms != nil {
+			err := db.InCompanyTx(r.Context(), h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+				rows, err := tx.Query(r.Context(), `SELECT branch_id FROM plugin_branches WHERE company_id = $1 AND code = $2 AND enabled`, q.company, Code)
+				if err != nil {
+					return err
+				}
+				ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+				for _, id := range ids {
+					active[id] = true
+				}
+				return err
+			})
+			if err != nil {
+				reply(w, r, err)
+				return
+			}
+		}
+		if b := r.URL.Query().Get("branch"); b != "" {
+			if id, err := uuid.Parse(b); err == nil && !active[id] {
+				httpx.Fail(w, http.StatusForbidden, "module_off_at_branch", "H&T is not switched on at this branch.")
+				return
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), activeKey{}, active)))
+	})
+}
+
+type req struct {
+	ctx     context.Context
+	r       *http.Request
+	p       *auth.Principal
+	perms   *authz.PermissionSet
+	company uuid.UUID
+	active  map[uuid.UUID]bool
+}
+
+func begin(r *http.Request) *req {
+	s := authz.ScopeFrom(r.Context())
+	a, _ := r.Context().Value(activeKey{}).(map[uuid.UUID]bool)
+	q := &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), active: a}
+	if s != nil && s.Perms != nil {
+		q.perms, q.company = s.Perms, s.Perms.Company.ID
+	}
+	return q
+}
+
+type fieldErrors map[string]string
+
+func (fieldErrors) Error() string { return "validation" }
+
+func problem(status int, code, msg string) error {
+	return &httpx.Problem{Status: status, Code: code, Message: msg}
+}
+
+var errNoAccess = errors.New("no access")
+
+var errStateChanged = &httpx.Problem{Status: http.StatusConflict, Code: "module_state_changed",
+	Message: "H&T was switched off or removed here just now, so nothing was saved. Reload the page."}
+
+// tx runs fn scoped to the company and to the branches the user may act at that also have the
+// module on, under the module's lock, so a switch-off and this request run one after the other.
+func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) error {
+	all, ids := q.perms.Branches(res, a)
+	var on []uuid.UUID
+	for b := range q.active {
+		if all || contains(ids, b) {
+			on = append(on, b)
+		}
+	}
+	if len(on) == 0 {
+		return errNoAccess
+	}
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, on, func(tx pgx.Tx) error {
+		if err := plugin.UseLock(q.ctx, tx, Code, q.company); err != nil {
+			return err
+		}
+		now, reason, err := plugin.ActiveState(q.ctx, tx, Code, q.company, on)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return errStateChanged
+		}
+		for _, b := range on {
+			if !now[b] {
+				return errStateChanged
+			}
+		}
+		return fn(tx)
+	})
+}
+
+// branchAllowed: the module is on at the branch and the user holds the action there.
+func (q *req) branchAllowed(res string, a authz.Action, branch uuid.UUID) bool {
+	if !q.active[branch] {
+		return false
+	}
+	all, ids := q.perms.Branches(res, a)
+	return all || contains(ids, branch)
+}
+
+func contains(ids []uuid.UUID, id uuid.UUID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+func reply(w http.ResponseWriter, r *http.Request, err error) {
+	var fe fieldErrors
+	var pg *pgconn.PgError
+	var pr *httpx.Problem
+	switch {
+	case errors.As(err, &fe):
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fe)
+	case errors.As(err, &pr):
+		httpx.Fail(w, pr.Status, pr.Code, pr.Message)
+	case errors.Is(err, errNoAccess):
+		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.Fail(w, http.StatusNotFound, "not_found", "This entry was not found.")
+	case errors.As(err, &pg) && pg.Code == "23505":
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fieldErrors{"code": "This code already exists here."})
+	default:
+		httpx.Internal(w, r, err)
+	}
+}
+
+func (q *req) audit(tx pgx.Tx, action, entity, id string, details map[string]any) {
+	audit.Write(q.ctx, tx, audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: "handling." + action, Entity: entity, EntityID: id,
+		IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(), Details: details})
+}
+
+func parseQty(s string, f fieldErrors, field string) int64 {
+	v, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleQty)
+	if err != nil || v <= 0 {
+		f[field] = "Give a quantity above 0 with up to 3 decimals."
+	}
+	return v
+}
+
+func parseMoney(s string, f fieldErrors, field string, allowZero bool) int64 {
+	v, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleMoney)
+	if err != nil || v < 0 || (!allowZero && v == 0) {
+		f[field] = "Give an amount with up to 2 decimals."
+	}
+	return v
+}
+
+func optText(s string) *string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// offGuard keeps the module on while a company has an open or unbilled closed job. Switched off,
+// nothing is deleted.
+func offGuard(ctx context.Context, tx pgx.Tx, company uuid.UUID) (string, error) {
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('handling_jobs') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
+	var open, unbilled int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status = 'open'), count(*) FILTER (WHERE status = 'closed')
+		FROM handling_jobs WHERE company_id = $1`, company).Scan(&open, &unbilled); err != nil {
+		return "", err
+	}
+	return guardText(open, unbilled, "this company"), nil
+}
+
+// branchGuard keeps it on at a branch with an open or unbilled job there.
+func branchGuard(ctx context.Context, tx pgx.Tx, branch uuid.UUID) (string, error) {
+	var open, unbilled int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status = 'open'), count(*) FILTER (WHERE status = 'closed')
+		FROM handling_jobs WHERE branch_id = $1`, branch).Scan(&open, &unbilled); err != nil {
+		return "", err
+	}
+	return guardText(open, unbilled, "this branch"), nil
+}
+
+func guardText(open, unbilled int, where string) string {
+	var parts []string
+	if open > 0 {
+		parts = append(parts, fmt.Sprintf("%d open rake(s)", open))
+	}
+	if unbilled > 0 {
+		parts = append(parts, fmt.Sprintf("%d closed rake(s) not yet billed", unbilled))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "H&T has " + strings.Join(parts, " and ") + " at " + where + "; finish them before switching it off."
+}
+
+// cancelGuard refuses to cancel, from the Sales screens, an invoice a handling job was billed on:
+// the job would stay billed with no bill behind it. A wrong bill is corrected with a credit note.
+func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (string, error) {
+	if kind != modguard.SalesInvoice {
+		return "", nil
+	}
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('handling_jobs') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
+	var no int
+	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1`, id).Scan(&no)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Handling rake %d was billed on this invoice, so it cannot be cancelled here. Correct it with a credit note.", no), nil
+}
