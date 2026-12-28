@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { BillingBadge, formatDate, Loaded, Pager, ReceiptPage, Segmented, StatusBadge } from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
 
 export function ReceiptsView() {
   const { company, companyId, branchId, href } = useCompany();
@@ -48,8 +49,10 @@ export function ReceiptsView() {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, order: get("order"), sort, page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useReceipts<ReceiptsResponse>(`?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
   const exportCsv = useMutation({
     mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
@@ -120,8 +123,8 @@ export function ReceiptsView() {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:flex-wrap xl:items-center">
+          <div className="relative min-w-64 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -134,6 +137,7 @@ export function ReceiptsView() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {get("order") && <Badge tone="primary">One order only</Badge>}
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -169,6 +173,19 @@ export function ReceiptsView() {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((g) => ({
+                      id: g.id,
+                      href: href(receiptHref(g.id)),
+                      title: g.number ?? "Draft",
+                      subtitle: g.supplier,
+                      meta: formatDate(g.receiptDate),
+                      amount: `₹${formatAmount(g.totalValue)}`,
+                      status: <StatusBadge status={g.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
@@ -219,7 +236,8 @@ export function ReceiptsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                )}
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

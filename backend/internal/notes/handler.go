@@ -218,6 +218,10 @@ func issueErr(err error) error {
 	if errors.As(err, &maker) {
 		return conflict("maker_short", maker.Msg)
 	}
+	var godown stock.GodownError
+	if errors.As(err, &godown) {
+		return conflict("godown_short", godown.Msg)
+	}
 	var short *stock.ShortError
 	if errors.As(err, &short) {
 		return conflict("short_stock", short.Msg)

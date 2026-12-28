@@ -350,21 +350,6 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 			lines = append(lines, n)
 		}
 		rows.Close()
-		grouped := map[string]needLine{}
-		for _, n := range lines {
-			msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty)
-			if err != nil {
-				return err
-			}
-			if msg != "" {
-				return conflict("godown_short", msg)
-			}
-			k := n.item.String() + "|" + textID(n.godown) + "|" + textID(n.maker) + "|" + textID(n.pack)
-			g := grouped[k]
-			g.item, g.godown, g.maker, g.pack = n.item, n.godown, n.maker, n.pack
-			g.qty += n.qty
-			grouped[k] = g
-		}
 		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
 			Company: q.company, Branch: branch, BranchName: branchName, On: day,
 			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
@@ -372,6 +357,29 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 		}, items)
 		if err != nil {
 			return err
+		}
+		grouped := map[string]needLine{}
+		godownNeed := map[string]needLine{}
+		for _, n := range lines {
+			gk := n.item.String() + "|" + textID(n.godown)
+			g := godownNeed[gk]
+			g.item, g.godown = n.item, n.godown
+			g.qty += n.qty
+			godownNeed[gk] = g
+			k := n.item.String() + "|" + textID(n.godown) + "|" + textID(n.maker) + "|" + textID(n.pack)
+			m := grouped[k]
+			m.item, m.godown, m.maker, m.pack = n.item, n.godown, n.maker, n.pack
+			m.qty += n.qty
+			grouped[k] = m
+		}
+		for _, n := range godownNeed {
+			msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty, day, open)
+			if err != nil {
+				return err
+			}
+			if msg != "" {
+				return conflict("godown_short", msg)
+			}
 		}
 		if !open {
 			for _, n := range grouped {
@@ -474,7 +482,7 @@ func (h *Handler) cancelChallan(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
-func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
+func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID, override bool, canOverride bool, reason string) error {
 	var challan *uuid.UUID
 	if err := tx.QueryRow(q.ctx, `SELECT challan_id FROM sales_invoices WHERE id = $1`, invoice).Scan(&challan); err != nil {
 		return err
@@ -563,11 +571,37 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 		}
 		return nil
 	}
+	var date time.Time
+	var typeID uuid.UUID
+	var branchName string
+	if err := tx.QueryRow(q.ctx, `
+		SELECT i.invoice_date, i.business_type_id, b.name
+		  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id
+		 WHERE i.id = $1`, invoice).Scan(&date, &typeID, &branchName); err != nil {
+		return err
+	}
+	var items []uuid.UUID
+	godownNeed := map[string]billLine{}
 	for _, n := range lines {
-		if n.item == nil {
+		if n.item == nil || n.line != nil {
 			continue
 		}
-		msg, err := stock.GodownShort(q.ctx, tx, branch, *n.item, n.godown, n.qty)
+		items = append(items, *n.item)
+		k := n.item.String() + "|" + textID(n.godown)
+		g := godownNeed[k]
+		g.item, g.godown = n.item, n.godown
+		g.qty += n.qty
+		godownNeed[k] = g
+	}
+	open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: branch, BranchName: branchName, TypeID: &typeID, On: date,
+		Override: override, CanOverride: canOverride, Reason: reason,
+	}, items)
+	if err != nil {
+		return err
+	}
+	for _, n := range godownNeed {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, *n.item, n.godown, n.qty, date, open)
 		if err != nil {
 			return err
 		}

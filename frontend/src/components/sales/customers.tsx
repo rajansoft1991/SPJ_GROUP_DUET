@@ -23,12 +23,13 @@ export function CustomersView() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("active");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("50");
   const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
   const dates = resolveListDates({ range, from, to });
-  const params = new URLSearchParams({ q, status, page: String(page), from: dates.from, to: dates.to });
+  const params = new URLSearchParams({ q, status, page: String(page), pageSize, from: dates.from, to: dates.to });
   const list = useSales<CustomersResponse>(`customers?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Customer | "new" | null>(null);
   const [history, setHistory] = useState<Customer | null>(null);
@@ -159,7 +160,7 @@ export function CustomersView() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }

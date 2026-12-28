@@ -2,6 +2,7 @@ package stock
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -125,7 +126,10 @@ func ChallanLineCost(ctx context.Context, tx pgx.Tx, challanID uuid.UUID, lineNo
 
 // GodownShort returns a message when a named godown does not hold the quantity being taken out.
 // A line with no godown is refused only when that item already has stock placed in a godown.
-func GodownShort(ctx context.Context, tx pgx.Tx, branch, item uuid.UUID, godown *uuid.UUID, qty int64) (string, error) {
+// The quantity is the stock that an outward move dated on may use. allowBelow skips the quantity
+// check after the product, company and branch have all allowed negative stock; the godown choice
+// is still required.
+func GodownShort(ctx context.Context, tx pgx.Tx, branch, item uuid.UUID, godown *uuid.UUID, qty int64, on time.Time, allowBelow bool) (string, error) {
 	var placed int64
 	if err := tx.QueryRow(ctx, `
 		SELECT (COALESCE(sum(qty), 0) * 1000)::bigint FROM stock_moves
@@ -138,14 +142,205 @@ func GodownShort(ctx context.Context, tx pgx.Tx, branch, item uuid.UUID, godown 
 		}
 		return "", nil
 	}
-	var have int64
-	if err := tx.QueryRow(ctx, `
-		SELECT (COALESCE(sum(qty), 0) * 1000)::bigint FROM stock_moves
-		 WHERE branch_id = $1 AND item_id = $2 AND godown_id = $3`, branch, item, *godown).Scan(&have); err != nil {
+	if allowBelow {
+		return "", nil
+	}
+	have, err := godownAvailableOn(ctx, tx, branch, item, *godown, on)
+	if err != nil {
 		return "", err
 	}
 	if have < qty {
 		return "This godown does not hold that quantity.", nil
 	}
 	return "", nil
+}
+
+// godownAvailableOn is the dated quantity of one item in one godown, using the same later-move
+// rule as the branch check.
+func godownAvailableOn(ctx context.Context, tx pgx.Tx, branch, item, godown uuid.UUID, on time.Time) (int64, error) {
+	if on.IsZero() {
+		var have int64
+		err := tx.QueryRow(ctx, `
+			SELECT (COALESCE(sum(qty), 0) * 1000)::bigint FROM stock_moves
+			 WHERE branch_id = $1 AND item_id = $2 AND godown_id = $3`, branch, item, godown).Scan(&have)
+		return have, err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT move_date, (sum(qty) * 1000)::bigint
+		  FROM stock_moves
+		 WHERE branch_id = $1 AND item_id = $2 AND godown_id = $3
+		 GROUP BY move_date
+		 ORDER BY move_date`, branch, item, godown)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	type day struct {
+		date time.Time
+		qty  int64
+	}
+	var days []day
+	for rows.Next() {
+		var d day
+		if err := rows.Scan(&d.date, &d.qty); err != nil {
+			return 0, err
+		}
+		days = append(days, d)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var asOf, bal int64
+	onDay := on.Format("2006-01-02")
+	for _, d := range days {
+		bal += d.qty
+		if d.date.Format("2006-01-02") <= onDay {
+			asOf = bal
+		}
+	}
+	minLater := asOf
+	bal = 0
+	for _, d := range days {
+		bal += d.qty
+		if d.date.Format("2006-01-02") > onDay && bal < minLater {
+			minLater = bal
+		}
+	}
+	return minLater, nil
+}
+
+// PlaceNoteGodowns copies the source invoice or bill stock move's godown onto a return.
+// A source move with no godown stays unassigned.
+func PlaceNoteGodowns(ctx context.Context, tx pgx.Tx, noteID uuid.UUID) error {
+	var placed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'stock_moves' AND column_name = 'godown_id')`).Scan(&placed); err != nil {
+		return err
+	}
+	if !placed {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE stock_moves m SET godown_id = src.godown_id
+		  FROM notes d
+		  JOIN note_lines l ON l.note_id = d.id
+		  LEFT JOIN sales_invoices inv ON d.kind = 'credit_note' AND inv.id = d.invoice_id
+		  LEFT JOIN sales_invoice_lines il ON d.kind = 'credit_note' AND il.invoice_id = d.invoice_id AND il.line_no = l.doc_line_no
+		  JOIN stock_moves src ON NOT src.reversal AND src.godown_id IS NOT NULL
+		   AND ((d.kind = 'credit_note' AND il.challan_line_no IS NOT NULL AND src.doc_type = 'sales.delivery_challan'
+		         AND src.doc_id = inv.challan_id AND src.line_no = il.challan_line_no)
+		     OR (d.kind = 'credit_note' AND il.challan_line_no IS NULL AND src.doc_type = 'sales.invoice'
+		         AND src.doc_id = d.invoice_id AND src.line_no = l.doc_line_no)
+		     OR (d.kind = 'debit_note' AND src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id AND src.line_no = l.doc_line_no))
+		 WHERE m.doc_id = $1 AND d.id = $1 AND l.line_no = m.line_no AND NOT m.reversal
+		   AND m.doc_type IN ('sales.credit_note', 'purchase.debit_note')`, noteID)
+	return err
+}
+
+// CreditCancelGodownShort refuses a credit-note cancel that would take the returned quantity
+// out of a godown that does not hold it on the note date. Stock in another godown does not count.
+// A return that stayed unassigned keeps that history and is checked only at the branch.
+func CreditCancelGodownShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, on time.Time) error {
+	var placed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			 WHERE table_schema = 'public' AND table_name = 'stock_moves' AND column_name = 'godown_id')`).Scan(&placed); err != nil {
+		return err
+	}
+	if !placed {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id
+		  FROM stock_moves
+		 WHERE doc_type = 'sales.credit_note' AND doc_id = $1 AND NOT reversal AND qty > 0`, noteID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.godown); err != nil {
+			return err
+		}
+		if n.godown == nil {
+			continue
+		}
+		k := n.item.String() + n.godown.String()
+		g := grouped[k]
+		g.item, g.godown = n.item, n.godown
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := GodownShort(ctx, tx, branch, n.item, n.godown, n.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return GodownError{Msg: msg}
+		}
+	}
+	return nil
+}
+
+// NoteGodownShort refuses a debit-note return that would take more from the source godown than
+// that godown holds on the note date.
+func NoteGodownShort(ctx context.Context, tx pgx.Tx, noteID, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(ctx, `
+		SELECT l.item_id, (l.quantity * 1000)::bigint, src.godown_id
+		  FROM notes d
+		  JOIN note_lines l ON l.note_id = d.id
+		  JOIN stock_moves src ON src.doc_type = 'purchase.bill' AND src.doc_id = d.bill_id
+		   AND src.line_no = l.doc_line_no AND NOT src.reversal
+		 WHERE d.id = $1 AND d.kind = 'debit_note' AND d.reason = 'return' AND l.item_id IS NOT NULL`, noteID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.godown); err != nil {
+			return err
+		}
+		if n.godown == nil {
+			continue
+		}
+		k := n.item.String() + n.godown.String()
+		g := grouped[k]
+		g.item, g.godown = n.item, n.godown
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := GodownShort(ctx, tx, branch, n.item, n.godown, n.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return GodownError{Msg: msg}
+		}
+	}
+	return nil
 }

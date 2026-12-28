@@ -21,7 +21,16 @@ import { Field, Input } from "@/components/ui/form";
 export function EInvoiceCard({ kind, docId }: { kind: EInvoiceKind; docId: string }) {
   const view = useSales<EInvoiceView>(`einvoices/${kind}/${docId}`);
   const v = view.data;
-  if (!v || (!v.applicable && !v.record)) return null;
+  if (!v) return null;
+  if (!v.applicable && !v.record) {
+    if (!v.reason) return null;
+    return (
+      <Card className="h-fit">
+        <CardHeader title="E-invoice" />
+        <CardBody className="text-sm text-muted-foreground">{v.reason}</CardBody>
+      </Card>
+    );
+  }
   return <Panel kind={kind} v={v} />;
 }
 
@@ -130,7 +139,7 @@ function Panel({ kind, v }: { kind: EInvoiceKind; v: EInvoiceView }) {
           <Alert tone="error" title="Fix these before reporting">
             <ul className="list-disc space-y-0.5 pl-4">
               {v.problems.map((p, i) => (
-                <li key={i}>{p.message}</li>
+                <li key={i}>{p.field ? `${p.field}: ${p.message}` : p.message}</li>
               ))}
             </ul>
           </Alert>
