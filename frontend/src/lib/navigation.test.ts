@@ -21,8 +21,10 @@ function p(extra: Partial<PermissionsResponse>, off = true): PermissionsResponse
 }
 const full = () => p({ permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
 
-const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates = false) =>
-  groups.flatMap((g) => g.items.filter((i) => !!i.create === creates).map((i) => i.key));
+const keys = (groups: { items: { key: string; create?: boolean; creates?: { key: string }[] }[] }[], creates = false) =>
+  creates
+    ? groups.flatMap((g) => g.items.flatMap((i) => i.creates?.map((c) => c.key) ?? []))
+    : groups.flatMap((g) => g.items.map((i) => i.key));
 
 /**
  * The Modules menu as it was before MASTER-01 (routes, titles, order), so bookmarks keep working.
@@ -77,7 +79,7 @@ describe("one table of pages", () => {
     expect(new Set(keys(b)).size).toBe(keys(b).length);
     expect(keys(m)).toHaveLength(DESTINATIONS.length - 1);
     for (const g of [...m, ...b]) expect(g.items.length, g.key).toBeGreaterThan(0);
-    expect(keys(b, true)).toEqual(ACTIONS_NEW.map((a) => a.key));
+    expect(keys(b, true).sort()).toEqual(ACTIONS_NEW.map((a) => a.key).sort());
   });
 
   it("Master Dashboard, Business Operations and Admin Dashboard each keep their own pages", () => {
@@ -118,9 +120,9 @@ describe("one table of pages", () => {
   it("Business groups daily work by purpose, frequent entries first", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
-      "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Group Business", "Administration",
+      "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Group Business", "Administration",
     ]);
-    expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Contra"]);
+    expect(b.find((g) => g.title === "Registers")!.items.find((i) => i.key === "sales.invoices")!.creates?.map((c) => c.title)).toEqual(["Sales invoice"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
     // Masters say honestly that they are this company's own.
     const masters = b.find((g) => g.title === "Masters")!;
@@ -291,7 +293,7 @@ describe("where each new entry is made (point 1)", () => {
     for (const off of [true, false]) {
       const q = p({ permissions: branchAll.permissions, scopedPermissions: branchAll.scopedPermissions }, off);
       for (const branchId of [null, "b-pl", "b-gw"]) {
-        const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.filter((i) => i.create));
+        const creates = businessMenu(q, { branchId }).flatMap((g) => g.items.flatMap((i) => i.creates ?? []));
         expect(creates.length, `${off} ${branchId}`).toBe(16);
         for (const i of creates) expect(i.entry).toBe(ACTIONS_NEW.find((a) => a.key === i.key)!.entry);
         const hints = searchEntries(q, { branchId }).filter((e) => e.item.create).map((e) => [e.item.key, e.hint]);
@@ -313,18 +315,18 @@ describe("one current item (point 2)", () => {
   const modules = menuFor("modules", full(), null);
   const at = (menu: MenuGroup[], path: string, q = "") => resolveActive(menu, path, q)?.itemKey ?? null;
 
-  it("each of the 14 shortcuts is the one current item on its own page in Business", () => {
+  it("each of the 14 shortcuts keeps its list as the one current item", () => {
     for (const a of ACTIONS_NEW) {
       const [path, q] = a.path.split("?");
-      expect(at(business, path, q ?? ""), a.path).toBe(a.key);
+      expect(at(business, path, q ?? ""), a.path).toBe(a.of);
     }
   });
 
   it("payments: the form's own default (receipt) without a kind, either kind with extra values, and a changed kind on the same path", () => {
-    expect(at(business, "finance/payments/new")).toBe("new.receipt");
-    expect(at(business, "finance/payments/new", "kind=receipt&party=p1&amount=10")).toBe("new.receipt");
-    expect(at(business, "finance/payments/new", "kind=payment&party=s1")).toBe("new.payment");
-    expect(at(business, "finance/payments/new", "kind=other")).toBe("new.receipt"); // the form reads it as a receipt
+    expect(at(business, "finance/payments/new")).toBe("finance.payments");
+    expect(at(business, "finance/payments/new", "kind=receipt&party=p1&amount=10")).toBe("finance.payments");
+    expect(at(business, "finance/payments/new", "kind=payment&party=s1")).toBe("finance.payments");
+    expect(at(business, "finance/payments/new", "kind=other")).toBe("finance.payments");
     expect(at(business, "finance/payments")).toBe("finance.payments");
     expect(at(business, "finance/payments/x1/edit")).toBe("finance.payments");
   });
@@ -332,7 +334,7 @@ describe("one current item (point 2)", () => {
   it("detail and edit fall back to the list; New falls back to the list in Modules, which has no shortcut", () => {
     expect(at(business, "sales/invoices/i1")).toBe("sales.invoices");
     expect(at(business, "sales/invoices/i1/edit")).toBe("sales.invoices");
-    expect(at(business, "sales/orders/new")).toBe("new.sales-order");
+    expect(at(business, "sales/orders/new")).toBe("sales.orders");
     expect(at(business, "sales/orders/o1")).toBe("sales.orders");
     expect(at(modules, "sales/invoices/new")).toBe("sales.invoices");
     expect(at(modules, "finance/payments/new", "kind=payment")).toBe("finance.payments");

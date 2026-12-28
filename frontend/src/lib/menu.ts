@@ -105,6 +105,8 @@ export type MenuItem = {
   create?: boolean;
   /** For a create entry point: where the new entry is made (may differ from the list's scope). */
   entry?: EntryScope;
+  /** New-entry shortcuts shown as + beside this list. The list itself stays one menu row. */
+  creates?: { key: string; title: string; path: string; entry: EntryScope }[];
 };
 
 /**

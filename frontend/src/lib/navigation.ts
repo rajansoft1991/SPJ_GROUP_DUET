@@ -49,11 +49,18 @@ export function mayCreate(p: PermissionsResponse, a: (typeof ACTIONS_NEW)[number
  * No group is empty; nothing appears that the Modules menu (or the page's own Add button) would not
  * also open.
  */
+/** Attach each allowed new-entry shortcut to its list, so the menu shows the page once. */
+export function withCreates(items: MenuItem[], p: PermissionsResponse, branchId: string | null): MenuItem[] {
+  return items.map((item) => {
+    const creates = ACTIONS_NEW.filter((a) => a.of === item.key && mayCreate(p, a, branchId)).map((a) => ({ key: a.key, title: a.title, path: a.path, entry: a.entry }));
+    return creates.length ? { ...item, creates } : item;
+  });
+}
+
 export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
   return BUSINESS_SECTIONS.map((s) => {
-    const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
     const pages: MenuItem[] = DESTINATIONS.filter((x) => x.key !== "masters.dashboard" && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
       const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
       void _m;
@@ -62,7 +69,7 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
       void _p;
       return item;
     });
-    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
+    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: withCreates(pages, p, branchId) };
   }).filter((g) => g.items.length > 0);
 }
 
@@ -92,12 +99,8 @@ export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefi
     if (reports) reports.items = items;
     else groups.push({ key: "reports", title: "Reports", module: "reports", icon: MENU.find((g) => g.key === "reports")!.icon, sectionId: "insights", items });
   }
-  if (style !== "business") return groups.filter((g) => g.items.length > 0);
   const branchId = ctx?.branchId ?? null;
-  return groups.map((g) => {
-    const creates = ACTIONS_NEW.filter((a) => mayCreate(p, a, branchId) && DESTINATIONS.find((d) => d.key === a.of)?.module === g.module && g.key !== "reports");
-    return { ...g, items: [...creates, ...g.items] };
-  }).filter((g) => g.items.length > 0);
+  return groups.map((g) => ({ ...g, items: withCreates(g.items, p, branchId) })).filter((g) => g.items.length > 0);
 }
 
 /** Master Dashboard menu: Party Masters and the group's shared masters. */

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, List, Plus } from "lucide-react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
 import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -73,26 +73,36 @@ export function HorizontalMenu() {
                   return (
                     <div key={item.key}>
                     {heading && <p className="px-2.5 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</p>}
-                    <DropdownMenuItem asChild className="items-start gap-3 px-2.5 py-2">
-                      <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
-                        <span
-                          className={cn(
-                            "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border bg-card",
-                            itemActive && "border-primary/30 bg-primary/10",
-                          )}
-                        >
-                          <ItemIcon className={cn(itemActive && "!text-primary")} />
-                        </span>
-                        <span className="min-w-0">
-                          <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
-                          <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
-                          {item.entry && (
-                            <span className="mt-0.5 block text-[0.75rem] leading-snug text-muted-foreground" data-testid={`entry-${item.key}`}>
-                              <span className="font-medium text-foreground/80">{ENTRY_LABEL[item.entry]}.</span> {ENTRY_HINT[item.entry]}
-                            </span>
-                          )}
-                        </span>
-                      </Link>
+                    <DropdownMenuItem asChild className="items-start gap-2 px-2.5 py-2">
+                      <div className="flex w-full items-start gap-2">
+                        <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined} className="flex min-w-0 flex-1 items-start gap-3">
+                          <span
+                            className={cn(
+                              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border bg-card",
+                              itemActive && "border-primary/30 bg-primary/10",
+                            )}
+                          >
+                            <ItemIcon className={cn(itemActive && "!text-primary")} />
+                          </span>
+                          <span className="min-w-0">
+                            <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
+                            <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
+                          </span>
+                          <List className="mt-1 size-3.5 shrink-0 opacity-70" aria-hidden />
+                        </Link>
+                        {item.creates?.map((c) => (
+                          <Link
+                            key={c.key}
+                            href={href(c.path)}
+                            aria-label={c.title.startsWith("New ") ? c.title : `New ${c.title}`}
+                            title={`${ENTRY_LABEL[c.entry]}. ${ENTRY_HINT[c.entry]}`}
+                            data-testid={`entry-${c.key}`}
+                            className="mt-1 inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-hover"
+                          >
+                            <Plus className="size-3.5" />
+                          </Link>
+                        ))}
+                      </div>
                     </DropdownMenuItem>
                     </div>
                   );
