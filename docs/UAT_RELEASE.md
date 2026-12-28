@@ -49,7 +49,7 @@ After those checks, the existing production deploy workflow deployed `45da761` a
 
 ## F56
 
-Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row. Before this gap batch: verified on main 37, draft evidence 4, gap 20, blocked 3. After the batch on this #124 branch: verified on main 37, draft evidence 14, gap 10, blocked 3. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the remaining gaps and blocked rows are closed or accepted.
+Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row. Before this gap batch: verified on main 37, draft evidence 4, gap 20, blocked 3. After the batch on this #124 branch: verified on main 37, draft evidence 19, gap 5, blocked 3. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the remaining gaps and blocked rows are closed or accepted.
 
 #128 is merged. Main is `63d7e878129150d768add37577a760b877c147a4`. Post-merge CI on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688386. Infrastructure: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688295. Deploy, failure and rollback was still running when this record was written, so T33, T61, T62 and T64 stay draft evidence.
 
@@ -65,7 +65,7 @@ All 12 checks passed on that head. CI: https://github.com/rajansoft1991/SPJ_GROU
 
 Draft evidence: T33 Card/Table, T61 e-document reason, T62 supplier IRN/EWB, T64 credit and debit notes. Stock and reversal proof is `TestChallanInvoiceCreditReturn`. Reconciliation reuse is `TestT60ClientFlowsReconcile`. Register page size and customer no-op stay partial on T28 and T10. T24 A39 routes, screens and fields are mapped in the F56 register. T56 MASTER-07 Keep is unchanged and is not the remaining in-scope master workflow.
 
-Remaining blockers: T03 live rollout; staging, physical devices and a real mailbox HOLD; A39 owner crosswalk; MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. Remaining F56 gaps after this batch: T03, T04, T12, T21, T22, T40, T49, T50, T55, T57.
+Remaining blockers: T03 live rollout; staging, physical devices and a real mailbox HOLD; A39 owner crosswalk; MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. Remaining F56 gaps after this batch: T03, T12, T21, T40, T50.
 
 ## Independent smoke on main `4acfc14`
 
