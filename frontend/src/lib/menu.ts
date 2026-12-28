@@ -326,6 +326,13 @@ const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
 const MASTER_PATHS = ["masters", "sales/customers", "purchase/suppliers", "inventory/items", "inventory/godowns", "manufacturing/boms", "finance/accounts", "finance/cost-centres", "finance/years", "hr/employees", "payroll/settings"];
 
+/** Reports → E-Documents: the heading shown once, above the first e-invoice or e-way bill in that menu. */
+export function menuHeading(items: MenuItem[], index: number): string | null {
+  if (BY_KEY.get(items[index]?.key ?? "")?.place !== "edocuments") return null;
+  if (index > 0 && BY_KEY.get(items[index - 1].key)?.place === "edocuments") return null;
+  return "E-Documents";
+}
+
 /** The menu a company path belongs to. Master screens use Master Dashboard. */
 export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];

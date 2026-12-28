@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
 import { orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
@@ -56,11 +56,14 @@ export function HorizontalMenu() {
               </DropdownMenuTrigger>
               <NavMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
                 {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
-                {g.items.map((item) => {
+                {g.items.map((item, index) => {
                   const ItemIcon = item.icon;
                   const itemActive = active && current?.itemKey === item.key;
+                  const heading = menuHeading(g.items, index);
                   return (
-                    <DropdownMenuItem key={item.key} asChild className="items-start gap-3 px-2.5 py-2">
+                    <div key={item.key}>
+                    {heading && <p className="px-2.5 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</p>}
+                    <DropdownMenuItem asChild className="items-start gap-3 px-2.5 py-2">
                       <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
                         <span
                           className={cn(
@@ -81,6 +84,7 @@ export function HorizontalMenu() {
                         </span>
                       </Link>
                     </DropdownMenuItem>
+                    </div>
                   );
                 })}
               </NavMenuContent>

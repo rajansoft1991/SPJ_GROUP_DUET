@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight, Database } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, type MenuGroup, type MenuItem } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
 import { navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
@@ -211,10 +211,12 @@ function ExpandedGroup({
               {group.note}
             </li>
           )}
-          {group.items.map((item) => {
+          {group.items.map((item, index) => {
             const active = item.key === current;
+            const heading = menuHeading(group.items, index);
             return (
               <li key={item.key} className="first:mt-1 last:mb-1">
+                {heading && <div className="px-2.5 pb-0.5 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</div>}
                 <Link
                   href={href(item.path)}
                   onClick={onNavigate}
@@ -268,11 +270,14 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
           {group.title}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {group.items.map((item) => {
+        {group.items.map((item, index) => {
           const ItemIcon = item.icon;
           const active = item.key === current;
+          const heading = menuHeading(group.items, index);
           return (
-            <DropdownMenuItem key={item.key} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
+            <div key={item.key}>
+            {heading && <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>}
+            <DropdownMenuItem asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
               <Link
                 href={href(item.path)}
                 onClick={onNavigate}
@@ -286,6 +291,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
                 </span>
               </Link>
             </DropdownMenuItem>
+            </div>
           );
         })}
       </NavMenuContent>

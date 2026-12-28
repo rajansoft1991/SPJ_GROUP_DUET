@@ -3,7 +3,7 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, menuHeading, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
 import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
@@ -87,6 +87,9 @@ describe("one table of pages", () => {
     expect(masters).toEqual(expect.arrayContaining(["masters.dashboard", "sales.customers", "purchase.suppliers", "masters.units"]));
     expect(masters).not.toContain("sales.invoices");
     expect(operations).toEqual(expect.arrayContaining(["sales.quotations", "sales.orders", "sales.invoices", "sales.challans", "sales.credit-notes", "sales.einvoices", "purchase.bills"]));
+    const reports = menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "reports")!;
+    expect(menuHeading(reports.items, reports.items.findIndex((i) => i.key === "sales.einvoices"))).toBe("E-Documents");
+    expect(menuHeading(reports.items, reports.items.findIndex((i) => i.key === "sales.ewaybills"))).toBeNull();
     expect(operations).not.toContain("sales.customers");
     expect(operations).not.toContain("purchase.suppliers");
     expect(operations).not.toContain("inventory.items");

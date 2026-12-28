@@ -6,7 +6,7 @@
 | Branch | Pushed as `cursor-common-master-ops-uat-9bfb` from main after #129. The remote branch `cursor` blocks the `cursor/` prefix. |
 | Previous pushed SHA | `1a0e3cd006d28d71e4d8f4d5a1367d9fda4baa08` |
 | CI on that SHA | Frontend lint failed on an unescaped apostrophe in the company dashboard. Backend `TestRepositoryBoundaries` failed because `app/c/[companyId]/operations` had no owning module. Frontend tests did not run on that SHA. |
-| This checkpoint | Owns the operations page as client-shell, escapes the apostrophe, drops an unused import, and checks F21 against both Master Dashboard and Business Operations menus. |
+| This checkpoint | Shows the E-Documents heading once under Reports, above E-invoices and E-way bills, in the sidebar, the collapsed menu and the horizontal menu. |
 | Current developer | Cursor |
 | Records and rights | Routes, party records, links and permissions unchanged. Group masters stay independent of company, branch and financial year. |
 | Petroleum | Not included. |
