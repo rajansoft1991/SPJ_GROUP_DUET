@@ -449,7 +449,12 @@ CREATE TABLE handling_loads (
   received_qty numeric(14,3) CHECK (received_qty IS NULL OR (received_qty >= 0 AND received_qty <= quantity)),
   received_bags int CHECK (received_bags IS NULL OR received_bags >= 0),
   receipt_note text CHECK (receipt_note IS NULL OR char_length(btrim(receipt_note)) BETWEEN 1 AND 200),
+  received_by  text CHECK (received_by IS NULL OR char_length(btrim(received_by)) BETWEEN 2 AND 80),  -- who signed the receipt
   CHECK ((received_on IS NULL) = (received_qty IS NULL)),
+  -- When no goods value is given, why no e-way bill is needed (a demo list; the rule is the company's to confirm).
+  eway_exempt  text CHECK (eway_exempt IS NULL OR eway_exempt IN ('annexure', 'non_motorised', 'customs', 'other')),
+  eway_exempt_note text CHECK (eway_exempt_note IS NULL OR char_length(btrim(eway_exempt_note)) BETWEEN 3 AND 200),
+  CHECK (eway_exempt IS DISTINCT FROM 'other' OR eway_exempt_note IS NOT NULL),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   CHECK ((to_kind = 'godown') = (godown_id IS NOT NULL) AND (to_kind = 'party') = (party IS NOT NULL)),
@@ -547,6 +552,10 @@ CREATE TABLE handling_godown_issues (
   goods_value  numeric(16,2) CHECK (goods_value IS NULL OR goods_value > 0),
   eway_bill_no text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
   consignee_gstin text CHECK (consignee_gstin IS NULL OR consignee_gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),
+  -- When no goods value is given, why no e-way bill is needed (a demo list; the rule is the company's to confirm).
+  eway_exempt  text CHECK (eway_exempt IS NULL OR eway_exempt IN ('annexure', 'non_motorised', 'customs', 'other')),
+  eway_exempt_note text CHECK (eway_exempt_note IS NULL OR char_length(btrim(eway_exempt_note)) BETWEEN 3 AND 200),
+  CHECK (eway_exempt IS DISTINCT FROM 'other' OR eway_exempt_note IS NOT NULL),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   -- A wrong delivery is cancelled with a reason, never edited or deleted.
@@ -575,6 +584,19 @@ CREATE TABLE handling_custody_moves (
   bags           int CHECK (bags IS NULL OR bags > 0),
   truck_no       text CHECK (truck_no IS NULL OR char_length(btrim(truck_no)) BETWEEN 1 AND 20),
   reason         text NOT NULL CHECK (char_length(btrim(reason)) BETWEEN 3 AND 200),
+  -- A transfer travels by truck: its e-way bill, and the signed receipt at the other end. Until the
+  -- receipt the goods are in transit and count at neither place's balance.
+  goods_value    numeric(16,2) CHECK (goods_value IS NULL OR goods_value > 0),
+  eway_bill_no   text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
+  -- When no goods value is given, why no e-way bill is needed (a demo list; the rule is the company's to confirm).
+  eway_exempt    text CHECK (eway_exempt IS NULL OR eway_exempt IN ('annexure', 'non_motorised', 'customs', 'other')),
+  eway_exempt_note text CHECK (eway_exempt_note IS NULL OR char_length(btrim(eway_exempt_note)) BETWEEN 3 AND 200),
+  CHECK (eway_exempt IS DISTINCT FROM 'other' OR eway_exempt_note IS NOT NULL),
+  received_on    date,
+  received_qty   numeric(14,3) CHECK (received_qty IS NULL OR (received_qty >= 0 AND received_qty <= quantity)),
+  received_bags  int CHECK (received_bags IS NULL OR received_bags >= 0),
+  received_by    text CHECK (received_by IS NULL OR char_length(btrim(received_by)) BETWEEN 2 AND 80),
+  CHECK ((received_on IS NULL) = (received_qty IS NULL) AND (received_on IS NULL OR kind = 'transfer')),
   cancelled_at   timestamptz,
   cancelled_by   uuid REFERENCES users(id),
   cancel_reason  text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),

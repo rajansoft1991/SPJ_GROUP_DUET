@@ -269,31 +269,39 @@ func htPlay(ctx context.Context, e env) error {
 		un := func(job, wagon, g, op, qty string, bags, damaged int) {
 			sup.must(201, "POST", hb+"/jobs/"+job+"/unloads", map[string]any{"wagonId": wagon, "gangId": g, "operation": op, "workDate": day, "quantity": qty, "bags": bags, "damagedBags": damaged}, nil)
 		}
+		eway := 100000000010
 		ld := func(job, src, goods, qty string, bags int, veh, toKind, godown, party, route string) {
+			eway++ // every truck carries the vendor's goods value and its own e-way bill
 			sup.must(201, "POST", hb+"/jobs/"+job+"/loads", map[string]any{"loadDate": day, "vehicleId": veh, "goods": goods, "source": src, "quantity": qty, "bags": bags,
-				"toKind": toKind, "godownId": godown, "party": party, "distanceId": route}, nil)
+				"toKind": toKind, "godownId": godown, "party": party, "distanceId": route, "goodsValue": "160000", "ewayBillNo": fmt.Sprint(eway)}, nil)
 		}
 		un(j1, r1.Wagons[0].ID, g1, "direct", "62", 1240, 4)
 		un(j1, r1.Wagons[1].ID, g2, "indirect", "60", 1200, 0)
 		sup.must(201, "POST", hb+"/jobs/"+j1+"/loads", map[string]any{"loadDate": day, "vehicleId": t1, "goods": "Urea", "source": "wagon", "quantity": "30", "bags": 600,
-			"toKind": "godown", "godownId": wh1, "distanceId": r1wh, "grossWt": "39.800", "tareWt": "9.800", "driver": "Synthetic driver A", "ewayBillNo": "100000000001"}, nil)
+			"toKind": "godown", "godownId": wh1, "distanceId": r1wh, "grossWt": "39.800", "tareWt": "9.800", "driver": "Synthetic driver A", "goodsValue": "174000", "ewayBillNo": "100000000001"}, nil)
 		sup.must(201, "POST", hb+"/jobs/"+j1+"/loads", map[string]any{"loadDate": day, "vehicleId": t3, "goods": "Urea", "source": "wagon", "quantity": "32", "bags": 640,
 			"toKind": "party", "party": "Synthetic dealer, market town", "distanceId": r1town, "goodsValue": "185000", "ewayBillNo": "100000000002", "consigneeGstin": "10AAAPD4321E1ZV"}, nil)
 		ld(j1, "platform", "DAP", "30", 600, t2, "godown", gd1, "", r1gd)
 		ld(j1, "platform", "DAP", "30", 600, t4, "godown", wh1, "", r1wh)
 		sup.must(204, "POST", hb+"/jobs/"+j1+"/release", map[string]any{"releasedAt": time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, nil)
 		sup.must(201, "POST", hb+"/jobs/"+j1+"/extras", map[string]any{"serviceId": sStitch, "quantity": "40", "note": "Torn bags restitched"}, nil)
-		// Signed challans: the direct truck's DAP arrived 0.4 MT short; the rest arrived in full.
+		// Signed challans: the direct truck's DAP arrived 0.4 MT (8 bags) short; the rest arrived in full.
+		// Until its signed receipt a truck's goods are in transit, not held in the godown.
 		var loads1 struct {
-			Loads []struct{ ID, TruckNo, Quantity string }
+			Loads []struct {
+				ID, TruckNo, Quantity string
+				Bags                  *int
+			}
 		}
 		sup.must(200, "GET", hb+"/jobs/"+j1, nil, &loads1)
 		for _, l := range loads1.Loads {
-			got := l.Quantity
-			if l.TruckNo == "JH03DR0001" {
-				got = "29.600"
+			got, bags := l.Quantity, l.Bags
+			if l.TruckNo == "JH03DR0001" && bags != nil {
+				b := *bags - 8
+				got, bags = "29.600", &b
 			}
-			sup.must(204, "PUT", hb+"/jobs/"+j1+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": day, "receivedQty": got, "note": "Signed challan"}, nil)
+			sup.must(204, "PUT", hb+"/jobs/"+j1+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": day, "receivedQty": got, "receivedBags": bags,
+				"receivedBy": "Synthetic godown keeper", "note": "Signed challan"}, nil)
 		}
 		sup.must(200, "POST", hb+"/jobs/"+j1+"/close", nil, nil)
 		var bill1 struct{ InvoiceNo, Total string }
@@ -337,12 +345,15 @@ func htPlay(ctx context.Context, e env) error {
 		}
 		fmt.Println("  Warehouse WH1 delivered 10 MT Urea for the fertiliser company (DO-SYN-55).")
 		// Inside custody: 5 MT Urea shifted to the godown, and 0.2 MT DAP found short at the godown check.
-		sup.must(201, "POST", hb+"/custody-moves", map[string]any{"branchId": br, "customerId": v1, "goods": "Urea", "kind": "transfer", "moveDate": day,
-			"fromGodownId": wh1, "toGodownId": gd1, "quantity": "5", "bags": 100, "truckNo": "JH02AB1001", "reason": "Space for the next rake in the warehouse"}, nil)
+		shift := sup.id(201, "POST", hb+"/custody-moves", map[string]any{"branchId": br, "customerId": v1, "goods": "Urea", "kind": "transfer", "moveDate": day,
+			"fromGodownId": wh1, "toGodownId": gd1, "quantity": "5", "bags": 100, "truckNo": "JH02AB1001", "reason": "Space for the next rake in the warehouse", "goodsValue": "29000",
+			"ewayExempt": "other", "ewayExemptNote": "Synthetic: within the demo's e-way bill limit"})
+		sup.must(204, "PUT", hb+"/custody-moves/"+shift+"/receipt", map[string]any{"receivedOn": day, "receivedQty": "5", "receivedBags": 100, "receivedBy": "Synthetic godown keeper"}, nil)
 		sup.must(201, "POST", hb+"/custody-moves", map[string]any{"branchId": br, "customerId": v1, "goods": "DAP", "kind": "shortage", "moveDate": day,
 			"fromGodownId": gd1, "quantity": "0.2", "bags": 4, "reason": "Physical check: 4 burst bags swept"}, nil)
 		var stor struct{ InvoiceNo, MTDays, Amount string }
 		sup.must(201, "POST", hb+"/storage-bills", map[string]any{"branchId": br, "customerId": v1, "from": day, "to": day}, &stor)
+		fmt.Println("  Rake 2's three trucks to WH1 are in transit (no signed receipt yet): not held, not billed for storage, not deliverable.")
 		fmt.Printf("  Storage for today billed to the fertiliser company: %s tonne-days, invoice %s, ₹%s before GST.\n", stor.MTDays, stor.InvoiceNo, stor.Amount)
 	})
 }

@@ -94,6 +94,23 @@ function useAllowed(res: string) {
   const { perms } = useCompany();
   return perms.modules.includes("handling") && !!perms.permissions[res]?.includes("VIEW");
 }
+/** Why a truck needs no e-way bill when no goods value is given (a demo list; the company confirms which apply). */
+const EWAY_EXEMPT = [
+  { value: "annexure", label: "Goods in the Annexure to Rule 138(14)" },
+  { value: "non_motorised", label: "Non-motorised conveyance" },
+  { value: "customs", label: "Under customs control or seal" },
+  { value: "other", label: "Other (write the reason)" },
+];
+const EWAY_FIELDS: FormField[] = [
+  { name: "goodsValue", label: "Goods value ₹ (vendor's)" }, { name: "ewayBillNo", label: "E-way bill no" },
+  { name: "ewayExempt", label: "No goods value: why no e-way bill", type: "select", options: EWAY_EXEMPT }, { name: "ewayExemptNote", label: "Reason (for Other)" },
+];
+
+/** GST rates, RCM and exemptions in this demo are Duet's defaults, not approved for production. */
+function DemoDefaults() {
+  return <p className="mb-2 rounded border border-dashed px-2 py-1 text-xs text-muted-foreground" data-demo-defaults>Demo defaults: the GST rate, GTA reverse charge and the exemption options here are Duet&apos;s assumptions for the demo, not an approval for production. Confirm them with your tax adviser before live use.</p>;
+}
+
 function NoAccess() {
   return <Card className="mx-auto mt-10 max-w-lg"><EmptyState icon={<Lock />} title="No access">H&T is off here, or you have no right to view it.</EmptyState></Card>;
 }
@@ -356,6 +373,7 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
     <Card className="p-3 lg:col-span-2" id="contracts" data-master="contracts">
       <h2 className="mb-2 font-medium">Vendor contracts and rates</h2>
       <p className="mb-2 text-xs text-muted-foreground">Each place bills its own way: a tonne or a bag for unloading; a tonne, a tonne-km, a bag or a trip for transport; a tonne a day or a month for storage; a unit, tonne, bag or trip for other services. Rates are before GST.</p>
+      <DemoDefaults />
       {d.contracts.length === 0 ? <p className="text-sm text-muted-foreground">No contract yet.</p> : d.contracts.map((c) => (
         <div key={c.id} className="mb-2 text-sm" data-contract={c.code}>
           <div><code>{c.code}</code> · {c.name} · {c.customer} · from {c.validFrom.split("-").reverse().join("/")}{c.validTo ? ` to ${c.validTo.split("-").reverse().join("/")}` : ""} · {c.freeHours} free hours · transport {c.transportExempt ? "exempt from GST" : c.transportGst === "rcm" ? "GTA under RCM (separate bill, no tax)" : "GST charged"}{c.handlingExempt ? " · handling and storage exempt" : ""}{c.workOrderNo ? ` · WO ${c.workOrderNo}` : ""}<ActiveToggle kind="contracts" id={c.id} active={c.active} edit={change} /></div>
@@ -449,7 +467,7 @@ function BranchSettings({ setup: d, branch, edit }: { setup: Setup; branch: stri
   return (
     <Card className="p-3 lg:col-span-2" id="expense-settings" data-master="expense-settings">
       <h2 className="mb-2 font-medium">Expense bills</h2>
-      <p className="mb-2 text-xs text-muted-foreground">Closing a rake makes a purchase bill to each gang and each transporter or truck owner at the rate masters; a railway charge makes one to the railway. Each posts to the party&apos;s ledger, and a payment in Finance settles it.</p>
+      <p className="mb-2 text-xs text-muted-foreground">Closing a rake makes a purchase bill to each gang and each transporter or truck owner at the rate masters; a railway charge makes one to the railway. Each posts to the party&apos;s ledger, and a payment in Finance settles it. Cancel these bills here in H&amp;T, not from Purchase, so the rake follows.</p>
       <p className="text-sm">Labour: {item(st?.labourItemId)} · Truck hire: {item(st?.hireItemId)} · Demurrage: {item(st?.demurrageItemId)} · Wharfage: {item(st?.wharfageItemId)} · Railway: {st?.railwaySupplier ?? "not chosen"}</p>
       {edit && (
         <div className="mt-3 grid gap-2 border-t pt-3 sm:grid-cols-3">
@@ -650,14 +668,16 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                   <QuickForm id="rk-rcv" button="Save receipt" submit={({ loadId, ...b }) => call(`jobs/${jobId}/loads/${String(loadId)}/receipt`, "PUT", b)} onDone={refresh} fields={[
                     { name: "loadId", label: "Truck", type: "select", options: j.loads.filter((l) => !l.hireEntryNo).map((l) => ({ value: l.id, label: `${l.challanNo ?? ""} · ${l.truckNo} · ${l.quantity} MT to ${l.to}${l.receivedOn ? " (received)" : ""}` })) },
                     { name: "receivedOn", label: "Reached on", type: "date", initial: today() }, { name: "receivedQty", label: "MT received" },
-                    { name: "receivedBags", label: "Bags received", type: "number", int: true }, { name: "note", label: "Note (shortage, damage)" },
+                    { name: "receivedBags", label: "Bags received", type: "number", int: true }, { name: "receivedBy", label: "Signed by (at the godown)" }, { name: "note", label: "Note (shortage, damage)" },
                   ]} />
+                  <p className="mt-1 text-xs text-muted-foreground">Goods on a truck to a warehouse or godown are in transit until this signed receipt: they are not held, billed for storage or delivered before it.</p>
                 </div>
               )}
             </Card>
             <ExtraServices jobId={jobId} job={j} edit={edit} />
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">The vendor&apos;s bill (before GST) and gang wages</h2>
+              <DemoDefaults />
               <Table>
                 <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
                 <tbody>
@@ -819,10 +839,10 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
   const setup = useHandling<Setup>(`setup?branch=${job.branchId}`);
   const d = setup.data;
   const [f, setF] = useState({ loadDate: today(), goods: "", source: "wagon", quantity: "", bags: "", toKind: "godown", godownId: "", party: "", vehicleId: "", truckNo: "", distanceId: "", transport: true, challanNo: "",
-    grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "", consigneeGstin: "" });
+    grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "", consigneeGstin: "", ewayExempt: "", ewayExemptNote: "" });
   const save = useMutation({
     mutationFn: () => call(`jobs/${jobId}/loads`, "POST", { ...f, bags: f.bags ? Number(f.bags) : null }),
-    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "", grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "" }); refresh(); },
+    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "", grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "", ewayExempt: "", ewayExemptNote: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
@@ -881,6 +901,10 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
       <Field label="Driver" htmlFor="al-driver" error={fe.driver}><Input id="al-driver" value={f.driver} onChange={(e) => setF({ ...f, driver: e.target.value })} /></Field>
       <Field label="E-way bill no" htmlFor="al-eway" error={fe.ewayBillNo}><Input id="al-eway" value={f.ewayBillNo} onChange={(e) => setF({ ...f, ewayBillNo: e.target.value })} /></Field>
       <Field label="Goods value ₹ (vendor's)" htmlFor="al-value" error={fe.goodsValue}><Input id="al-value" value={f.goodsValue} onChange={(e) => setF({ ...f, goodsValue: e.target.value })} /></Field>
+      <Field label="No goods value: why no e-way bill" htmlFor="al-exempt" error={fe.ewayExempt}>
+        <Select id="al-exempt" value={f.ewayExempt} onChange={(e) => setF({ ...f, ewayExempt: e.target.value })}><option value="">Choose</option>{EWAY_EXEMPT.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select>
+      </Field>
+      {f.ewayExempt === "other" && <Field label="Reason" htmlFor="al-exnote" error={fe.ewayExemptNote}><Input id="al-exnote" value={f.ewayExemptNote} onChange={(e) => setF({ ...f, ewayExemptNote: e.target.value })} /></Field>}
       {f.toKind === "party" && <Field label="Party's GSTIN" htmlFor="al-cgst" error={fe.consigneeGstin}><Input id="al-cgst" value={f.consigneeGstin} onChange={(e) => setF({ ...f, consigneeGstin: e.target.value.toUpperCase() })} /></Field>}
       <div className="flex items-end"><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save truck</Button></div>
     </div>
@@ -891,11 +915,12 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
 
 type Custody = {
   platform: { jobId: string; jobNo: number; rrNo: string; vendor: string; goods: string; quantity: string }[];
-  godowns: { godownId: string; godown: string; customerId: string; vendor: string; goods: string; received: string; delivered: string; balance: string; bags?: number | null }[];
+  godowns: { godownId: string; godown: string; customerId: string; vendor: string; goods: string; received: string; delivered: string; balance: string; bags?: number | null; inTransit?: string }[];
 };
 type Issue = { id: string; date: string; godown: string; vendor: string; goods: string; quantity: string; bags: number | null; truckNo: string; party: string; vendorOrder: string | null; cancelReason?: string | null;
   goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string };
-type Move = { id: string; date: string; kind: "transfer" | "shortage" | "excess"; vendor: string; goods: string; from: string | null; to: string | null; quantity: string; bags: number | null; truckNo: string | null; reason: string; cancelReason: string | null };
+type Move = { id: string; date: string; kind: "transfer" | "shortage" | "excess"; vendor: string; goods: string; from: string | null; to: string | null; quantity: string; bags: number | null; truckNo: string | null; reason: string; cancelReason: string | null;
+  ewayBillNo?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receivedBy?: string | null };
 const MOVE: Record<string, string> = { transfer: "Shifted", shortage: "Found short", excess: "Found in excess" };
 
 export function HandlingCustodyView() {
@@ -925,9 +950,9 @@ export function HandlingCustodyView() {
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">In warehouses and godowns</h2>
               <Table>
-                <THead><tr><TH>Place</TH><TH>Vendor</TH><TH>Goods</TH><TH>In</TH><TH>Out</TH><TH>Held MT</TH><TH>Held bags</TH></tr></THead>
-                <tbody>{d.godowns.length === 0 ? <TR><TD colSpan={7} className="text-muted-foreground">Nothing held.</TD></TR> : d.godowns.map((g) => (
-                  <TR key={g.godownId + g.customerId + g.goods} data-held={`${g.godown}|${g.goods}`}><TD>{g.godown}</TD><TD>{g.vendor}</TD><TD>{g.goods}</TD><TD className="tabular-nums">{g.received}</TD><TD className="tabular-nums">{g.delivered}</TD><TD className="tabular-nums font-medium">{g.balance}</TD><TD className="tabular-nums">{g.bags ?? "—"}</TD></TR>
+                <THead><tr><TH>Place</TH><TH>Vendor</TH><TH>Goods</TH><TH>In</TH><TH>Out</TH><TH>Held MT</TH><TH>Held bags</TH><TH>In transit MT</TH></tr></THead>
+                <tbody>{d.godowns.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">Nothing held.</TD></TR> : d.godowns.map((g) => (
+                  <TR key={g.godownId + g.customerId + g.goods} data-held={`${g.godown}|${g.goods}`}><TD>{g.godown}</TD><TD>{g.vendor}</TD><TD>{g.goods}</TD><TD className="tabular-nums">{g.received}</TD><TD className="tabular-nums">{g.delivered}</TD><TD className="tabular-nums font-medium">{g.balance}</TD><TD className="tabular-nums">{g.bags ?? "—"}</TD><TD className="tabular-nums text-muted-foreground">{g.inTransit && Number(g.inTransit) > 0 ? g.inTransit : "—"}</TD></TR>
                 ))}</tbody>
               </Table>
               {can(perms, "handling.job", "EDIT") && d.godowns.length > 0 && (
@@ -937,7 +962,7 @@ export function HandlingCustodyView() {
                   { name: "goods", label: "Goods", type: "select", options: [...new Set(d.godowns.map((g) => g.goods))].map((g) => ({ value: g, label: g })) },
                   { name: "issueDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
                   { name: "truckNo", label: "Truck no", upper: true }, { name: "party", label: "To party" }, { name: "vendorOrder", label: "Vendor's order / DO no" },
-                  { name: "consigneeGstin", label: "Party's GSTIN", upper: true }, { name: "goodsValue", label: "Goods value ₹ (vendor's)" }, { name: "ewayBillNo", label: "E-way bill no" },
+                  { name: "consigneeGstin", label: "Party's GSTIN", upper: true }, ...EWAY_FIELDS,
                 ]} />
               )}
             </Card>
@@ -981,10 +1006,11 @@ function CustodyMoves({ branch, custody }: { branch: string; custody: Custody })
       <Loaded query={list}>
         {(d) => (
           <Table>
-            <THead><tr><TH>Date</TH><TH>What</TH><TH>Vendor</TH><TH>Goods</TH><TH>From</TH><TH>To</TH><TH>MT</TH><TH>Bags</TH><TH>Reason</TH><TH /></tr></THead>
-            <tbody>{d.moves.length === 0 ? <TR><TD colSpan={10} className="text-muted-foreground">None.</TD></TR> : d.moves.map((m) => (
+            <THead><tr><TH>Date</TH><TH>What</TH><TH>Vendor</TH><TH>Goods</TH><TH>From</TH><TH>To</TH><TH>MT</TH><TH>Bags</TH><TH>Received</TH><TH>Reason</TH><TH /></tr></THead>
+            <tbody>{d.moves.length === 0 ? <TR><TD colSpan={11} className="text-muted-foreground">None.</TD></TR> : d.moves.map((m) => (
               <TR key={m.id} data-move={m.kind}><TD>{dmy(m.date)}</TD><TD>{MOVE[m.kind]}</TD><TD>{m.vendor}</TD><TD>{m.goods}</TD><TD>{m.from ?? "—"}</TD><TD>{m.to ?? "—"}</TD>
-                <TD className="tabular-nums">{m.quantity}</TD><TD className="tabular-nums">{m.bags ?? "—"}</TD><TD>{m.reason}</TD>
+                <TD className="tabular-nums">{m.quantity}</TD><TD className="tabular-nums">{m.bags ?? "—"}</TD>
+                <TD className="tabular-nums">{m.kind !== "transfer" ? "—" : m.receivedOn ? `${m.receivedQty}${m.receivedBags != null ? ` / ${m.receivedBags} bags` : ""} on ${dmy(m.receivedOn)}, ${m.receivedBy ?? ""}` : "in transit"}</TD><TD>{m.reason}</TD>
                 <TD>{m.cancelReason ? <Badge tone="outline">Cancelled</Badge> : approve && <CancelBill path={`custody-moves/${m.id}/cancel`} done="Entry cancelled." />}</TD></TR>
             ))}</tbody>
           </Table>
@@ -997,8 +1023,19 @@ function CustodyMoves({ branch, custody }: { branch: string; custody: Custody })
         { name: "fromGodownId", label: "From (shift or shortage)", type: "select", options: places },
         { name: "toGodownId", label: "To (shift or excess)", type: "select", options: places },
         { name: "moveDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
-        { name: "truckNo", label: "Truck no (shift)", upper: true }, { name: "reason", label: "Reason" },
+        { name: "truckNo", label: "Truck no (shift)", upper: true }, { name: "reason", label: "Reason" }, ...EWAY_FIELDS,
       ]} />}
+      {approve && list.data?.moves.some((m) => m.kind === "transfer" && !m.cancelReason) && (
+        <div className="mt-3 border-t pt-3">
+          <h3 className="text-sm font-medium">Receipt of a shift at the other place (signed)</h3>
+          <QuickForm id="cm-rcv" button="Save receipt" submit={({ moveId, ...b }) => call(`custody-moves/${String(moveId)}/receipt`, "PUT", b)} onDone={refresh} fields={[
+            { name: "moveId", label: "Shift", type: "select", options: (list.data?.moves ?? []).filter((m) => m.kind === "transfer" && !m.cancelReason).map((m) => ({ value: m.id, label: `${dmy(m.date)} · ${m.goods} ${m.quantity} MT to ${m.to ?? ""}${m.receivedOn ? " (received)" : ""}` })) },
+            { name: "receivedOn", label: "Reached on", type: "date", initial: today() }, { name: "receivedQty", label: "MT received" },
+            { name: "receivedBags", label: "Bags received", type: "number", int: true }, { name: "receivedBy", label: "Signed by" },
+          ]} />
+          <p className="mt-1 text-xs text-muted-foreground">A shifted lot counts at the other place only from this receipt; until then it is in transit.</p>
+        </div>
+      )}
     </Card>
   );
 }

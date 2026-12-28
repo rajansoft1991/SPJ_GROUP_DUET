@@ -61,35 +61,38 @@ type unloadView struct {
 }
 
 type loadView struct {
-	ID        uuid.UUID  `json:"id"`
-	Date      string     `json:"date"`
-	TruckNo   string     `json:"truckNo"`
-	Goods     string     `json:"goods"`
-	Source    string     `json:"source"`
-	Quantity  string     `json:"quantity"`
-	Bags      *int       `json:"bags"`
-	ToKind    string     `json:"toKind"`
-	GodownID  *uuid.UUID `json:"godownId"`
-	To        string     `json:"to"`
-	Transport bool       `json:"transport"`
-	VehicleID *uuid.UUID `json:"vehicleId"`
-	Km        *string    `json:"km"`
-	ChallanNo *string    `json:"challanNo"`
-	Hire      *string    `json:"hire"`      // owed to the transporter or truck owner
-	HiredFrom *string    `json:"hiredFrom"` // the local transporter, or the owner of a truck hired direct
-	HireNo    *string    `json:"hireEntryNo"`
-	HireBasis *string    `json:"hireBasis"`
-	Gross     *string    `json:"grossWt"`
-	Tare      *string    `json:"tareWt"`
-	Driver    *string    `json:"driver"`
-	Eway      *string    `json:"ewayBillNo"`
-	RecvOn    *string    `json:"receivedOn"`
-	RecvQty   *string    `json:"receivedQty"`
-	RecvBags  *int       `json:"receivedBags"`
-	RecvNote  *string    `json:"receiptNote"`
-	Value     *string    `json:"goodsValue"`
-	Consignee *string    `json:"consigneeGstin"`
-	Short     *string    `json:"transitShort"` // loaded less received, once received
+	ID         uuid.UUID  `json:"id"`
+	Date       string     `json:"date"`
+	TruckNo    string     `json:"truckNo"`
+	Goods      string     `json:"goods"`
+	Source     string     `json:"source"`
+	Quantity   string     `json:"quantity"`
+	Bags       *int       `json:"bags"`
+	ToKind     string     `json:"toKind"`
+	GodownID   *uuid.UUID `json:"godownId"`
+	To         string     `json:"to"`
+	Transport  bool       `json:"transport"`
+	VehicleID  *uuid.UUID `json:"vehicleId"`
+	Km         *string    `json:"km"`
+	ChallanNo  *string    `json:"challanNo"`
+	Hire       *string    `json:"hire"`      // owed to the transporter or truck owner
+	HiredFrom  *string    `json:"hiredFrom"` // the local transporter, or the owner of a truck hired direct
+	HireNo     *string    `json:"hireEntryNo"`
+	HireBasis  *string    `json:"hireBasis"`
+	Gross      *string    `json:"grossWt"`
+	Tare       *string    `json:"tareWt"`
+	Driver     *string    `json:"driver"`
+	Eway       *string    `json:"ewayBillNo"`
+	RecvOn     *string    `json:"receivedOn"`
+	RecvQty    *string    `json:"receivedQty"`
+	RecvBags   *int       `json:"receivedBags"`
+	RecvNote   *string    `json:"receiptNote"`
+	Value      *string    `json:"goodsValue"`
+	Consignee  *string    `json:"consigneeGstin"`
+	RecvBy     *string    `json:"receivedBy"`
+	Exempt     *string    `json:"ewayExempt"`
+	ExemptNote *string    `json:"ewayExemptNote"`
+	Short      *string    `json:"transitShort"` // loaded less received, once received
 }
 
 type extraView struct {
@@ -338,7 +341,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		       l.hire_amount::text, CASE v.kind WHEN 'transporter' THEN t.name WHEN 'direct' THEN COALESCE(v.owner, v.vehicle_no) END, hb.entry_no,
 		       l.hire_basis, trim_scale(l.gross_wt)::text, trim_scale(l.tare_wt)::text, l.driver, l.eway_bill_no,
 		       l.received_on::text, l.received_qty::text, l.received_bags, l.receipt_note, (COALESCE(l.quantity - l.received_qty, 0) * 1000)::bigint,
-		       (COALESCE(l.hire_amount, 0) * 100)::bigint, v.kind, l.goods_value::text, l.consignee_gstin
+		       (COALESCE(l.hire_amount, 0) * 100)::bigint, v.kind, l.goods_value::text, l.consignee_gstin, l.received_by, l.eway_exempt, l.eway_exempt_note
 		  FROM handling_loads l LEFT JOIN handling_sites s ON s.id = l.godown_id LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id
 		  LEFT JOIN handling_transporters t ON t.id = v.transporter_id LEFT JOIN handling_hire_bills hb ON hb.id = l.hire_id
 		 WHERE l.job_id = $1 ORDER BY l.load_date, l.created_at`, id)
@@ -354,7 +357,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		var qty, km10, sh, hp int64
 		var vkind *string
 		if err := rows.Scan(&x.ID, &x.Date, &x.TruckNo, &x.Goods, &x.Source, &qty, &x.Bags, &x.ToKind, &x.GodownID, &x.To, &x.Transport, &x.VehicleID, &x.Km, &km10, &x.ChallanNo, &x.Hire, &x.HiredFrom, &x.HireNo,
-			&x.HireBasis, &x.Gross, &x.Tare, &x.Driver, &x.Eway, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvNote, &sh, &hp, &vkind, &x.Value, &x.Consignee); err != nil {
+			&x.HireBasis, &x.Gross, &x.Tare, &x.Driver, &x.Eway, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvNote, &sh, &hp, &vkind, &x.Value, &x.Consignee, &x.RecvBy, &x.Exempt, &x.ExemptNote); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -967,7 +970,7 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		LoadDate, TruckNo, Goods, Source, Quantity, ToKind, GodownID, Party, ChallanNo, VehicleID, DistanceID string
-		GrossWt, TareWt, Driver, EwayBillNo, GoodsValue, ConsigneeGstin                                       string
+		GrossWt, TareWt, Driver, EwayBillNo, GoodsValue, ConsigneeGstin, EwayExempt, EwayExemptNote           string
 		Bags                                                                                                  *int
 		Transport                                                                                             *bool
 	}
@@ -1043,11 +1046,7 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 	if driver != nil && len([]rune(*driver)) > 80 {
 		f["driver"] = "Give the driver's name, up to 80 characters."
 	}
-	eway := optText(in.EwayBillNo)
-	if eway != nil && !ewayRe.MatchString(*eway) {
-		f["ewayBillNo"] = "An e-way bill number has 12 digits."
-	}
-	value := goodsValue(in.GoodsValue, f)
+	ew := readEway(in.GoodsValue, in.EwayBillNo, in.EwayExempt, in.EwayExemptNote, f)
 	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
 	if len(f) > 0 {
 		reply(w, r, f)
@@ -1064,22 +1063,16 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 		if len(f) > 0 {
 			return f
 		}
-		if err := checkEway(q, tx, value, eway, uuid.Nil); err != nil {
+		if err := checkEway(q, tx, ew, uuid.Nil); err != nil {
 			return err
 		}
+		// A truck to a godown is in transit until its signed receipt: custody changes only then.
 		if godown != nil {
 			var gb uuid.UUID
 			var kind string
 			var active bool
 			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, *godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
 				return fieldErrors{"godownId": "Choose an active warehouse or godown of the same branch."}
-			}
-			_, cust, err := jobVendor(q, tx, id)
-			if err != nil {
-				return err
-			}
-			if err := storageLock(q, tx, branch, cust, day); err != nil {
-				return err
 			}
 		}
 		var vehicleKind string
@@ -1214,10 +1207,10 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			challan = &c
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_loads (company_id, job_id, load_date, truck_no, vehicle_id, goods, source, quantity, bags, to_kind, godown_id, party,
-			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by, gross_wt, tare_wt, driver, eway_bill_no, goods_value, consignee_gstin)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20, $21::numeric, $22::numeric, $23, $24, $25::numeric / 100, $26) RETURNING id`,
+			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by, gross_wt, tare_wt, driver, eway_bill_no, goods_value, consignee_gstin, eway_exempt, eway_exempt_note)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20, $21::numeric, $22::numeric, $23, $24, $25::numeric / 100, $26, $27, $28) RETURNING id`,
 			q.company, id, day, truck, vehicle, goods, in.Source, q3(qty), in.Bags, in.ToKind, godown, party, transport, distance, km, challan, hire, hireBasis, hireRate, q.p.UserID,
-			gross, tare, driver, eway, value, consignee).Scan(&lid); err != nil {
+			gross, tare, driver, ew.number, ew.value, consignee, ew.exempt, ew.note).Scan(&lid); err != nil {
 			return err
 		}
 		q.audit(tx, "truck_loaded", "handling_job", id.String(), map[string]any{"load": lid, "truck": truck, "goods": goods, "source": in.Source, "quantity": q3(qty), "to": in.ToKind})
@@ -1248,13 +1241,17 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			if table == "unloads" {
 				sql = `DELETE FROM handling_unloads WHERE id = $1 AND job_id = $2 AND labour_id IS NULL`
 			}
-			// A truck into custody: storage billed over its day, or goods of it already gone out, keep it.
+			// A truck received into custody: storage billed over its receipt day, or goods of it already
+			// gone out, keep it. A truck still in transit changes no custody.
 			var godown *uuid.UUID
 			var goods string
-			var day time.Time
+			var day *time.Time
 			if table == "loads" {
-				if err := tx.QueryRow(q.ctx, `SELECT godown_id, goods, COALESCE(received_on, load_date) FROM handling_loads WHERE id = $1 AND job_id = $2`, eid, id).Scan(&godown, &goods, &day); err != nil {
+				if err := tx.QueryRow(q.ctx, `SELECT godown_id, goods, received_on FROM handling_loads WHERE id = $1 AND job_id = $2`, eid, id).Scan(&godown, &goods, &day); err != nil {
 					return err
+				}
+				if day == nil {
+					godown = nil
 				}
 			}
 			tag, err := tx.Exec(q.ctx, sql, eid, id)
@@ -1269,7 +1266,7 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 				if err != nil {
 					return err
 				}
-				if err := storageLock(q, tx, branch, cust, day); err != nil {
+				if err := storageLock(q, tx, branch, cust, *day); err != nil {
 					return err
 				}
 				neg, err := custodyNegative(q, tx, branch, *godown, cust, goods)

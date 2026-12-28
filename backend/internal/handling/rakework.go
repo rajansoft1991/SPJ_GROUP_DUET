@@ -29,8 +29,8 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		ReceivedOn, ReceivedQty, Note string
-		ReceivedBags                  *int
+		ReceivedOn, ReceivedQty, Note, ReceivedBy string
+		ReceivedBags                              *int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -43,6 +43,10 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 	qty := parseQty(in.ReceivedQty, f, "receivedQty")
 	if in.ReceivedBags != nil && *in.ReceivedBags < 0 {
 		f["receivedBags"] = "Give the bags received, or leave it empty."
+	}
+	by := optText(in.ReceivedBy)
+	if by != nil && (len([]rune(*by)) < 2 || len([]rune(*by)) > 80) {
+		f["receivedBy"] = "Give who signed the receipt, 2 to 80 characters."
 	}
 	note := optText(in.Note)
 	if note != nil && len([]rune(*note)) > 200 {
@@ -85,13 +89,17 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"receivedOn": "Give a date from the loading day to today."}
 		}
 		if toKind == "godown" {
-			// Custody counts from the day received (or loaded, before a receipt): the earlier day is the one a storage bill may cover.
+			// Goods count in custody only from the signed receipt, at what arrived in MT and bags.
+			if by == nil {
+				return fieldErrors{"receivedBy": "Give who signed the receipt at the godown."}
+			}
+			if bags != nil && in.ReceivedBags == nil {
+				return fieldErrors{"receivedBags": fmt.Sprintf("%d bags were loaded; give the bags received.", *bags)}
+			}
+			// The earlier of this and any earlier receipt day is the one a storage bill may cover.
 			first := day
 			if prevDay != nil && prevDay.Before(first) {
 				first = *prevDay
-			}
-			if prevDay == nil && loaded.Before(first) {
-				first = loaded
 			}
 			_, cust, err := jobVendor(q, tx, id)
 			if err != nil {
@@ -132,7 +140,7 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 			hire = &h
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_loads SET received_on = $2, received_qty = $3::numeric, received_bags = $4, receipt_note = $5,
-			hire_amount = COALESCE($6::numeric, hire_amount) WHERE id = $1`, load, day, q3(qty), in.ReceivedBags, note, hire); err != nil {
+			hire_amount = COALESCE($6::numeric, hire_amount), received_by = $7 WHERE id = $1`, load, day, q3(qty), in.ReceivedBags, note, hire, by); err != nil {
 			return err
 		}
 		// Goods already delivered out of custody cannot be taken back by a lower receipt.

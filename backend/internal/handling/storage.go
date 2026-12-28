@@ -150,7 +150,8 @@ func (h *Handler) billStorage(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		// One storage bill at a time per vendor and branch, so two cannot cover the same days.
-		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtext('handling.storage:' || $1::text || ':' || $2::text))`, branch, vendor); err != nil {
+		// The same lock every custody change of the vendor takes, so the bill and the stock statement agree.
+		if err := custodyLock(q, tx, branch, vendor); err != nil {
 			return err
 		}
 		var overlap *string

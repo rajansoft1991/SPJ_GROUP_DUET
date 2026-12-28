@@ -115,6 +115,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/custody-moves", h.custodyMoves)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves", h.addCustodyMove)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves/{moveID}/cancel", h.cancelCustodyMove)
+		r.With(authz.Require(ResJob, authz.Approve)).Put("/custody-moves/{moveID}/receipt", h.receiveMove)
 		// Billing
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage", h.storagePreview)
@@ -347,12 +348,15 @@ func guardText(open, unbilled int, where string) string {
 // cancelGuard refuses to cancel, from the Sales screens, an invoice a handling job was billed on:
 // the job would stay billed with no bill behind it. A wrong bill is corrected with a credit note.
 func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (string, error) {
-	if kind != modguard.SalesInvoice {
+	if kind != modguard.SalesInvoice && kind != modguard.PurchaseBill {
 		return "", nil
 	}
 	var installed bool
 	if err := tx.QueryRow(ctx, `SELECT to_regclass('handling_jobs') IS NOT NULL`).Scan(&installed); err != nil || !installed {
 		return "", err
+	}
+	if kind == modguard.PurchaseBill {
+		return expenseGuard(ctx, tx, id)
 	}
 	var no int
 	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1 OR transport_invoice_id = $1`, id).Scan(&no)
@@ -367,6 +371,28 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 		return "", err
 	}
 	return fmt.Sprintf("Handling rake %d was billed on this invoice, so it cannot be cancelled here. Correct it with a credit note.", no), nil
+}
+
+// expenseGuard refuses to cancel, from the Purchase screens, an expense bill an H&T entry posted (gang
+// wages, truck hire, railway charges, other rake expenses): the entry and the rake's profit would still
+// count it. It names the H&T screen where the bill is cancelled with its entry.
+func expenseGuard(ctx context.Context, tx pgx.Tx, id uuid.UUID) (string, error) {
+	var what, where string
+	err := tx.QueryRow(ctx, `
+		SELECT 'gang wages ' || entry_no, 'Business operations > Gang and truck bills' FROM handling_labour_bills WHERE purchase_bill_id = $1
+		UNION ALL SELECT 'truck hire ' || entry_no, 'Business operations > Gang and truck bills' FROM handling_hire_bills WHERE purchase_bill_id = $1
+		UNION ALL SELECT 'railway charges of rake ' || j.job_no, 'Business operations > Rakes > rake ' || j.job_no || ' > Railway charges'
+		  FROM handling_railway_charges x JOIN handling_jobs j ON j.id = x.job_id WHERE x.purchase_bill_id = $1
+		UNION ALL SELECT 'an expense of rake ' || j.job_no, 'Business operations > Rakes > rake ' || j.job_no || ' > Other expenses'
+		  FROM handling_job_expenses x JOIN handling_jobs j ON j.id = x.job_id WHERE x.purchase_bill_id = $1
+		LIMIT 1`, id).Scan(&what, &where)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "This bill was made by H&T for " + what + ", so it is cancelled there, with its entry: " + where + ".", nil
 }
 
 // duplicateField says which field repeats an existing record, by the unique index it hit.

@@ -104,7 +104,24 @@ All of it is one custody ledger in the code (trucks received, deliveries, shifts
 
 Common dependency: an invoice that is wholly exempt should be a bill of supply; Common sales invoices have no such type yet, so H&T issues a tax invoice with GST 0 and the exemption note (same approach as the RCM bill).
 
-## 7. Out of this round (open points for Rajan)
+## 7. Sixth batch (29 Dec, Rajan's four corrections)
+
+| # | Correction asked | What the demo does now |
+| --- | --- | --- |
+| U1 | Goods in transit must not count in the godown balance or storage; only the signed receipt's actual MT and bags; no delivery or godown transfer before the receipt. | Custody counts a truck into a godown only from its receipt (date, MT, bags, who signed), and a shift between godowns only from its receipt at the other end. Before that it shows as "In transit" and is not held, not billed for storage, not deliverable or shiftable; the refusal says the goods are still on their way. |
+| U2 | MT and bags both checked on delivery, transfer, shortage and receipt correction; backdated changes and cancellations safe; one vendor/branch lock for storage billing and custody. | Every outgoing movement is checked day by day (that day and every later day) in MT and, where the goods are held by the bag, in bags; bags are required then. Receipt corrections, deletions and cancellations re-check both. Every custody change and every storage bill of a vendor at a branch takes the same lock, so a bill and a delivery saved together cannot disagree. |
+| U3 | Cancelling an H&T expense bill from Common Purchase: a clear message naming the H&T screen; H&T cancellation reconciles charge, payable, ledger and Rake Profit. | Purchase's cancel asks the module first and refuses with "This bill was made by H&T for ..., so it is cancelled there, with its entry: <screen>" before any stock check. H&T's own cancel reverses the purchase bill on the cancel date, marks the source charge cancelled and frees its entries; the walkthrough test checks payable 0 and rake profit. |
+| U4 | E-way bill decision not bypassed by a blank goods value; value or a clear exemption reason; no reuse under concurrent saves; demo GST/RCM/exemption defaults not shown as production approval. | Trucks, deliveries and shifts need the goods value, the e-way bill number, or a reason from a short list (Annexure goods, non-motorised, customs, other with a written reason). The e-way bill number is locked while checked, so two dispatches saved together cannot share it. The contract and bill screens carry a "Demo defaults" note. |
+
+Handoff for Cursor (Common, shared code; built only on the local demo branch):
+
+- H-C1 Purchase cancel guard: `modguard.PurchaseBill` and one `modguard.CheckCancel` call at the start of Purchase's bill cancel (after the posted check, before payments, notes and stock checks), the same pattern Sales, Finance and Inventory already use. A module may then refuse with its own message.
+- H-C2 Stock message on service bills: the independent test saw a stock message when an H&T expense bill (service lines only) was cancelled from Purchase. The guard now answers first in the demo; Common's cancel should not run stock or maker checks on service-only lines.
+- H-C3 Bill of supply and reverse-charge flags on sales invoices (see sections 5 and 6): H&T still issues a tax invoice with GST 0 and a note.
+
+Duet defaults in this batch (not Rajan's decisions): the e-way bill exemption list; a godown receipt needs who signed; a shift between godowns waits for its receipt like a truck; the custody lock is per vendor and branch.
+
+## 8. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

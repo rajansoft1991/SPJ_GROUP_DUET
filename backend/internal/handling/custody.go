@@ -1,6 +1,7 @@
 package handling
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -35,18 +36,23 @@ type godownRow struct {
 	Received   string    `json:"received"`
 	Delivered  string    `json:"delivered"`
 	Balance    string    `json:"balance"`
-	Bags       *int64    `json:"bags"` // bags held, where bags were counted
+	Bags       *int64    `json:"bags"`      // bags held, where bags were counted
+	InTransit  string    `json:"inTransit"` // on its way there, not yet received: not in the balance
 }
 
 // godownCustodySQL: by warehouse or godown, vendor and goods, what came in, went out and is held.
 const godownCustodySQL = `
-WITH ` + custodyMovesCTE + `
-SELECT cm.godown_id, s.code || ' ' || s.name, cm.customer_id, cu.name, cm.goods,
-       trim_scale(COALESCE(sum(cm.q) FILTER (WHERE cm.q > 0), 0))::text, trim_scale(COALESCE(-sum(cm.q) FILTER (WHERE cm.q < 0), 0))::text,
-       trim_scale(sum(cm.q))::text, sum(cm.b)::bigint
-  FROM cm JOIN handling_sites s ON s.id = cm.godown_id JOIN customers cu ON cu.id = cm.customer_id
- GROUP BY cm.godown_id, s.code, s.name, cm.customer_id, cu.name, cm.goods
- ORDER BY s.code, cu.name, cm.goods`
+WITH ` + custodyMovesCTE + `,
+t AS (SELECT godown_id, customer_id, goods, sum(q) AS q FROM (` + inTransitSQL + `) x GROUP BY 1, 2, 3),
+a AS (SELECT godown_id, customer_id, goods, COALESCE(sum(q) FILTER (WHERE q > 0), 0) AS inq, COALESCE(-sum(q) FILTER (WHERE q < 0), 0) AS outq, sum(q) AS bal, sum(b)::bigint AS bags
+        FROM cm GROUP BY 1, 2, 3),
+k AS (SELECT godown_id, customer_id, goods FROM a UNION SELECT godown_id, customer_id, goods FROM t)
+SELECT k.godown_id, s.code || ' ' || s.name, k.customer_id, cu.name, k.goods,
+       trim_scale(COALESCE(a.inq, 0))::text, trim_scale(COALESCE(a.outq, 0))::text, trim_scale(COALESCE(a.bal, 0))::text, a.bags, trim_scale(COALESCE(t.q, 0))::text
+  FROM k JOIN handling_sites s ON s.id = k.godown_id JOIN customers cu ON cu.id = k.customer_id
+  LEFT JOIN a ON a.godown_id = k.godown_id AND a.customer_id = k.customer_id AND a.goods = k.goods
+  LEFT JOIN t ON t.godown_id = k.godown_id AND t.customer_id = k.customer_id AND t.goods = k.goods
+ ORDER BY s.code, cu.name, k.goods`
 
 func (h *Handler) custody(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
@@ -87,7 +93,7 @@ func (h *Handler) custody(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Godowns, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (godownRow, error) {
 			var x godownRow
-			return x, r.Scan(&x.GodownID, &x.Godown, &x.CustomerID, &x.Vendor, &x.Goods, &x.Received, &x.Delivered, &x.Balance, &x.Bags)
+			return x, r.Scan(&x.GodownID, &x.Godown, &x.CustomerID, &x.Vendor, &x.Goods, &x.Received, &x.Delivered, &x.Balance, &x.Bags, &x.InTransit)
 		})
 		return err
 	})
@@ -121,6 +127,8 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		Eway        *string   `json:"ewayBillNo"`
 		Consignee   *string   `json:"consigneeGstin"`
 		VendorGSTIN string    `json:"vendorGstin"`
+		Exempt      *string   `json:"ewayExempt"`
+		ExemptNote  *string   `json:"ewayExemptNote"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -128,7 +136,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason,
-			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, '')
+			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, ''), g.eway_exempt, g.eway_exempt_note
 			FROM handling_godown_issues g JOIN handling_sites s ON s.id = g.godown_id JOIN customers cu ON cu.id = g.customer_id
 			WHERE g.branch_id = $1 ORDER BY g.issue_date DESC, g.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -136,7 +144,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN)
+			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN, &x.Exempt, &x.ExemptNote)
 		})
 		return err
 	})
@@ -152,7 +160,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BranchID, GodownID, CustomerID, Goods, IssueDate, Quantity, TruckNo, Party, VendorOrder string
-		GoodsValue, EwayBillNo, ConsigneeGstin                                                  string
+		GoodsValue, EwayBillNo, ConsigneeGstin, EwayExempt, EwayExemptNote                      string
 		Bags                                                                                    *int
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -193,20 +201,16 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		f["bags"] = "Give the bags, or leave it empty."
 	}
 	order := optText(in.VendorOrder)
-	value := goodsValue(in.GoodsValue, f)
 	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
-	eway := optText(in.EwayBillNo)
-	if eway != nil && !ewayRe.MatchString(*eway) {
-		f["ewayBillNo"] = "An e-way bill number has 12 digits."
-	}
+	ew := readEway(in.GoodsValue, in.EwayBillNo, in.EwayExempt, in.EwayExemptNote, f)
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	var id uuid.UUID
 	err = h.tx(q, ResJob, authz.Create, func(tx pgx.Tx) error {
-		// One delivery at a time per godown, so two cannot both take the last of the goods.
-		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM handling_sites WHERE id = $1 FOR UPDATE`, godown); err != nil {
+		// The vendor's custody lock first: one change at a time, so two deliveries cannot both take the last of the goods.
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
 			return err
 		}
 		var gb uuid.UUID
@@ -215,24 +219,17 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" {
 			return fieldErrors{"godownId": "Choose a warehouse or godown of the same branch."}
 		}
-		if err := storageLock(q, tx, branch, cust, day); err != nil {
+		if err := checkEway(q, tx, ew, uuid.Nil); err != nil {
 			return err
 		}
-		if err := checkEway(q, tx, value, eway, uuid.Nil); err != nil {
+		// No more than is held that day, in MT and bags, and nothing that later days still need.
+		if err := checkOut(q, tx, branch, godown, cust, goods, day, qty, in.Bags); err != nil {
 			return err
-		}
-		// No more than is held that day, and nothing that later days still need.
-		balance, err := custodyAvailable(q, tx, branch, godown, cust, goods, day)
-		if err != nil {
-			return err
-		}
-		if qty > balance {
-			return fieldErrors{"quantity": "On " + day.Format("02/01/2006") + " the godown can give out only " + q3(max(balance, 0)) + " MT of this vendor's " + goods + "."}
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_godown_issues (company_id, branch_id, godown_id, customer_id, goods, issue_date, quantity, bags, truck_no, party, vendor_order, created_by,
-			goods_value, eway_bill_no, consignee_gstin)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13::numeric / 100, $14, $15) RETURNING id`,
-			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID, value, eway, consignee).Scan(&id); err != nil {
+			goods_value, eway_bill_no, consignee_gstin, eway_exempt, eway_exempt_note)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13::numeric / 100, $14, $15, $16, $17) RETURNING id`,
+			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID, ew.value, ew.number, consignee, ew.exempt, ew.note).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "godown_issued", "handling_godown_issue", id.String(), map[string]any{"godown": godown, "vendor": cust, "goods": goods, "quantity": q3(qty), "truck": truck})
@@ -296,6 +293,7 @@ func (h *Handler) cancelIssue(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BranchID, CustomerID, Goods, Kind, MoveDate, FromGodownID, ToGodownID, Quantity, TruckNo, Reason string
+		GoodsValue, EwayBillNo, EwayExempt, EwayExemptNote                                               string
 		Bags                                                                                             *int
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -347,6 +345,14 @@ func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
 		f["bags"] = "Give the bags, or leave it empty."
 	}
 	truck := optText(strings.ToUpper(in.TruckNo))
+	var ew ewayIn
+	if in.Kind == "transfer" {
+		// A shift between our places travels by truck: the truck, and its e-way bill or why none is needed.
+		if truck == nil || len([]rune(*truck)) > 20 {
+			f["truckNo"] = "Give the truck number."
+		}
+		ew = readEway(in.GoodsValue, in.EwayBillNo, in.EwayExempt, in.EwayExemptNote, f)
+	}
 	reason := strings.TrimSpace(in.Reason)
 	if len([]rune(reason)) < 3 || len([]rune(reason)) > 200 {
 		f["reason"] = "Give the reason, 3 to 200 characters."
@@ -357,6 +363,9 @@ func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
 	}
 	var id uuid.UUID
 	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
+		if err := storageLock(q, tx, branch, cust, day); err != nil {
+			return err
+		}
 		for _, g := range []*uuid.UUID{from, to} {
 			if g == nil {
 				continue
@@ -364,25 +373,24 @@ func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
 			var gb uuid.UUID
 			var kind string
 			var active bool
-			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1 FOR UPDATE`, *g).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, *g).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
 				return fieldErrors{"fromGodownId": "Choose active warehouses or godowns of the same branch."}
 			}
 		}
-		if err := storageLock(q, tx, branch, cust, day); err != nil {
-			return err
-		}
-		if from != nil {
-			held, err := custodyAvailable(q, tx, branch, *from, cust, goods, day)
-			if err != nil {
+		if in.Kind == "transfer" {
+			if err := checkEway(q, tx, ew, uuid.Nil); err != nil {
 				return err
 			}
-			if qty > held {
-				return fieldErrors{"quantity": "On " + day.Format("02/01/2006") + " only " + q3(max(held, 0)) + " MT of this vendor's " + goods + " can leave there."}
+		}
+		if from != nil {
+			if err := checkOut(q, tx, branch, *from, cust, goods, day, qty, in.Bags); err != nil {
+				return err
 			}
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_custody_moves (company_id, branch_id, customer_id, goods, kind, move_date, from_godown_id, to_godown_id, quantity, bags, truck_no, reason, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13) RETURNING id`,
-			q.company, branch, cust, goods, in.Kind, day, from, to, q3(qty), in.Bags, truck, reason, q.p.UserID).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_custody_moves (company_id, branch_id, customer_id, goods, kind, move_date, from_godown_id, to_godown_id, quantity, bags, truck_no, reason, created_by,
+			goods_value, eway_bill_no, eway_exempt, eway_exempt_note)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13, $14::numeric / 100, $15, $16, $17) RETURNING id`,
+			q.company, branch, cust, goods, in.Kind, day, from, to, q3(qty), in.Bags, truck, reason, q.p.UserID, ew.value, ew.number, ew.exempt, ew.note).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "custody_"+in.Kind, "handling_custody_move", id.String(), map[string]any{"vendor": cust, "goods": goods, "quantity": q3(qty), "reason": reason})
@@ -475,6 +483,13 @@ func (h *Handler) custodyMoves(w http.ResponseWriter, r *http.Request) {
 		TruckNo   *string   `json:"truckNo"`
 		Reason    string    `json:"reason"`
 		Cancelled *string   `json:"cancelReason"`
+		Value     *string   `json:"goodsValue"`
+		Eway      *string   `json:"ewayBillNo"`
+		Exempt    *string   `json:"ewayExempt"`
+		RecvOn    *string   `json:"receivedOn"`
+		RecvQty   *string   `json:"receivedQty"`
+		RecvBags  *int      `json:"receivedBags"`
+		RecvBy    *string   `json:"receivedBy"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -482,7 +497,7 @@ func (h *Handler) custodyMoves(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		rows, err := tx.Query(q.ctx, `SELECT m.id, m.move_date::text, m.kind, cu.name, m.goods, f.code || ' ' || f.name, t.code || ' ' || t.name, trim_scale(m.quantity)::text, m.bags,
-			m.truck_no, m.reason, m.cancel_reason
+			m.truck_no, m.reason, m.cancel_reason, m.goods_value::text, m.eway_bill_no, m.eway_exempt, m.received_on::text, trim_scale(m.received_qty)::text, m.received_bags, m.received_by
 			FROM handling_custody_moves m JOIN customers cu ON cu.id = m.customer_id LEFT JOIN handling_sites f ON f.id = m.from_godown_id LEFT JOIN handling_sites t ON t.id = m.to_godown_id
 			WHERE m.branch_id = $1 ORDER BY m.move_date DESC, m.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -490,7 +505,7 @@ func (h *Handler) custodyMoves(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Kind, &x.Vendor, &x.Goods, &x.From, &x.To, &x.Qty, &x.Bags, &x.TruckNo, &x.Reason, &x.Cancelled)
+			return x, r.Scan(&x.ID, &x.Date, &x.Kind, &x.Vendor, &x.Goods, &x.From, &x.To, &x.Qty, &x.Bags, &x.TruckNo, &x.Reason, &x.Cancelled, &x.Value, &x.Eway, &x.Exempt, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvBy)
 		})
 		return err
 	})
@@ -499,4 +514,100 @@ func (h *Handler) custodyMoves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"moves": out})
+}
+
+// receiveMove records the signed receipt of a shift at the other warehouse or godown: what arrived,
+// in MT and bags, the day, and who signed. Only then do the goods count there. A receipt may be
+// corrected, never so that goods already gone out again would be more than arrived.
+func (h *Handler) receiveMove(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "moveID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		ReceivedOn, ReceivedQty, ReceivedBy string
+		ReceivedBags                        *int
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	day, err := time.Parse("2006-01-02", in.ReceivedOn)
+	if err != nil || day.After(istDate(time.Now())) {
+		f["receivedOn"] = "Give the date the truck reached; not in the future."
+	}
+	qty := parseQty(in.ReceivedQty, f, "receivedQty")
+	by := optText(in.ReceivedBy)
+	if by == nil || len([]rune(*by)) < 2 || len([]rune(*by)) > 80 {
+		f["receivedBy"] = "Give who signed the receipt at the godown."
+	}
+	if in.ReceivedBags != nil && *in.ReceivedBags < 0 {
+		f["receivedBags"] = "Give the bags received, or leave it empty."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
+		var branch, cust uuid.UUID
+		var to *uuid.UUID
+		var kind, goods string
+		var moved time.Time
+		var prev *time.Time
+		var sent int64
+		var bags *int
+		var done bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, kind, to_godown_id, goods, move_date, received_on, (quantity * 1000)::bigint, bags, cancelled_at IS NOT NULL
+			FROM handling_custody_moves WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &cust, &kind, &to, &goods, &moved, &prev, &sent, &bags, &done); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResJob, authz.Approve, branch) {
+			return errNoAccess
+		}
+		if kind != "transfer" || to == nil {
+			return problem(http.StatusConflict, "not_transfer", "Only a shift between our places is received.")
+		}
+		if done {
+			return problem(http.StatusConflict, "already_cancelled", "This shift is cancelled.")
+		}
+		if day.Before(moved) {
+			return fieldErrors{"receivedOn": "Give a date from the day it left to today."}
+		}
+		first := day
+		if prev != nil && prev.Before(first) {
+			first = *prev
+		}
+		if err := storageLock(q, tx, branch, cust, first); err != nil {
+			return err
+		}
+		if qty > sent {
+			return fieldErrors{"receivedQty": "No more than the " + q3(sent) + " MT sent can be received."}
+		}
+		if bags != nil && in.ReceivedBags == nil {
+			return fieldErrors{"receivedBags": fmt.Sprintf("%d bags were sent; give the bags received.", *bags)}
+		}
+		if bags != nil && *in.ReceivedBags > *bags {
+			return fieldErrors{"receivedBags": fmt.Sprintf("No more than the %d bags sent can be received.", *bags)}
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_custody_moves SET received_on = $2, received_qty = $3::numeric, received_bags = $4, received_by = $5 WHERE id = $1`,
+			id, day, q3(qty), in.ReceivedBags, by); err != nil {
+			return err
+		}
+		neg, err := custodyNegative(q, tx, branch, *to, cust, goods)
+		if err != nil {
+			return err
+		}
+		if neg {
+			return fieldErrors{"receivedQty": "More " + goods + " has gone out of that godown than this receipt leaves there."}
+		}
+		q.audit(tx, "custody_transfer_received", "handling_custody_move", id.String(), map[string]any{"receivedOn": in.ReceivedOn, "quantity": q3(qty), "short": q3(sent - qty), "by": *by})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

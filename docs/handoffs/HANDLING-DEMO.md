@@ -62,17 +62,28 @@ Then as admin@spj.local: install H&T for SPJ H&T (demo), run `api -env .env.petr
 petrodemo -env .env.petrodemo htplay
 ```
 
-Expected (checked on 28 Dec, after the fourth review; both vendors carry GSTINs, the party truck and the warehouse delivery carry goods value and e-way bills):
+Expected (checked on 29 Dec, after the sixth batch; every truck carries goods value and its own e-way bill, every godown receipt is signed with MT and bags; both vendors carry GSTINs, the party truck and the warehouse delivery carry goods value and e-way bills):
 
 - Rake 1, RR-SYN-1001, fertiliser vendor at the goods shed: Urea 62 MT Direct (4 bags damaged), DAP 60 MT Indirect; four trucks (own, weighed, with e-way bill, to the warehouse; own to the godown; the local transporter's to the party 80 km away; a direct owner's to the warehouse, received 0.4 MT short). 40 bags stitched as an extra service. Closed and billed: invoice HTR1SI2627000001, ₹35,553 with GST.
 - Closing rake 1 made four purchase bills to party ledgers: Gang 1 ₹2,480, Gang 2 ₹3,900, the truck owner ₹1,480 (29.6 MT received × ₹50) and the local transporter ₹6,000 (one trip). Railway demurrage ₹300 and wharfage ₹900, and a JCB loader ₹4,400, are three more bills. All unpaid: pay them in Finance > Payments.
 - Rake 2, RR-SYN-2001, cement vendor (Bihar, IGST; transport GTA under RCM on a separate bill) at the private siding: left open (39 MT on the platform, three truck receipts and the release time missing) for the screen walkthrough. Bill so far ₹15,000.
-- Warehouse WH1 delivered 10 MT Urea for the fertiliser vendor; 5 MT Urea shifted to GD1; 0.2 MT DAP found short at the GD1 check. Storage for today billed to it: 79.4 tonne-days at ₹2.50, invoice HTR1SI2627000002, ₹198.50 before GST.
+- Rake 2's three trucks to WH1 have no signed receipt: the custody screen shows their 89 MT under "In transit", not held, not deliverable and not in storage.
+- Warehouse WH1 delivered 10 MT Urea (200 bags) for the fertiliser vendor; 5 MT Urea (100 bags) shifted to GD1 and received there with a signed receipt; 0.2 MT DAP (4 bags) found short at the GD1 check. Storage for today billed to it: 79.4 tonne-days at ₹2.50, invoice HTR1SI2627000002, ₹198.50 before GST.
 - Rake points carry the railway's free time (9 hours at the goods shed, 7 at the private siding); the rake shows the hours past it.
 
 Sign in as ht.supervisor@spj.local (Common demo password) to see only H&T work.
 
+Screen checks for the sixth batch (all synthetic):
+
+1. Rakes > rake 2: try "Deliver from custody" for Cement at WH1: refused, "still on its way there: record its signed receipt first".
+2. On rake 2, enter a receipt without "Signed by" or without bags: refused; with both, the cement is held and can be delivered.
+3. Deliver Urea from WH1 without bags: refused ("held by the bag"); with more bags than held: refused.
+4. Add a truck with no goods value and no reason: refused; pick a reason from the e-way bill list instead, or give the value (above ₹50,000 the e-way bill number is needed); reuse an e-way bill number: refused.
+5. Purchase > bills: cancel a gang or truck bill made by H&T: refused with the H&T screen to use; cancel it in Gang and truck bills: the rake profit and the party's payable follow.
+
 ## 5. Proof
+
+- `TestHandlingCustodyFlow` (cmd/api, sixth batch): trucks in transit not held, not billed for storage, not deliverable or shifted; signed receipt needs who signed and the bags; deliveries checked in MT and bags, a backdated delivery and two receipt corrections refused; blank goods value, missing e-way bill and "other" without a reason refused; one e-way bill on two dispatches saved at the same moment goes to one only; a storage bill and a delivery saved at the same moment agree with what is held; a delivery cancel after the storage bill refused; rake closed and billed; the gang bill cancelled from Purchase refused (H&T screen named, no stock message), then from H&T: purchase bill and source cancelled, payable back to 0, rake profit labour 0.
 
 - `TestHandlingRake` (cmd/api): masters with party ledgers, transporters, truck rates and expense items; a two-wagon rake, Direct and Indirect; duplicate RR, wrong route, missing vehicle, over capacity, vendor's truck and duplicate vehicle refused; master switched off and on; truck challans R1/1 to R1/4; close checks; bill by MT, bag and MT-km (₹23,936 + GST = ₹28,244); closing made purchase bills G1 ₹2,400 (and ₹400 from the second rake), G2 ₹1,740, transporter ₹6,000, owner ₹1,450, five postings; a gang bill cancelled and made again; demurrage ₹1,050 as a bill to the railway; back-dated labour and truck rates refused; inter-state vendor billed IGST with transport on a separate RCM bill (₹800, no tax); custody and over-delivery refused; vehicle and railway reports; module off refused with an open rake, then off and on again.
 - Frontend: menu test (lib/menu-handling.test.ts) and rake screen test (components/handling/handling.test.tsx).
@@ -88,6 +99,6 @@ Sign in as ht.supervisor@spj.local (Common demo password) to see only H&T work.
 ## 7. Common dependencies (Cursor's side; not built in H&T)
 
 - C-EXP-1: purchase bill lines post to one Purchase expenses account; a separate expense ledger per item (labour, truck hire, demurrage, wharfage) needs Common.
-- C-HOLD-2: Common has no cancel guard for purchase bills, so cancelling an H&T bill from the purchase screen does not free its H&T entries; cancel it from Gang & Truck Bills.
+- C-HOLD-2 (handoff in HANDLING-ANALYSIS.md section 7): the demo adds a purchase-bill cancel guard (modguard.PurchaseBill, called first in Purchase's cancel) so Common names the H&T screen; Cursor to take the hook into Common properly.
 - C-RCM-1: sales invoices have no reverse-charge flag; the RCM transport bill uses GST 0 and a note.
 - Payments use Common Finance > Payments; no H&T payment screen.

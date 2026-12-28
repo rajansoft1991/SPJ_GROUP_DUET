@@ -158,7 +158,7 @@ func TestHandlingRake(t *testing.T) {
 	// Trucks: Urea straight from the wagon, half to the warehouse and half to the party; DAP off the platform.
 	load := func(source, goods, qty, vehicle, toKind, godown, party, route string) (int, []byte) {
 		return w.call("POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": vehicle, "goods": goods, "source": source, "quantity": qty,
-			"toKind": toKind, "godownId": godown, "party": party, "distanceId": route})
+			"toKind": toKind, "godownId": godown, "party": party, "distanceId": route, "goodsValue": "40000"})
 	}
 	if st, b := load("wagon", "Urea", "30", v1, "godown", wh, "", toParty); st != 422 || !strings.Contains(string(b), "route to that warehouse") {
 		t.Fatalf("wrong route: %d %s", st, b)
@@ -200,7 +200,7 @@ func TestHandlingRake(t *testing.T) {
 		t.Fatalf("e-way bill twice: %d %s", st, b)
 	}
 	if st, b := w.call("POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v2, "goods": "Urea", "source": "wagon", "quantity": "30", "toKind": "party",
-		"party": "Synthetic dealer", "distanceId": toParty, "consigneeGstin": "20AAACF5678C1Z2"}); st != 422 || !strings.Contains(string(b), "does not match the rest") {
+		"party": "Synthetic dealer", "distanceId": toParty, "consigneeGstin": "20AAACF5678C1Z2", "goodsValue": "40000"}); st != 422 || !strings.Contains(string(b), "does not match the rest") {
 		t.Fatalf("bad consignee GSTIN: %d %s", st, b)
 	}
 	for _, l := range [][]string{{"wagon", "Urea", "30", v2, "party", "", "Synthetic dealer", toParty},
@@ -219,9 +219,9 @@ func TestHandlingRake(t *testing.T) {
 	w.must(204, "PUT", base+"/masters/gangs/"+g3+"/active", map[string]any{"active": true})
 	refuse(404, "not found", "PUT", base+"/masters/accounts/"+g3+"/active", map[string]any{"active": false})
 	refuse(422, "already used on this rake", "POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "DAP", "source": "platform", "quantity": "29", "bags": 580,
-		"toKind": "godown", "godownId": wh, "distanceId": toWH, "challanNo": "r1/1"})
+		"toKind": "godown", "godownId": wh, "distanceId": toWH, "challanNo": "r1/1", "goodsValue": "40000"})
 	w.must(201, "POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "DAP", "source": "platform", "quantity": "29", "bags": 580,
-		"toKind": "godown", "godownId": wh, "distanceId": toWH})
+		"toKind": "godown", "godownId": wh, "distanceId": toWH, "goodsValue": "40000"})
 	refuse(409, "released", "POST", jp+"/close", nil)
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	// Bag stitching done for the vendor: 100 bags at Rs 2.
@@ -233,6 +233,7 @@ func TestHandlingRake(t *testing.T) {
 		Loads []struct {
 			ID, ChallanNo, TruckNo, ToKind string
 			Hire                           *string
+			Bags                           *int
 		}
 	}
 	decode(w.must(200, "GET", jp, nil), &loads)
@@ -252,9 +253,13 @@ func TestHandlingRake(t *testing.T) {
 			continue // our own truck to the party: its signed challan can come later
 		}
 		if l.TruckNo == "JH03DR0001" {
-			refuse(422, "No more than the 29.000 MT", "PUT", jp+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "30"})
+			refuse(422, "No more than the 29.000 MT", "PUT", jp+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "30", "receivedBy": "Synthetic keeper"})
 		}
-		w.must(204, "PUT", jp+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": today, "receivedQty": got, "note": "Signed challan"})
+		rc := map[string]any{"receivedOn": today, "receivedQty": got, "note": "Signed challan", "receivedBy": "Synthetic keeper"}
+		if l.Bags != nil {
+			rc["receivedBags"] = *l.Bags
+		}
+		w.must(204, "PUT", jp+"/loads/"+l.ID+"/receipt", rc)
 	}
 	decode(w.must(200, "GET", jp, nil), &rake)
 	// Direct 60 MT x 120 = 7,200; Indirect 1,160 bags x 4 = 4,640; transport (30x12 + 30x80 + 58x12 =
@@ -300,7 +305,7 @@ func TestHandlingRake(t *testing.T) {
 	decode(w.must(200, "GET", base+"/jobs/"+j2, nil), &r2)
 	w.must(201, "POST", base+"/jobs/"+j2+"/unloads", map[string]any{"wagonId": r2.Wagons[0].ID, "gangId": g1, "operation": "direct", "workDate": today, "quantity": "10", "bags": 200})
 	w.must(201, "POST", base+"/jobs/"+j2+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "Cement", "source": "wagon", "quantity": "10",
-		"toKind": "party", "party": "Synthetic dealer", "distanceId": toParty})
+		"toKind": "party", "party": "Synthetic dealer", "distanceId": toParty, "goodsValue": "40000"})
 	w.must(204, "POST", base+"/jobs/"+j2+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	w.must(200, "POST", base+"/jobs/"+j2+"/close", nil)
 	// A closed rake reopened to correct it: its gang bill is reversed and made again at the next close.
@@ -339,7 +344,7 @@ func TestHandlingRake(t *testing.T) {
 	decode(w.must(200, "GET", base+"/jobs/"+j3, nil), &r3)
 	w.must(201, "POST", base+"/jobs/"+j3+"/unloads", map[string]any{"wagonId": r3.Wagons[0].ID, "gangId": g3, "operation": "direct", "workDate": today, "quantity": "5"})
 	w.must(201, "POST", base+"/jobs/"+j3+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "Wheat", "source": "wagon", "quantity": "5", "toKind": "party",
-		"party": "Synthetic mill", "distanceId": toParty})
+		"party": "Synthetic mill", "distanceId": toParty, "ewayExempt": "annexure"})
 	w.must(204, "POST", base+"/jobs/"+j3+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	w.must(200, "POST", base+"/jobs/"+j3+"/close", nil)
 	var bill3 struct{ InvoiceID string }
@@ -435,7 +440,7 @@ func TestHandlingRake(t *testing.T) {
 	}
 	issue := func(qty string) (int, []byte) {
 		return w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-			"quantity": qty, "truckNo": "BR01X1", "party": "Synthetic dealer"})
+			"quantity": qty, "bags": 400, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000"})
 	}
 	if st, b := issue("20"); st != 201 {
 		t.Fatalf("issue: %d %s", st, b)
@@ -445,21 +450,22 @@ func TestHandlingRake(t *testing.T) {
 	}
 	// Nothing goes out on a day before the goods arrived.
 	if st, b := w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": yesterday,
-		"quantity": "1", "truckNo": "BR01X1", "party": "Synthetic dealer"}); st != 422 || !strings.Contains(string(b), "can give out only 0.000 MT") {
+		"quantity": "1", "bags": 20, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
 		t.Fatalf("delivery before arrival: %d %s", st, b)
 	}
 	// A wrong delivery is cancelled and the goods count as held again.
 	var wrong struct{ ID string }
 	decode(w.must(201, "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-		"quantity": "1", "truckNo": "BR01X2", "party": "Synthetic dealer"}), &wrong)
+		"quantity": "1", "bags": 20, "truckNo": "BR01X2", "party": "Synthetic dealer", "goodsValue": "40000"}), &wrong)
 	w.must(204, "POST", base+"/godown-issues/"+wrong.ID+"/cancel", map[string]any{"reason": "Synthetic wrong truck"})
 	// Inside custody: 5 MT Urea shifted to the godown; 0.5 MT DAP found short at the warehouse check.
 	refuse(422, "only 30.000 MT", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
-		"fromGodownId": wh, "toGodownId": gd, "quantity": "31", "reason": "Synthetic shift"})
-	w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
-		"fromGodownId": wh, "toGodownId": gd, "quantity": "5", "truckNo": "JH02AB1234", "reason": "Synthetic space in the warehouse"})
+		"fromGodownId": wh, "toGodownId": gd, "quantity": "31", "truckNo": "JH02AB1234", "reason": "Synthetic shift", "goodsValue": "40000"})
+	shift := w.field(w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
+		"fromGodownId": wh, "toGodownId": gd, "quantity": "5", "truckNo": "JH02AB1234", "reason": "Synthetic space in the warehouse", "goodsValue": "40000"}), "id")
+	w.must(204, "PUT", base+"/custody-moves/"+shift+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "5", "receivedBy": "Synthetic godown keeper"})
 	w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "DAP", "kind": "shortage", "moveDate": today,
-		"fromGodownId": wh, "quantity": "0.5", "reason": "Synthetic monthly physical check"})
+		"fromGodownId": wh, "quantity": "0.5", "bags": 10, "reason": "Synthetic monthly physical check"})
 	// Storage: today custody ends with 30 MT Urea (25 + 5 shifted) and 37 MT DAP = 67 tonne-days at Rs 2.
 	var stor struct{ MTDays, Amount, InvoiceNo string }
 	decode(w.must(200, "GET", base+"/storage?branch="+br+"&customer="+w.cust+"&from="+today+"&to="+today, nil), &stor)
