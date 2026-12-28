@@ -20,7 +20,8 @@ ALTER TABLE reference_entries
   ADD COLUMN additional_capital_role text CHECK (additional_capital_role IS NULL OR (char_length(additional_capital_role) BETWEEN 1 AND 60 AND additional_capital_role = btrim(additional_capital_role))),
   ADD COLUMN short_code text CHECK (short_code IS NULL OR short_code ~ '^[A-Z]{2}-[A-Z0-9]{1,10}$'),
   ADD COLUMN lgd_code text CHECK (lgd_code IS NULL OR lgd_code ~ '^[1-9][0-9]{0,9}$'),
-  ADD COLUMN source text CHECK (source IS NULL OR (char_length(source) BETWEEN 1 AND 200 AND source = btrim(source))),
+  ADD COLUMN source text CHECK (source IS NULL OR (char_length(source) BETWEEN 1 AND 1000 AND source = btrim(source))),
+  ADD COLUMN record_type text CHECK (record_type IS NULL OR record_type IN ('VILLAGE', 'PANCHAYAT')),
   ADD COLUMN confidence text CHECK (confidence IS NULL OR confidence IN ('HIGH', 'MEDIUM', 'LOW')),
   ADD COLUMN link_basis text CHECK (link_basis IS NULL OR link_basis IN ('OFFICIAL', 'COORDINATE')),
   -- State fields belong to states, the short code to districts.
@@ -28,12 +29,15 @@ ALTER TABLE reference_entries
     (state_kind IS NULL AND capital IS NULL AND capital_role IS NULL AND additional_capital IS NULL AND additional_capital_role IS NULL)),
   ADD CONSTRAINT reference_entries_short_code_district CHECK (short_code IS NULL OR catalogue = 'district'),
   ADD CONSTRAINT reference_entries_additional_capital_pair CHECK ((additional_capital IS NULL) = (additional_capital_role IS NULL)),
-  ADD CONSTRAINT reference_entries_capital_role_needs_capital CHECK (capital_role IS NULL OR capital IS NOT NULL);
+  ADD CONSTRAINT reference_entries_capital_role_needs_capital CHECK (capital_role IS NULL OR capital IS NOT NULL),
+  ADD CONSTRAINT reference_entries_record_type_village CHECK (record_type IS NULL OR catalogue = 'village');
 
 -- One live district short code and one live LGD code per catalogue in a group.
 CREATE UNIQUE INDEX reference_entries_short_code_key ON reference_entries (group_id, short_code)
   WHERE short_code IS NOT NULL AND deleted_at IS NULL;
-CREATE UNIQUE INDEX reference_entries_lgd_key ON reference_entries (group_id, catalogue, lgd_code)
+-- Villages and panchayats share the village catalogue and separate LGD namespaces, so the same
+-- numeric LGD code may exist once as VILLAGE and once as PANCHAYAT.
+CREATE UNIQUE INDEX reference_entries_lgd_key ON reference_entries (group_id, catalogue, COALESCE(record_type, ''), lgd_code)
   WHERE lgd_code IS NOT NULL AND deleted_at IS NULL;
 
 -- A district short code is fixed once saved, like the code.
@@ -111,9 +115,10 @@ DROP FUNCTION geo01_refuse_short_code_change();
 DROP INDEX reference_entries_lgd_key;
 DROP INDEX reference_entries_short_code_key;
 ALTER TABLE reference_entries
+  DROP CONSTRAINT reference_entries_record_type_village,
   DROP CONSTRAINT reference_entries_capital_role_needs_capital,
   DROP CONSTRAINT reference_entries_additional_capital_pair,
   DROP CONSTRAINT reference_entries_short_code_district,
   DROP CONSTRAINT reference_entries_state_fields,
-  DROP COLUMN link_basis, DROP COLUMN confidence, DROP COLUMN source, DROP COLUMN lgd_code, DROP COLUMN short_code,
+  DROP COLUMN record_type, DROP COLUMN link_basis, DROP COLUMN confidence, DROP COLUMN source, DROP COLUMN lgd_code, DROP COLUMN short_code,
   DROP COLUMN additional_capital_role, DROP COLUMN additional_capital, DROP COLUMN capital_role, DROP COLUMN capital, DROP COLUMN state_kind;

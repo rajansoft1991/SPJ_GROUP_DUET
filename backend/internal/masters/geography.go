@@ -59,11 +59,23 @@ var (
 // geoOrder is the apply order of the geography catalogues.
 var geoOrder = []string{"country", "state", "district", "sub_district", "block", "town", "village", "police_station", "post_office"}
 
-// geoFiles maps a package file name to its catalogue.
+// geoFiles maps a package file name to its catalogue. The validated India ZIP uses the numbered
+// names; the unprefixed names stay accepted for a folder export.
 var geoFiles = map[string]string{
-	"countries": "country", "states": "state", "districts": "district", "sub_districts": "sub_district", "sub-districts": "sub_district",
-	"blocks": "block", "towns": "town", "villages": "village", "villages_panchayats": "village", "police_stations": "police_station",
-	"police-stations": "police_station", "post_offices": "post_office", "post-offices": "post_office",
+	"countries": "country", "01-countries": "country",
+	"states": "state", "02-states": "state",
+	"districts": "district", "03-districts": "district",
+	"sub_districts": "sub_district", "sub-districts": "sub_district", "04-sub-districts": "sub_district",
+	"blocks": "block", "05-blocks": "block",
+	"towns": "town", "06-towns-cities": "town",
+	"villages": "village", "villages_panchayats": "village", "07-villages-panchayats": "village",
+	"police_stations": "police_station", "police-stations": "police_station", "08-police-stations": "police_station",
+	"post_offices": "post_office", "post-offices": "post_office", "09-post-offices": "post_office",
+}
+
+// geoReports are coverage and validation files. They are counted and never staged.
+var geoReports = map[string]bool{
+	"district-coverage": true, "state-coverage": true, "regional-police-source-coverage": true, "validation": true,
 }
 
 func geoCatalogue(cat string) bool {
@@ -239,7 +251,8 @@ type geoRow struct {
 }
 
 var geoMetaColumns = []string{"ref", "gst_code", "pin", "state_type", "capital", "capital_role", "additional_capital", "additional_capital_role",
-	"short_code", "lgd_code", "source", "confidence", "link_basis"}
+	"short_code", "lgd_code", "source", "confidence", "link_basis", "metadata_source_url", "source_url", "source_kind", "source_id",
+	"district_match", "local_name", "previous_name", "record_type"}
 
 // geoSource streams the CSV files of a package folder or ZIP.
 type geoSource struct {
@@ -292,21 +305,25 @@ func openGeoZip(r io.ReaderAt, size int64) (*geoSource, *zip.Reader, error) {
 	return s, z, nil
 }
 
+// fileKind is data (staged), report or review (counted only).
+func fileKind(f geoFile) (cat, kind string, ok bool) {
+	base := strings.TrimSuffix(strings.ToLower(path.Base(f.name)), ".csv")
+	if f.review {
+		return "review", "review", true
+	}
+	if geoReports[base] {
+		return "report", "report", true
+	}
+	if c, found := geoFiles[base]; found {
+		return c, "data", true
+	}
+	return "", "", false
+}
+
 // catalogueOf names the catalogue of an apply file; review files are named by their folder or file.
 func catalogueOf(f geoFile) (string, bool) {
-	base := strings.TrimSuffix(strings.ToLower(path.Base(f.name)), ".csv")
-	if c, ok := geoFiles[base]; ok {
-		return c, true
-	}
-	if f.review {
-		for k, c := range geoFiles {
-			if strings.Contains(base, k) || strings.Contains(strings.ToLower(f.name), k) {
-				return c, true
-			}
-		}
-		return "review", true
-	}
-	return "", false
+	cat, _, ok := fileKind(f)
+	return cat, ok
 }
 
 // each streams every row of the package in apply order, review files last.
@@ -319,10 +336,11 @@ func (s *geoSource) each(fn func(geoRow) error) (map[string]int, error) {
 	}
 	var items []item
 	for _, f := range s.files {
-		cat, ok := catalogueOf(f)
+		cat, kind, ok := fileKind(f)
 		if !ok {
-			return nil, fmt.Errorf("%s is not a geography file of the package. Use the catalogue file names, such as districts.csv.", f.name)
+			return nil, fmt.Errorf("%s is not a geography file of the package. Use the numbered files, such as 03-districts.csv.", f.name)
 		}
+		_ = kind
 		ord := len(geoOrder)
 		for i, c := range geoOrder {
 			if c == cat {
@@ -352,9 +370,12 @@ func (s *geoSource) each(fn func(geoRow) error) (map[string]int, error) {
 		for i, h := range head {
 			col[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "\ufeff")))] = i
 		}
-		if _, ok := col["code"]; !ok {
-			rc.Close()
-			return nil, fmt.Errorf("%s needs a code column.", it.f.name)
+		_, kind, _ := fileKind(it.f)
+		if kind == "data" {
+			if _, ok := col["code"]; !ok {
+				rc.Close()
+				return nil, fmt.Errorf("%s needs a code column.", it.f.name)
+			}
 		}
 		get := func(rec []string, k string) string {
 			if i, ok := col[k]; ok && i < len(rec) {
@@ -374,13 +395,19 @@ func (s *geoSource) each(fn func(geoRow) error) (map[string]int, error) {
 				return nil, fmt.Errorf("%s line %d cannot be read: %v", it.f.name, line, err)
 			}
 			n++
-			total++
-			if n > geoMaxFileRows || total > geoMaxRows {
-				rc.Close()
-				return nil, fmt.Errorf("The package is larger than %d rows, or one file larger than %d rows.", geoMaxRows, geoMaxFileRows)
+			if kind == "data" {
+				total++
+				if n > geoMaxFileRows || total > geoMaxRows {
+					rc.Close()
+					return nil, fmt.Errorf("The package is larger than %d rows, or one file larger than %d rows.", geoMaxRows, geoMaxFileRows)
+				}
+			}
+			if kind != "data" {
+				// Reports and review files are counted. They are not import rows.
+				continue
 			}
 			row := geoRow{Catalogue: it.cat, Code: strings.ToUpper(get(rec, "code")), Name: strings.Join(strings.Fields(get(rec, "name")), " "),
-				Parent: strings.ToUpper(get(rec, "parent_code")), State: strings.ToUpper(get(rec, "state_code")), Review: it.f.review, File: it.f.name, Line: line,
+				Parent: strings.ToUpper(get(rec, "parent_code")), State: strings.ToUpper(get(rec, "state_code")), Review: false, File: it.f.name, Line: line,
 				Meta: map[string]string{}}
 			for _, k := range geoMetaColumns {
 				if v := get(rec, k); v != "" {
@@ -426,9 +453,17 @@ type GeoNote struct {
 	LinkBasis  string `json:"linkBasis,omitempty"`
 }
 
+// GeoApplied is the result written by apply, counted from the staged rows after the last batch.
+type GeoApplied struct {
+	Added            int `json:"added"`
+	ExistingEnriched int `json:"existingEnriched"`
+	SkippedConflict  int `json:"skippedConflict"`
+}
+
 // GeoSummary is the preview of one package.
 type GeoSummary struct {
 	Files           map[string]int `json:"files"`
+	Reports         map[string]int `json:"reports,omitempty"`
 	Counts          []GeoCount     `json:"counts"`
 	Rows            int            `json:"rows"`
 	Additions       int            `json:"additions"`
@@ -438,31 +473,34 @@ type GeoSummary struct {
 	Review          int            `json:"review"`
 	CoordinateLinks int            `json:"coordinateLinks"`
 	Notes           []GeoNote      `json:"notes"`
+	Applied         *GeoApplied    `json:"applied,omitempty"`
 }
 
 // geoLive is the stored geography of one group, read once per preview or apply.
 type geoLive struct {
-	byCode map[string]liveEntry // catalogue|CODE
-	byName map[string]string    // catalogue|parent code|lower name -> code
-	short  map[string]string    // short code -> district code
-	lgd    map[string]string    // catalogue|lgd -> code
+	byCode  map[string]liveEntry // catalogue|CODE
+	byName  map[string]string    // catalogue|parent code|lower name -> code
+	byAlias map[string][]string  // catalogue|ALIAS -> codes
+	short   map[string]string    // short code -> district code
+	lgd     map[string]string    // catalogue|record_type|lgd -> code
 }
 
 type liveEntry struct {
-	ID     uuid.UUID
-	Code   string
-	Name   string
-	Parent string
-	Ref    string
-	Active bool
-	Geo    map[string]string
+	ID      uuid.UUID
+	Code    string
+	Name    string
+	Parent  string
+	Ref     string
+	Active  bool
+	Aliases []string
+	Geo     map[string]string
 }
 
 func loadGeoLive(ctx context.Context, tx pgx.Tx, group uuid.UUID) (*geoLive, error) {
-	l := &geoLive{byCode: map[string]liveEntry{}, byName: map[string]string{}, short: map[string]string{}, lgd: map[string]string{}}
-	rows, err := tx.Query(ctx, `SELECT e.id, e.catalogue, e.code, e.name, COALESCE(p.code, ''), COALESCE(e.ref, ''), e.is_active,
+	l := &geoLive{byCode: map[string]liveEntry{}, byName: map[string]string{}, byAlias: map[string][]string{}, short: map[string]string{}, lgd: map[string]string{}}
+	rows, err := tx.Query(ctx, `SELECT e.id, e.catalogue, e.code, e.name, COALESCE(p.code, ''), COALESCE(e.ref, ''), e.is_active, e.aliases,
 		COALESCE(e.state_kind, ''), COALESCE(e.capital, ''), COALESCE(e.capital_role, ''), COALESCE(e.additional_capital, ''), COALESCE(e.additional_capital_role, ''),
-		COALESCE(e.short_code, ''), COALESCE(e.lgd_code, ''), COALESCE(e.source, ''), COALESCE(e.confidence, ''), COALESCE(e.link_basis, '')
+		COALESCE(e.short_code, ''), COALESCE(e.lgd_code, ''), COALESCE(e.source, ''), COALESCE(e.confidence, ''), COALESCE(e.link_basis, ''), COALESCE(e.record_type, '')
 		FROM reference_entries e LEFT JOIN reference_entries p ON p.group_id = e.group_id AND p.id = e.parent_id
 		WHERE e.group_id = $1 AND e.deleted_at IS NULL AND e.catalogue = ANY($2)`, group, geoOrder)
 	if err != nil {
@@ -472,12 +510,14 @@ func loadGeoLive(ctx context.Context, tx pgx.Tx, group uuid.UUID) (*geoLive, err
 	for rows.Next() {
 		var e liveEntry
 		var cat string
-		g := make([]string, 10)
-		if err := rows.Scan(&e.ID, &cat, &e.Code, &e.Name, &e.Parent, &e.Ref, &e.Active, &g[0], &g[1], &g[2], &g[3], &g[4], &g[5], &g[6], &g[7], &g[8], &g[9]); err != nil {
+		var aliases []string
+		g := make([]string, 11)
+		if err := rows.Scan(&e.ID, &cat, &e.Code, &e.Name, &e.Parent, &e.Ref, &e.Active, &aliases, &g[0], &g[1], &g[2], &g[3], &g[4], &g[5], &g[6], &g[7], &g[8], &g[9], &g[10]); err != nil {
 			return nil, err
 		}
+		e.Aliases = aliases
 		e.Geo = map[string]string{"state_type": g[0], "capital": g[1], "capital_role": g[2], "additional_capital": g[3], "additional_capital_role": g[4],
-			"short_code": g[5], "lgd_code": g[6], "source": g[7], "confidence": g[8], "link_basis": g[9]}
+			"short_code": g[5], "lgd_code": g[6], "source": g[7], "confidence": g[8], "link_basis": g[9], "record_type": g[10]}
 		l.add(cat, e)
 	}
 	return l, rows.Err()
@@ -491,7 +531,37 @@ func (l *geoLive) add(cat string, e liveEntry) {
 		l.short[e.Geo["short_code"]] = code
 	}
 	if e.Geo["lgd_code"] != "" {
-		l.lgd[cat+"|"+e.Geo["lgd_code"]] = code
+		l.lgd[cat+"|"+e.Geo["record_type"]+"|"+e.Geo["lgd_code"]] = code
+	}
+	for _, a := range e.Aliases {
+		k := cat + "|" + strings.ToUpper(strings.TrimSpace(a))
+		l.byAlias[k] = append(l.byAlias[k], code)
+	}
+}
+
+// resolveCode finds a saved code, or one unique alias. More than one alias match is ambiguous.
+func (l *geoLive) resolveCode(cat, code string) (string, string) {
+	if code == "" {
+		return "", ""
+	}
+	if _, ok := l.byCode[cat+"|"+code]; ok {
+		return code, ""
+	}
+	seen := map[string]bool{}
+	var hits []string
+	for _, h := range l.byAlias[cat+"|"+code] {
+		if !seen[h] {
+			seen[h] = true
+			hits = append(hits, h)
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return code, ""
+	case 1:
+		return hits[0], ""
+	default:
+		return "", "Alias " + code + " matches more than one saved " + cat + ". Match it by hand."
 	}
 }
 
@@ -509,6 +579,49 @@ func metaOf(r geoRow) (map[string]string, string) {
 	}
 	delete(m, "gst_code")
 	delete(m, "pin")
+	if v := strings.ToUpper(m["district_match"]); v == "OFFICIAL" || v == "COORDINATE" {
+		if m["link_basis"] == "" {
+			m["link_basis"] = v
+		}
+	}
+	if r.Catalogue == "village" {
+		rt := strings.ToUpper(m["record_type"])
+		if rt != "VILLAGE" && rt != "PANCHAYAT" {
+			return nil, "record_type must be VILLAGE or PANCHAYAT."
+		}
+		if strings.HasPrefix(r.Code, "V-") && rt != "VILLAGE" {
+			return nil, "A V- code is a village."
+		}
+		if strings.HasPrefix(r.Code, "GP-") && rt != "PANCHAYAT" {
+			return nil, "A GP- code is a panchayat."
+		}
+		m["record_type"] = rt
+	} else if m["record_type"] != "" {
+		return nil, "record_type belongs to a village or panchayat."
+	}
+	var aliases []string
+	for _, k := range []string{"local_name", "previous_name"} {
+		if v := strings.Join(strings.Fields(m[k]), " "); v != "" {
+			if utf8.RuneCountInString(v) > 120 {
+				return nil, k + " is longer than 120 characters."
+			}
+			aliases = append(aliases, v)
+		}
+		delete(m, k)
+	}
+	if len(aliases) > 0 {
+		m["aliases"] = strings.Join(aliases, "\x1f")
+	}
+	src := composeSource(m)
+	if utf8.RuneCountInString(src) > 1000 {
+		return nil, "The source text is longer than 1000 characters."
+	}
+	if src != "" {
+		m["source"] = src
+	}
+	for _, k := range []string{"metadata_source_url", "source_url", "source_kind", "source_id", "district_match"} {
+		delete(m, k)
+	}
 	c, _ := refByCat(r.Catalogue)
 	if v := m["ref"]; v != "" && c.ref != nil && !c.ref.MatchString(v) {
 		return nil, "The " + c.RefLabel + " is not valid. " + c.RefHint
@@ -611,8 +724,15 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 		}
 	}
 	if v := m["lgd_code"]; v != "" {
-		if other, ok := l.lgd[r.Catalogue+"|"+v]; ok && other != r.Code {
+		rt := m["record_type"]
+		if other, ok := l.lgd[r.Catalogue+"|"+rt+"|"+v]; ok && other != r.Code {
 			return "CONFLICT", "LGD code " + v + " is already used by " + other + ".", m
+		}
+		// A saved village with no record type and the same LGD code is ambiguous.
+		if rt != "" {
+			if other, ok := l.lgd[r.Catalogue+"||"+v]; ok && other != r.Code {
+				return "CONFLICT", "LGD code " + v + " is already saved as " + other + " with no record type. Match it by hand.", m
+			}
 		}
 	}
 	if !live {
@@ -647,15 +767,49 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 	if why := check(c.RefLabel, e.Ref, m["ref"]); why != "" {
 		return "CONFLICT", why, m
 	}
-	for _, k := range []string{"state_type", "capital", "capital_role", "additional_capital", "additional_capital_role", "short_code", "lgd_code", "source", "confidence", "link_basis"} {
+	for _, k := range []string{"state_type", "capital", "capital_role", "additional_capital", "additional_capital_role", "short_code", "lgd_code", "source", "confidence", "link_basis", "record_type"} {
 		if why := check(strings.ReplaceAll(k, "_", " "), e.Geo[k], m[k]); why != "" {
 			return "CONFLICT", why, m
+		}
+	}
+	for _, a := range splitAliases(m["aliases"]) {
+		if !hasAlias(e.Aliases, a) {
+			enrich = true
 		}
 	}
 	if enrich {
 		return "ENRICH", "", m
 	}
 	return "EXISTING", "", m
+}
+
+func composeSource(m map[string]string) string {
+	var parts []string
+	if v := m["source"]; v != "" {
+		parts = append(parts, v)
+	}
+	for _, k := range []string{"source_kind", "source_id", "source_url", "metadata_source_url", "district_match"} {
+		if v := m[k]; v != "" {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func splitAliases(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\x1f")
+}
+
+func hasAlias(have []string, want string) bool {
+	for _, a := range have {
+		if strings.EqualFold(a, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // planPackage reads the package once and decides every row. stage, when set, receives each decided
@@ -667,7 +821,27 @@ func planPackage(src *geoSource, live *geoLive, stage func(seq int, r geoRow, ac
 	seq := 0
 	files, err := src.each(func(r geoRow) error {
 		seq++
-		action, reason, m := decide(live, r, planned)
+		var action, reason string
+		var m map[string]string
+		resolved := true
+		if c, ok := refByCat(r.Catalogue); ok && r.Parent != "" {
+			parent, why := live.resolveCode(c.Parent, r.Parent)
+			if why != "" {
+				action, reason, m, resolved = "CONFLICT", why, r.Meta, false
+			} else {
+				r.Parent = parent
+			}
+		}
+		if resolved {
+			if code, why := live.resolveCode(r.Catalogue, r.Code); why != "" {
+				action, reason, m, resolved = "CONFLICT", why, r.Meta, false
+			} else {
+				r.Code = code
+			}
+		}
+		if resolved {
+			action, reason, m = decide(live, r, planned)
+		}
 		if action == "ADD" || action == "ENRICH" || action == "EXISTING" {
 			planned[r.Catalogue+"|"+r.Code] = true
 			if !live.has(r.Catalogue, r.Code) {
@@ -721,6 +895,19 @@ func planPackage(src *geoSource, live *geoLive, stage func(seq int, r geoRow, ac
 		return nil, err
 	}
 	sum.Files = files
+	sum.Reports = map[string]int{}
+	for _, f := range src.files {
+		_, kind, ok := fileKind(f)
+		if !ok {
+			continue
+		}
+		switch kind {
+		case "review":
+			sum.Review += files[f.name]
+		case "report":
+			sum.Reports[f.name] = files[f.name]
+		}
+	}
 	for _, gc := range counts {
 		sum.Counts = append(sum.Counts, *gc)
 	}
@@ -749,7 +936,7 @@ func (l *geoLive) addPlanned(r geoRow, m map[string]string) {
 	for k, v := range m {
 		g[k] = v
 	}
-	l.add(r.Catalogue, liveEntry{Code: r.Code, Name: r.Name, Parent: r.Parent, Ref: m["ref"], Active: true, Geo: g})
+	l.add(r.Catalogue, liveEntry{Code: r.Code, Name: r.Name, Parent: r.Parent, Ref: m["ref"], Active: true, Aliases: splitAliases(m["aliases"]), Geo: g})
 }
 
 func (l *geoLive) enrich(r geoRow, m map[string]string) {
@@ -760,6 +947,11 @@ func (l *geoLive) enrich(r geoRow, m map[string]string) {
 	for k, v := range m {
 		if e.Geo[k] == "" {
 			e.Geo[k] = v
+		}
+	}
+	for _, a := range splitAliases(m["aliases"]) {
+		if !hasAlias(e.Aliases, a) {
+			e.Aliases = append(e.Aliases, a)
 		}
 	}
 	l.add(r.Catalogue, e)

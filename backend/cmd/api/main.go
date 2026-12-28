@@ -58,7 +58,7 @@ func run() error {
 	var in seed.SetupInput
 	var types string
 	geoPreview := flag.String("geography-preview", "", "GEO-01: preview the India geography package (ZIP or folder) for -group, write nothing to the masters, print the summary, then exit")
-	geoApply := flag.String("geography-apply", "", "GEO-01: preview and apply the India geography package (ZIP or folder) for -group, then print the summary and live counts and exit; needs -operator")
+	geoApply := flag.String("geography-apply", "", "GEO-01: apply the India geography package already previewed for -group, then print the summary and live counts and exit; needs -geography-operator")
 	geoOperator := flag.String("geography-operator", "", "geography-apply: the name of the operator running it, recorded in the audit log")
 	flag.StringVar(&in.GroupCode, "group-code", "", "setup: group code, exactly 4 characters starting with a letter (letters, digits or _)")
 	flag.StringVar(&in.GroupName, "group-name", "SPJ GROUP (Santan Parwati)", "setup: group name")

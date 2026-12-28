@@ -139,18 +139,33 @@ func TestGeo01IndiaGeography(t *testing.T) {
 		t.Fatalf("LGD search: %+v", list)
 	}
 
+	// Existing state aliases, used to resolve a parent written as the alias.
+	w.run(`UPDATE reference_entries SET aliases = aliases || '{झारखंड}' WHERE id = $1`, jh.ID)
+	br := create("states", map[string]any{"code": "BR", "name": "Bihar", "parentId": in.ID, "ref": "10", "aliases": []string{"बिहार"}})
+
+	root := "SPJ-GEOGRAPHY-INDIA-2026/"
 	pkg := geoPackage(t, map[string]string{
-		"countries.csv":               "code,name,lgd_code\nIN,India,\n",
-		"states.csv":                  "code,name,parent_code,gst_code,state_type,capital,capital_role,additional_capital,additional_capital_role,lgd_code\nJH,Jharkhand,IN,20,STATE,Ranchi,Capital,,,20\nBR,Bihar,IN,10,STATE,Patna,Capital,,,10\nJK,Jammu and Kashmir,IN,01,UNION_TERRITORY,Srinagar,Summer capital,Jammu,Winter capital,1\n",
-		"districts.csv":               "code,name,parent_code,state_code,short_code,lgd_code\nPALAMU,Palamu,JH,JH,JH-PAL,347\nLATEHAR,Latehar,JH,JH,JH-LAT,349\nPATNA,Patna,BR,BR,BR-PAT,230\nAURANGABAD,Aurangabad,BR,BR,BR-AUR,235\nNOWHERE,Nowhere,XX,XX,XX-NOW,999\nBADCODE,Bad,JH,JH,BR-BAD,998\n",
-		"sub_districts.csv":           "code,name,parent_code,state_code,lgd_code\nSD1,Lesliganj,LATEHAR,JH,1001\n",
-		"blocks.csv":                  "code,name,parent_code,state_code,lgd_code\nBLK1,Chainpur,PALAMU,JH,2001\nBLK2,Lost block,NOWHERE,XX,2002\n",
-		"towns.csv":                   "code,name,parent_code,state_code,lgd_code\nT1,Medininagar,PALAMU,JH,3001\n",
-		"villages.csv":                "code,name,parent_code,state_code,lgd_code\nV1,Rampur,BLK1,JH,4001\n",
-		"police_stations.csv":         "code,name,parent_code,state_code,source,confidence\nPS1,Chainpur thana,PALAMU,JH,State police map 2025,MEDIUM\n",
-		"post_offices.csv":            "code,name,parent_code,state_code,pin,link_basis\nPO1,Daltonganj,PALAMU,JH,822101,OFFICIAL\nPO2,Lesliganj,LATEHAR,JH,822118,COORDINATE\nPO3,Wrong pin,PALAMU,JH,022101,OFFICIAL\n",
-		"review/police_unmatched.csv": "code,name,parent_code,state_code,source,confidence\nPSX,Unknown thana,,JH,State police map 2025,LOW\n",
+		root + "01-countries.csv": "code,name,lgd_code,metadata_source_url,source_kind,source_id,local_name,previous_name\nIN,India,,https://example.invalid/in,LGD,IN,भारत,\n",
+		root + "02-states.csv": "code,name,parent_code,gst_code,state_type,capital,capital_role,additional_capital,additional_capital_role,lgd_code,metadata_source_url,local_name,previous_name\n" +
+			"JH,Jharkhand,IN,20,STATE,Ranchi,Capital,,,20,https://example.invalid/jh,,\n" +
+			"BR,Bihar,IN,10,STATE,Patna,Capital,,,10,https://example.invalid/br,,\n" +
+			"JK,Jammu and Kashmir,IN,01,UNION_TERRITORY,Srinagar,Summer capital,Jammu,Winter capital,1,https://example.invalid/jk,,\n",
+		root + "03-districts.csv": "code,name,parent_code,state_code,short_code,lgd_code,local_name,previous_name\n" +
+			"PALAMU,Palamu,झारखंड,JH,JH-PAL,347,,\nLATEHAR,Latehar,JH,JH,JH-LAT,349,,\nPATNA,Patna,BR,BR,BR-PAT,230,,\n" +
+			"AURANGABAD,Aurangabad,बिहार,BR,BR-AUR,235,,\nNOWHERE,Nowhere,XX,XX,XX-NOW,999,,\nBADCODE,Bad,JH,JH,BR-BAD,998,,\n",
+		root + "04-sub-districts.csv":                "code,name,parent_code,state_code,lgd_code\nSD1,Lesliganj,LATEHAR,JH,1001\n",
+		root + "05-blocks.csv":                       "code,name,parent_code,state_code,lgd_code\nBLK1,Chainpur,PALAMU,JH,2001\nBLK2,Lost block,NOWHERE,XX,2002\n",
+		root + "06-towns-cities.csv":                 "code,name,parent_code,state_code,lgd_code\nT1,Medininagar,PALAMU,JH,3001\n",
+		root + "07-villages-panchayats.csv":          "code,name,parent_code,state_code,lgd_code,record_type,local_name,previous_name\nV-4001,Rampur,BLK1,JH,4001,VILLAGE,रामपुर,\nGP-4001,Rampur panchayat,BLK1,JH,4001,PANCHAYAT,,\n",
+		root + "08-police-stations.csv":              "code,name,parent_code,state_code,source,confidence,source_url,source_kind,source_id,district_match\nPS1,Chainpur thana,PALAMU,JH,State police map 2025,MEDIUM,https://example.invalid/ps,MAP,PS1,PALAMU\n",
+		root + "09-post-offices.csv":                 "code,name,parent_code,state_code,pin,link_basis,district_match\nPO1,Daltonganj,PALAMU,JH,822101,OFFICIAL,OFFICIAL\nPO2,Lesliganj,LATEHAR,JH,822118,COORDINATE,COORDINATE\nPO3,Wrong pin,PALAMU,JH,022101,OFFICIAL,OFFICIAL\n",
+		root + "district-coverage.csv":               "state,districts\nJH,2\n",
+		root + "state-coverage.csv":                  "state,rows\nJH,1\n",
+		root + "regional-police-source-coverage.csv": "state,source\nJH,map\n",
+		root + "validation.csv":                      "check,result\nrows,ok\n",
+		root + "review/notes.csv":                    "reason,detail\nno code column,left for review\n",
 	})
+	_ = br
 
 	// Preview writes nothing to the masters.
 	before := w.count(`SELECT count(*) FROM reference_entries`)
@@ -160,6 +175,7 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	}
 	var imp struct {
 		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
 		Status  string `json:"status"`
 		Summary struct {
 			Rows, Additions, Existing, Enrichments, Conflicts, Review, CoordinateLinks int
@@ -167,22 +183,25 @@ func TestGeo01IndiaGeography(t *testing.T) {
 				State, Catalogue string
 				Conflicts        int
 			}
-			Notes []struct{ Action, Source, Confidence, LinkBasis string }
+			Notes []struct{ Action, Code, Reason, Source, Confidence, LinkBasis string }
 		} `json:"summary"`
 	}
 	decode(b, &imp)
 	s := imp.Summary
-	// Rows: IN, JH, BR, JK, PALAMU, LATEHAR, PATNA, AURANGABAD, NOWHERE, BADCODE, SD1, BLK1, BLK2, T1, V1, PS1, PO1, PO2, PO3 = 19, plus 1 review.
+	// Data rows only. The review file and the four reports are counted and not staged.
 	if s.Rows != 20 || s.Review != 1 || s.Conflicts != 4 || s.CoordinateLinks != 1 {
 		t.Fatalf("preview totals: %+v", s)
 	}
-	// Existing unchanged: IN, PALAMU. Enrichments: JH gets its LGD code, PO1 its link basis.
-	if s.Existing != 2 || s.Enrichments != 2 || s.Additions != 11 {
+	// Existing: PALAMU. Enrichments: IN and BR gain aliases or LGD, JH its LGD, PO1 its link basis.
+	if s.Existing != 1 || s.Enrichments != 4 || s.Additions != 11 {
 		t.Fatalf("preview split: %+v", s)
+	}
+	if w.count(`SELECT count(*) FROM geography_import_rows`) != 20 {
+		t.Fatal("review or report rows were staged")
 	}
 	police := false
 	for _, n := range s.Notes {
-		if n.Source == "State police map 2025" && n.Confidence == "MEDIUM" {
+		if strings.Contains(n.Source, "State police map 2025") && n.Confidence == "MEDIUM" {
 			police = true
 		}
 	}
@@ -198,9 +217,32 @@ func TestGeo01IndiaGeography(t *testing.T) {
 		Status   string `json:"status"`
 		RowsDone int    `json:"rowsDone"`
 	}
-	decode(w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", nil), &applied)
+	if st, b := w.call("POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": strings.Repeat("0", 64)}); st != http.StatusConflict {
+		t.Fatalf("apply of another package: %d %s", st, b)
+	}
+	decode(w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256}), &applied)
 	if applied.Status != "APPLIED" || applied.RowsDone != 20 {
 		t.Fatalf("apply: %+v", applied)
+	}
+	var done struct {
+		Summary struct {
+			Applied *struct{ Added, ExistingEnriched, SkippedConflict int } `json:"applied"`
+		} `json:"summary"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+imp.ID, nil), &done)
+	if done.Summary.Applied == nil || done.Summary.Applied.Added != 11 || done.Summary.Applied.ExistingEnriched != 5 || done.Summary.Applied.SkippedConflict != 5 {
+		t.Fatalf("applied counts: %+v", done.Summary.Applied)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'village' AND lgd_code = '4001'`) != 2 {
+		t.Fatal("village and panchayat with the same LGD code were not both kept")
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?q=BR-AUR", nil), &list)
+	if list.Entries[0].Parent == nil || list.Entries[0].Parent.Code != "BR" {
+		t.Fatalf("Bihar parent: %+v", list.Entries[0])
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?q=JH-PAL", nil), &list)
+	if list.Entries[0].ID != pal.ID || list.Entries[0].Parent == nil || list.Entries[0].Parent.Code != "JH" {
+		t.Fatalf("Jharkhand parent or Palamu id: %+v", list.Entries[0])
 	}
 	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PSX', 'NOWHERE', 'BADCODE', 'BLK2', 'PO3')`) != 0 {
 		t.Fatal("a review, conflict or orphan row was written")
@@ -242,8 +284,12 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	if again.Summary.Additions != 0 || again.Summary.Enrichments != 0 {
 		t.Fatalf("repeat preview: %+v", again.Summary)
 	}
-	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", nil)
-	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", nil)
+	var againSHA struct {
+		SHA256 string `json:"sha256"`
+	}
+	decode(b, &againSHA)
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", map[string]string{"sha256": againSHA.SHA256})
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", map[string]string{"sha256": againSHA.SHA256})
 	if w.count(`SELECT count(*) FROM reference_entries`) != n {
 		t.Fatal("repeat apply changed the masters")
 	}
@@ -343,7 +389,8 @@ func TestGeo01IndiaGeography(t *testing.T) {
 		"blocks.csv": "code,name,parent_code,state_code\nIB1,Block one,LATEHAR,JH\nIB2,Block two,LATEHAR,JH\nIB3,Block three,LATEHAR,JH\nIB4,Block four,LATEHAR,JH\nIB5,Block five,LATEHAR,JH\nIB6,Block six,LATEHAR,JH\n",
 	}))
 	var part struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		SHA256 string `json:"sha256"`
 	}
 	decode(b, &part)
 	if st != http.StatusCreated {
@@ -356,7 +403,7 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM reference_entries WHERE code LIKE 'IB%'`); n != 4 {
 		t.Fatalf("after one batch: %d", n)
 	}
-	w.must(http.StatusOK, "POST", base+"/geography/imports/"+part.ID+"/apply", nil)
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+part.ID+"/apply", map[string]string{"sha256": part.SHA256})
 	if n := w.count(`SELECT count(*) FROM reference_entries WHERE code LIKE 'IB%'`); n != 6 {
 		t.Fatalf("after resume: %d", n)
 	}

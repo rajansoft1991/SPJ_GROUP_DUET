@@ -22,7 +22,8 @@ import { useMasterScope } from "./scope";
  */
 type Count = { state: string; catalogue: string; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number };
 type Note = { file: string; line: number; catalogue: string; code: string; name: string; action: string; reason: string; source?: string; confidence?: string; linkBasis?: string };
-type Summary = { files: Record<string, number>; counts: Count[]; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number; coordinateLinks: number; notes: Note[] };
+type Applied = { added: number; existingEnriched: number; skippedConflict: number };
+type Summary = { files: Record<string, number>; reports?: Record<string, number>; counts: Count[]; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number; coordinateLinks: number; notes: Note[]; applied?: Applied };
 type GeoImport = { id: string; package: string; sha256: string; status: string; summary: Summary; rowsTotal: number; rowsDone: number; createdAt: string; createdBy: string | null; appliedAt: string | null; appliedBy: string | null };
 
 const STATUS: Record<string, string> = { PREVIEWED: "Previewed, not applied", APPLYING: "Apply interrupted; apply again to resume", APPLIED: "Applied", REFUSED: "Refused" };
@@ -64,8 +65,13 @@ function ImportBody() {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const apply = useMutation({
-    mutationFn: async (id: string) => {
-      const res = await fetch(`/api/v1${base}/geography/imports/${id}/apply`, { method: "POST", credentials: "include", headers: { "X-Requested-With": "XMLHttpRequest" } });
+    mutationFn: async (imp: GeoImport) => {
+      const res = await fetch(`/api/v1${base}/geography/imports/${imp.id}/apply`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest", "Content-Type": "application/json" },
+        body: JSON.stringify({ sha256: imp.sha256 }),
+      });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error?.message ?? "The apply failed.");
       return data as GeoImport;
@@ -94,7 +100,7 @@ function ImportBody() {
             ) : (
               <Alert tone="info">Preview and apply need Create and Edit on Geography, given at the group itself.</Alert>
             )}
-            {shown && <PreviewCard imp={shown} canApply={d.canApply} applying={apply.isPending} onApply={() => apply.mutate(shown.id)} />}
+            {shown && <PreviewCard imp={shown} canApply={d.canApply} applying={apply.isPending} onApply={() => apply.mutate(shown)} />}
             <Card className="overflow-x-auto">
               {d.imports.length === 0 ? (
                 <EmptyState icon={<Tags />} title="No imports yet">Preview a package to see it here.</EmptyState>
@@ -166,7 +172,17 @@ function PreviewCard({ imp, canApply, applying, onApply }: { imp: GeoImport; can
         {s.coordinateLinks > 0 && ` ${s.coordinateLinks} ${s.coordinateLinks === 1 ? "row is" : "rows are"} placed under a district by coordinates.`}
       </p>
       {s.conflicts > 0 && imp.status !== "APPLIED" && <Alert tone="error">Conflicts are not written. The saved values, ids and links stay as they are. Correct them, then preview again.</Alert>}
-      {imp.status === "APPLIED" && <p className="text-sm text-muted-foreground">These are the counts from the preview. Rows counted as conflicts or review rows were not written.</p>}
+      {imp.status === "APPLIED" && s.applied && (
+        <p className="text-sm" data-testid="geo-applied">
+          Applied: {s.applied.added} added, {s.applied.existingEnriched} already saved or filled, {s.applied.skippedConflict} skipped as conflicts or review rows.
+        </p>
+      )}
+      {s.review > 0 && <p className="text-sm text-muted-foreground">{s.review} review {s.review === 1 ? "row" : "rows"} counted and not staged.</p>}
+      {s.reports && Object.keys(s.reports).length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          Reports counted, not imported: {Object.entries(s.reports).map(([name, n]) => `${name} (${n})`).join(", ")}.
+        </p>
+      )}
       <div className="overflow-x-auto">
         <Table>
           <THead>

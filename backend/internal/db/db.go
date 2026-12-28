@@ -122,7 +122,11 @@ func Migrate(url string) error {
 	if err := refuseEditedMigrations(ctx, conn); err != nil {
 		return err
 	}
-	if err := goose.Up(sqlDB, "migrations"); err != nil {
+	// AllowMissing applies a lower version that appears in a later build (Common 00105–00107 after
+	// GEO-01 00109). It does not skip those files: goose applies every unrecorded version present
+	// in this binary. A version that is not in the binary is still refused by the checksum guard
+	// when the database already recorded it.
+	if err := goose.Up(sqlDB, "migrations", goose.WithAllowMissing()); err != nil {
 		return err
 	}
 	return recordMigrationChecksums(ctx, conn)
@@ -160,7 +164,7 @@ func MigrateTo(url string, version int64) error {
 	}
 	switch {
 	case version > current:
-		err = goose.UpTo(sqlDB, "migrations", version)
+		err = goose.UpTo(sqlDB, "migrations", version, goose.WithAllowMissing())
 	case version < current:
 		err = goose.DownTo(sqlDB, "migrations", version)
 	}

@@ -190,8 +190,31 @@ func (h *Handler) geoImportApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	if err := h.tx(q, func(tx pgx.Tx) error { return q.geoCanApply(tx) }); err != nil {
+		geoReply(w, r, err, GeoImport{}, http.StatusOK)
+		return
+	}
+	var body struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.SHA256) != 64 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{"sha256": "Send the SHA-256 of the previewed package."})
+		return
+	}
 	var out GeoImport
-	err = h.tx(q, func(tx pgx.Tx) error { return q.geoCanApply(tx) })
+	err = h.tx(q, func(tx pgx.Tx) error {
+		if err := q.geoCanApply(tx); err != nil {
+			return err
+		}
+		var sum string
+		if err := tx.QueryRow(q.ctx, `SELECT package_sha256 FROM geography_imports WHERE id = $1 AND group_id = $2`, id, q.group).Scan(&sum); err != nil {
+			return err
+		}
+		if sum != body.SHA256 {
+			return &httpx.Problem{Status: http.StatusConflict, Code: "package_mismatch", Message: "This apply does not match the reviewed package and group."}
+		}
+		return nil
+	})
 	if err == nil {
 		// Each batch is its own transaction, so an interrupted apply keeps what it finished.
 		err = applyImport(q.ctx, h.pool, q.companies, q.group, &q.p.UserID, id, q.company, httpx.ClientIP(r), r.UserAgent(), 0)
@@ -359,38 +382,64 @@ func applyImport(ctx context.Context, pool *pgxpool.Pool, companies []uuid.UUID,
 				return err
 			}
 			added, enriched, conflicts := 0, 0, 0
+			var writes []geoPending
 			for _, s := range list {
-				if s.action == "ADD" || s.action == "ENRICH" {
-					var meta struct {
-						M map[string]string `json:"m"`
-					}
-					_ = json.Unmarshal(s.meta, &meta)
-					ok, why, err := applyRow(ctx, tx, group, user, s.cat, s.code, s.name, s.par, meta.M, s.action)
-					if err != nil {
-						return err
-					}
-					switch {
-					case !ok:
-						conflicts++
-						if _, err := tx.Exec(ctx, `UPDATE geography_import_rows SET action = 'CONFLICT', reason = $3, applied = true WHERE import_id = $1 AND seq = $2`, id, s.seq, why); err != nil {
-							return err
-						}
-						continue
-					case s.action == "ADD":
-						added++
-					default:
-						enriched++
-					}
+				if s.action != "ADD" && s.action != "ENRICH" {
+					continue
 				}
-				if _, err := tx.Exec(ctx, `UPDATE geography_import_rows SET applied = true WHERE import_id = $1 AND seq = $2`, id, s.seq); err != nil {
+				var meta struct {
+					M map[string]string `json:"m"`
+				}
+				_ = json.Unmarshal(s.meta, &meta)
+				writes = append(writes, geoPending{s.seq, s.cat, s.code, s.name, s.par, s.action, meta.M})
+			}
+			var slow, adds []geoPending
+			for _, p := range writes {
+				if p.action == "ADD" {
+					adds = append(adds, p)
+				} else {
+					slow = append(slow, p)
+				}
+			}
+			copied, rest, err := copyNewRows(ctx, tx, group, user, adds)
+			if err != nil {
+				return err
+			}
+			added += copied
+			slow = append(slow, rest...)
+			for _, p := range slow {
+				ok, why, err := applyRow(ctx, tx, group, user, p.cat, p.code, p.name, p.parent, p.meta, p.action)
+				if err != nil {
 					return err
 				}
+				if !ok {
+					conflicts++
+					if _, err := tx.Exec(ctx, `UPDATE geography_import_rows SET action = 'CONFLICT', reason = $3, applied = true WHERE import_id = $1 AND seq = $2`, id, p.seq, why); err != nil {
+						return err
+					}
+					continue
+				}
+				if p.action == "ADD" {
+					added++
+				} else {
+					enriched++
+				}
+			}
+			seqs := make([]int32, len(list))
+			for i, s := range list {
+				seqs[i] = int32(s.seq)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE geography_import_rows SET applied = true WHERE import_id = $1 AND seq = ANY($2) AND NOT applied`, id, seqs); err != nil {
+				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE geography_imports SET rows_done = rows_done + $2, updated_at = now() WHERE id = $1`, id, len(list)); err != nil {
 				return err
 			}
 			if len(list) < geoBatch {
 				done = true
+				if err := recordApplied(ctx, tx, id); err != nil {
+					return err
+				}
 				if _, err := tx.Exec(ctx, `UPDATE geography_imports SET status = 'APPLIED', applied_by = $2, applied_at = now() WHERE id = $1`, id, user); err != nil {
 					return err
 				}
@@ -421,6 +470,41 @@ func applyImport(ctx context.Context, pool *pgxpool.Pool, companies []uuid.UUID,
 
 var errGeoStopped = errors.New("stopped")
 
+func aliasArg(s string) []string {
+	a := splitAliases(s)
+	if len(a) == 0 {
+		return nil
+	}
+	return a
+}
+
+// recordApplied stores the counts apply actually wrote, from the staged rows.
+func recordApplied(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT summary FROM geography_imports WHERE id = $1`, id).Scan(&raw); err != nil {
+		return err
+	}
+	var sum GeoSummary
+	if err := json.Unmarshal(raw, &sum); err != nil {
+		return err
+	}
+	var added, kept, skipped int
+	if err := tx.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE action = 'ADD'),
+		count(*) FILTER (WHERE action IN ('EXISTING', 'ENRICH')),
+		count(*) FILTER (WHERE action = 'CONFLICT')
+		FROM geography_import_rows WHERE import_id = $1`, id).Scan(&added, &kept, &skipped); err != nil {
+		return err
+	}
+	sum.Applied = &GeoApplied{Added: added, ExistingEnriched: kept, SkippedConflict: skipped + sum.Review}
+	b, err := json.Marshal(sum)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE geography_imports SET summary = $2 WHERE id = $1`, id, b)
+	return err
+}
+
 func derefID(u *uuid.UUID) uuid.UUID {
 	if u == nil {
 		return uuid.Nil
@@ -433,6 +517,191 @@ func nilIfNil(id uuid.UUID) *uuid.UUID {
 		return nil
 	}
 	return &id
+}
+
+type geoPending struct {
+	seq                             int
+	cat, code, name, parent, action string
+	meta                            map[string]string
+}
+
+// copyNewRows inserts ADD rows that are still new, and returns the rows that need the row-by-row
+// check. Each copied row is audited, the same as applyRow.
+func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUID, adds []geoPending) (int, []geoPending, error) {
+	if len(adds) == 0 {
+		return 0, nil, nil
+	}
+	parents := map[string]uuid.UUID{}
+	active := map[string]bool{}
+	existing := map[string]bool{}
+	names := map[string]bool{}
+	var cats, codes, rowNames []string
+	for _, p := range adds {
+		cats = append(cats, p.cat)
+		codes = append(codes, p.code)
+		rowNames = append(rowNames, strings.ToLower(p.name))
+		if c, ok := refByCat(p.cat); ok && c.ParentRequired {
+			cats = append(cats, c.Parent)
+			codes = append(codes, p.parent)
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT catalogue, upper(code), id, is_active FROM reference_entries
+		WHERE group_id = $1 AND deleted_at IS NULL AND catalogue = ANY($2) AND upper(code) = ANY($3)`, group, cats, codes)
+	if err != nil {
+		return 0, nil, err
+	}
+	for rows.Next() {
+		var cat, code string
+		var id uuid.UUID
+		var on bool
+		if err := rows.Scan(&cat, &code, &id, &on); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		parents[cat+"|"+code] = id
+		active[cat+"|"+code] = on
+		existing[cat+"|"+code] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	nrows, err := tx.Query(ctx, `SELECT e.catalogue, COALESCE(upper(p.code), ''), lower(e.name) FROM reference_entries e
+		LEFT JOIN reference_entries p ON p.id = e.parent_id
+		WHERE e.group_id = $1 AND e.deleted_at IS NULL AND e.catalogue = ANY($2) AND lower(e.name) = ANY($3)`, group, cats, rowNames)
+	if err != nil {
+		return 0, nil, err
+	}
+	for nrows.Next() {
+		var cat, parent, name string
+		if err := nrows.Scan(&cat, &parent, &name); err != nil {
+			nrows.Close()
+			return 0, nil, err
+		}
+		names[cat+"|"+parent+"|"+name] = true
+	}
+	nrows.Close()
+	shorts := map[string]bool{}
+	lgds := map[string]bool{}
+	var shortList, lgdList []string
+	for _, p := range adds {
+		if p.meta["short_code"] != "" {
+			shortList = append(shortList, p.meta["short_code"])
+		}
+		if p.meta["lgd_code"] != "" {
+			lgdList = append(lgdList, p.meta["lgd_code"])
+		}
+	}
+	if len(shortList) > 0 {
+		srows, err := tx.Query(ctx, `SELECT short_code FROM reference_entries WHERE group_id = $1 AND deleted_at IS NULL AND short_code = ANY($2)`, group, shortList)
+		if err != nil {
+			return 0, nil, err
+		}
+		for srows.Next() {
+			var s string
+			if err := srows.Scan(&s); err != nil {
+				srows.Close()
+				return 0, nil, err
+			}
+			shorts[s] = true
+		}
+		srows.Close()
+	}
+	if len(lgdList) > 0 {
+		lrows, err := tx.Query(ctx, `SELECT catalogue, COALESCE(record_type, ''), lgd_code FROM reference_entries WHERE group_id = $1 AND deleted_at IS NULL AND lgd_code = ANY($2)`, group, lgdList)
+		if err != nil {
+			return 0, nil, err
+		}
+		for lrows.Next() {
+			var cat, rt, lgd string
+			if err := lrows.Scan(&cat, &rt, &lgd); err != nil {
+				lrows.Close()
+				return 0, nil, err
+			}
+			lgds[cat+"|"+rt+"|"+lgd] = true
+		}
+		lrows.Close()
+	}
+	var ready, rest []geoPending
+	seen := map[string]bool{}
+	for _, p := range adds {
+		c, _ := refByCat(p.cat)
+		key := p.cat + "|" + p.code
+		nameKey := p.cat + "|" + p.parent + "|" + strings.ToLower(p.name)
+		parentOK := !c.ParentRequired
+		if c.ParentRequired {
+			pk := c.Parent + "|" + p.parent
+			parentOK = existing[pk] && active[pk]
+		}
+		shortTaken := p.meta["short_code"] != "" && shorts[p.meta["short_code"]]
+		lgdKey := p.cat + "|" + p.meta["record_type"] + "|" + p.meta["lgd_code"]
+		lgdTaken := p.meta["lgd_code"] != "" && lgds[lgdKey]
+		if !parentOK || existing[key] || names[nameKey] || seen[key] || shortTaken || lgdTaken {
+			rest = append(rest, p)
+			continue
+		}
+		seen[key] = true
+		names[nameKey] = true
+		if p.meta["short_code"] != "" {
+			shorts[p.meta["short_code"]] = true
+		}
+		if p.meta["lgd_code"] != "" {
+			lgds[lgdKey] = true
+		}
+		ready = append(ready, p)
+	}
+	if len(ready) == 0 {
+		return 0, rest, nil
+	}
+	batch := &pgx.Batch{}
+	for _, p := range ready {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return 0, nil, err
+		}
+		c, _ := refByCat(p.cat)
+		var parentID *uuid.UUID
+		if c.ParentRequired {
+			pid := parents[c.Parent+"|"+p.parent]
+			parentID = &pid
+		}
+		aliases := splitAliases(p.meta["aliases"])
+		if aliases == nil {
+			aliases = []string{}
+		}
+		var ref *string
+		if p.meta["ref"] != "" {
+			v := p.meta["ref"]
+			ref = &v
+		}
+		g := func(k string) *string {
+			if p.meta[k] == "" {
+				return nil
+			}
+			v := p.meta[k]
+			return &v
+		}
+		batch.Queue(`INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by,
+				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+			id, group, p.cat, parentID, p.code, p.name, NameKey(p.name), ref, aliases, user,
+			g("state_type"), g("capital"), g("capital_role"), g("additional_capital"), g("additional_capital_role"),
+			g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"))
+		details, _ := json.Marshal(map[string]any{"catalogue": p.cat, "code": p.code, "name": p.name, "import": true})
+		batch.Queue(`INSERT INTO audit_log (user_id, company_id, action, entity, entity_id, details, result)
+			VALUES ($1, NULL, 'master.reference_created', 'reference_entry', $2, $3, 'success')`, user, id.String(), details)
+	}
+	br := tx.SendBatch(ctx, batch)
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			return 0, nil, err
+		}
+	}
+	if err := br.Close(); err != nil {
+		return 0, nil, err
+	}
+	return len(ready), rest, nil
 }
 
 // applyRow writes one staged row after checking it again against the data as it is now. It returns
@@ -478,11 +747,15 @@ func applyRow(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUID, 
 		if _, err := tx.Exec(ctx, `SAVEPOINT geo_row`); err != nil {
 			return false, "", err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, created_by,
-				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
-			id, group, cat, parentID, code, name, NameKey(name), ref, user, g("state_type"), g("capital"), g("capital_role"), g("additional_capital"),
-			g("additional_capital_role"), g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"))
+		aliases := splitAliases(m["aliases"])
+		if aliases == nil {
+			aliases = []string{}
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by,
+				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+			id, group, cat, parentID, code, name, NameKey(name), ref, aliases, user, g("state_type"), g("capital"), g("capital_role"), g("additional_capital"),
+			g("additional_capital_role"), g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"))
 		if err != nil {
 			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT geo_row`)
 			if geoUniqueProblem(err) != nil || uniqueProblem(err, c) != nil {
@@ -503,11 +776,15 @@ func applyRow(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUID, 
 			additional_capital = CASE WHEN additional_capital IS NULL AND additional_capital_role IS NULL THEN $6 ELSE additional_capital END,
 			additional_capital_role = CASE WHEN additional_capital IS NULL AND additional_capital_role IS NULL THEN $7 ELSE additional_capital_role END,
 			short_code = COALESCE(short_code, $8), lgd_code = COALESCE(lgd_code, $9), source = COALESCE(source, $10), confidence = COALESCE(confidence, $11),
-			link_basis = COALESCE(link_basis, $12), updated_by = $13, updated_at = now(), version = version + 1
-		WHERE id = $1 AND name = $14 AND (ref IS NULL OR $2::text IS NULL OR ref = $2)
+			link_basis = COALESCE(link_basis, $12), record_type = COALESCE(record_type, $13),
+			aliases = CASE WHEN $14::text[] IS NULL THEN aliases ELSE (
+				SELECT ARRAY(SELECT DISTINCT a FROM unnest(aliases || $14::text[]) a)
+			) END,
+			updated_by = $15, updated_at = now(), version = version + 1
+		WHERE id = $1 AND name = $16 AND (ref IS NULL OR $2::text IS NULL OR ref = $2)
 		  AND (short_code IS NULL OR $8::text IS NULL OR short_code = $8) AND (lgd_code IS NULL OR $9::text IS NULL OR lgd_code = $9)`,
 		id, ref, g("state_type"), g("capital"), g("capital_role"), g("additional_capital"), g("additional_capital_role"), g("short_code"), g("lgd_code"),
-		g("source"), g("confidence"), g("link_basis"), user, name)
+		g("source"), g("confidence"), g("link_basis"), g("record_type"), aliasArg(m["aliases"]), user, name)
 	if err != nil {
 		if geoUniqueProblem(err) != nil {
 			return false, "Its short code or LGD code was taken after the preview.", nil
@@ -582,6 +859,19 @@ func RunGeographyImport(ctx context.Context, pool *pgxpool.Pool, groupCode, pkg,
 	var id uuid.UUID
 	var summary GeoSummary
 	err = db.InCompanyTx(ctx, pool, uuid.Nil, companies, nil, func(tx pgx.Tx) error {
+		if apply {
+			// Apply uses the preview already reviewed for this package and group. It does not stage a new one.
+			err := tx.QueryRow(ctx, `SELECT id FROM geography_imports WHERE group_id = $1 AND package_sha256 = $2 AND status IN ('PREVIEWED', 'APPLYING', 'APPLIED') ORDER BY created_at DESC LIMIT 1`, group, sum).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("preview this package for this group before apply")
+			}
+			if err != nil {
+				return err
+			}
+			g, err := scanGeoImport(tx.QueryRow(ctx, geoImportSelect+` WHERE i.id = $1`, id))
+			summary = g.Summary
+			return err
+		}
 		var err error
 		id, err = stageImport(ctx, tx, group, nil, pkg, sum, src)
 		if err != nil {
@@ -604,6 +894,11 @@ func RunGeographyImport(ctx context.Context, pool *pgxpool.Pool, groupCode, pkg,
 	if err := applyImport(ctx, pool, companies, group, nil, id, uuid.Nil, "", "api -geography-apply "+operator, 0); err != nil {
 		return err
 	}
+	_ = db.InCompanyTx(ctx, pool, uuid.Nil, companies, nil, func(tx pgx.Tx) error {
+		g, err := scanGeoImport(tx.QueryRow(ctx, geoImportSelect+` WHERE i.id = $1`, id))
+		summary = g.Summary
+		return err
+	})
 	var counts = map[string]int{}
 	err = db.InCompanyTx(ctx, pool, uuid.Nil, companies, nil, func(tx pgx.Tx) error {
 		r, err := tx.Query(ctx, `SELECT catalogue, count(*) FROM reference_entries WHERE group_id = $1 AND deleted_at IS NULL AND catalogue = ANY($2) GROUP BY 1`, group, geoOrder)
