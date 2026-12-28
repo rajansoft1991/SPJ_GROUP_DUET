@@ -12,6 +12,7 @@ file must be corrected in the same PR.
   and search (`searchEntries`) are all derived from those two tables. Nothing is defined twice.
 - The menu style changes only how these are grouped. It grants nothing: each entry is shown only when the same rule
   as before allows it, and the server still checks every request.
+- Master Dashboard (`masters`) and Business Operations (`operations`) are separate pages. Master Dashboard lists Party Masters and group masters. Business Operations lists sales, purchase, stock, finance, reports and E-Documents. Routes and rights of the moved pages are unchanged. Invoice generate and cancel stay on the invoice.
 
 ## 2. Rules every entry follows (as tested)
 
@@ -40,14 +41,14 @@ branch the user may see; never filtered by line of business. "Whole company" = t
 | sales.orders | Sales orders | `sales/orders` | Open list/page | `sales.order` | sales.order VIEW; module `sales` on | Follows the working branch | Sales | Orders & workflows | Built, in both menus |
 | sales.invoices | Sales invoices | `sales/invoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Registers | Built, in both menus |
 | sales.credit-notes | Credit notes | `sales/credit-notes` | Open list/page | `sales.credit_note` | sales.credit_note VIEW; module `sales` on | Follows the working branch | Sales | Registers | Built, in both menus |
-| sales.einvoices | E-invoices | `sales/einvoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Compliance & closing | Built, in both menus |
-| sales.ewaybills | E-way bills | `sales/ewaybills` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | Sales | Compliance & closing | Built, in both menus |
-| sales.customers | Customers | `sales/customers` | Open list/page | `sales.customer` | sales.customer VIEW; module `sales` on | This company only | Sales | Masters | Built, in both menus |
+| sales.einvoices | E-invoices | `sales/einvoices` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | E-Documents | E-Documents | Built, on Business Operations |
+| sales.ewaybills | E-way bills | `sales/ewaybills` | Open list/page | `sales.invoice` | sales.invoice VIEW; module `sales` on | Follows the working branch | E-Documents | E-Documents | Built, on Business Operations |
+| sales.customers | Customers | `sales/customers` | Open list/page | `sales.customer` | sales.customer VIEW; module `sales` on | This company only | Party Masters | Party Masters | Built, on Master Dashboard |
 | purchase.orders | Purchase orders | `purchase/orders` | Open list/page | `purchase.order` | purchase.order VIEW; module `purchase` on | Follows the working branch | Purchase | Orders & workflows | Built, in both menus |
 | purchase.receipts | Goods receipts | `purchase/receipts` | Open list/page | `purchase.goods_receipt` | purchase.goods_receipt VIEW; module `purchase` on | Follows the working branch | Purchase | Orders & workflows | Built, in both menus |
 | purchase.bills | Purchase bills | `purchase/bills` | Open list/page | `purchase.bill` | purchase.bill VIEW; module `purchase` on | Follows the working branch | Purchase | Registers | Built, in both menus |
 | purchase.debit-notes | Debit notes | `purchase/debit-notes` | Open list/page | `purchase.debit_note` | purchase.debit_note VIEW; module `purchase` on | Follows the working branch | Purchase | Registers | Built, in both menus |
-| purchase.suppliers | Suppliers | `purchase/suppliers` | Open list/page | `purchase.supplier` | purchase.supplier VIEW; module `purchase` on | This company only | Purchase | Masters | Built, in both menus |
+| purchase.suppliers | Suppliers | `purchase/suppliers` | Open list/page | `purchase.supplier` | purchase.supplier VIEW; module `purchase` on | This company only | Party Masters | Party Masters | Built, on Master Dashboard |
 | inventory.items | Items | `inventory/items` | Open list/page | `inventory.item` | inventory.item VIEW; module `inventory` on | This company only | Inventory | Masters | Built, in both menus |
 | inventory.transfers | Stock transfers | `inventory/transfers` | Open list/page | `inventory.stock_transfer` | inventory.stock_transfer VIEW; module `inventory` on | Follows the working branch | Inventory | Registers | Built, in both menus |
 | inventory.adjustments | Stock adjustments | `inventory/adjustments` | Open list/page | `inventory.stock_adjustment` | inventory.stock_adjustment VIEW; module `inventory` on | Follows the working branch | Inventory | Registers | Built, in both menus |

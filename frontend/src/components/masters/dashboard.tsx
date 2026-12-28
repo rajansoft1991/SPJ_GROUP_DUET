@@ -3,11 +3,16 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
+import { GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
+import { can, moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
+import { useDocumentTitle } from "@/lib/use-document-title";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Loaded } from "@/components/admin/shared";
+import { PageHeader } from "@/components/shell/page-header";
+import { useCompany } from "@/components/shell/context";
 import { MasterPage } from "./frame";
 import { useMasterScope } from "./scope";
 
@@ -24,7 +29,9 @@ export function rightsLabel(can: MasterRights) {
  * group sees the same lists. Only masters the user may view are shown, and it never grants anything.
  */
 export function MasterDashboardView() {
-  const { permissions } = useMasterScope();
+  const scope = useMasterScope();
+  if (scope.inCompany) return <CompanyMasterDashboard />;
+  const { permissions } = scope;
   // View on any one master opens the dashboard; the server lists only the masters the user may view.
   const resource = MASTER_RESOURCES.find((r) => permissions[r]?.includes("VIEW")) ?? "master.uom";
   return (
@@ -35,6 +42,55 @@ export function MasterDashboardView() {
     >
       <DashboardBody />
     </MasterPage>
+  );
+}
+
+/** Company Master Dashboard: Party Masters use the existing customer and supplier rights. */
+function CompanyMasterDashboard() {
+  const { company, perms, href } = useCompany();
+  useDocumentTitle(`Master Dashboard · ${company.name} · SPJ GROUP ERP`);
+  const allowed = mayOpen(perms, "admin", { key: "masters.dashboard", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES });
+  const group = MASTER_RESOURCES.some((r) => moduleEnabled(perms, "admin") && !!perms.permissions[r]?.includes("VIEW"));
+  if (!allowed) {
+    return (
+      <Card className="mx-auto mt-10 max-w-lg">
+        <CardBody className="py-12 text-center text-sm text-muted-foreground">You cannot open Master Dashboard</CardBody>
+      </Card>
+    );
+  }
+  return (
+    <>
+      <PageHeader title="Master Dashboard" description="Party Masters for this company, and the group's shared masters." crumbs={[{ label: "Master Dashboard" }]} />
+      <PartyMasters href={href} />
+      {group ? <DashboardBody /> : null}
+    </>
+  );
+}
+
+function PartyMasters({ href }: { href: (path: string) => string }) {
+  const { perms } = useCompany();
+  const rows = [
+    moduleEnabled(perms, "sales") && can(perms, "sales.customer", "VIEW") ? { title: "Customers", path: "sales/customers", text: "Customer master with credit terms." } : null,
+    moduleEnabled(perms, "purchase") && can(perms, "purchase.supplier", "VIEW") ? { title: "Suppliers", path: "purchase/suppliers", text: "Supplier master with payment terms." } : null,
+  ].filter((r) => r !== null);
+  if (!rows.length) return null;
+  return (
+    <section className="mb-6 space-y-3" data-testid="party-masters">
+      <h2 className="text-sm font-semibold">Party Masters</h2>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {rows.map((r) => (
+          <Card key={r.path}>
+            <CardHeader title={r.title} description={r.text} />
+            <CardBody>
+              <Link href={href(r.path)} className={buttonClass("outline", "sm")}>
+                Open {r.title}
+                <ArrowRight />
+              </Link>
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+    </section>
   );
 }
 

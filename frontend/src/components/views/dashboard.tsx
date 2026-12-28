@@ -66,6 +66,19 @@ export function DashboardView() {
         }
       />
 
+      <div className="mb-6 grid gap-4 sm:grid-cols-2">
+        <Card className="p-5">
+          <p className="font-medium">Master Dashboard</p>
+          <p className="mt-1 text-sm text-muted-foreground">Party Masters and the group's shared masters.</p>
+          <Link href={href("masters")} className={buttonClass("outline", "sm", "mt-3")}>Open Master Dashboard</Link>
+        </Card>
+        <Card className="p-5">
+          <p className="font-medium">Business Operations</p>
+          <p className="mt-1 text-sm text-muted-foreground">Sales, purchase, stock, finance and reports.</p>
+          <Link href={href("operations")} className={buttonClass("outline", "sm", "mt-3")}>Open Business Operations</Link>
+        </Card>
+      </div>
+
       <BusinessFigures />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

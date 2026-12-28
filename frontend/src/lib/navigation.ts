@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -27,9 +27,11 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "orders", title: "Orders & workflows", icon: ClipboardList, section: "daily", note: "Quotations and orders take a branch and line of business; a goods receipt takes its order's. Lists follow the working branch." },
   { key: "registers", title: "Registers", icon: ScrollText, section: "daily", note: "Rows follow the working branch, not the line of business." },
   { key: "people", title: "HR & payroll", icon: Users, section: "daily", note: "Rows follow the working branch." },
-  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
+  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "Bank reconciliation and year-end closing cover the whole company." },
   { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business." },
-  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies. Group masters, such as Units of measure, are one list for every company of the group." },
+  { key: "edocuments", title: "E-Documents", icon: ChartColumn, section: "insights", note: "E-invoice and e-way bill lists follow the working branch. Generate and cancel stay on the invoice." },
+  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies." },
+  { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. The same lists open from Master Dashboard." },
   { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
   { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];
@@ -54,18 +56,34 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
   return BUSINESS_SECTIONS.map((s) => {
     const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
     const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
-      const { module: _m, business: _b, ...item } = x;
+      const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
       void _m;
       void _b;
+      void _a;
+      void _p;
       return item;
     });
     return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
   }).filter((g) => g.items.length > 0);
 }
 
-/** The menu shown for a style. Both come from the same table; only the grouping differs. */
-export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
-  return style === "business" ? businessMenu(p, ctx) : visibleMenu(p);
+/** Business Operations menu for a style. Master Dashboard pages are not listed here. */
+export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
+  const menu = style === "business" ? businessMenu(p, ctx) : visibleAreaMenu(p, "operations");
+  if (style !== "business") return menu;
+  return menu
+    .map((g) => ({ ...g, items: g.items.filter((i) => i.create || DESTINATIONS.find((d) => d.key === i.key)?.area !== "masters") }))
+    .filter((g) => g.items.length > 0);
+}
+
+/** Master Dashboard menu: Party Masters and the group's shared masters. */
+export function masterMenu(p: PermissionsResponse | undefined): MenuGroup[] {
+  return visibleAreaMenu(p, "masters");
+}
+
+/** The menu shown for a style and area. A style never adds a page the other style cannot open. */
+export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null, area: MenuArea = "operations"): MenuGroup[] {
+  return area === "masters" ? masterMenu(p) : operationsMenu(style, p, ctx);
 }
 
 /** Search entries: every page and create entry point the user may use, once each, whatever the menu style. */

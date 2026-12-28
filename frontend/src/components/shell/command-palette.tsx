@@ -39,7 +39,10 @@ export function CommandPalette() {
 
   const commands = useMemo<Command[]>(() => {
     const go = (path: string) => () => router.push(path);
-    const list: Command[] = [{ id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) }];
+    const list: Command[] = [
+      { id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) },
+      { id: "operations", group: "Pages", title: "Business Operations", icon: DASHBOARD.icon, run: go(href("operations")) },
+    ];
     // Every page and new-entry form once, whatever menu style is shown (same table as both menus).
     for (const { item, hint } of searchEntries(perms, { branchId })) {
       list.push({ id: item.key, group: item.create ? "New entry" : "Pages", title: item.title, hint, icon: item.icon, run: go(href(item.path)) });

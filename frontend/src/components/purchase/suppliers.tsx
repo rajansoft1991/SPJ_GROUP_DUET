@@ -39,6 +39,7 @@ export function SuppliersView() {
   return (
     <PurchasePage
       resource="purchase.supplier"
+      root="Party Masters"
       title="Suppliers"
       description="Who you buy from. A supplier's state decides whether its bills carry CGST and SGST or IGST."
       actions={

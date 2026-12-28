@@ -295,7 +295,7 @@ describe("sections by stable id, rendered (point 3)", () => {
     const { container } = renderTree(menu);
     const links = linkKeys(container);
     expect(new Set(links).size).toBe(links.length);
-    expect(links.length).toBe(1 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard + every item
+    expect(links.length).toBe(2 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard, Business Operations + every item
     const ids = sectionIds(container);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));

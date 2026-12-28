@@ -39,6 +39,7 @@ export function CustomersView() {
   return (
     <SalesPage
       resource="sales.customer"
+      root="Party Masters"
       title="Customers"
       description="Who you bill. The state of a customer decides whether an invoice carries CGST and SGST or IGST."
       actions={

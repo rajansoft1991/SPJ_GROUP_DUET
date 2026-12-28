@@ -59,6 +59,7 @@ export function EInvoicesView() {
   return (
     <SalesPage
       resource="sales.invoice"
+      root="E-Documents"
       title="E-invoices"
       description="B2B and export invoices and credit notes that need an IRN from the GST portal, and the IRN each one got."
     >

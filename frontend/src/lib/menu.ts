@@ -11,7 +11,7 @@
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
   CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
-  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users,
+  ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users, BriefcaseBusiness,
   Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
 import { can, moduleEnabled } from "./permissions";
@@ -78,7 +78,7 @@ export const ENTRY_HINT: Record<EntryScope, string> = {
 };
 
 /** Where a page sits in the Business menu (sections are built in lib/navigation.ts). */
-export type BusinessSection = "vouchers" | "orders" | "registers" | "people" | "compliance" | "reports" | "masters" | "admin" | "group";
+export type BusinessSection = "vouchers" | "orders" | "registers" | "people" | "compliance" | "reports" | "edocuments" | "masters" | "party" | "admin" | "group";
 
 export type MenuItem = {
   /** Stable key, never reused for another page (menus, search and tests use it). */
@@ -136,10 +136,16 @@ export type MenuGroup = {
 };
 
 export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
+export const OPERATIONS_HOME = { title: "Business Operations", path: "operations", icon: BriefcaseBusiness };
 
-export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection };
+/** Where the page is listed. Masters pages use the Master Dashboard menu; the rest use Business Operations. */
+export type MenuArea = "masters" | "operations";
 
-const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<MenuItem, "scope" | "create">): Destination => ({ ...x, module, business, scope });
+export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection; area: MenuArea; place?: "party" | "edocuments" };
+
+const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<MenuItem, "scope" | "create"> & { area?: MenuArea; place?: "party" | "edocuments" }): Destination => ({
+  ...x, module, business, scope, area: x.area ?? "operations",
+});
 
 /**
  * Every group-master screen (Units of measure and the UM-01 product masters). VIEW on any one opens
@@ -158,15 +164,15 @@ export const DESTINATIONS: Destination[] = [
   d("sales", "registers", "branch", { key: "sales.invoices", title: "Sales invoices", path: "sales/invoices", resource: "sales.invoice", icon: Receipt, description: "Tax invoices raised to customers." }),
   d("sales", "registers", "branch", { key: "sales.challans", title: "Delivery challans", path: "sales/delivery-challans", resource: "sales.invoice", icon: Truck, description: "Goods sent before the bill; the invoice made from it does not move stock again." }),
   d("sales", "registers", "branch", { key: "sales.credit-notes", title: "Credit notes", path: "sales/credit-notes", resource: "sales.credit_note", icon: Undo2, description: "Sales returns and price cuts after an invoice." }),
-  d("sales", "compliance", "branch", { key: "sales.einvoices", title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, description: "IRNs from the GST portal for B2B invoices and credit notes." }),
-  d("sales", "compliance", "branch", { key: "sales.ewaybills", title: "E-way bills", path: "sales/ewaybills", resource: "sales.invoice", icon: Truck, description: "E-way bills for invoices and stock transfers that move goods." }),
-  d("sales", "masters", "company-master", { key: "sales.customers", title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, description: "Customer master with credit terms." }),
+  d("sales", "edocuments", "branch", { key: "sales.einvoices", title: "E-invoices", path: "sales/einvoices", resource: "sales.invoice", icon: FileCheck2, place: "edocuments", description: "IRNs from the GST portal for B2B invoices and credit notes." }),
+  d("sales", "edocuments", "branch", { key: "sales.ewaybills", title: "E-way bills", path: "sales/ewaybills", resource: "sales.invoice", icon: Truck, place: "edocuments", description: "E-way bills for invoices and stock transfers that move goods." }),
+  d("sales", "party", "company-master", { key: "sales.customers", title: "Customers", path: "sales/customers", resource: "sales.customer", icon: Users, area: "masters", place: "party", description: "Customer master with credit terms." }),
   // Purchase
   d("purchase", "orders", "branch", { key: "purchase.orders", title: "Purchase orders", path: "purchase/orders", resource: "purchase.order", icon: ClipboardList, description: "Orders placed with suppliers." }),
   d("purchase", "orders", "branch", { key: "purchase.receipts", title: "Goods receipts", path: "purchase/receipts", resource: "purchase.goods_receipt", icon: PackageCheck, description: "Goods received against purchase orders." }),
   d("purchase", "registers", "branch", { key: "purchase.bills", title: "Purchase bills", path: "purchase/bills", resource: "purchase.bill", icon: Receipt, description: "Supplier bills to book and pay." }),
   d("purchase", "registers", "branch", { key: "purchase.debit-notes", title: "Debit notes", path: "purchase/debit-notes", resource: "purchase.debit_note", icon: Undo2, description: "Purchase returns and price cuts after a bill." }),
-  d("purchase", "masters", "company-master", { key: "purchase.suppliers", title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, description: "Supplier master with payment terms." }),
+  d("purchase", "party", "company-master", { key: "purchase.suppliers", title: "Suppliers", path: "purchase/suppliers", resource: "purchase.supplier", icon: Truck, area: "masters", place: "party", description: "Supplier master with payment terms." }),
   // Inventory
   d("inventory", "masters", "company-master", { key: "inventory.items", title: "Items", path: "inventory/items", resource: "inventory.item", icon: Boxes, description: "Products, materials and services." }),
   d("inventory", "masters", "company-master", { key: "inventory.godowns", title: "Godowns", path: "inventory/godowns", resource: "inventory.godown", icon: Warehouse, description: "Storage places and bins inside a branch." }),
@@ -212,16 +218,16 @@ export const DESTINATIONS: Destination[] = [
   d("reports", "reports", "group", { key: "reports.consolidated", title: "Consolidated report", path: "reports/consolidated", resource: "reports.sales", icon: ChartColumn, description: "Several companies, branches and lines of business at once (view 10, reports only)." }),
   // Group masters (MASTER-02): one list for every company of the group. No one holds these rights
   // until they are given; changing a list needs the right given at the group itself.
-  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, description: "The group's shared masters, with what each holds and what you may change." }),
-  d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, description: "How products are grouped, one list for every company of the group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-sub-groups", title: "Product sub-groups", path: "masters/product-sub-groups", resource: "master.product_sub_group", icon: FolderTree, description: "Sub-groups, each under one product group." }),
-  d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, description: "Product categories, separate from product groups." }),
-  d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, description: "Who makes the goods: a directory, not a customer or supplier." }),
-  d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, description: "Named packs such as a 50 KGS bag, in the group's units." }),
-  d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
-  d("admin", "masters", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
-  d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
+  d("admin", "masters", "group-master", { key: "masters.dashboard", title: "Master Dashboard", path: "masters", resource: "master.uom", anyMaster: GROUP_MASTER_RESOURCES, icon: Database, area: "masters", description: "The group's shared masters, with what each holds and what you may change." }),
+  d("admin", "masters", "group-master", { key: "masters.units", title: "Units of measure", path: "masters/units", resource: "master.uom", icon: Ruler, area: "masters", description: "Units such as NOS, KGS and LTR, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-groups", title: "Product groups", path: "masters/product-groups", resource: "master.product_group", icon: FolderTree, area: "masters", description: "How products are grouped, one list for every company of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-sub-groups", title: "Product sub-groups", path: "masters/product-sub-groups", resource: "master.product_sub_group", icon: FolderTree, area: "masters", description: "Sub-groups, each under one product group." }),
+  d("admin", "masters", "group-master", { key: "masters.product-categories", title: "Product categories", path: "masters/product-categories", resource: "master.product_category", icon: Tags, area: "masters", description: "Product categories, separate from product groups." }),
+  d("admin", "masters", "group-master", { key: "masters.manufacturers", title: "Manufacturers", path: "masters/manufacturers", resource: "master.manufacturer", icon: Factory, area: "masters", description: "Who makes the goods: a directory, not a customer or supplier." }),
+  d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, area: "masters", description: "Named packs such as a 50 KGS bag, in the group's units." }),
+  d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, area: "masters", description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
+  d("admin", "masters", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, area: "masters", description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
+  d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
@@ -285,6 +291,8 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
+  { key: "edocuments", title: "E-Documents", module: "sales", icon: FileCheck2, sectionId: "insights" },
+  { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
   // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
   { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
@@ -293,20 +301,45 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
 ];
 
 function strip(x: Destination): MenuItem {
-  const { module: _module, business: _business, ...item } = x;
+  const { module: _module, business: _business, area: _area, place: _place, ...item } = x;
   void _module;
   void _business;
+  void _area;
+  void _place;
   return item;
+}
+
+function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
+  if (g.key === "party") return x.place === "party";
+  if (g.key === "edocuments") return x.place === "edocuments";
+  if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
+  return x.module === g.module && (!g.business || x.business === g.business);
 }
 
 export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => ({
   ...g,
-  items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business)).map(strip),
+  items: DESTINATIONS.filter((x) => inModuleGroup(x, { ...g, business })).map(strip),
 }));
+
+const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
+
+/** The menu a company path belongs to. Customer, supplier and group-master screens use Master Dashboard. */
+export function areaOfPath(path: string): MenuArea {
+  const clean = path.replace(/^\/+/, "").split("?")[0];
+  if (clean === "masters" || clean.startsWith("masters/") || clean === "sales/customers" || clean.startsWith("sales/customers/") || clean === "purchase/suppliers" || clean.startsWith("purchase/suppliers/")) return "masters";
+  return "operations";
+}
 
 
 /** Whether the user may open the page: module on, and VIEW where the rules say. */
-export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">) {
+export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "key" | "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">) {
+  // Party Masters stay on the sales and purchase rights. The dashboard also opens for those rights,
+  // so a user who can see customers is not asked for a group-master or administration right.
+  if (i.key === "masters.dashboard") {
+    const group = moduleEnabled(p, "admin") && !!i.anyMaster?.some((r) => !!p.permissions[r]?.includes("VIEW"));
+    const party = (moduleEnabled(p, "sales") && can(p, "sales.customer", "VIEW")) || (moduleEnabled(p, "purchase") && can(p, "purchase.supplier", "VIEW"));
+    return group || party;
+  }
   if (!moduleEnabled(p, module)) return false;
   // Administration is company-wide only: a grant limited to one branch never opens it.
   if (i.superAdminOnly) return p.superAdmin;
@@ -316,10 +349,22 @@ export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem
   return can(p, i.resource, "VIEW");
 }
 
+function itemModule(i: MenuItem, fallback: string) {
+  return BY_KEY.get(i.key)?.module ?? fallback;
+}
+
 /** The menu the user may see in this company: enabled modules, items with VIEW. */
 export function visibleMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   if (!p) return [];
-  return MENU.map((g) => ({ ...g, items: g.items.filter((i) => mayOpen(p, g.module, i)) })).filter((g) => g.items.length > 0);
+  return MENU.map((g) => ({ ...g, items: g.items.filter((i) => mayOpen(p, itemModule(i, g.module), i)) })).filter((g) => g.items.length > 0);
+}
+
+/** Pages of one area, still grouped as the Modules menu groups them. */
+export function visibleAreaMenu(p: PermissionsResponse | undefined, area: MenuArea): MenuGroup[] {
+  if (!p) return [];
+  return visibleMenu(p)
+    .map((g) => ({ ...g, items: g.items.filter((i) => (BY_KEY.get(i.key)?.area ?? "operations") === area) }))
+    .filter((g) => g.items.length > 0);
 }
 
 export function findMenuItem(path: string): { group: MenuGroup; item: MenuItem } | null {

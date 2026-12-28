@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Database } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, type MenuGroup, type MenuItem } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, type MenuGroup, type MenuItem } from "@/lib/menu";
 import { navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
@@ -93,6 +93,10 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
 
   const DashIcon = DASHBOARD.icon;
   const dashActive = isActive(DASHBOARD.path);
+  const OpsIcon = OPERATIONS_HOME.icon;
+  const opsActive = isActive(OPERATIONS_HOME.path);
+  const mastersActive = isActive("masters");
+  const masterInMenu = menu.some((g) => g.items.some((i) => i.path === "masters"));
 
   return (
     <div className="space-y-5">
@@ -107,6 +111,30 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
           >
             <DashIcon className="size-[1.125rem] shrink-0" />
             {!collapsed && <span className="truncate">{DASHBOARD.title}</span>}
+          </Link>
+        </Tooltip>
+        {!masterInMenu && (
+          <Tooltip content="Master Dashboard" disabled={!collapsed}>
+            <Link
+              href={href("masters")}
+              onClick={onNavigate}
+              className={cn(itemBase, mastersActive && itemActive, collapsed && "justify-center px-0")}
+              aria-current={mastersActive ? "page" : undefined}
+            >
+              <Database className="size-[1.125rem] shrink-0" />
+              {!collapsed && <span className="truncate">Master Dashboard</span>}
+            </Link>
+          </Tooltip>
+        )}
+        <Tooltip content={OPERATIONS_HOME.title} disabled={!collapsed}>
+          <Link
+            href={href(OPERATIONS_HOME.path)}
+            onClick={onNavigate}
+            className={cn(itemBase, opsActive && itemActive, collapsed && "justify-center px-0")}
+            aria-current={opsActive ? "page" : undefined}
+          >
+            <OpsIcon className="size-[1.125rem] shrink-0" />
+            {!collapsed && <span className="truncate">{OPERATIONS_HOME.title}</span>}
           </Link>
         </Tooltip>
       </div>

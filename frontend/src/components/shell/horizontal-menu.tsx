@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL } from "@/lib/menu";
+import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME } from "@/lib/menu";
 import { orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
@@ -31,6 +31,16 @@ export function HorizontalMenu() {
           <DashIcon />
           {DASHBOARD.title}
           {dashActive && <ActiveBar />}
+        </Link>
+        {!menu.some((g) => g.items.some((i) => i.path === "masters")) && (
+          <Link href={href("masters")} className={cn(tab, isActive("masters") && tabActive, "relative")} aria-current={isActive("masters") ? "page" : undefined}>
+            Master Dashboard
+            {isActive("masters") && <ActiveBar />}
+          </Link>
+        )}
+        <Link href={href(OPERATIONS_HOME.path)} className={cn(tab, isActive(OPERATIONS_HOME.path) && tabActive, "relative")} aria-current={isActive(OPERATIONS_HOME.path) ? "page" : undefined}>
+          {OPERATIONS_HOME.title}
+          {isActive(OPERATIONS_HOME.path) && <ActiveBar />}
         </Link>
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
