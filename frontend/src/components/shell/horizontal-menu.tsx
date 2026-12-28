@@ -73,34 +73,32 @@ export function HorizontalMenu() {
                   return (
                     <div key={item.key}>
                     {heading && <p className="px-2.5 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</p>}
-                    <DropdownMenuItem asChild className="items-start gap-2 px-2.5 py-2">
-                      <div className="flex w-full items-start gap-2">
-                        <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined} className="flex min-w-0 flex-1 items-start gap-3">
+                    <DropdownMenuItem asChild className="items-center gap-2 px-2 py-1.5">
+                      <div className="group/row flex w-full items-center gap-2">
+                        <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined} className="flex min-w-0 flex-1 items-center gap-2.5">
                           <span
                             className={cn(
-                              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border bg-card",
+                              "flex size-7 shrink-0 items-center justify-center rounded-md border bg-card",
                               itemActive && "border-primary/30 bg-primary/10",
                             )}
                           >
                             <ItemIcon className={cn(itemActive && "!text-primary")} />
                           </span>
-                          <span className="min-w-0">
-                            <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
-                            <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
-                          </span>
+                          <span className={cn("truncate font-medium", itemActive && "text-primary")}>{item.title}</span>
                         </Link>
-                        {item.creates?.map((c) => (
-                          <Link
-                            key={c.key}
-                            href={href(c.path)}
-                            aria-label={c.title.startsWith("New ") ? c.title : `New ${c.title}`}
-                            title={`${ENTRY_LABEL[c.entry]}. ${ENTRY_HINT[c.entry]}`}
-                            data-testid={`entry-${c.key}`}
-                            className="mt-1 inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-hover"
-                          >
-                            <Plus className="size-3.5" />
-                          </Link>
-                        ))}
+                        <span className="flex size-7 shrink-0 items-center justify-center">
+                          {item.creates?.[0] && (
+                            <Link
+                              href={href(item.creates[0].path)}
+                              aria-label={item.creates[0].title.startsWith("New ") ? item.creates[0].title : `New ${item.creates[0].title}`}
+                              title={`${ENTRY_LABEL[item.creates[0].entry]}. ${ENTRY_HINT[item.creates[0].entry]}`}
+                              data-testid={`entry-${item.creates[0].key}`}
+                              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"
+                            >
+                              <Plus className="size-3.5" />
+                            </Link>
+                          )}
+                        </span>
                       </div>
                     </DropdownMenuItem>
                     </div>

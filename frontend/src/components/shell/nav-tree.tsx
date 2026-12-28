@@ -64,21 +64,21 @@ export function EntryTag({ item, id, className }: { item: MenuItem; id: string; 
 }
 
 function CreateIcons({ item, href, onNavigate }: { item: MenuItem; href: (path: string) => string; onNavigate?: () => void }) {
+  const c = item.creates?.[0];
   return (
-    <span className="flex min-w-7 shrink-0 items-center justify-end">
-      {item.creates?.map((c) => (
+    <span className="flex size-7 shrink-0 items-center justify-center">
+      {c && (
         <Link
-          key={c.key}
           href={href(c.path)}
           onClick={onNavigate}
           aria-label={c.title.startsWith("New ") ? c.title : `New ${c.title}`}
           title={`${ENTRY_LABEL[c.entry]}. ${ENTRY_HINT[c.entry]}`}
           data-testid={`entry-${c.key}`}
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-hover hover:text-foreground"
+          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 hover:bg-background hover:text-foreground"
         >
           <Plus className="size-3.5" />
         </Link>
-      ))}
+      )}
     </span>
   );
 }
@@ -99,8 +99,8 @@ function MenuRow({
   return (
     <div
       className={cn(
-        "relative flex h-[calc(var(--nav-item-h)-0.25rem)] items-center gap-0.5 rounded-md pr-1 text-[0.84375rem] text-muted-foreground",
-        active && "bg-primary/8 font-medium text-primary",
+        "group/row relative flex h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md pr-0.5 text-[0.84375rem] text-muted-foreground hover:bg-hover hover:text-foreground",
+        active && "bg-primary/8 font-medium text-primary hover:text-primary",
       )}
     >
       {active && <span className="absolute -left-[0.72rem] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary" />}
@@ -109,7 +109,7 @@ function MenuRow({
         onClick={onNavigate}
         tabIndex={open ? undefined : -1}
         aria-current={active ? "page" : undefined}
-        className="flex min-w-0 flex-1 items-center rounded-md px-2.5 hover:bg-hover hover:text-foreground"
+        className="flex min-w-0 flex-1 items-center px-2.5"
       >
         <span className="truncate">{item.title}</span>
       </Link>
@@ -378,7 +378,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
           </button>
         </DropdownMenuTrigger>
       </Tooltip>
-      <NavMenuContent side="right" align="start" sideOffset={14} className="w-60">
+      <NavMenuContent side="right" align="start" sideOffset={14} className="w-64">
         <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
           <Icon className="size-4 text-muted-foreground" />
           {group.title}
@@ -392,7 +392,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
             <div key={item.key}>
             {heading && <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>}
             <DropdownMenuItem asChild className={cn("gap-1", active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
-              <div className="flex w-full items-center gap-1">
+              <div className="group/row flex w-full items-center gap-1">
                 <Link
                   href={href(item.path)}
                   onClick={onNavigate}

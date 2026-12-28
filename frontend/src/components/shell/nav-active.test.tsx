@@ -141,7 +141,8 @@ describe("one current item: sidebar, expanded (point 2)", () => {
     setup();
     renderShell();
     await screen.findByText("page");
-    for (const a of ACTIONS_NEW) {
+    const shown = ACTIONS_NEW.filter((a, i, all) => all.findIndex((x) => x.of === a.of) === i);
+    for (const a of shown) {
       const link = within(sidebar()).getByRole("link", { name: a.title.startsWith("New ") ? a.title : `New ${a.title}`, hidden: true });
       expect(link.getAttribute("href"), a.key).toBe(href(a.path));
       go(link.getAttribute("href")!);
@@ -150,6 +151,7 @@ describe("one current item: sidebar, expanded (point 2)", () => {
       expect(cur[0].getAttribute("href"), a.key).toBe(href(DESTINATIONS.find((d) => d.key === a.of)!.path));
       expect(link.getAttribute("title"), a.key).toBe(`${ENTRY_LABEL[a.entry]}. ${ENTRY_HINT[a.entry]}`);
     }
+    expect(within(sidebar()).queryByRole("link", { name: "New Payment", hidden: true })).toBeNull();
   });
 
   it("payments: the action, not the register, is current for either kind; a kind change on the same path, back and forward, and no kind (the form's receipt)", async () => {
@@ -256,7 +258,8 @@ describe("one current item in the other menus (point 2)", () => {
     const drawer = await screen.findByRole("dialog");
     expect(current(drawer).map((l) => l.getAttribute("href"))).toEqual([href("finance/payments")]);
     expect(within(drawer).getByRole("button", { name: "Finance" }).getAttribute("aria-expanded")).toBe("true");
-    expect(within(drawer).getByTestId("entry-new.payment").getAttribute("title")).toContain("Branch only");
+    expect(within(drawer).getByTestId("entry-new.receipt").getAttribute("title")).toContain("Branch only");
+    expect(within(drawer).queryByTestId("entry-new.payment")).toBeNull();
   });
 });
 
