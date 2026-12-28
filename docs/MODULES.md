@@ -598,6 +598,7 @@ flowchart TD
 | internal/plugin | plugin_installs | organisation | Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it. |
 | internal/plugin | audit_log | platform | Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction |
 | internal/plugin | migration_checksums | platform | Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else) |
+| internal/plugin | migration_history_archive | platform | Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason |
 
 ### Writes whose table is chosen at run time
 

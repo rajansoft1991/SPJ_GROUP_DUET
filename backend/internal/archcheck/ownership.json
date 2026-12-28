@@ -2191,6 +2191,11 @@
    "package": "internal/plugin",
    "table": "migration_checksums",
    "reason": "Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else)"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_history_archive",
+   "reason": "Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason"
   }
  ],
  "dynamic_writers": [
