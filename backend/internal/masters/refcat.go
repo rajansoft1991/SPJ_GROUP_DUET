@@ -37,6 +37,7 @@ import (
 
 	"spjerp/internal/audit"
 	"spjerp/internal/authz"
+	"spjerp/internal/db"
 	"spjerp/internal/httpx"
 )
 
@@ -933,9 +934,8 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// refInUse says why an entry cannot go to the recycle bin, or "" when it is unused. Today the only
-// users are live child entries; later consumers add their own checks here.
-func refInUse(q *req, tx pgx.Tx, e RefEntry) (string, error) {
+// refInUse says why an entry cannot go to the recycle bin, or "" when it is unused.
+func refInUse(q *req, tx pgx.Tx, c RefCatalogue, e RefEntry) (string, error) {
 	if e.Children > 0 {
 		return fmt.Sprintf("%d entries are filed under it. Disable it instead.", e.Children), nil
 	}
@@ -946,6 +946,45 @@ func refInUse(q *req, tx pgx.Tx, e RefEntry) (string, error) {
 	}
 	if n > 0 {
 		return fmt.Sprintf("%d party addresses use it. Disable it instead.", n), nil
+	}
+	if c.Cat != "hsn_sac" && c.Cat != "department" && c.Cat != "designation" {
+		return "", nil
+	}
+	rows, err := tx.Query(q.ctx, `SELECT id FROM companies WHERE group_id = $1`, q.group)
+	if err != nil {
+		return "", err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return "", err
+	}
+	if err := db.SetCompanyIDs(q.ctx, tx, ids); err != nil {
+		return "", err
+	}
+	defer db.SetCompanyIDs(q.ctx, tx, q.companies) //nolint:errcheck
+	switch c.Cat {
+	case "hsn_sac":
+		if err := tx.QueryRow(q.ctx, `SELECT
+			(SELECT count(*) FROM items i JOIN companies co ON co.id = i.company_id WHERE co.group_id = $1 AND i.hsn_code = $2) +
+			(SELECT count(*) FROM products p WHERE p.group_id = $1 AND p.hsn_code = $2)`, q.group, e.Code).Scan(&n); err != nil {
+			return "", err
+		}
+		if n > 0 {
+			return fmt.Sprintf("%d items or products use it. Disable it instead.", n), nil
+		}
+	case "department", "designation":
+		names := append([]string{e.Name}, e.Aliases...)
+		col := "e.department"
+		if c.Cat == "designation" {
+			col = "e.designation"
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM employees e JOIN companies co ON co.id = e.company_id
+			WHERE co.group_id = $1 AND lower(`+col+`) = ANY(SELECT lower(x) FROM unnest($2::text[]) x)`, q.group, names).Scan(&n); err != nil {
+			return "", err
+		}
+		if n > 0 {
+			return fmt.Sprintf("%d employees use it. Disable it instead.", n), nil
+		}
 	}
 	return "", nil
 }
@@ -977,7 +1016,7 @@ func (h *Handler) refDelete(c RefCatalogue) http.HandlerFunc {
 			if version != old.Version {
 				return refConflict{now: old}
 			}
-			why, err := refInUse(q, tx, old)
+			why, err := refInUse(q, tx, c, old)
 			if err != nil {
 				return err
 			}

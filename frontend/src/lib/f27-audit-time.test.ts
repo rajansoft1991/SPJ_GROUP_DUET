@@ -14,6 +14,7 @@ describe("formatIST", () => {
   });
   it("shows screen date-times in IST", () => {
     const s = formatDateTime("2026-12-17T19:45:00Z");
+    expect(s.endsWith(" IST")).toBe(true);
     expect(s).toMatch(/18 Dec 2026/);
     expect(s).toMatch(/1:15/);
   });

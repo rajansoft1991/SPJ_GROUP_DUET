@@ -193,6 +193,7 @@ flowchart TD
   operations --> shared_libraries
   operations --> stock_engine
   organisation --> identity
+  organisation --> ledger_engine
   organisation --> platform
   organisation --> shared_libraries
   organisation --> stock_engine
@@ -382,6 +383,7 @@ flowchart TD
 | operations | shared-libraries | money and GST maths, PDF and CSV helpers |
 | operations | stock-engine | release backfill and demo stock adjustments |
 | organisation | identity | sign-in, permission and operational scope checks |
+| organisation | ledger-engine | recycle restore of a draft voucher checks the closed-year lock |
 | organisation | platform | database, HTTP, configuration and audit helpers |
 | organisation | shared-libraries | money and GST maths, PDF and CSV helpers |
 | organisation | stock-engine | company costing method setting (stock.SetCostingMethod) |
@@ -440,6 +442,7 @@ flowchart TD
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
 | accounting | trade-documents | note_lines, notes, orders | party balances, allocations and GST credit from source documents; posted orders in the Day Book |
 | hr | identity | users | user names on documents and audit views |
+| hr | masters | reference_entries | employee form suggests active department and designation names from the group catalogues |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
@@ -457,7 +460,8 @@ flowchart TD
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
-| masters | inventory | items | units in use by items before a unit is closed |
+| masters | inventory | items | units in use by items before a unit is closed; a used HSN cannot go to the recycle bin |
+| masters | hr | employees | a used department or designation cannot go to the recycle bin |
 | masters | ledger-engine | journal_entries, journal_lines | PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers |
 | masters | organisation | branches, companies, company_groups | company, branch and business type context |
 | masters | platform | audit_log | audit history |

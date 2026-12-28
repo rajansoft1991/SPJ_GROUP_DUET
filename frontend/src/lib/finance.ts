@@ -32,6 +32,10 @@ export type Account = {
   balance: string;
   moved: boolean;
   ownerBranchId?: string | null;
+  createdBy?: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string | null;
 };
 
 export type AccountsResponse = {

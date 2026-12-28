@@ -226,7 +226,7 @@ export function ItemsView() {
                         <TD>
                           <Badge tone={it.isActive ? "success" : "outline"}>{it.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
-                        <ChangedCell by={it.updatedBy} at={it.updatedAt} />
+                        <ChangedCell by={it.updatedBy} at={it.updatedAt} createdBy={it.createdBy} createdAt={it.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${it.code}`} onClick={() => setHistory(it)}>
                             <History className="text-muted-foreground" />

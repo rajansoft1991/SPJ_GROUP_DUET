@@ -7,7 +7,8 @@ import { ChevronLeft, ChevronRight, Download, History, Pencil, Plus, RotateCcw, 
 import { toast } from "sonner";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useMasters, useMastersCall } from "@/lib/masters";
-import { istDateTime, REF_ACTION, refCode, type RefEntry, type RefListResponse, type RefParent, type RefStatus } from "@/lib/refcat";
+import { REF_ACTION, refCode, type RefEntry, type RefListResponse, type RefParent, type RefStatus } from "@/lib/refcat";
+import { formatIST } from "@/lib/utils";
 import { resolveListDates } from "@/lib/list-dates";
 import { confirmLeave, useUnsavedChanges } from "@/lib/unsaved";
 import { Button } from "@/components/ui/button";
@@ -253,13 +254,13 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                           </TD>
                           <TD className="whitespace-nowrap text-[0.8125rem]">
                             {e.createdBy ?? "—"}
-                            <div className="text-muted-foreground tabular-nums">{istDateTime(e.createdAt)}</div>
+                            <div className="text-muted-foreground tabular-nums">{formatIST(e.createdAt)}</div>
                           </TD>
                           <TD className="whitespace-nowrap text-[0.8125rem]">
                             {e.updatedAt ? (
                               <>
                                 {e.updatedBy ?? "—"}
-                                <div className="text-muted-foreground tabular-nums">{istDateTime(e.updatedAt)}</div>
+                                <div className="text-muted-foreground tabular-nums">{formatIST(e.updatedAt)}</div>
                               </>
                             ) : (
                               ""
@@ -472,7 +473,7 @@ function RefHistory({ spec, entry, onClose }: { spec: RefListResponse["catalogue
                   V{d.history.length - i} · {REF_ACTION[h.action] ?? h.action}
                 </div>
                 <div className="text-[0.8125rem] text-muted-foreground">
-                  {h.userName ?? "—"} · {istDateTime(h.at)}
+                  {h.userName ?? "—"} · {formatIST(h.at)}
                   {h.company ? ` · in ${h.company}` : ""}
                 </div>
                 <Changes details={h.details} />

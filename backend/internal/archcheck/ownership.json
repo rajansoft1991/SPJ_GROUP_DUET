@@ -656,6 +656,11 @@
   },
   {
    "from": "organisation",
+   "to": "ledger-engine",
+   "via": "recycle restore of a draft voucher checks the closed-year lock"
+  },
+  {
+   "from": "organisation",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
   },
@@ -1014,6 +1019,14 @@
   },
   {
    "from": "hr",
+   "to": "masters",
+   "via": "employee form suggests active department and designation names from the group catalogues",
+   "tables": [
+    "reference_entries"
+   ]
+  },
+  {
+   "from": "hr",
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
@@ -1188,9 +1201,17 @@
   {
    "from": "masters",
    "to": "inventory",
-   "via": "units in use by items before a unit is closed",
+   "via": "units in use by items before a unit is closed; a used HSN cannot go to the recycle bin",
    "tables": [
     "items"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "hr",
+   "via": "a used department or designation cannot go to the recycle bin",
+   "tables": [
+    "employees"
    ]
   },
   {

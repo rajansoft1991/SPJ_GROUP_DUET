@@ -148,7 +148,7 @@ export function CustomersView() {
                         <TD>
                           <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
-                        <ChangedCell by={c.updatedBy} at={c.updatedAt} />
+                        <ChangedCell by={c.updatedBy} at={c.updatedAt} createdBy={c.createdBy} createdAt={c.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${c.code}`} onClick={() => setHistory(c)}>
                             <History className="text-muted-foreground" />

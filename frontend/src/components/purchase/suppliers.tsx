@@ -152,7 +152,7 @@ export function SuppliersView() {
                         <TD>
                           <Badge tone={s.isActive ? "success" : "outline"}>{s.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
-                        <ChangedCell by={s.updatedBy} at={s.updatedAt} />
+                        <ChangedCell by={s.updatedBy} at={s.updatedAt} createdBy={s.createdBy} createdAt={s.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${s.code}`} onClick={() => setHistory(s)}>
                             <History className="text-muted-foreground" />
