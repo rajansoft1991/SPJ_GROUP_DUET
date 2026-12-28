@@ -69,7 +69,7 @@ export function HorizontalMenu() {
                 {g.items.map((item, index) => {
                   const ItemIcon = item.icon;
                   const itemActive = active && current?.itemKey === item.key;
-                  const heading = menuHeading(g.items, index);
+                  const heading = menuHeading(g.items, index, g.key);
                   return (
                     <div key={item.key}>
                     {heading && <p className="px-2.5 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</p>}

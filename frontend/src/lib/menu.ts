@@ -367,7 +367,8 @@ const REPORT_HEADING: Record<string, string> = {
 };
 
 /** Reports headings, including E-Documents, shown once above the first item of that group. */
-export function menuHeading(items: MenuItem[], index: number): string | null {
+export function menuHeading(items: MenuItem[], index: number, groupKey?: string): string | null {
+  if (groupKey && groupKey !== "reports" && groupKey !== "business.reports") return null;
   const key = items[index]?.key ?? "";
   if (BY_KEY.get(key)?.place === "edocuments") {
     if (index > 0 && BY_KEY.get(items[index - 1].key)?.place === "edocuments") return null;

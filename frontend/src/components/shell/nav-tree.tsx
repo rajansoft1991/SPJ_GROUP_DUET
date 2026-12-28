@@ -344,7 +344,7 @@ function ExpandedGroup({
           )}
           {group.items.map((item, index) => {
             const active = item.key === current;
-            const heading = menuHeading(group.items, index);
+            const heading = menuHeading(group.items, index, group.key);
             return (
               <li key={item.key} className="first:mt-1 last:mb-1">
                 {heading && <div className="px-2.5 pb-0.5 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</div>}
@@ -387,7 +387,7 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
         {group.items.map((item, index) => {
           const ItemIcon = item.icon;
           const active = item.key === current;
-          const heading = menuHeading(group.items, index);
+          const heading = menuHeading(group.items, index, group.key);
           return (
             <div key={item.key}>
             {heading && <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>}

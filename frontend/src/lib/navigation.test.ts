@@ -107,9 +107,21 @@ describe("one table of pages", () => {
     expect(admin).toEqual(expect.arrayContaining(["admin.dashboard", "admin.modules", "admin.company", "admin.users", "admin.roles", "admin.audit", "admin.backups", "group.group"]));
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
+    expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
+      "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
+    ]);
+    expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Sales")!.items.map((i) => i.key)).toEqual([
+      "sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes",
+    ]);
+    expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Purchase")!.items.map((i) => i.key)).toEqual([
+      "purchase.orders", "purchase.receipts", "purchase.bills", "purchase.debit-notes",
+    ]);
+    expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Reports")!.items.map((i) => i.key)).not.toContain("finance.daybook");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Party Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Administration");
+    expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Orders & workflows");
+    expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Registers");
     expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard").sort());
     expect(keys(menuFor("business", full(), { branchId: null }, "operations"))).not.toContain("sales.customers");
     const customerOnly = p({ permissions: { "sales.customer": ["VIEW"] } });

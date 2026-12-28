@@ -3,7 +3,7 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
+import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Network, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
 import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
@@ -81,22 +81,41 @@ const REPORT_ORDER = [
   "reports.consolidated", "sales.einvoices", "sales.ewaybills",
 ];
 
-/** Business Operations menu: Business groups by purpose, Modules by module. Reports keep the reporting registers. */
+/** Business Operations groups, in daily-work order. Sales stays with sales, purchase with purchase. */
+const BUSINESS_WORK: { key: string; title: string; icon: LucideIcon; sectionId: SectionId; note: string; keys: readonly string[] }[] = [
+  { key: "business.sales", title: "Sales", icon: ShoppingCart, sectionId: "daily", note: "Quotations, orders, challans, invoices and credit notes. Lists follow the working branch.", keys: ["sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes"] },
+  { key: "business.purchase", title: "Purchase", icon: ShoppingBag, sectionId: "daily", note: "Orders, goods receipts, bills and debit notes. Lists follow the working branch.", keys: ["purchase.orders", "purchase.receipts", "purchase.bills", "purchase.debit-notes"] },
+  { key: "business.stock", title: "Stock", icon: Package, sectionId: "daily", note: "Stock movements and the stock lists of this company. Lists follow the working branch.", keys: ["inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers", "inventory.godown-stock", "inventory.ledger"] },
+  { key: "business.pos", title: "Point of sale", icon: Store, sectionId: "daily", note: "Cash sessions, counter sales and returns. Lists follow the working branch.", keys: ["pos.sessions", "pos.sales", "pos.returns"] },
+  { key: "business.manufacturing", title: "Manufacturing", icon: Factory, sectionId: "daily", note: "Production orders of this company. Lists follow the working branch.", keys: ["manufacturing.production"] },
+  { key: "business.finance", title: "Finance", icon: Landmark, sectionId: "daily", note: "Payments, journals, the day book and TDS. Lists follow the working branch.", keys: ["finance.payments", "finance.journals", "finance.daybook", "finance.tds"] },
+  { key: "business.people", title: "HR & payroll", icon: Users, sectionId: "daily", note: "Attendance, leave, payroll runs and payslips. Lists follow the working branch.", keys: ["hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips"] },
+  { key: "business.compliance", title: "Compliance & closing", icon: Gavel, sectionId: "daily", note: "Bank reconciliation and year-end closing cover the whole company.", keys: ["finance.bank", "finance.closing"] },
+  { key: "business.reports", title: "Reports", icon: ChartColumn, sectionId: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice.", keys: ["reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing", "reports.inventory", "reports.finance", "reports.gst", "reports.consolidated", "sales.einvoices", "sales.ewaybills"] },
+];
+
+function pageItem(x: (typeof DESTINATIONS)[number]): MenuItem {
+  const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
+  void _m;
+  void _b;
+  void _a;
+  void _p;
+  return item;
+}
+
+/** Business Operations menu: Business groups by the work, Modules by module. Reports keep the reporting registers. */
 export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
   if (style === "business") {
-    return BUSINESS_SECTIONS.flatMap((s) => {
-      const pages: MenuItem[] = DESTINATIONS.filter((x) => x.area === "operations" && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
-        const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
-        void _m;
-        void _b;
-        void _a;
-        void _p;
-        return item;
+    const byKey = new Map(DESTINATIONS.map((x) => [x.key, x]));
+    return BUSINESS_WORK.flatMap((g) => {
+      const pages = g.keys.flatMap((key) => {
+        const x = byKey.get(key);
+        return x && x.area === "operations" && mayOpen(p, x.module, x) ? [pageItem(x)] : [];
       });
       const items = withCreates(pages, p, branchId);
-      return items.length ? [{ key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items }] : [];
+      return items.length ? [{ key: g.key, title: g.title, module: "business", icon: g.icon, sectionId: g.sectionId, note: g.note, items }] : [];
     });
   }
   const registers: MenuItem[] = [];

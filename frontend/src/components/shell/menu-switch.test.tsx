@@ -154,8 +154,11 @@ describe("what each menu shows", () => {
     expect(screen.queryByTestId("business-context")).toBeNull();
 
     await choose(u, "Business");
-    expect(within(nav()).getByRole("button", { name: "Registers" })).toBeTruthy();
-    expect(within(nav()).queryByRole("button", { name: "Sales" })).toBeNull();
+    expect(within(nav()).getByRole("button", { name: "Sales" })).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Purchase" })).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Finance" })).toBeTruthy();
+    expect(within(nav()).queryByRole("button", { name: "Registers" })).toBeNull();
+    expect(within(nav()).queryByRole("button", { name: "Orders & workflows" })).toBeNull();
     expect(within(nav()).getByRole("button", { name: "Reports" })).toBeTruthy();
     expect(within(nav()).getByText("Reports")).toBeTruthy();
     expect(within(nav()).queryByRole("link", { name: /^Customers$/ })).toBeNull();
@@ -213,8 +216,9 @@ describe("what each menu shows", () => {
     await screen.findByText("page");
     expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
     await choose(u, "Business");
-    expect(screen.getByRole("button", { name: /^Registers$/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Sales$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Purchase$/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Registers$/ })).toBeNull();
     expect(screen.getByTestId("business-context").textContent).toContain("Palamu (OVPL)");
   });
 });
