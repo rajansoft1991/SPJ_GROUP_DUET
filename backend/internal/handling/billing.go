@@ -33,7 +33,14 @@ type billOut struct {
 	InvoiceID uuid.UUID `json:"invoiceId"`
 	InvoiceNo string    `json:"invoiceNo"`
 	Total     string    `json:"total"`
+	// The separate transport bill, when the contract puts transport under reverse charge (GTA, RCM).
+	TransportInvoiceID *uuid.UUID `json:"transportInvoiceId,omitempty"`
+	TransportInvoiceNo string     `json:"transportInvoiceNo,omitempty"`
+	TransportTotal     string     `json:"transportTotal,omitempty"`
 }
+
+// rcmNote is printed on a transport bill under reverse charge: the vendor pays the GST.
+const rcmNote = "GTA service: GST at 5% on this bill is payable by the recipient under reverse charge (RCM); no tax is charged by us."
 
 func (h *Handler) billJob(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
@@ -47,10 +54,10 @@ func (h *Handler) billJob(w http.ResponseWriter, r *http.Request) {
 		var branch, contract, customer uuid.UUID
 		var status string
 		var no int
-		var ref, site string
-		if err := tx.QueryRow(q.ctx, `SELECT j.branch_id, j.contract_id, c.customer_id, j.status, j.job_no, j.rr_no, s.name
+		var ref, site, gstMode string
+		if err := tx.QueryRow(q.ctx, `SELECT j.branch_id, j.contract_id, c.customer_id, j.status, j.job_no, j.rr_no, s.name, c.transport_gst
 			FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN handling_sites s ON s.id = j.site_id
-			WHERE j.id = $1 FOR UPDATE OF j`, id).Scan(&branch, &contract, &customer, &status, &no, &ref, &site); err != nil {
+			WHERE j.id = $1 FOR UPDATE OF j`, id).Scan(&branch, &contract, &customer, &status, &no, &ref, &site, &gstMode); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResBill, authz.Approve, branch) {
@@ -69,16 +76,52 @@ func (h *Handler) billJob(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		inv, num, total, err := postJobInvoice(q, tx, jobInvoice{job: id, no: no, branch: branch, contract: contract, customer: customer, day: day,
-			reference: "RR " + ref, notes: fmt.Sprintf("Handling of rake %d (RR %s) at %s: unloading and transport", no, ref, site), bill: v.Bill})
-		if err != nil {
-			return postErr(err)
+		// Under reverse charge the transport goes on its own bill with no tax; everything else, and
+		// transport under forward charge, on the handling bill with GST.
+		main, gta := v.Bill, []billLine(nil)
+		if gstMode == "rcm" {
+			main = nil
+			for _, b := range v.Bill {
+				if b.Kind == "transport" {
+					gta = append(gta, b)
+				} else {
+					main = append(main, b)
+				}
+			}
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET status = 'billed', invoice_id = $2, billed_by = $3, version = version + 1 WHERE id = $1`, id, inv, q.p.UserID); err != nil {
+		base := jobInvoice{job: id, no: no, branch: branch, contract: contract, customer: customer, day: day, reference: "RR " + ref}
+		var first *uuid.UUID
+		if len(main) > 0 {
+			x := base
+			x.notes, x.bill = fmt.Sprintf("Handling of rake %d (RR %s) at %s", no, ref, site), main
+			inv, num, total, err := postJobInvoice(q, tx, x)
+			if err != nil {
+				return postErr(err)
+			}
+			first, out.InvoiceID, out.InvoiceNo, out.Total = &inv, inv, num, total
+		}
+		if len(gta) > 0 {
+			x := base
+			x.part, x.rcm, x.bill = "transport", true, gta
+			x.notes = fmt.Sprintf("Transport of rake %d (RR %s) from %s. %s", no, ref, site, rcmNote)
+			inv, num, total, err := postJobInvoice(q, tx, x)
+			if err != nil {
+				return postErr(err)
+			}
+			out.TransportInvoiceID, out.TransportInvoiceNo, out.TransportTotal = &inv, num, total
+			if first == nil { // only transport was done: its bill is the rake's bill
+				first, out.InvoiceID, out.InvoiceNo, out.Total = &inv, inv, num, total
+				out.TransportInvoiceID, out.TransportInvoiceNo, out.TransportTotal = nil, "", ""
+			}
+		}
+		if first == nil {
+			return problem(http.StatusConflict, "job_empty", "The rake has nothing rated to bill.")
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET status = 'billed', invoice_id = $2, transport_invoice_id = $3, billed_by = $4, version = version + 1 WHERE id = $1`,
+			id, *first, out.TransportInvoiceID, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "job_billed", "handling_job", id.String(), map[string]any{"no": no, "invoice": num, "total": total})
-		out = billOut{InvoiceID: inv, InvoiceNo: num, Total: total}
+		q.audit(tx, "job_billed", "handling_job", id.String(), map[string]any{"no": no, "invoice": out.InvoiceNo, "total": out.Total, "transportInvoice": out.TransportInvoiceNo})
 		return nil
 	})
 	if err != nil {
@@ -95,10 +138,15 @@ type jobInvoice struct {
 	day                        time.Time
 	reference, notes           string
 	bill                       []billLine
+	part                       string // "" for the rake's bill, "transport" for its separate GTA bill
+	rcm                        bool   // reverse charge: no tax on the bill, the recipient pays it
 }
 
 func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string, error) {
 	key := jobKey(j.job)
+	if j.part != "" {
+		key = uuid.NewSHA1(uuid.NameSpaceOID, []byte("spjerp.handling.job:"+j.job.String()+":"+j.part))
+	}
 	var existing uuid.UUID
 	var existingNo *string
 	var existingTotal string
@@ -177,6 +225,9 @@ func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string,
 			return uuid.Nil, "", "", err
 		}
 		x.desc = b.Service
+		if j.rcm {
+			x.gst = 0
+		}
 		x.qty, _ = tax.ParseFixed(b.Quantity, tax.ScaleQty)
 		x.rate = r.client
 		lines = append(lines, x)

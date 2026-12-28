@@ -18,8 +18,8 @@ export const HANDLING_WORK_GROUPS: { work: HandlingWork; key: string; title: str
   { work: "rakes", key: "handling.rakes", title: "Rake Handling", icon: TrainFront, sectionId: "operations", note: "Vendor rakes, wagons, Direct and Indirect unloading by gang, and truck loading." },
   { work: "custody", key: "handling.custody", title: "Custody & Delivery", icon: Warehouse, sectionId: "operations", note: "The vendor's goods we hold on the platform and in warehouses and godowns, and what we deliver." },
   { work: "billing", key: "handling.billing", title: "H&T Billing", icon: Receipt, sectionId: "operations", note: "Closed rakes billed to the vendor at the contract's rates, with GST." },
-  { work: "wages", key: "handling.wages", title: "Gang Wages", icon: HandCoins, sectionId: "operations", note: "Gang wages at the Labour Charges Master rates, posted one journal a gang." },
-  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips and vouchers." },
+  { work: "wages", key: "handling.wages", title: "Gang & Truck Bills", icon: HandCoins, sectionId: "operations", note: "Gang wage and truck hire bills made when a rake closes, posted to each party's ledger and paid in Finance." },
+  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, railway charges and vouchers." },
 ];
 
 type Page = Omit<MenuItem, "scope" | "create">;
@@ -29,14 +29,15 @@ export const HANDLING_DESTINATIONS: [BusinessSection, HandlingWork | null, Page]
   ["vouchers", "rakes", { key: "handling.rake-list", title: "Rakes", path: "handling/rakes", resource: "handling.job", icon: TrainFront, description: "Open a rake, unload its wagons Direct or Indirect, load the trucks and close it." }],
   ["vouchers", "custody", { key: "handling.custody-list", title: "Custody and deliveries", path: "handling/custody", resource: "handling.job", icon: Warehouse, description: "Goods on the platform and in our warehouses and godowns; deliver on the vendor's word." }],
   ["vouchers", "billing", { key: "handling.billing-list", title: "Rakes to bill", path: "handling/billing", resource: "handling.bill", icon: Receipt, description: "Closed rakes waiting for the vendor's bill." }],
-  ["vouchers", "wages", { key: "handling.wage-list", title: "Gang wages", path: "handling/wages", resource: "handling.labour", icon: HandCoins, description: "Each gang's unpaid unloading and the wage entries posted." }],
+  ["vouchers", "wages", { key: "handling.wage-list", title: "Gang and truck bills", path: "handling/wages", resource: "handling.labour", icon: HandCoins, description: "Gang wage and truck hire bills to each party's ledger, paid in Finance." }],
   ["reports", "reports", { key: "handling.register", title: "Rake register", path: "handling/register", resource: "handling.job", icon: BookOpenCheck, description: "Each rake: RR and unloaded tonnes, shortage, transport and its bill." }],
   ["reports", "reports", { key: "handling.vendor-billing", title: "Vendor billing", path: "handling/vendor-billing", resource: "handling.bill", icon: BookOpenCheck, description: "Each vendor's rakes, tonnes and billed amount." }],
-  ["reports", "reports", { key: "handling.gang-report", title: "Gang report", path: "handling/gang-report", resource: "handling.labour", icon: BookOpenCheck, description: "Each gang's tonnes and wages earned, posted and not posted." }],
+  ["reports", "reports", { key: "handling.gang-report", title: "Gang report", path: "handling/gang-report", resource: "handling.labour", icon: BookOpenCheck, description: "Each gang's tonnes and wages earned, billed and not billed." }],
   ["reports", "reports", { key: "handling.turnaround", title: "Rake turnaround", path: "handling/turnaround", resource: "handling.job", icon: BookOpenCheck, description: "Hours at the siding against the contract's free hours." }],
   ["reports", "reports", { key: "handling.vehicle-trips", title: "Vehicle trips", path: "handling/vehicle-trips", resource: "handling.job", icon: Truck, description: "Trips, tonnes and tonne-km by truck." }],
-  ["reports", "reports", { key: "handling.vouchers", title: "H&T vouchers", path: "handling/vouchers", resource: "handling.bill", icon: BookOpenCheck, description: "Invoices the rakes posted and gang wage journals." }],
-  ["masters", null, { key: "handling.setup", title: "H&T masters", path: "handling/setup", resource: "handling.setup", icon: TrainFront, description: "Rake points, warehouses, godowns, gangs, labour charges, vehicles, distances, services and vendor rates." }],
+  ["reports", "reports", { key: "handling.railway", title: "Railway charges", path: "handling/railway", resource: "handling.job", icon: TrainFront, description: "Demurrage and wharfage paid to the railway by rake." }],
+  ["reports", "reports", { key: "handling.vouchers", title: "H&T vouchers", path: "handling/vouchers", resource: "handling.bill", icon: BookOpenCheck, description: "Invoices the rakes posted and the gang, truck and railway bills." }],
+  ["masters", null, { key: "handling.setup", title: "H&T masters", path: "handling/setup", resource: "handling.setup", icon: TrainFront, description: "Rake points, warehouses, godowns, gangs, labour charges, transporters, vehicles, distances, truck rates, services and vendor rates." }],
 ];
 
 /** The H&T masters the Master Dashboard lists, each a part of the masters page. */
@@ -49,9 +50,12 @@ export const HANDLING_MASTERS = {
     { title: "Labour gang group types", path: "handling/setup#gang-types" },
     { title: "Labour gangs", path: "handling/setup#gangs" },
     { title: "Labour charges", path: "handling/setup#labour-charges" },
+    { title: "Transporters", path: "handling/setup#transporters" },
     { title: "Vehicles", path: "handling/setup#vehicles" },
     { title: "Distances", path: "handling/setup#distances" },
+    { title: "Truck rates", path: "handling/setup#truck-rates" },
     { title: "Services", path: "handling/setup#services" },
     { title: "Vendor contracts and rates", path: "handling/setup#contracts" },
+    { title: "Expense bill settings", path: "handling/setup#expense-settings" },
   ],
 };

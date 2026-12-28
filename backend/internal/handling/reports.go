@@ -85,9 +85,9 @@ func (h *Handler) jobRegister(w http.ResponseWriter, r *http.Request) {
 		       COALESCE((SELECT trim_scale(sum(quantity)) FROM handling_loads WHERE job_id = j.id AND transport), 0)::text,
 		       COALESCE((SELECT trim_scale(sum(quantity)) FROM handling_loads WHERE job_id = j.id AND to_kind = 'godown'), 0)::text,
 		       COALESCE((SELECT trim_scale(sum(quantity)) FROM handling_loads WHERE job_id = j.id AND to_kind = 'party'), 0)::text,
-		       j.status, j.invoice_id, i.invoice_no, i.total::text
+		       j.status, j.invoice_id, i.invoice_no, (i.total + COALESCE(ti.total, 0))::text
 		  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
-		  LEFT JOIN sales_invoices i ON i.id = j.invoice_id
+		  LEFT JOIN sales_invoices i ON i.id = j.invoice_id LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		 WHERE j.branch_id = $1 AND (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2 AND $3 AND j.status <> 'cancelled'
 		 ORDER BY j.job_no`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
@@ -111,9 +111,9 @@ func (h *Handler) clientReport(w http.ResponseWriter, r *http.Request) {
 	h.report(w, r, ResBill, `
 		SELECT cu.id, cu.name, count(j.id)::int,
 		       COALESCE(trim_scale(sum((SELECT sum(quantity) FROM handling_unloads WHERE job_id = j.id))), 0)::text,
-		       COALESCE(sum(i.total), 0)::text, (count(j.id) FILTER (WHERE j.status IN ('open', 'closed')))::int
+		       (COALESCE(sum(i.total), 0) + COALESCE(sum(ti.total), 0))::text, (count(j.id) FILTER (WHERE j.status IN ('open', 'closed')))::int
 		  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
-		  LEFT JOIN sales_invoices i ON i.id = j.invoice_id
+		  LEFT JOIN sales_invoices i ON i.id = j.invoice_id LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		 WHERE j.branch_id = $1 AND (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2 AND $3 AND j.status <> 'cancelled'
 		 GROUP BY cu.id, cu.name ORDER BY cu.name`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
@@ -180,11 +180,11 @@ func (h *Handler) turnaround(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// vouchers: the invoices the module billed and the wage journals it posted in the period, each
+// vouchers: the invoices the module billed and the expense bills it posted in the period, each
 // with the rake or gang behind it, for the drill-down to the source voucher.
 func (h *Handler) vouchers(w http.ResponseWriter, r *http.Request) {
 	type row struct {
-		Kind     string     `json:"kind"` // invoice or journal
+		Kind     string     `json:"kind"` // invoice (to the vendor) or bill (an expense bill to a gang, transporter or the railway)
 		Resource string     `json:"resource"`
 		ID       uuid.UUID  `json:"id"`
 		No       *string    `json:"no"`
@@ -195,13 +195,17 @@ func (h *Handler) vouchers(w http.ResponseWriter, r *http.Request) {
 	}
 	h.report(w, r, ResJob, `
 		SELECT 'invoice', 'sales.invoice', i.id, i.invoice_no, i.invoice_date::text, i.total::text, j.id, 'Rake ' || j.job_no || ' (RR ' || j.rr_no || ')'
-		  FROM handling_jobs j JOIN sales_invoices i ON i.id = j.invoice_id
+		  FROM handling_jobs j JOIN sales_invoices i ON i.id IN (j.invoice_id, j.transport_invoice_id)
 		 WHERE j.branch_id = $1 AND i.invoice_date BETWEEN $2 AND $3
 		UNION ALL
-		SELECT 'journal', 'finance.journal', je.id, je.entry_no, je.entry_date::text, je.total::text, NULL::uuid, 'Gang ' || g.code || ' wages'
-		  FROM handling_labour_bills b JOIN handling_gangs g ON g.id = b.gang_id
-		  JOIN journal_entries je ON je.source = 'handling.labour' AND je.source_id = b.id AND je.reversal_of IS NULL
-		 WHERE b.branch_id = $1 AND je.entry_date BETWEEN $2 AND $3
+		SELECT 'bill', 'purchase.bill', p.id, p.bill_no, p.bill_date::text, p.total::text, x.job_id, x.what
+		  FROM (SELECT b.purchase_bill_id AS bill, b.job_id, 'Gang ' || g.code || ' wages' AS what FROM handling_labour_bills b JOIN handling_gangs g ON g.id = b.gang_id WHERE b.branch_id = $1
+		        UNION ALL
+		        SELECT b.purchase_bill_id, b.job_id, 'Truck hire' FROM handling_hire_bills b WHERE b.branch_id = $1
+		        UNION ALL
+		        SELECT r.purchase_bill_id, r.job_id, initcap(r.kind) || ' to the railway' FROM handling_railway_charges r WHERE r.branch_id = $1) x
+		  JOIN purchase_bills p ON p.id = x.bill
+		 WHERE p.bill_date BETWEEN $2 AND $3
 		 ORDER BY 5, 1, 4`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row

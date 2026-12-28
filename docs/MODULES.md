@@ -316,7 +316,7 @@ flowchart TD
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
 - Go packages: `internal/handling`, `internal/pos`, `internal/sales`
-- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_branches`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_gang_types`, `handling_gangs`, `handling_godown_issues`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_services`, `handling_sites`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_branches`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_gang_types`, `handling_gangs`, `handling_godown_issues`, `handling_hire_bills`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_railway_charges`, `handling_services`, `handling_sites`, `handling_transporters`, `handling_truck_rates`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
 - Frontend: `app/c/[companyId]/handling`, `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/handling`, `components/pos`, `components/sales`, `lib/menu-handling.test.ts`, `lib/menu-handling.ts`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
@@ -494,7 +494,7 @@ flowchart TD
 | reports | trade-documents | note_lines, notes | report data |
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
-| sales | ledger-engine | accounts, journal_entries | journal and account balances |
+| sales | ledger-engine | journal_entries | journal and account balances |
 | sales | organisation | branches, business_types, companies, plugin_branches, voucher_number_rewrites | company, branch and business type context |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
 | stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
@@ -524,6 +524,7 @@ flowchart TD
 | shared-libraries | platform | migration_checksums, migration_history_archive | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum) |
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
+| sales | purchase | purchase_bills, suppliers | H&T (local demo): gang, truck and railway expense bills and their party ledgers |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -618,6 +619,8 @@ flowchart TD
 | cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | internal/handling | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series. |
+| internal/handling | purchase_bills | purchase | H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does. |
+| internal/handling | purchase_bill_lines | purchase | H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does. |
 
 ### Writes whose table is chosen at run time
 

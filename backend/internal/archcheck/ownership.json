@@ -370,7 +370,11 @@
   "handling_distances": "sales",
   "handling_gang_types": "sales",
   "handling_labour_rates": "sales",
-  "handling_vehicles": "sales"
+  "handling_vehicles": "sales",
+  "handling_hire_bills": "sales",
+  "handling_railway_charges": "sales",
+  "handling_transporters": "sales",
+  "handling_truck_rates": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1610,7 +1614,6 @@
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
-    "accounts",
     "journal_entries"
    ]
   },
@@ -1893,6 +1896,15 @@
    "via": "Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it",
    "tables": [
     "payments"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "purchase",
+   "via": "H&T (local demo): gang, truck and railway expense bills and their party ledgers",
+   "tables": [
+    "purchase_bills",
+    "suppliers"
    ]
   }
  ],
@@ -2341,6 +2353,16 @@
    "package": "internal/handling",
    "table": "number_series",
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series."
+  },
+  {
+   "package": "internal/handling",
+   "table": "purchase_bills",
+   "reason": "H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does."
+  },
+  {
+   "package": "internal/handling",
+   "table": "purchase_bill_lines",
+   "reason": "H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does."
   }
  ],
  "dynamic_writers": [

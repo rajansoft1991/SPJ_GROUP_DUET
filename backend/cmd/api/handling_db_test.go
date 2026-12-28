@@ -58,12 +58,20 @@ func TestHandlingRake(t *testing.T) {
 	}
 	rp, wh, gd := site("RP1", "Synthetic rake point", "rake_point"), site("WH1", "Synthetic warehouse", "warehouse"), site("GD1", "Synthetic godown", "godown")
 	refuse(422, "rake point, warehouse or godown", "POST", base+"/sites", map[string]any{"branchId": br, "code": "X1", "name": "X", "kind": "yard"})
+	// Party ledgers (suppliers): the gangs, a local transporter, a truck owner and the railway.
+	supplier := func(code, name string) string {
+		return w.field(w.must(201, "POST", w.base+"/purchase/suppliers", map[string]any{"code": code, "name": name, "stateCode": "27",
+			"address": map[string]string{"line1": "Synthetic road", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 7}), "id")
+	}
+	supG1, supG2, supG3 := supplier("SG1", "Gang 1 sardar"), supplier("SG2", "Gang 2 sardar"), supplier("SG3", "Gang 3 sardar")
+	supTr, supOwner, supRly := supplier("STR", "Synthetic local transporter"), supplier("SOWN", "Synthetic truck owner"), supplier("SRLY", "Synthetic railway")
 	unloadType := w.field(w.must(201, "POST", base+"/gang-types", map[string]any{"code": "UNLOAD", "name": "Unloading gang"}), "id")
 	stackType := w.field(w.must(201, "POST", base+"/gang-types", map[string]any{"code": "STACK", "name": "Stacking gang"}), "id")
-	gang := func(code, gtype string) string {
-		return w.field(w.must(201, "POST", base+"/gangs", map[string]any{"branchId": br, "code": code, "name": "Gang " + code, "gangTypeId": gtype, "leader": "Synthetic leader", "headcount": 12}), "id")
+	gang := func(code, gtype, sup string) string {
+		return w.field(w.must(201, "POST", base+"/gangs", map[string]any{"branchId": br, "code": code, "name": "Gang " + code, "gangTypeId": gtype, "supplierId": sup,
+			"leader": "Synthetic leader", "headcount": 12}), "id")
 	}
-	g1, g2, g3 := gang("G1", unloadType), gang("G2", unloadType), gang("G3", stackType)
+	g1, g2, g3 := gang("G1", unloadType, supG1), gang("G2", unloadType, supG2), gang("G3", stackType, supG3)
 	refuse(422, "group type", "POST", base+"/gangs", map[string]any{"branchId": br, "code": "G9", "name": "No type", "headcount": 5})
 	// Labour Charges: the branch pays unloading gangs a tonne; rake point RP1 pays Indirect a bag.
 	labour := func(siteID, op, basis, rate string) {
@@ -75,10 +83,17 @@ func TestHandlingRake(t *testing.T) {
 	refuse(422, "rake point of the same branch", "POST", base+"/labour-rates", map[string]any{"branchId": br, "siteId": wh, "gangTypeId": unloadType, "operation": "direct", "basis": "MT", "rate": "1", "validFrom": today})
 	refuse(422, "a tonne (MT) or a bag", "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": unloadType, "operation": "direct", "basis": "TRIP", "rate": "1", "validFrom": today})
 	v1 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "jh02 ab 1234", "kind": "own", "capacity": "30"}), "id")
-	v2 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "BR26G7777", "kind": "hired", "owner": "Synthetic transporter"}), "id")
+	tr1 := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "supplierId": supTr}), "id")
+	v2 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "BR26G7777", "kind": "transporter", "transporterId": tr1}), "id")
+	refuse(422, "owner's party ledger", "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH03DR0001", "kind": "direct"})
+	v4 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH03DR0001", "kind": "direct", "owner": "Synthetic owner", "supplierId": supOwner}), "id")
 	toWH := w.field(w.must(201, "POST", base+"/distances", map[string]any{"branchId": br, "fromSiteId": rp, "toSiteId": wh, "km": "12"}), "id")
 	toParty := w.field(w.must(201, "POST", base+"/distances", map[string]any{"branchId": br, "fromSiteId": rp, "toPlace": "Synthetic town", "km": "80"}), "id")
 	refuse(422, "rake point of the same branch", "POST", base+"/distances", map[string]any{"branchId": br, "fromSiteId": wh, "toSiteId": gd, "km": "5"})
+	// Truck Rate Master: the local transporter gets Rs 6,000 a trip to the town; any hired truck Rs 50 a tonne to the warehouse.
+	w.must(201, "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toParty, "transporterId": tr1, "basis": "TRIP", "rate": "6000", "validFrom": yesterday})
+	w.must(201, "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toWH, "basis": "MT", "rate": "50", "validFrom": yesterday})
+	refuse(422, "a tonne (MT), a bag or a trip", "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toWH, "basis": "MTKM", "rate": "5", "validFrom": today})
 	refuse(422, "not both", "POST", base+"/distances", map[string]any{"branchId": br, "fromSiteId": rp, "toSiteId": gd, "toPlace": "Both", "km": "5"})
 	// The vendor's contract: Direct a tonne, Indirect a bag, transport a tonne-km.
 	refuse(422, "a tonne (MT) or a bag", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "BAD", "name": "Bad", "validFrom": yesterday,
@@ -86,22 +101,21 @@ func TestHandlingRake(t *testing.T) {
 	contract := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "VND1", "name": "Synthetic vendor contract",
 		"validFrom": yesterday, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "120"}, {"serviceId": indirect, "basis": "BAG", "clientRate": "4"},
 			{"serviceId": transport, "basis": "MTKM", "clientRate": "3.50"}}}), "id")
-	w.must(200, "GET", base+"/setup?branch="+br, nil) // makes the chart of accounts
-	accountOf := func(cond string) string {
-		t.Helper()
-		var id string
-		if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND is_active AND `+cond+` ORDER BY code LIMIT 1`, w.co).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return id
+	// The expense items the bills use (labour and truck hire, demurrage and wharfage), and the railway's party.
+	expItem := func(code, name, sac string) string {
+		return w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": code, "name": name, "kind": "service", "hsn": sac,
+			"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "0", "reorderLevel": "0"}), "id")
 	}
-	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourAccountId": accountOf(`group_code IN ('direct_expenses', 'indirect_expenses')`),
-		"payableAccountId": accountOf(`group_code IN ('payables', 'current_liabilities')`)})
+	labItem, hireItem := expItem("XLAB", "Labour charges", "998519"), expItem("XHIRE", "Truck hire", "996791")
+	demItem, whfItem := expItem("XDEM", "Demurrage", "996719"), expItem("XWHF", "Wharfage", "996719")
+	refuse(422, "active service item", "PUT", base+"/branches/"+br, map[string]any{"labourItemId": w.item})
+	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourItemId": labItem, "hireItemId": hireItem, "demurrageItemId": demItem, "wharfageItemId": whfItem, "railwaySupplierId": supRly})
 	var setup struct {
-		Sites, Gangs, GangTypes, LabourRates, Vehicles, Distances []map[string]any
+		Sites, Gangs, GangTypes, LabourRates, Vehicles, Distances, Transporters, TruckRates []map[string]any
 	}
 	decode(w.must(200, "GET", base+"/setup?branch="+br, nil), &setup)
-	if len(setup.Sites) != 3 || len(setup.Gangs) != 3 || len(setup.GangTypes) != 2 || len(setup.LabourRates) != 3 || len(setup.Vehicles) != 2 || len(setup.Distances) != 2 {
+	if len(setup.Sites) != 3 || len(setup.Gangs) != 3 || len(setup.GangTypes) != 2 || len(setup.LabourRates) != 3 || len(setup.Vehicles) != 3 || len(setup.Distances) != 2 ||
+		len(setup.Transporters) != 1 || len(setup.TruckRates) != 2 {
 		t.Fatalf("setup: %+v", setup)
 	}
 	if setup.Vehicles[0]["vehicleNo"] != "BR26G7777" || setup.Vehicles[1]["vehicleNo"] != "JH02 AB 1234" {
@@ -113,6 +127,8 @@ func TestHandlingRake(t *testing.T) {
 	job := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "RR-SYN-1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Urea", "rrQty": "60", "rrBags": 1200}, {"wagonNo": "W2", "goods": "DAP", "rrQty": "58", "rrBags": 1160}}}), "id")
 	jp := base + "/jobs/" + job
+	refuse(422, "already entered at this branch", "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "rr-syn-1", "placedAt": placed,
+		"wagons": []map[string]any{{"wagonNo": "W5", "goods": "Urea", "rrQty": "5"}}})
 	var rake struct {
 		Status   string
 		Wagons   []struct{ ID, WagonNo string }
@@ -139,8 +155,16 @@ func TestHandlingRake(t *testing.T) {
 	if st, b := load("wagon", "Urea", "30", "", "godown", wh, "", toWH); st != 422 || !strings.Contains(string(b), "Vehicle Master") {
 		t.Fatalf("no vehicle: %d %s", st, b)
 	}
+	if st, b := load("wagon", "Urea", "31", v1, "godown", wh, "", toWH); st != 422 || !strings.Contains(string(b), "at most 30.000 MT") {
+		t.Fatalf("over the truck's capacity: %d %s", st, b)
+	}
+	v3 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH01VN0001", "kind": "vendor"}), "id")
+	if st, b := load("wagon", "Urea", "10", v3, "godown", wh, "", toWH); st != 422 || !strings.Contains(string(b), "vendor's own vehicle") {
+		t.Fatalf("vendor's truck billed as ours: %d %s", st, b)
+	}
+	refuse(422, "already in the Vehicle Master", "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH01 VN 0001", "kind": "own"})
 	for _, l := range [][]string{{"wagon", "Urea", "30", v1, "godown", wh, "", toWH}, {"wagon", "Urea", "30", v2, "party", "", "Synthetic dealer", toParty},
-		{"platform", "DAP", "29", v1, "godown", wh, "", toWH}} {
+		{"platform", "DAP", "29", v4, "godown", wh, "", toWH}} {
 		if st, b := load(l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]); st != 201 {
 			t.Fatalf("load %v: %d %s", l, st, b)
 		}
@@ -149,10 +173,20 @@ func TestHandlingRake(t *testing.T) {
 		t.Fatalf("over the platform: %d %s", st, b)
 	}
 	refuse(409, "still on the platform", "POST", jp+"/close", nil)
+	// A gang switched off takes no new work; switched on again, it does.
+	w.must(204, "PUT", base+"/masters/gangs/"+g3+"/active", map[string]any{"active": false})
+	refuse(422, "active gang", "POST", jp+"/unloads", map[string]any{"wagonId": w1, "gangId": g3, "operation": "direct", "workDate": today, "quantity": "1"})
+	w.must(204, "PUT", base+"/masters/gangs/"+g3+"/active", map[string]any{"active": true})
+	refuse(404, "not found", "PUT", base+"/masters/accounts/"+g3+"/active", map[string]any{"active": false})
 	w.must(201, "POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "DAP", "source": "platform", "quantity": "29", "bags": 580,
 		"toKind": "godown", "godownId": wh, "distanceId": toWH})
 	refuse(409, "released", "POST", jp+"/close", nil)
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	var loads struct{ Loads []struct{ ChallanNo string } }
+	decode(w.must(200, "GET", jp, nil), &loads)
+	if len(loads.Loads) != 4 || loads.Loads[0].ChallanNo != "R1/1" || loads.Loads[3].ChallanNo != "R1/4" {
+		t.Fatalf("truck challans: %+v", loads)
+	}
 	decode(w.must(200, "GET", jp, nil), &rake)
 	// Direct 60 MT x 120 = 7,200; Indirect 1,160 bags x 4 = 4,640; transport (30x12 + 30x80 + 58x12 =
 	// 3,456 MT-km) x 3.50 = 12,096. Wages: G1 60 MT x 40 = 2,400; G2 at RP1 1,160 bags x 1.50 = 1,740.
@@ -175,22 +209,88 @@ func TestHandlingRake(t *testing.T) {
 		t.Fatalf("invoice lines: %d", n)
 	}
 	refuse(409, "already billed", "POST", jp+"/bill", nil)
+	// A vendor in another state (Bihar) is billed IGST.
+	far := w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": "VBR", "name": "Synthetic vendor in Bihar", "stateCode": "10",
+		"address": map[string]string{"line1": "Synthetic road", "city": "Patna", "postalCode": "800001"}, "creditDays": 7}), "id")
+	farC := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": far, "code": "VBR1", "name": "Bihar vendor", "validFrom": yesterday,
+		"transportGst": "rcm", "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "80"}}}), "id")
+	j2 := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": farC, "siteId": rp, "rrNo": "RR-SYN-BR", "placedAt": placed,
+		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Cement", "rrQty": "10"}}}), "id")
+	var r2 struct{ Wagons []struct{ ID string } }
+	decode(w.must(200, "GET", base+"/jobs/"+j2, nil), &r2)
+	w.must(201, "POST", base+"/jobs/"+j2+"/unloads", map[string]any{"wagonId": r2.Wagons[0].ID, "gangId": g1, "operation": "direct", "workDate": today, "quantity": "10", "bags": 200})
+	w.must(201, "POST", base+"/jobs/"+j2+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "Cement", "source": "wagon", "quantity": "10",
+		"toKind": "party", "party": "Synthetic dealer", "distanceId": toParty})
+	w.must(204, "POST", base+"/jobs/"+j2+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	w.must(200, "POST", base+"/jobs/"+j2+"/close", nil)
+	var bill2 struct{ InvoiceID, TransportInvoiceID string }
+	decode(w.must(200, "POST", base+"/jobs/"+j2+"/bill", nil), &bill2)
+	if err := w.pool.QueryRow(context.Background(), `SELECT subtotal::text, cgst::text, igst::text FROM sales_invoices WHERE id = $1`, bill2.InvoiceID).Scan(&sub, &cg, &tot); err != nil {
+		t.Fatal(err)
+	}
+	if sub != "1000.00" || cg != "0.00" || tot != "180.00" {
+		t.Fatalf("inter-state invoice: %s %s %s", sub, cg, tot)
+	}
+	// Transport under reverse charge (GTA): its own bill, 10 MT x 80, no tax, with the RCM note.
+	var notes string
+	if err := w.pool.QueryRow(context.Background(), `SELECT subtotal::text, igst::text, notes FROM sales_invoices WHERE id = $1`, bill2.TransportInvoiceID).Scan(&sub, &tot, &notes); err != nil {
+		t.Fatal(err)
+	}
+	if sub != "800.00" || tot != "0.00" || !strings.Contains(notes, "reverse charge") {
+		t.Fatalf("RCM transport bill: %s %s %q", sub, tot, notes)
+	}
 
-	// Gang wages: one journal a gang; a new rate may not reach back over posted work.
-	var prev struct {
-		Gangs []struct{ Gang, Wages string }
+	// Closing made the expense bills, posted to each party's ledger: G1 60 MT x 40 = 2,400; G2 at RP1
+	// 1,160 bags x 1.50 = 1,740; the local transporter one trip Rs 6,000; the truck owner 29 MT x 50 =
+	// 1,450. The second rake's gang bill (G1, 10 MT x 40 = 400) came with its close.
+	billOf := func(code string) string {
+		t.Helper()
+		var total string
+		if err := w.pool.QueryRow(context.Background(), `SELECT COALESCE(string_agg(p.total::text, ',' ORDER BY p.created_at), '') FROM purchase_bills p JOIN suppliers s ON s.id = p.supplier_id
+			WHERE s.code = $1 AND p.status = 'posted'`, code).Scan(&total); err != nil {
+			t.Fatal(err)
+		}
+		return total
 	}
-	decode(w.must(200, "GET", base+"/labour?branch="+br+"&from="+yesterday+"&to="+today, nil), &prev)
-	if len(prev.Gangs) != 2 || prev.Gangs[0].Wages != "2400.00" || prev.Gangs[1].Wages != "1740.00" {
-		t.Fatalf("wage preview: %+v", prev)
+	if b1, b2, bt, bo := billOf("SG1"), billOf("SG2"), billOf("STR"), billOf("SOWN"); b1 != "2400.00,400.00" || b2 != "1740.00" || bt != "6000.00" || bo != "1450.00" {
+		t.Fatalf("expense bills: G1 %s, G2 %s, transporter %s, owner %s", b1, b2, bt, bo)
 	}
-	for _, g := range []string{g1, g2} {
-		w.must(201, "POST", base+"/labour", map[string]any{"branchId": br, "gangId": g, "from": yesterday, "to": today})
+	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source = 'purchase.bill' AND status = 'posted'`); n != 5 {
+		t.Fatalf("expense bill postings: %d", n)
 	}
-	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source = 'handling.labour'`); n != 2 {
-		t.Fatalf("wage journals: %d", n)
+	var eb struct {
+		Bills []struct{ ID, Kind, Party, Amount string }
+	}
+	decode(w.must(200, "GET", base+"/expense-bills?branch="+br, nil), &eb)
+	if len(eb.Bills) != 5 {
+		t.Fatalf("expense bill list: %+v", eb)
+	}
+	// A wrong gang bill is cancelled (reversed) and made again from the rake.
+	var g2bill string
+	for _, b := range eb.Bills {
+		if b.Kind == "labour" && b.Amount == "1740.00" {
+			g2bill = b.ID
+		}
+	}
+	w.must(204, "POST", base+"/labour/bills/"+g2bill+"/cancel", map[string]any{"reason": "Synthetic wrong gang"})
+	if billOf("SG2") != "" {
+		t.Fatal("cancelled gang bill still posted")
+	}
+	var again struct{ Bills []string }
+	decode(w.must(201, "POST", jp+"/expenses", nil), &again)
+	if len(again.Bills) != 1 || billOf("SG2") != "1740.00" {
+		t.Fatalf("gang bill made again: %+v %s", again, billOf("SG2"))
+	}
+	refuse(409, "billed already", "POST", jp+"/expenses", nil)
+	// Demurrage paid to the railway: 2 wagons x 3.5 hours x Rs 150 = Rs 1,050, a bill to the railway's ledger.
+	var dem struct{ PurchaseBillNo, Amount string }
+	decode(w.must(201, "POST", jp+"/railway-charges", map[string]any{"kind": "demurrage", "chargeDate": today, "units": "2", "period": "3.5", "rate": "150",
+		"circular": "Synthetic circular 1/2026", "receiptNo": "RLY-MR-1"}), &dem)
+	if dem.Amount != "1050.00" || billOf("SRLY") != "1050.00" {
+		t.Fatalf("demurrage: %+v %s", dem, billOf("SRLY"))
 	}
 	refuse(422, "already posted", "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": unloadType, "operation": "direct", "basis": "MT", "rate": "45", "validFrom": today})
+	refuse(422, "already billed on or after", "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toWH, "basis": "MT", "rate": "55", "validFrom": today})
 
 	// Custody: the warehouse holds 30 MT Urea and 58 MT DAP for the vendor and hands out no more.
 	var cust struct {
@@ -223,10 +323,10 @@ func TestHandlingRake(t *testing.T) {
 		}
 	}
 	decode(w.must(200, "GET", base+"/reports/vehicles?branch="+br+"&from="+today+"&to="+today, nil), &veh)
-	if len(veh.Rows) != 2 || veh.Rows[1].VehicleNo != "JH02 AB 1234" || veh.Rows[1].Trips != 3 || veh.Rows[1].MTKm != "1056" {
+	if len(veh.Rows) != 3 || veh.Rows[1].VehicleNo != "JH02 AB 1234" || veh.Rows[1].Trips != 3 || veh.Rows[1].MTKm != "1508" {
 		t.Fatalf("vehicle report: %+v", veh)
 	}
-	for _, rep := range []string{"jobs", "clients", "gangs", "turnaround", "vouchers"} {
+	for _, rep := range []string{"jobs", "clients", "gangs", "turnaround", "vouchers", "railway"} {
 		w.must(200, "GET", base+"/reports/"+rep+"?branch="+br+"&from="+yesterday+"&to="+today, nil)
 	}
 

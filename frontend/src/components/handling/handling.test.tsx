@@ -25,13 +25,16 @@ const job = {
   unloads: [{ id: "u1", date: "2026-12-28", wagonId: "w2", wagonNo: "BCN-202", goods: "Cement", gangId: "g2", gang: "G2 Gang 2", operation: "indirect", quantity: "64.000", bags: 1280, wages: "1920.00", wageRate: "1.50", wageBasis: "BAG", labourEntryNo: null }],
   loads: [],
   position: [{ goods: "Cement", rrQty: "128.000", direct: "64.000", indirect: "64.000", inWagons: "0.000", fromWagon: "0.000", fromPlatform: "0.000", onPlatform: "64.000", directOpen: "64.000", toGodown: "0.000", toParty: "0.000" }],
-  bill: [{ kind: "indirect", service: "Indirect unloading", basis: "BAG", quantity: "1280.000", rate: "4.50", amount: "5760.00" }],
+  bill: [{ kind: "indirect", service: "Indirect unloading", basis: "BAG", quantity: "1280.000", rate: "4.50", amount: "5760.00", rcm: false }],
+  transportInvoiceId: null, transportInvoiceNo: null, transportInvoiceTotal: null, transportGst: "rcm",
+  railwayCharges: [{ id: "rc1", kind: "demurrage", date: "2026-12-28", units: "2", period: "3.5", rate: "150", amount: "1050.00", circular: "Synthetic circular 1/2026", receiptNo: "MR-1", purchaseBillNo: "HTR1PI2627000005", entryNo: "HTR1/HRC/R7-1" }],
+  railwayAmount: "1050.00",
   amount: "5760.00", wages: "1920.00", problems: ["Cement: 64.000 MT is still on the platform.", "Enter when the rake was released."],
 };
 const setup = {
   services: [], sites: [{ id: "rp2", code: "RP2", name: "Synthetic siding", kind: "rake_point", active: true }, { id: "wh1", code: "WH1", name: "Synthetic warehouse", kind: "warehouse", active: true }],
-  gangTypes: [], gangs: [], labourRates: [], contracts: [], settings: null, expenseAccounts: [], liabilityAccounts: [],
-  vehicles: [{ id: "t1", vehicleNo: "JH02AB1001", kind: "own", owner: null, capacity: "30", active: true }],
+  gangTypes: [], gangs: [], labourRates: [], contracts: [], settings: null, transporters: [], truckRates: [], suppliers: [], serviceItems: [],
+  vehicles: [{ id: "t1", vehicleNo: "JH02AB1001", kind: "own", owner: null, capacity: "30", active: true, transporter: null, transporterId: null, party: null }],
   distances: [{ id: "d1", fromSiteId: "rp2", from: "RP2 Synthetic siding", toSiteId: "wh1", to: "WH1 Synthetic warehouse", km: "18", active: true }],
 };
 
@@ -63,6 +66,8 @@ describe("H&T rake", () => {
     expect(await screen.findByText("Cement: 64.000 MT is still on the platform.")).toBeTruthy();
     expect(screen.getByText("1280.000 bags")).toBeTruthy();
     expect(screen.getByText("₹1.50 a bag")).toBeTruthy();
+    expect(screen.getByText("Synthetic circular 1/2026")).toBeTruthy();
+    expect(screen.getByText("HTR1PI2627000005")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close rake" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Bill the vendor" })).toBeNull();
     await userEvent.selectOptions(byId("al-goods"), "Cement");

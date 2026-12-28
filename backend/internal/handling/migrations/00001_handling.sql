@@ -65,6 +65,7 @@ CREATE TABLE handling_gang_types (
 CREATE UNIQUE INDEX handling_gang_types_code_key ON handling_gang_types (company_id, upper(code));
 
 -- A labour gang, its group type and who leads it; paid by the piece at the Labour Charges Master.
+-- supplier_id is the gang's party ledger: its wage bills are owed there until paid.
 CREATE TABLE handling_gangs (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
@@ -72,6 +73,7 @@ CREATE TABLE handling_gangs (
   code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
   gang_type_id uuid NOT NULL REFERENCES handling_gang_types(id),
+  supplier_id uuid NOT NULL REFERENCES suppliers(id),
   leader      text CHECK (leader IS NULL OR char_length(btrim(leader)) BETWEEN 1 AND 80),
   headcount   int NOT NULL DEFAULT 0 CHECK (headcount BETWEEN 0 AND 500),
   is_active   boolean NOT NULL DEFAULT true,
@@ -104,21 +106,47 @@ CREATE TABLE handling_labour_rates (
 CREATE UNIQUE INDEX handling_labour_rates_key ON handling_labour_rates
   (branch_id, COALESCE(site_id, '00000000-0000-0000-0000-000000000000'::uuid), gang_type_id, operation, valid_from);
 
--- Vehicle Master: trucks that carry the goods, own, hired or the vendor's.
+-- Transporters (local) who provide trucks at the rake point. The business is the vendor's
+-- transporter either way and bills the transport; it pays the local transporter its hire by the
+-- Truck Rate Master. supplier_id is the transporter's party ledger.
+CREATE TABLE handling_transporters (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  branch_id   uuid NOT NULL,
+  code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
+  name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
+  phone       text CHECK (phone IS NULL OR char_length(btrim(phone)) BETWEEN 5 AND 20),
+  supplier_id uuid NOT NULL REFERENCES suppliers(id),
+  is_active   boolean NOT NULL DEFAULT true,
+  created_by  uuid REFERENCES users(id),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (id, branch_id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE UNIQUE INDEX handling_transporters_code_key ON handling_transporters (branch_id, upper(code));
+
+-- Vehicle Master: trucks that carry the goods. own: ours, no hire; transporter: provided by a local
+-- transporter; direct: hired straight from the owner (supplier_id: the owner's party ledger);
+-- vendor: the vendor's own truck, not our transport. Hire comes from the Truck Rate Master.
 CREATE TABLE handling_vehicles (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id   uuid NOT NULL REFERENCES companies(id),
   branch_id    uuid NOT NULL,
   vehicle_no   text NOT NULL CHECK (vehicle_no ~ '^[A-Z0-9][A-Z0-9 -]{3,19}$'),
-  kind         text NOT NULL CHECK (kind IN ('own', 'hired', 'vendor')),
+  kind         text NOT NULL CHECK (kind IN ('own', 'transporter', 'direct', 'vendor')),
   owner        text CHECK (owner IS NULL OR char_length(btrim(owner)) BETWEEN 1 AND 80),
+  transporter_id uuid,
+  supplier_id  uuid REFERENCES suppliers(id),
+  CHECK ((kind = 'transporter') = (transporter_id IS NOT NULL)),
+  CHECK ((kind = 'direct') = (supplier_id IS NOT NULL)),
+  FOREIGN KEY (transporter_id, branch_id) REFERENCES handling_transporters (id, branch_id),
   capacity     numeric(8,3) CHECK (capacity IS NULL OR capacity > 0),  -- MT
   is_active    boolean NOT NULL DEFAULT true,
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
-CREATE UNIQUE INDEX handling_vehicles_no_key ON handling_vehicles (branch_id, upper(vehicle_no));
+CREATE UNIQUE INDEX handling_vehicles_no_key ON handling_vehicles (branch_id, upper(replace(vehicle_no, ' ', '')));
 
 -- Distance Master: km from a rake point to a warehouse or godown of the branch, or to a place where
 -- the vendor's parties are. Transport is billed on tonnes times these km.
@@ -141,6 +169,26 @@ CREATE TABLE handling_distances (
 CREATE UNIQUE INDEX handling_distances_site_key ON handling_distances (from_site_id, to_site_id) WHERE to_site_id IS NOT NULL;
 CREATE UNIQUE INDEX handling_distances_place_key ON handling_distances (from_site_id, upper(to_place)) WHERE to_place IS NOT NULL;
 
+-- Truck Rate Master: the hire paid for a truck on a Distance Master route, a tonne, a bag or a trip,
+-- from a date: for one local transporter's trucks, or (no transporter) for trucks hired direct and
+-- any transporter without its own rate. The transporter's own rate beats the general one.
+CREATE TABLE handling_truck_rates (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id     uuid NOT NULL REFERENCES companies(id),
+  branch_id      uuid NOT NULL,
+  distance_id    uuid NOT NULL REFERENCES handling_distances(id),
+  transporter_id uuid,
+  basis          text NOT NULL CHECK (basis IN ('MT', 'BAG', 'TRIP')),
+  rate           numeric(12,2) NOT NULL CHECK (rate > 0),
+  valid_from     date NOT NULL,
+  created_by     uuid REFERENCES users(id),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (transporter_id, branch_id) REFERENCES handling_transporters (id, branch_id),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE UNIQUE INDEX handling_truck_rates_key ON handling_truck_rates
+  (distance_id, COALESCE(transporter_id, '00000000-0000-0000-0000-000000000000'::uuid), valid_from);
+
 -- A vendor's rate contract at a branch, for a period. free_hours: how long a rake may stand at the
 -- siding before its release counts as late (shown on the rake and in the turnaround report).
 CREATE TABLE handling_contracts (
@@ -153,6 +201,10 @@ CREATE TABLE handling_contracts (
   valid_from   date NOT NULL,
   valid_to     date,
   free_hours   int NOT NULL DEFAULT 9 CHECK (free_hours BETWEEN 0 AND 240),
+  -- GST on transport: forward (charged on the bill at the transport item's rate, 18%) or rcm (a
+  -- goods transport agency under reverse charge: the vendor pays 5% to the government, so the
+  -- transport goes on its own bill with no tax and the RCM note).
+  transport_gst text NOT NULL DEFAULT 'forward' CHECK (transport_gst IN ('forward', 'rcm')),
   is_active    boolean NOT NULL DEFAULT true,
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -173,12 +225,16 @@ CREATE TABLE handling_contract_rates (
   PRIMARY KEY (contract_id, service_id)
 );
 
--- A branch's handling settings: where gang wages are booked.
+-- A branch's H&T settings: the service items its expense bills use (their SAC and GST rate), and
+-- the railway's party ledger for demurrage and wharfage.
 CREATE TABLE handling_branches (
   branch_id           uuid PRIMARY KEY,
   company_id          uuid NOT NULL,
-  labour_account_id   uuid NOT NULL REFERENCES accounts(id),  -- the expense: handling labour
-  payable_account_id  uuid NOT NULL REFERENCES accounts(id),  -- what the gangs are owed until paid
+  labour_item_id      uuid REFERENCES items(id),      -- gang wages (labour charges)
+  hire_item_id        uuid REFERENCES items(id),      -- truck hire (lorry hire)
+  demurrage_item_id   uuid REFERENCES items(id),
+  wharfage_item_id    uuid REFERENCES items(id),
+  railway_supplier_id uuid REFERENCES suppliers(id),  -- the railway, as a party
   updated_by          uuid REFERENCES users(id),
   updated_at          timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
@@ -198,6 +254,7 @@ CREATE TABLE handling_jobs (
   status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed', 'billed', 'cancelled')),
   cancel_reason text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
   invoice_id    uuid UNIQUE REFERENCES sales_invoices(id),
+  transport_invoice_id uuid UNIQUE REFERENCES sales_invoices(id),  -- the separate GTA bill under reverse charge
   closed_by     uuid REFERENCES users(id),
   closed_at     timestamptz,
   billed_by     uuid REFERENCES users(id),
@@ -212,7 +269,11 @@ CREATE TABLE handling_jobs (
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
 
+-- One live rake per railway receipt at a branch (a cancelled rake frees its RR number).
+CREATE UNIQUE INDEX handling_jobs_rr_key ON handling_jobs (branch_id, upper(rr_no)) WHERE status <> 'cancelled';
+
 -- A wagon of the rake: its number, the goods in it and the quantity the railway receipt gives.
+
 CREATE TABLE handling_wagons (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL,
@@ -225,21 +286,74 @@ CREATE TABLE handling_wagons (
   FOREIGN KEY (company_id, job_id) REFERENCES handling_jobs (company_id, id) ON DELETE CASCADE
 );
 
--- Gang wages for a period, posted as one journal (handling.labour).
+-- A gang's wages for a rake, made by itself when the rake closes: a posted purchase bill to the gang's
+-- party ledger at the Labour Rate Master rates. Payment against the bill settles the ledger.
 CREATE TABLE handling_labour_bills (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id   uuid NOT NULL REFERENCES companies(id),
   branch_id    uuid NOT NULL,
+  job_id       uuid NOT NULL REFERENCES handling_jobs(id),
   gang_id      uuid NOT NULL REFERENCES handling_gangs(id),
-  period_from  date NOT NULL,
-  period_to    date NOT NULL,
   amount       numeric(14,2) NOT NULL CHECK (amount > 0),
-  entry_no     text,
+  entry_no     text NOT NULL,
+  purchase_bill_id uuid NOT NULL REFERENCES purchase_bills(id),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
-  CHECK (period_to >= period_from),
+  -- A wrong wage bill is cancelled, never edited: the purchase bill is reversed on the cancel date
+  -- and its unloading waits for a new bill.
+  cancelled_at  timestamptz,
+  cancelled_by  uuid REFERENCES users(id),
+  cancel_reason text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
+
+-- Truck hire for a rake, to one local transporter or one directly hired truck's owner, made by itself
+-- when the rake closes: a posted purchase bill to that party's ledger at the Truck Rate Master rates.
+CREATE TABLE handling_hire_bills (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id     uuid NOT NULL REFERENCES companies(id),
+  branch_id      uuid NOT NULL,
+  job_id         uuid NOT NULL REFERENCES handling_jobs(id),
+  transporter_id uuid REFERENCES handling_transporters(id),
+  vehicle_id     uuid REFERENCES handling_vehicles(id),
+  amount         numeric(14,2) NOT NULL CHECK (amount > 0),
+  entry_no       text NOT NULL,
+  purchase_bill_id uuid NOT NULL REFERENCES purchase_bills(id),
+  created_by     uuid REFERENCES users(id),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  cancelled_at   timestamptz,
+  cancelled_by   uuid REFERENCES users(id),
+  cancel_reason  text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
+  CHECK ((transporter_id IS NULL) <> (vehicle_id IS NULL)),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+
+-- Railway charges the business pays for a rake and does not bill to the vendor: demurrage on
+-- wagons held past the free time (wagons x hours x the circular's rate) and wharfage on goods left
+-- on the platform past it (MT x days x rate). Each posts a purchase bill to the railway's party
+-- ledger; paying the railway settles it.
+CREATE TABLE handling_railway_charges (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id    uuid NOT NULL REFERENCES companies(id),
+  branch_id     uuid NOT NULL,
+  job_id        uuid NOT NULL REFERENCES handling_jobs(id),
+  kind          text NOT NULL CHECK (kind IN ('demurrage', 'wharfage')),
+  charge_date   date NOT NULL,
+  units         numeric(12,3) NOT NULL CHECK (units > 0),   -- wagons, or MT
+  period        numeric(10,2) NOT NULL CHECK (period > 0),  -- hours, or days
+  rate          numeric(12,2) NOT NULL CHECK (rate > 0),    -- the circular's rate a wagon-hour or an MT-day
+  amount        numeric(14,2) NOT NULL CHECK (amount > 0),
+  circular      text CHECK (circular IS NULL OR char_length(btrim(circular)) BETWEEN 1 AND 80),
+  receipt_no    text CHECK (receipt_no IS NULL OR char_length(btrim(receipt_no)) BETWEEN 1 AND 40),
+  entry_no      text NOT NULL,
+  purchase_bill_id uuid NOT NULL REFERENCES purchase_bills(id),
+  created_by    uuid REFERENCES users(id),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE INDEX handling_railway_charges_job ON handling_railway_charges (job_id);
 
 -- Unloading of a wagon by a gang: Direct (into trucks) or Indirect (dumped on the platform).
 CREATE TABLE handling_unloads (
@@ -282,6 +396,11 @@ CREATE TABLE handling_loads (
   km           numeric(8,1) CHECK (km IS NULL OR km > 0),
   CHECK (NOT transport OR (distance_id IS NOT NULL AND km IS NOT NULL)),
   CHECK (NOT transport OR vehicle_id IS NOT NULL),
+  hire_basis   text CHECK (hire_basis IS NULL OR hire_basis IN ('MT', 'BAG', 'TRIP')),  -- the Truck Rate Master rate in force when loaded
+  hire_rate    numeric(12,2),
+  hire_amount  numeric(14,2) CHECK (hire_amount IS NULL OR hire_amount > 0),  -- owed for this truck
+  CHECK ((hire_amount IS NULL) = (hire_rate IS NULL) AND (hire_rate IS NULL) = (hire_basis IS NULL)),
+  hire_id      uuid REFERENCES handling_hire_bills(id),
   challan_no   text CHECK (challan_no IS NULL OR char_length(btrim(challan_no)) BETWEEN 1 AND 30),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -310,28 +429,11 @@ CREATE TABLE handling_godown_issues (
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
 
--- Gang wages post under their own journal source.
--- +goose StatementBegin
-DO $$
-DECLARE def text; vals text[];
-BEGIN
-  SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint WHERE conname = 'journal_entries_source_check' AND conrelid = 'journal_entries'::regclass;
-  -- The check is written either as ARRAY['a'::text, ...] or as '{a,b}'::text[]; read both.
-  SELECT array_agg(DISTINCT v) INTO vals FROM regexp_matches(def, '''([^'']+)''', 'g') AS m,
-    LATERAL unnest(CASE WHEN m[1] LIKE '{%' THEN string_to_array(btrim(m[1], '{}'), ',') ELSE ARRAY[m[1]] END) AS v;
-  IF NOT 'handling.labour' = ANY (vals) THEN
-    vals := vals || 'handling.labour'::text;
-    EXECUTE 'ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check';
-    EXECUTE format('ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source = ANY (%L::text[]))', vals);
-  END IF;
-END $$;
--- +goose StatementEnd
-
 -- +goose StatementBegin
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['handling_services', 'handling_sites', 'handling_gang_types', 'handling_gangs', 'handling_labour_rates', 'handling_vehicles', 'handling_distances', 'handling_contracts', 'handling_contract_rates', 'handling_branches',
+  FOREACH t IN ARRAY ARRAY['handling_services', 'handling_sites', 'handling_gang_types', 'handling_gangs', 'handling_labour_rates', 'handling_transporters', 'handling_truck_rates', 'handling_hire_bills', 'handling_vehicles', 'handling_distances', 'handling_railway_charges', 'handling_contracts', 'handling_contract_rates', 'handling_branches',
                            'handling_jobs', 'handling_wagons', 'handling_labour_bills', 'handling_unloads', 'handling_loads', 'handling_godown_issues'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -340,7 +442,7 @@ BEGIN
       WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))$p$, t);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO erp_app', t);
   END LOOP;
-  FOREACH t IN ARRAY ARRAY['handling_sites', 'handling_gangs', 'handling_labour_rates', 'handling_vehicles', 'handling_distances', 'handling_contracts', 'handling_branches', 'handling_jobs', 'handling_labour_bills', 'handling_godown_issues'] LOOP
+  FOREACH t IN ARRAY ARRAY['handling_sites', 'handling_gangs', 'handling_labour_rates', 'handling_transporters', 'handling_truck_rates', 'handling_hire_bills', 'handling_vehicles', 'handling_distances', 'handling_railway_charges', 'handling_contracts', 'handling_branches', 'handling_jobs', 'handling_labour_bills', 'handling_godown_issues'] LOOP
     EXECUTE format($p$CREATE POLICY branch_limit ON %I AS RESTRICTIVE
       USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]))$p$, t);
   END LOOP;
@@ -348,22 +450,7 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
--- +goose StatementBegin
-DO $$
-DECLARE def text; vals text[];
-BEGIN
-  IF EXISTS (SELECT 1 FROM journal_entries WHERE source = 'handling.labour') THEN
-    RAISE EXCEPTION 'Handling gang wage journals exist; the Handling schema is kept';
-  END IF;
-  SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint WHERE conname = 'journal_entries_source_check' AND conrelid = 'journal_entries'::regclass;
-  SELECT array_agg(DISTINCT v) INTO vals FROM regexp_matches(def, '''([^'']+)''', 'g') AS m,
-    LATERAL unnest(CASE WHEN m[1] LIKE '{%' THEN string_to_array(btrim(m[1], '{}'), ',') ELSE ARRAY[m[1]] END) AS v
-   WHERE v <> 'handling.labour';
-  EXECUTE 'ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check';
-  EXECUTE format('ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source = ANY (%L::text[]))', vals);
-END $$;
--- +goose StatementEnd
-DROP TABLE handling_godown_issues, handling_loads, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_distances, handling_vehicles, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
+DROP TABLE handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');

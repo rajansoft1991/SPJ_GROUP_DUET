@@ -1,25 +1,26 @@
 package handling
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
-	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
-// Gang wages: each unloading earns its gang the Labour Charges Master rate for its gang type and
-// operation at the rake point on the work date, a tonne or a bag (Indirect costs more: the gang dumps
-// on the platform and loads the trucks from it). Wages of a gang for a
-// period post as one journal: Dr the branch's handling labour expense, Cr what the gangs are owed.
-// Each unloading is paid once.
+// Gang wages and truck hire (Rajan, 28 Dec): each unloading earns its gang the Labour Rate Master
+// rate (gang type, Direct or Indirect, rake point, work date; a tonne or a bag), and each truck from
+// a local transporter or hired direct earns the Truck Rate Master rate for its route. When a rake
+// closes, H&T makes a posted purchase bill for each gang and each transporter or truck owner of that
+// rake, to that party's ledger. Paying the bill in Finance settles the ledger. A wrong bill is
+// cancelled here (reversed on the cancel date) and made again from the rake.
 
 func periodArgs(r *http.Request) (time.Time, time.Time, fieldErrors) {
 	f := fieldErrors{}
@@ -31,174 +32,219 @@ func periodArgs(r *http.Request) (time.Time, time.Time, fieldErrors) {
 	return from, to, f
 }
 
-type gangWage struct {
-	GangID   uuid.UUID `json:"gangId"`
-	Gang     string    `json:"gang"`
-	Direct   string    `json:"direct"`   // MT
-	Indirect string    `json:"indirect"` // MT
-	Bags     int64     `json:"bags"`
-	Wages    string    `json:"wages"`
-	Entries  int       `json:"entries"`
-	Unrated  int       `json:"unrated"` // unloadings with no Labour Charges rate (or no bags where paid by the bag)
-}
+// postRakeExpenses bills every gang and every hired truck's party of the rake that is not billed
+// yet. It answers the bill numbers made. Called when the rake closes, and again by hand after a
+// bill was cancelled.
+func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
+	var branch uuid.UUID
+	var no int
+	var rr, branchCode string
+	if err := tx.QueryRow(q.ctx, `SELECT j.branch_id, j.job_no, j.rr_no, b.code FROM handling_jobs j JOIN branches b ON b.id = j.branch_id WHERE j.id = $1`, job).
+		Scan(&branch, &no, &rr, &branchCode); err != nil {
+		return nil, err
+	}
+	var labourItem, hireItem *uuid.UUID
+	_ = tx.QueryRow(q.ctx, `SELECT labour_item_id, hire_item_id FROM handling_branches WHERE branch_id = $1`, branch).Scan(&labourItem, &hireItem)
+	n := time.Now().In(ist)
+	day := time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
+	var made []string
 
-const wagesSQL = `
-SELECT g.id, g.code || ' ' || g.name,
-       COALESCE((sum(u.quantity) FILTER (WHERE u.operation = 'direct') * 1000)::bigint, 0),
-       COALESCE((sum(u.quantity) FILTER (WHERE u.operation = 'indirect') * 1000)::bigint, 0),
-       COALESCE(sum(u.bags), 0)::bigint,
-       COALESCE(sum(` + wageExpr + `) * 100, 0)::bigint, count(u.id)::int, (count(u.id) FILTER (WHERE ` + wageExpr + ` IS NULL))::int
-  FROM handling_unloads u JOIN handling_gangs g ON g.id = u.gang_id JOIN handling_jobs j ON j.id = u.job_id
-  ` + wageRateJoin + `
- WHERE j.branch_id = $1 AND j.status <> 'cancelled' AND u.labour_id IS NULL AND u.work_date BETWEEN $2 AND $3 AND ($4::uuid IS NULL OR g.id = $4)
- GROUP BY g.id, g.code, g.name ORDER BY g.code`
-
-func scanWages(rows pgx.Rows) ([]gangWage, error) {
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (gangWage, error) {
-		var x gangWage
-		var d, in, wg int64
-		if err := r.Scan(&x.GangID, &x.Gang, &d, &in, &x.Bags, &wg, &x.Entries, &x.Unrated); err != nil {
-			return x, err
-		}
-		x.Direct, x.Indirect, x.Wages = q3(d), q3(in), tax.Money(wg)
-		return x, nil
-	})
-}
-
-// labourPreview lists each gang's unpaid wages for the period.
-func (h *Handler) labourPreview(w http.ResponseWriter, r *http.Request) {
-	q := begin(r)
-	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
-	from, to, f := periodArgs(r)
+	// Gang wages: one line for each work, unit and rate.
+	rows, err := tx.Query(q.ctx, `
+		SELECT g.id, g.code, g.supplier_id, u.operation, lr.basis, (lr.rate * 100)::bigint,
+		       (sum(CASE lr.basis WHEN 'BAG' THEN u.bags ELSE u.quantity END) * 1000)::bigint, count(*) FILTER (WHERE lr.rate IS NULL)::int
+		  FROM handling_unloads u JOIN handling_gangs g ON g.id = u.gang_id JOIN handling_jobs j ON j.id = u.job_id
+		  `+wageRateJoin+`
+		 WHERE u.job_id = $1 AND u.labour_id IS NULL
+		 GROUP BY g.id, g.code, g.supplier_id, u.operation, lr.basis, lr.rate ORDER BY g.code, u.operation`, job)
 	if err != nil {
-		f["branch"] = "Choose a branch."
+		return nil, err
 	}
-	if len(f) > 0 {
-		reply(w, r, f)
-		return
+	type gangBill struct {
+		code     string
+		supplier uuid.UUID
+		lines    []expenseLine
 	}
-	out := []gangWage{}
-	err = h.tx(q, ResLabour, authz.View, func(tx pgx.Tx) error {
-		if !q.branchAllowed(ResLabour, authz.View, branch) {
-			return errNoAccess
+	gangs := map[uuid.UUID]*gangBill{}
+	var order []uuid.UUID
+	for rows.Next() {
+		var gid, sup uuid.UUID
+		var code, op string
+		var basis *string
+		var rate *int64
+		var qty int64
+		var unrated int
+		if err := rows.Scan(&gid, &code, &sup, &op, &basis, &rate, &qty, &unrated); err != nil {
+			rows.Close()
+			return nil, err
 		}
-		rows, err := tx.Query(q.ctx, wagesSQL, branch, from, to, nil)
-		if err != nil {
-			return err
+		if unrated > 0 || basis == nil || rate == nil {
+			rows.Close()
+			return nil, problem(http.StatusConflict, "labour_rate_missing", "Gang "+code+" has unloading with no Labour Rate Master rate; set it first.")
 		}
-		out, err = scanWages(rows)
-		return err
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
+		if gangs[gid] == nil {
+			gangs[gid] = &gangBill{code: code, supplier: sup}
+			order = append(order, gid)
+		}
+		unit := map[string]string{"MT": "MT", "BAG": "BAG"}[*basis]
+		gangs[gid].lines = append(gangs[gid].lines, expenseLine{desc: fmt.Sprintf("%s unloading wages, rake %d (RR %s)", OPName[op], no, rr), qty: qty, rate: *rate, unitText: unit})
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"gangs": out})
-}
-
-// postLabour posts a gang's unpaid wages for the period as one journal and marks each unloading paid.
-func (h *Handler) postLabour(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, GangID, From, To string }
-	if !httpx.Decode(w, r, &in) {
-		return
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	q := begin(r)
-	f := fieldErrors{}
-	branch, err := uuid.Parse(in.BranchID)
-	if err != nil || !q.branchAllowed(ResLabour, authz.Approve, branch) {
-		f["branchId"] = "Choose a branch where you may post gang wages."
-	}
-	gang, err := uuid.Parse(in.GangID)
-	if err != nil {
-		f["gangId"] = "Choose the gang."
-	}
-	from, err1 := time.Parse("2006-01-02", in.From)
-	to, err2 := time.Parse("2006-01-02", in.To)
-	if err1 != nil || err2 != nil || to.Before(from) || to.After(istDate(time.Now())) {
-		f["from"] = "Give the period: to on or after from, and not after today."
-	}
-	if len(f) > 0 {
-		reply(w, r, f)
-		return
-	}
-	type posted struct {
-		ID      uuid.UUID `json:"id"`
-		EntryNo string    `json:"entryNo"`
-		Amount  string    `json:"amount"`
-	}
-	var out posted
-	err = h.tx(q, ResLabour, authz.Approve, func(tx pgx.Tx) error {
-		var labourAcc, payAcc uuid.UUID
-		err := tx.QueryRow(q.ctx, `SELECT labour_account_id, payable_account_id FROM handling_branches WHERE branch_id = $1`, branch).Scan(&labourAcc, &payAcc)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return problem(http.StatusConflict, "labour_accounts_missing", "Choose where gang wages are booked in Handling masters first.")
+	for _, gid := range order {
+		g := gangs[gid]
+		if labourItem == nil {
+			return nil, problem(http.StatusConflict, "labour_item_missing", "Choose the labour charges service item in H&T masters first.")
 		}
-		if err != nil {
-			return err
-		}
-		var gb uuid.UUID
-		var gcode, bcode string
-		if err := tx.QueryRow(q.ctx, `SELECT g.branch_id, g.code, b.code FROM handling_gangs g JOIN branches b ON b.id = g.branch_id WHERE g.id = $1 FOR UPDATE OF g`, gang).Scan(&gb, &gcode, &bcode); err != nil || gb != branch {
-			return fieldErrors{"gangId": "Choose a gang of the same branch."}
-		}
-		rows, err := tx.Query(q.ctx, wagesSQL, branch, from, to, gang)
-		if err != nil {
-			return err
-		}
-		list, err := scanWages(rows)
-		if err != nil {
-			return err
-		}
-		if len(list) > 0 && list[0].Unrated > 0 {
-			return problem(http.StatusConflict, "labour_rate_missing", fmt.Sprintf("%d unloading entries of this gang have no Labour Charges rate (or no bags where it pays by the bag); fix them first.", list[0].Unrated))
-		}
-		if len(list) == 0 || list[0].Wages == "0.00" {
-			return problem(http.StatusConflict, "no_wages", "The gang has no unpaid unloading in this period.")
-		}
-		amount, _ := tax.ParseFixed(list[0].Wages, tax.ScaleMoney)
-		if err := ledger.CheckOpen(q.ctx, tx, q.company, to); err != nil {
-			return postErr(err)
-		}
-		var seq int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) + 1 FROM handling_labour_bills WHERE gang_id = $1`, gang).Scan(&seq); err != nil {
-			return err
+		for i := range g.lines {
+			g.lines[i].item = *labourItem
 		}
 		id := uuid.New()
-		number := fmt.Sprintf("%s/HLW/%s/%s-%d", bcode, to.Format("20060102"), gcode, seq)
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_labour_bills (id, company_id, branch_id, gang_id, period_from, period_to, amount, entry_no, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9)`, id, q.company, branch, gang, from, to, tax.Money(amount), number, q.p.UserID); err != nil {
-			return err
+		entry := fmt.Sprintf("%s/HLW/R%d/%s", branchCode, no, g.code)
+		if c := countBills(q, tx, `SELECT count(*) FROM handling_labour_bills WHERE job_id = $1 AND gang_id = $2`, job, gid); c > 0 {
+			entry = fmt.Sprintf("%s-%d", entry, c+1)
 		}
-		tag, err := tx.Exec(q.ctx, `UPDATE handling_unloads u SET labour_id = $1 FROM handling_jobs j
-			WHERE j.id = u.job_id AND j.branch_id = $2 AND j.status <> 'cancelled' AND u.gang_id = $3 AND u.labour_id IS NULL AND u.work_date BETWEEN $4 AND $5`,
-			id, branch, gang, from, to)
+		bill, number, total, err := postExpenseBill(q, tx, ResLabour, expenseBill{branch: branch, supplier: g.supplier, day: day, key: entryKey("labour", id),
+			supplierRef: entry, reference: "RR " + rr, notes: fmt.Sprintf("Gang %s wages for rake %d (RR %s)", g.code, no, rr), lines: g.lines})
 		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_labour_bills (id, company_id, branch_id, job_id, gang_id, amount, entry_no, purchase_bill_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9)`, id, q.company, branch, job, gid, tax.Money(total), entry, bill, q.p.UserID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_unloads SET labour_id = $1 WHERE job_id = $2 AND gang_id = $3 AND labour_id IS NULL`, id, job, gid); err != nil {
+			return nil, err
+		}
+		made = append(made, number)
+	}
+
+	// Truck hire: one bill for each local transporter, or each truck hired direct; a line a truck.
+	rows, err = tx.Query(q.ctx, `
+		SELECT COALESCE(v.transporter_id, v.id), v.kind = 'transporter', COALESCE(t.supplier_id, v.supplier_id), COALESCE(t.code, v.vehicle_no),
+		       l.truck_no, COALESCE(l.challan_no, ''), l.hire_basis, (l.hire_rate * 100)::bigint,
+		       (CASE l.hire_basis WHEN 'MT' THEN l.quantity WHEN 'BAG' THEN l.bags ELSE 1 END * 1000)::bigint
+		  FROM handling_loads l JOIN handling_vehicles v ON v.id = l.vehicle_id LEFT JOIN handling_transporters t ON t.id = v.transporter_id
+		 WHERE l.job_id = $1 AND l.hire_amount IS NOT NULL AND l.hire_id IS NULL ORDER BY 4, l.load_date, l.created_at`, job)
+	if err != nil {
+		return nil, err
+	}
+	type hireBill struct {
+		transporter bool
+		supplier    uuid.UUID
+		name        string
+		lines       []expenseLine
+	}
+	hires := map[uuid.UUID]*hireBill{}
+	order = nil
+	for rows.Next() {
+		var pid, sup uuid.UUID
+		var isT bool
+		var name, truck, challan, basis string
+		var rate, qty int64
+		if err := rows.Scan(&pid, &isT, &sup, &name, &truck, &challan, &basis, &rate, &qty); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if hires[pid] == nil {
+			hires[pid] = &hireBill{transporter: isT, supplier: sup, name: name}
+			order = append(order, pid)
+		}
+		hires[pid].lines = append(hires[pid].lines, expenseLine{desc: fmt.Sprintf("Truck hire %s, challan %s, rake %d", truck, challan, no), qty: qty, rate: rate, unitText: basis})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, pid := range order {
+		hb := hires[pid]
+		if hireItem == nil {
+			return nil, problem(http.StatusConflict, "hire_item_missing", "Choose the truck hire service item in H&T masters first.")
+		}
+		for i := range hb.lines {
+			hb.lines[i].item = *hireItem
+		}
+		id := uuid.New()
+		entry := fmt.Sprintf("%s/HTH/R%d/%s", branchCode, no, strings.ReplaceAll(hb.name, " ", ""))
+		var transporter, vehicle *uuid.UUID
+		p := pid
+		if hb.transporter {
+			transporter = &p
+		} else {
+			vehicle = &p
+		}
+		if c := countBills(q, tx, `SELECT count(*) FROM handling_hire_bills WHERE job_id = $1 AND COALESCE(transporter_id, vehicle_id) = $2`, job, pid); c > 0 {
+			entry = fmt.Sprintf("%s-%d", entry, c+1)
+		}
+		bill, number, total, err := postExpenseBill(q, tx, ResLabour, expenseBill{branch: branch, supplier: hb.supplier, day: day, key: entryKey("hire", id),
+			supplierRef: entry, reference: "RR " + rr, notes: fmt.Sprintf("Truck hire for rake %d (RR %s)", no, rr), lines: hb.lines})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_hire_bills (id, company_id, branch_id, job_id, transporter_id, vehicle_id, amount, entry_no, purchase_bill_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10)`, id, q.company, branch, job, transporter, vehicle, tax.Money(total), entry, bill, q.p.UserID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_loads l SET hire_id = $1 FROM handling_vehicles v WHERE v.id = l.vehicle_id AND l.job_id = $2 AND l.hire_amount IS NOT NULL
+			AND l.hire_id IS NULL AND COALESCE(v.transporter_id, v.id) = $3`, id, job, pid); err != nil {
+			return nil, err
+		}
+		made = append(made, number)
+	}
+	return made, nil
+}
+
+func countBills(q *req, tx pgx.Tx, sql string, args ...any) int {
+	var n int
+	_ = tx.QueryRow(q.ctx, sql, args...).Scan(&n)
+	return n
+}
+
+// OPName names an unloading operation on a bill.
+var OPName = map[string]string{"direct": "Direct", "indirect": "Indirect"}
+
+// rakeExpenses makes the bills a closed or billed rake still lacks (after a bill was cancelled).
+func (h *Handler) rakeExpenses(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	q := begin(r)
+	var made []string
+	err = h.tx(q, ResLabour, authz.Approve, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		var status string
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, status FROM handling_jobs WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &status); err != nil {
 			return err
 		}
-		if int(tag.RowsAffected()) != list[0].Entries {
-			return problem(http.StatusConflict, "wages_changed", "The gang's unloading changed while the wages were posted; nothing was saved. Try again.")
+		if !q.branchAllowed(ResLabour, authz.Approve, branch) {
+			return errNoAccess
 		}
-		j := ledger.Journal{Company: q.company, Branch: branch, Source: SourceLabour, SourceID: id, Number: number, Date: to,
-			Narration: fmt.Sprintf("Handling gang %s wages %s to %s: Direct %s MT, Indirect %s MT", gcode, from.Format("02 Jan 2006"), to.Format("02 Jan 2006"), list[0].Direct, list[0].Indirect),
-			Lines: []ledger.JournalLine{
-				{Account: labourAcc, Branch: branch, Debit: amount, Narration: "Gang " + gcode + " wages"},
-				{Account: payAcc, Branch: branch, Credit: amount, Narration: "Owed to gang " + gcode},
-			}}
-		if err := ledger.PostJournal(q.ctx, tx, j, q.p.UserID); err != nil {
+		if status != "closed" && status != "billed" {
+			return problem(http.StatusConflict, "job_not_closed", "Gang and truck bills are made when the rake closes.")
+		}
+		var err error
+		made, err = postRakeExpenses(q, tx, id)
+		if err != nil {
 			return postErr(err)
 		}
-		q.audit(tx, "wages_posted", "handling_labour_bill", id.String(), map[string]any{"gang": gcode, "amount": tax.Money(amount), "entry": number})
-		out = posted{ID: id, EntryNo: number, Amount: tax.Money(amount)}
+		if len(made) == 0 {
+			return problem(http.StatusConflict, "nothing_to_post", "Every gang and hired truck of this rake is billed already.")
+		}
 		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, out)
+	httpx.JSON(w, http.StatusCreated, map[string]any{"bills": made})
 }
 
-func (h *Handler) labourBills(w http.ResponseWriter, r *http.Request) {
+// expenseBills lists the gang wage and truck hire bills of a branch, newest first.
+func (h *Handler) expenseBills(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
 	if err != nil {
@@ -206,28 +252,40 @@ func (h *Handler) labourBills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type row struct {
-		ID        uuid.UUID  `json:"id"`
-		Gang      string     `json:"gang"`
-		From      string     `json:"from"`
-		To        string     `json:"to"`
-		Amount    string     `json:"amount"`
-		EntryNo   *string    `json:"entryNo"`
-		JournalID *uuid.UUID `json:"journalId"`
+		ID        uuid.UUID `json:"id"`
+		Kind      string    `json:"kind"` // labour or hire
+		JobID     uuid.UUID `json:"jobId"`
+		JobNo     int       `json:"jobNo"`
+		Party     string    `json:"party"`
+		EntryNo   string    `json:"entryNo"`
+		BillID    uuid.UUID `json:"purchaseBillId"`
+		BillNo    *string   `json:"purchaseBillNo"`
+		Amount    string    `json:"amount"`
+		Paid      string    `json:"paid"`
+		Cancelled *string   `json:"cancelReason"`
+		Date      string    `json:"date"`
 	}
 	out := []row{}
 	err = h.tx(q, ResLabour, authz.View, func(tx pgx.Tx) error {
 		if !q.branchAllowed(ResLabour, authz.View, branch) {
 			return errNoAccess
 		}
-		rows, err := tx.Query(q.ctx, `SELECT b.id, g.code || ' ' || g.name, b.period_from::text, b.period_to::text, b.amount::text, b.entry_no,
-			(SELECT je.id FROM journal_entries je WHERE je.source = 'handling.labour' AND je.source_id = b.id AND je.reversal_of IS NULL LIMIT 1)
-			FROM handling_labour_bills b JOIN handling_gangs g ON g.id = b.gang_id WHERE b.branch_id = $1 ORDER BY b.created_at DESC LIMIT 200`, branch)
+		rows, err := tx.Query(q.ctx, `
+			SELECT x.id, x.kind, j.id, j.job_no, x.party, x.entry_no, p.id, p.bill_no, x.amount::text, p.amount_paid::text, x.cancel_reason, p.bill_date::text
+			  FROM (SELECT b.id, 'labour' AS kind, b.job_id, g.code || ' ' || g.name AS party, b.entry_no, b.purchase_bill_id, b.amount, b.cancel_reason, b.created_at
+			          FROM handling_labour_bills b JOIN handling_gangs g ON g.id = b.gang_id WHERE b.branch_id = $1
+			        UNION ALL
+			        SELECT b.id, 'hire', b.job_id, COALESCE(t.code || ' ' || t.name, v.vehicle_no || COALESCE(' (' || v.owner || ')', '')), b.entry_no, b.purchase_bill_id, b.amount, b.cancel_reason, b.created_at
+			          FROM handling_hire_bills b LEFT JOIN handling_transporters t ON t.id = b.transporter_id LEFT JOIN handling_vehicles v ON v.id = b.vehicle_id
+			         WHERE b.branch_id = $1) x
+			  JOIN handling_jobs j ON j.id = x.job_id JOIN purchase_bills p ON p.id = x.purchase_bill_id
+			 ORDER BY x.created_at DESC LIMIT 300`, branch)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Gang, &x.From, &x.To, &x.Amount, &x.EntryNo, &x.JournalID)
+			return x, r.Scan(&x.ID, &x.Kind, &x.JobID, &x.JobNo, &x.Party, &x.EntryNo, &x.BillID, &x.BillNo, &x.Amount, &x.Paid, &x.Cancelled, &x.Date)
 		})
 		return err
 	})
@@ -236,4 +294,63 @@ func (h *Handler) labourBills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"bills": out})
+}
+
+// cancelEntry cancels a wrong wage or hire bill (Rajan's D1 rule: reversed on the cancel date,
+// never edited). Its unloading or trucks wait for a new bill from the rake.
+func (h *Handler) cancelEntry(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(chi.URLParam(r, "billID"))
+		if err != nil {
+			reply(w, r, pgx.ErrNoRows)
+			return
+		}
+		var in struct{ Reason string }
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+		reason := strings.TrimSpace(in.Reason)
+		if len([]rune(reason)) < 3 || len([]rune(reason)) > 200 {
+			reply(w, r, fieldErrors{"reason": "Give the reason, 3 to 200 characters."})
+			return
+		}
+		lockSQL, cancelSQL, freeSQL := `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_labour_bills WHERE id = $1 FOR UPDATE`,
+			`UPDATE handling_labour_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`,
+			`UPDATE handling_unloads SET labour_id = NULL WHERE labour_id = $1`
+		if kind == "hire" {
+			lockSQL, cancelSQL, freeSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_hire_bills WHERE id = $1 FOR UPDATE`,
+				`UPDATE handling_hire_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`,
+				`UPDATE handling_loads SET hire_id = NULL WHERE hire_id = $1`
+		}
+		q := begin(r)
+		err = h.tx(q, ResLabour, authz.Approve, func(tx pgx.Tx) error {
+			var branch, bill uuid.UUID
+			var done bool
+			if err := tx.QueryRow(q.ctx, lockSQL, id).Scan(&branch, &done, &bill); err != nil {
+				return err
+			}
+			if !q.branchAllowed(ResLabour, authz.Approve, branch) {
+				return errNoAccess
+			}
+			if done {
+				return problem(http.StatusConflict, "already_cancelled", "This bill is already cancelled.")
+			}
+			if err := cancelExpenseBill(q, tx, bill, reason); err != nil {
+				return postErr(err)
+			}
+			if _, err := tx.Exec(q.ctx, cancelSQL, id, q.p.UserID, reason); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q.ctx, freeSQL, id); err != nil {
+				return err
+			}
+			q.audit(tx, kind+"_bill_cancelled", "handling_"+kind+"_bill", id.String(), map[string]any{"reason": reason})
+			return nil
+		})
+		if err != nil {
+			reply(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

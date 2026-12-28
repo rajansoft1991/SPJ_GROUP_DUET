@@ -5,8 +5,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
@@ -130,7 +132,7 @@ func (h *Handler) createLabourRate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, VehicleNo, Kind, Owner, Capacity string }
+	var in struct{ BranchID, VehicleNo, Kind, Owner, Capacity, TransporterID, SupplierID string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -145,9 +147,25 @@ func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
 		f["vehicleNo"] = "Give the registration number, such as JH02AB1234."
 	}
 	switch in.Kind {
-	case "own", "hired", "vendor":
+	case "own", "transporter", "direct", "vendor":
 	default:
-		f["kind"] = "Choose own, hired or the vendor's."
+		f["kind"] = "Choose own, from a local transporter, hired direct from the owner, or the vendor's."
+	}
+	var transporter *uuid.UUID
+	if in.Kind == "transporter" {
+		t, err := uuid.Parse(in.TransporterID)
+		if err != nil {
+			f["transporterId"] = "Choose the local transporter who provides it."
+		}
+		transporter = &t
+	}
+	var supplier *uuid.UUID
+	if in.Kind == "direct" {
+		s, err := uuid.Parse(in.SupplierID)
+		if err != nil {
+			f["supplierId"] = "Choose the owner's party ledger (a supplier): the truck's hire is owed there."
+		}
+		supplier = &s
 	}
 	owner := optText(in.Owner)
 	var capacity *string
@@ -161,8 +179,21 @@ func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
 	}
 	var id uuid.UUID
 	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_vehicles (company_id, branch_id, vehicle_no, kind, owner, capacity, created_by) VALUES ($1, $2, $3, $4, $5, $6::numeric, $7) RETURNING id`,
-			q.company, branch, no, in.Kind, owner, capacity, q.p.UserID).Scan(&id); err != nil {
+		if transporter != nil {
+			var tb uuid.UUID
+			var active bool
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, is_active FROM handling_transporters WHERE id = $1`, *transporter).Scan(&tb, &active); err != nil || tb != branch || !active {
+				return fieldErrors{"transporterId": "Choose an active transporter of the same branch."}
+			}
+		}
+		if supplier != nil {
+			if err := checkSupplier(q, tx, *supplier, "supplierId"); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_vehicles (company_id, branch_id, vehicle_no, kind, owner, capacity, transporter_id, supplier_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9) RETURNING id`,
+			q.company, branch, no, in.Kind, owner, capacity, transporter, supplier, q.p.UserID).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "vehicle_created", "handling_vehicle", id.String(), map[string]any{"vehicleNo": no, "kind": in.Kind})
@@ -228,6 +259,210 @@ func (h *Handler) createDistance(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q.audit(tx, "distance_created", "handling_distance", id.String(), map[string]any{"from": from, "toSite": toSite, "toPlace": place, "km": tax.FormatFixed(km, 1)})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// setActive switches a master on or off. An inactive master stays on the records that used it but
+// cannot be chosen for new work. Each kind has its own statement: the table never comes from the
+// request.
+func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ Active *bool }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if in.Active == nil {
+		reply(w, r, fieldErrors{"active": "Say whether it is active."})
+		return
+	}
+	kind := chi.URLParam(r, "kind")
+	var branchSQL, updateSQL string
+	switch kind {
+	case "sites":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_sites WHERE id = $1`, `UPDATE handling_sites SET is_active = $2 WHERE id = $1`
+	case "gangs":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_gangs WHERE id = $1`, `UPDATE handling_gangs SET is_active = $2 WHERE id = $1`
+	case "vehicles":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_vehicles WHERE id = $1`, `UPDATE handling_vehicles SET is_active = $2 WHERE id = $1`
+	case "transporters":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_transporters WHERE id = $1`, `UPDATE handling_transporters SET is_active = $2 WHERE id = $1`
+	case "distances":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_distances WHERE id = $1`, `UPDATE handling_distances SET is_active = $2 WHERE id = $1`
+	case "contracts":
+		branchSQL, updateSQL = `SELECT branch_id FROM handling_contracts WHERE id = $1`, `UPDATE handling_contracts SET is_active = $2 WHERE id = $1`
+	case "gang-types":
+		updateSQL = `UPDATE handling_gang_types SET is_active = $2 WHERE id = $1 AND company_id = $3`
+	case "services":
+		updateSQL = `UPDATE handling_services SET is_active = $2 WHERE id = $1 AND company_id = $3`
+	default:
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var tag pgconn.CommandTag
+		var err error
+		if branchSQL != "" {
+			var branch uuid.UUID
+			if err := tx.QueryRow(q.ctx, branchSQL, id).Scan(&branch); err != nil {
+				return err
+			}
+			if !q.branchAllowed(ResSetup, authz.Edit, branch) {
+				return errNoAccess
+			}
+			tag, err = tx.Exec(q.ctx, updateSQL, id, *in.Active)
+		} else {
+			tag, err = tx.Exec(q.ctx, updateSQL, id, *in.Active, q.company)
+		}
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		q.audit(tx, "master_active_set", "handling_"+strings.ReplaceAll(kind, "-", "_"), id.String(), map[string]any{"active": *in.Active})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// createTransporter adds a local transporter who provides trucks at the rake point, with its party
+// ledger. Its hire comes from the Truck Rate Master.
+func (h *Handler) createTransporter(w http.ResponseWriter, r *http.Request) {
+	var in struct{ BranchID, Code, Name, Phone, SupplierID string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err := uuid.Parse(in.BranchID)
+	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
+		f["branchId"] = "Choose a branch where you may set up H&T."
+	}
+	code := strings.ToUpper(strings.TrimSpace(in.Code))
+	if !codePattern.MatchString(code) {
+		f["code"] = "Use 1 to 20 capital letters, digits, - or _."
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" || len([]rune(name)) > 80 {
+		f["name"] = "Give the transporter's name, up to 80 characters."
+	}
+	sup, err := uuid.Parse(in.SupplierID)
+	if err != nil {
+		f["supplierId"] = "Choose the transporter's party ledger (a supplier)."
+	}
+	phone := optText(in.Phone)
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var id uuid.UUID
+	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		if err := checkSupplier(q, tx, sup, "supplierId"); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_transporters (company_id, branch_id, code, name, phone, supplier_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, q.company, branch, code, name, phone, sup, q.p.UserID).Scan(&id); err != nil {
+			return err
+		}
+		q.audit(tx, "transporter_created", "handling_transporter", id.String(), map[string]any{"code": code, "supplier": sup})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// checkSupplier refuses a party ledger that is not an active supplier of the company.
+func checkSupplier(q *req, tx pgx.Tx, id uuid.UUID, field string) error {
+	var active bool
+	if err := tx.QueryRow(q.ctx, `SELECT is_active FROM suppliers WHERE id = $1 AND company_id = $2`, id, q.company).Scan(&active); err != nil || !active {
+		return fieldErrors{field: "Choose an active supplier of this company as the party ledger."}
+	}
+	return nil
+}
+
+// createTruckRate sets the hire for a truck on a route, a tonne, a bag or a trip, from a date: for
+// one transporter's trucks, or (no transporter) for trucks hired direct and transporters without a
+// rate of their own.
+func (h *Handler) createTruckRate(w http.ResponseWriter, r *http.Request) {
+	var in struct{ BranchID, DistanceID, TransporterID, Basis, Rate, ValidFrom string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	q := begin(r)
+	f := fieldErrors{}
+	branch, err := uuid.Parse(in.BranchID)
+	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
+		f["branchId"] = "Choose a branch where you may set up H&T."
+	}
+	dist, err := uuid.Parse(in.DistanceID)
+	if err != nil {
+		f["distanceId"] = "Choose the route from the Distance Master."
+	}
+	var transporter *uuid.UUID
+	if strings.TrimSpace(in.TransporterID) != "" {
+		t, err := uuid.Parse(in.TransporterID)
+		if err != nil {
+			f["transporterId"] = "Choose the transporter, or leave it blank for every truck."
+		}
+		transporter = &t
+	}
+	basis := strings.ToUpper(strings.TrimSpace(in.Basis))
+	if basis != "MT" && basis != "BAG" && basis != "TRIP" {
+		f["basis"] = "Choose a tonne (MT), a bag or a trip."
+	}
+	rate := parseMoney(in.Rate, f, "rate", false)
+	from, err := time.Parse("2006-01-02", in.ValidFrom)
+	if err != nil {
+		f["validFrom"] = "Give the date the rate starts."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var id uuid.UUID
+	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		var db uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM handling_distances WHERE id = $1`, dist).Scan(&db); err != nil || db != branch {
+			return fieldErrors{"distanceId": "Choose a route of the same branch."}
+		}
+		if transporter != nil {
+			var tb uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM handling_transporters WHERE id = $1`, *transporter).Scan(&tb); err != nil || tb != branch {
+				return fieldErrors{"transporterId": "Choose a transporter of the same branch."}
+			}
+		}
+		// Hire already billed was worked out at the rate then in force.
+		var billed bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_loads l JOIN handling_vehicles v ON v.id = l.vehicle_id
+			WHERE l.distance_id = $1 AND l.hire_id IS NOT NULL AND l.load_date >= $2 AND ($3::uuid IS NULL OR v.transporter_id = $3))`, dist, from, transporter).Scan(&billed); err != nil {
+			return err
+		}
+		if billed {
+			return fieldErrors{"validFrom": "Truck hire on this route is already billed on or after this date; start the new rate after it."}
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_truck_rates (company_id, branch_id, distance_id, transporter_id, basis, rate, valid_from, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8) RETURNING id`, q.company, branch, dist, transporter, basis, tax.Money(rate), from, q.p.UserID).Scan(&id); err != nil {
+			return err
+		}
+		q.audit(tx, "truck_rate_set", "handling_truck_rate", id.String(), map[string]any{"route": dist, "transporter": transporter, "basis": basis, "rate": tax.Money(rate), "from": in.ValidFrom})
 		return nil
 	})
 	if err != nil {

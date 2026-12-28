@@ -52,6 +52,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Name      string    `json:"name"`
 		TypeID    uuid.UUID `json:"gangTypeId"`
 		Type      string    `json:"gangType"`
+		Party     string    `json:"party"`
 		Leader    *string   `json:"leader"`
 		Headcount int       `json:"headcount"`
 		Active    bool      `json:"active"`
@@ -81,12 +82,33 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		From      string     `json:"validFrom"`
 	}
 	type vehicle struct {
-		ID       uuid.UUID `json:"id"`
-		No       string    `json:"vehicleNo"`
-		Kind     string    `json:"kind"`
-		Owner    *string   `json:"owner"`
-		Capacity *string   `json:"capacity"`
-		Active   bool      `json:"active"`
+		ID          uuid.UUID  `json:"id"`
+		No          string     `json:"vehicleNo"`
+		Kind        string     `json:"kind"`
+		Owner       *string    `json:"owner"`
+		Capacity    *string    `json:"capacity"`
+		Active      bool       `json:"active"`
+		Transporter *string    `json:"transporter"`
+		TransportID *uuid.UUID `json:"transporterId"`
+		Party       *string    `json:"party"`
+	}
+	type transporter struct {
+		ID     uuid.UUID `json:"id"`
+		Code   string    `json:"code"`
+		Name   string    `json:"name"`
+		Phone  *string   `json:"phone"`
+		Party  string    `json:"party"`
+		Active bool      `json:"active"`
+	}
+	type truckRate struct {
+		ID          uuid.UUID  `json:"id"`
+		DistanceID  uuid.UUID  `json:"distanceId"`
+		Route       string     `json:"route"`
+		TransportID *uuid.UUID `json:"transporterId"`
+		Transporter string     `json:"transporter"`
+		Basis       string     `json:"basis"`
+		Rate        string     `json:"rate"`
+		From        string     `json:"validFrom"`
 	}
 	type distance struct {
 		ID       uuid.UUID  `json:"id"`
@@ -98,27 +120,26 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Active   bool       `json:"active"`
 	}
 	type contract struct {
-		ID         uuid.UUID `json:"id"`
-		Code       string    `json:"code"`
-		Name       string    `json:"name"`
-		CustomerID uuid.UUID `json:"customerId"`
-		Customer   string    `json:"customer"`
-		ValidFrom  string    `json:"validFrom"`
-		ValidTo    *string   `json:"validTo"`
-		FreeHours  int       `json:"freeHours"`
-		Active     bool      `json:"active"`
-		Rates      []rate    `json:"rates"`
-		id         uuid.UUID
+		ID           uuid.UUID `json:"id"`
+		Code         string    `json:"code"`
+		Name         string    `json:"name"`
+		CustomerID   uuid.UUID `json:"customerId"`
+		Customer     string    `json:"customer"`
+		ValidFrom    string    `json:"validFrom"`
+		ValidTo      *string   `json:"validTo"`
+		FreeHours    int       `json:"freeHours"`
+		TransportGST string    `json:"transportGst"`
+		Active       bool      `json:"active"`
+		Rates        []rate    `json:"rates"`
+		id           uuid.UUID
 	}
 	type settings struct {
-		LabourAccountID  uuid.UUID `json:"labourAccountId"`
-		LabourAccount    string    `json:"labourAccount"`
-		PayableAccountID uuid.UUID `json:"payableAccountId"`
-		PayableAccount   string    `json:"payableAccount"`
-	}
-	type account struct {
-		ID   uuid.UUID `json:"id"`
-		Name string    `json:"name"`
+		LabourItemID    *uuid.UUID `json:"labourItemId"`
+		HireItemID      *uuid.UUID `json:"hireItemId"`
+		DemurrageItemID *uuid.UUID `json:"demurrageItemId"`
+		WharfageItemID  *uuid.UUID `json:"wharfageItemId"`
+		RailwayID       *uuid.UUID `json:"railwaySupplierId"`
+		Railway         *string    `json:"railwaySupplier"`
 	}
 	out := map[string]any{}
 	err = h.tx(q, ResSetup, authz.View, func(tx pgx.Tx) error {
@@ -148,14 +169,14 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT g.id, g.code, g.name, g.gang_type_id, t.name, g.leader, g.headcount, g.is_active
-			FROM handling_gangs g JOIN handling_gang_types t ON t.id = g.gang_type_id WHERE g.branch_id = $1 ORDER BY g.code`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT g.id, g.code, g.name, g.gang_type_id, t.name, sp.code || ' ' || sp.name, g.leader, g.headcount, g.is_active
+			FROM handling_gangs g JOIN handling_gang_types t ON t.id = g.gang_type_id JOIN suppliers sp ON sp.id = g.supplier_id WHERE g.branch_id = $1 ORDER BY g.code`, branch)
 		if err != nil {
 			return err
 		}
 		gangs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gang, error) {
 			var x gang
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TypeID, &x.Type, &x.Leader, &x.Headcount, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TypeID, &x.Type, &x.Party, &x.Leader, &x.Headcount, &x.Active)
 		})
 		if err != nil {
 			return err
@@ -184,13 +205,15 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT id, vehicle_no, kind, owner, trim_scale(capacity)::text, is_active FROM handling_vehicles WHERE branch_id = $1 ORDER BY vehicle_no`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT v.id, v.vehicle_no, v.kind, v.owner, trim_scale(v.capacity)::text, v.is_active, t.name, v.transporter_id, sp.code || ' ' || sp.name
+			FROM handling_vehicles v LEFT JOIN handling_transporters t ON t.id = v.transporter_id LEFT JOIN suppliers sp ON sp.id = COALESCE(t.supplier_id, v.supplier_id)
+			WHERE v.branch_id = $1 ORDER BY v.vehicle_no`, branch)
 		if err != nil {
 			return err
 		}
 		vehicles, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (vehicle, error) {
 			var x vehicle
-			return x, r.Scan(&x.ID, &x.No, &x.Kind, &x.Owner, &x.Capacity, &x.Active)
+			return x, r.Scan(&x.ID, &x.No, &x.Kind, &x.Owner, &x.Capacity, &x.Active, &x.Transporter, &x.TransportID, &x.Party)
 		})
 		if err != nil {
 			return err
@@ -208,15 +231,63 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out["gangTypes"], out["labourRates"], out["vehicles"], out["distances"] = types, labour, vehicles, distances
-		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.is_active
+		rows, err = tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.phone, sp.code || ' ' || sp.name, t.is_active FROM handling_transporters t JOIN suppliers sp ON sp.id = t.supplier_id WHERE t.branch_id = $1 ORDER BY t.code`, branch)
+		if err != nil {
+			return err
+		}
+		transporters, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (transporter, error) {
+			var x transporter
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Phone, &x.Party, &x.Active)
+		})
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, `SELECT r.id, r.distance_id, f.code || ' → ' || COALESCE(ts.code || ' ' || ts.name, d.to_place) || ' (' || trim_scale(d.km) || ' km)',
+			r.transporter_id, COALESCE(t.name, 'Any truck'), r.basis, r.rate::text, r.valid_from::text
+			FROM handling_truck_rates r JOIN handling_distances d ON d.id = r.distance_id JOIN handling_sites f ON f.id = d.from_site_id
+			LEFT JOIN handling_sites ts ON ts.id = d.to_site_id LEFT JOIN handling_transporters t ON t.id = r.transporter_id
+			WHERE r.branch_id = $1 ORDER BY 3, 5, r.valid_from DESC`, branch)
+		if err != nil {
+			return err
+		}
+		truckRates, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (truckRate, error) {
+			var x truckRate
+			return x, r.Scan(&x.ID, &x.DistanceID, &x.Route, &x.TransportID, &x.Transporter, &x.Basis, &x.Rate, &x.From)
+		})
+		if err != nil {
+			return err
+		}
+		type pick struct {
+			ID   uuid.UUID `json:"id"`
+			Name string    `json:"name"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM suppliers WHERE company_id = $1 AND is_active ORDER BY code`, q.company)
+		if err != nil {
+			return err
+		}
+		suppliers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pick])
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, `SELECT id, code || ' ' || name || ' (SAC ' || COALESCE(hsn_code, '?') || ', GST ' || trim_scale(gst_rate) || '%)' FROM items
+			WHERE company_id = $1 AND is_active AND kind = 'service' ORDER BY code`, q.company)
+		if err != nil {
+			return err
+		}
+		serviceItems, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pick])
+		if err != nil {
+			return err
+		}
+		out["gangTypes"], out["labourRates"], out["vehicles"], out["distances"], out["transporters"] = types, labour, vehicles, distances, transporters
+		out["truckRates"], out["suppliers"], out["serviceItems"] = truckRates, suppliers, serviceItems
+		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active
 			FROM handling_contracts c JOIN customers cu ON cu.id = c.customer_id WHERE c.branch_id = $1 ORDER BY c.code`, branch)
 		if err != nil {
 			return err
 		}
 		contracts, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (contract, error) {
 			x := contract{Rates: []rate{}}
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.TransportGST, &x.Active)
 		})
 		if err != nil {
 			return err
@@ -237,9 +308,9 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			contracts[i].Rates = append(contracts[i].Rates, list...)
 		}
 		var st settings
-		err = tx.QueryRow(q.ctx, `SELECT hb.labour_account_id, la.code || ' ' || la.name, hb.payable_account_id, pa.code || ' ' || pa.name
-			FROM handling_branches hb JOIN accounts la ON la.id = hb.labour_account_id JOIN accounts pa ON pa.id = hb.payable_account_id
-			WHERE hb.branch_id = $1`, branch).Scan(&st.LabourAccountID, &st.LabourAccount, &st.PayableAccountID, &st.PayableAccount)
+		err = tx.QueryRow(q.ctx, `SELECT hb.labour_item_id, hb.hire_item_id, hb.demurrage_item_id, hb.wharfage_item_id, hb.railway_supplier_id, sp.code || ' ' || sp.name
+			FROM handling_branches hb LEFT JOIN suppliers sp ON sp.id = hb.railway_supplier_id WHERE hb.branch_id = $1`, branch).
+			Scan(&st.LabourItemID, &st.HireItemID, &st.DemurrageItemID, &st.WharfageItemID, &st.RailwayID, &st.Railway)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			out["settings"] = nil
@@ -248,29 +319,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		default:
 			out["settings"] = st
 		}
-		accounts := func(cond string) ([]account, error) {
-			rows, err := tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM accounts WHERE company_id = $1 AND is_active AND `+cond+` ORDER BY code`, q.company)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, func(r pgx.CollectableRow) (account, error) {
-				var x account
-				return x, r.Scan(&x.ID, &x.Name)
-			})
-		}
-		// The chart of accounts is made the first time it is needed; the wage account pickers need it.
-		if err := ledger.EnsureChart(q.ctx, tx, q.company); err != nil {
-			return err
-		}
-		exp, err := accounts(`group_code IN ('direct_expenses', 'indirect_expenses')`)
-		if err != nil {
-			return err
-		}
-		liab, err := accounts(`group_code IN ('payables', 'current_liabilities')`)
-		if err != nil {
-			return err
-		}
-		out["services"], out["sites"], out["gangs"], out["contracts"], out["expenseAccounts"], out["liabilityAccounts"] = services, sites, gangs, contracts, exp, liab
+		out["services"], out["sites"], out["gangs"], out["contracts"] = services, sites, gangs, contracts
 		return nil
 	})
 	if err != nil {
@@ -382,8 +431,8 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, Code, Name, Leader, GangTypeID string
-		Headcount                                int
+		BranchID, Code, Name, Leader, GangTypeID, SupplierID string
+		Headcount                                            int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -413,6 +462,10 @@ func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f["gangTypeId"] = "Choose the gang's group type."
 	}
+	sup, err := uuid.Parse(in.SupplierID)
+	if err != nil {
+		f["supplierId"] = "Choose the gang's party ledger (a supplier): its wage bills are owed there."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -423,9 +476,12 @@ func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM handling_gang_types WHERE id = $1 AND company_id = $2`, gtype, q.company).Scan(&active); err != nil || !active {
 			return fieldErrors{"gangTypeId": "Choose an active gang group type."}
 		}
+		if err := checkSupplier(q, tx, sup, "supplierId"); err != nil {
+			return err
+		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_gangs (id, company_id, branch_id, code, name, gang_type_id, leader, headcount, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			id, q.company, branch, code, name, gtype, leader, in.Headcount, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_gangs (id, company_id, branch_id, code, name, gang_type_id, supplier_id, leader, headcount, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, q.company, branch, code, name, gtype, sup, leader, in.Headcount, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "gang_created", "handling_gang", id.String(), map[string]any{"code": code})
@@ -446,9 +502,9 @@ type rateIn struct {
 
 func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, CustomerID, Code, Name, ValidFrom, ValidTo string
-		FreeHours                                            *int
-		Rates                                                []rateIn
+		BranchID, CustomerID, Code, Name, ValidFrom, ValidTo, TransportGST string
+		FreeHours                                                          *int
+		Rates                                                              []rateIn
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -484,6 +540,13 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 		to = &t
 	}
 	free := 9
+	gstMode := in.TransportGST
+	if gstMode == "" {
+		gstMode = "forward"
+	}
+	if gstMode != "forward" && gstMode != "rcm" {
+		f["transportGst"] = "Choose GST on transport: forward charge on our bill, or 5% under reverse charge (RCM)."
+	}
 	if in.FreeHours != nil {
 		free = *in.FreeHours
 	}
@@ -505,8 +568,8 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"customerId": "Choose an active client of this company."}
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, id, q.company, branch, cust, code, name, from, to, free, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, id, q.company, branch, cust, code, name, from, to, free, gstMode, q.p.UserID); err != nil {
 			return err
 		}
 		if err := saveRates(q, tx, id, rates); err != nil {
@@ -631,49 +694,57 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
-	var in struct{ LabourAccountID, PayableAccountID string }
+	var in struct{ LabourItemID, HireItemID, DemurrageItemID, WharfageItemID, RailwaySupplierID string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	q := begin(r)
-	f := fieldErrors{}
 	if !q.branchAllowed(ResSetup, authz.Edit, branch) {
 		reply(w, r, errNoAccess)
 		return
 	}
-	la, err := uuid.Parse(in.LabourAccountID)
-	if err != nil {
-		f["labourAccountId"] = "Choose the expense account gang wages are booked to."
+	f := fieldErrors{}
+	opt := func(v, field string) *uuid.UUID {
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		x, err := uuid.Parse(v)
+		if err != nil {
+			f[field] = "Choose from the list."
+		}
+		return &x
 	}
-	pa, err := uuid.Parse(in.PayableAccountID)
-	if err != nil {
-		f["payableAccountId"] = "Choose the account the gangs are owed in until paid."
-	}
+	items := map[string]*uuid.UUID{"labourItemId": opt(in.LabourItemID, "labourItemId"), "hireItemId": opt(in.HireItemID, "hireItemId"),
+		"demurrageItemId": opt(in.DemurrageItemID, "demurrageItemId"), "wharfageItemId": opt(in.WharfageItemID, "wharfageItemId")}
+	railway := opt(in.RailwaySupplierID, "railwaySupplierId")
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
-		check := func(id uuid.UUID, groups []string, field, msg string) error {
-			var g string
-			var active bool
-			if err := tx.QueryRow(q.ctx, `SELECT group_code, is_active FROM accounts WHERE id = $1 AND company_id = $2`, id, q.company).Scan(&g, &active); err != nil || !active || (g != groups[0] && g != groups[1]) {
-				return fieldErrors{field: msg}
+		for field, id := range items {
+			if id == nil {
+				continue
 			}
-			return nil
+			var kind string
+			var active bool
+			if err := tx.QueryRow(q.ctx, `SELECT kind, is_active FROM items WHERE id = $1 AND company_id = $2`, *id, q.company).Scan(&kind, &active); err != nil || kind != "service" || !active {
+				return fieldErrors{field: "Choose an active service item."}
+			}
 		}
-		if err := check(la, []string{"direct_expenses", "indirect_expenses"}, "labourAccountId", "Choose an active expense account."); err != nil {
+		if railway != nil {
+			if err := checkSupplier(q, tx, *railway, "railwaySupplierId"); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_branches (branch_id, company_id, labour_item_id, hire_item_id, demurrage_item_id, wharfage_item_id, railway_supplier_id, updated_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (branch_id) DO UPDATE SET labour_item_id = EXCLUDED.labour_item_id, hire_item_id = EXCLUDED.hire_item_id, demurrage_item_id = EXCLUDED.demurrage_item_id,
+			wharfage_item_id = EXCLUDED.wharfage_item_id, railway_supplier_id = EXCLUDED.railway_supplier_id, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+			branch, q.company, items["labourItemId"], items["hireItemId"], items["demurrageItemId"], items["wharfageItemId"], railway, q.p.UserID); err != nil {
 			return err
 		}
-		if err := check(pa, []string{"payables", "current_liabilities"}, "payableAccountId", "Choose an active liability account."); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_branches (branch_id, company_id, labour_account_id, payable_account_id, updated_by) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (branch_id) DO UPDATE SET labour_account_id = EXCLUDED.labour_account_id, payable_account_id = EXCLUDED.payable_account_id,
-			updated_by = EXCLUDED.updated_by, updated_at = now()`, branch, q.company, la, pa, q.p.UserID); err != nil {
-			return err
-		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"labourAccount": la, "payableAccount": pa})
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"labourItem": items["labourItemId"], "hireItem": items["hireItemId"], "railway": railway})
 		return nil
 	})
 	if err != nil {

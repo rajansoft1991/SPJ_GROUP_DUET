@@ -1,8 +1,9 @@
-// Package handling is Handling & Transporting (H&T), a plug-in business module (Duet, local demo): loading,
-// unloading, stacking and shifting of a client's goods at rake points, godowns and plants, by
-// labour gangs at a contract rate. A job collects the work by service and gang; a closed job is
-// billed as an approved sales invoice through the shared engines, and gang wages post as a journal
-// through the shared ledger. The module never writes Common's tables except through those engines.
+// Package handling is Handling & Transporting (H&T), a plug-in business module (Duet, local demo):
+// vendors' rakes unloaded by labour gangs Direct (wagon to truck) or Indirect (via the railway
+// platform), trucked to a warehouse or godown (custody) or to the vendor's party. A closed rake bills
+// the vendor as a posted sales invoice, and makes a posted purchase bill for each gang, each hired
+// truck's transporter or owner and each railway charge, all through the shared engines. The module
+// writes Common's tables only through those engines.
 package handling
 
 import (
@@ -26,7 +27,6 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
-	"spjerp/internal/ledger"
 	"spjerp/internal/modguard"
 	"spjerp/internal/plugin"
 	"spjerp/internal/tax"
@@ -48,9 +48,6 @@ const (
 	ResLabour = "handling.labour"
 )
 
-// SourceLabour is a gang's wages for a period, posted as one journal.
-const SourceLabour = "handling.labour"
-
 var codePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,19}$`)
 
 func init() {
@@ -65,7 +62,7 @@ func init() {
 	})
 	modguard.Register(Code, offGuard)
 	modguard.RegisterCancel(cancelGuard)
-	ledger.RegisterSource(SourceLabour, "Handling gang wages")
+
 }
 
 // Handler serves the module's routes under /c/{companyID}/handling.
@@ -82,7 +79,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/gangs", h.createGang)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/labour-rates", h.createLabourRate)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/vehicles", h.createVehicle)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/transporters", h.createTransporter)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/truck-rates", h.createTruckRate)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/distances", h.createDistance)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/masters/{kind}/{id}/active", h.setActive)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/contracts", h.createContract)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/contracts/{contractID}/rates", h.setRates)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
@@ -97,6 +97,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/loads/{entryID}", h.deleteEntry("loads"))
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/release", h.releaseJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/close", h.closeJob)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/railway-charges", h.addRailwayCharge)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/cancel", h.cancelJob)
 		// Vendor goods in custody: platform and godowns, and deliveries out of a godown
 		r.With(authz.Require(ResJob, authz.View)).Get("/custody", h.custody)
@@ -104,16 +105,18 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
 		// Billing
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
-		// Gang wages
-		r.With(authz.Require(ResLabour, authz.View)).Get("/labour", h.labourPreview)
-		r.With(authz.Require(ResLabour, authz.Approve)).Post("/labour", h.postLabour)
-		r.With(authz.Require(ResLabour, authz.View)).Get("/labour/bills", h.labourBills)
+		// Gang wages and truck hire: purchase bills made when a rake closes
+		r.With(authz.Require(ResLabour, authz.View)).Get("/expense-bills", h.expenseBills)
+		r.With(authz.Require(ResLabour, authz.Approve)).Post("/jobs/{jobID}/expenses", h.rakeExpenses)
+		r.With(authz.Require(ResLabour, authz.Approve)).Post("/labour/bills/{billID}/cancel", h.cancelEntry("labour"))
+		r.With(authz.Require(ResLabour, authz.Approve)).Post("/hire/bills/{billID}/cancel", h.cancelEntry("hire"))
 		// Reports
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/jobs", h.jobRegister)
 		r.With(authz.Require(ResBill, authz.View)).Get("/reports/clients", h.clientReport)
 		r.With(authz.Require(ResLabour, authz.View)).Get("/reports/gangs", h.gangReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/turnaround", h.turnaround)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vehicles", h.vehicleReport)
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/railway", h.railwayReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vouchers", h.vouchers)
 	})
 }
@@ -250,7 +253,7 @@ func reply(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, pgx.ErrNoRows):
 		httpx.Fail(w, http.StatusNotFound, "not_found", "This entry was not found.")
 	case errors.As(err, &pg) && pg.Code == "23505":
-		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fieldErrors{"code": "This code already exists here."})
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", duplicateField(pg.ConstraintName))
 	default:
 		httpx.Internal(w, r, err)
 	}
@@ -335,7 +338,7 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 		return "", err
 	}
 	var no int
-	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1`, id).Scan(&no)
+	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1 OR transport_invoice_id = $1`, id).Scan(&no)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -343,4 +346,21 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 		return "", err
 	}
 	return fmt.Sprintf("Handling rake %d was billed on this invoice, so it cannot be cancelled here. Correct it with a credit note.", no), nil
+}
+
+// duplicateField says which field repeats an existing record, by the unique index it hit.
+func duplicateField(constraint string) fieldErrors {
+	switch constraint {
+	case "handling_jobs_rr_key":
+		return fieldErrors{"rrNo": "A rake with this RR number is already entered at this branch."}
+	case "handling_vehicles_no_key":
+		return fieldErrors{"vehicleNo": "This vehicle is already in the Vehicle Master."}
+	case "handling_distances_site_key", "handling_distances_place_key":
+		return fieldErrors{"toSiteId": "This route is already in the Distance Master."}
+	case "handling_labour_rates_key":
+		return fieldErrors{"validFrom": "This gang type already has a rate for this work, place and date."}
+	case "handling_wagons_job_id_wagon_no_key":
+		return fieldErrors{"wagonNo": "This wagon is already on the rake."}
+	}
+	return fieldErrors{"code": "This code already exists here."}
 }
