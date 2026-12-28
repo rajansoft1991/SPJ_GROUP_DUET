@@ -17,8 +17,9 @@ export function MenuStyleSwitch({ className, full = false }: { className?: strin
   const { style, setStyle } = useNav();
   const { companyId } = useCompany();
   const pathname = usePathname();
-  // Master Dashboard has its own menu. The Business / Modules switch belongs to Business Operations.
-  if (areaOfPath(pathname.replace(`/c/${companyId}/`, "")) === "masters") return null;
+  // Master Dashboard and Admin Dashboard have their own menus. The Business / Modules switch belongs to Business Operations.
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
+  if (area === "masters" || area === "admin") return null;
   return (
     <div className={cn("flex items-center gap-2", className)}>
       {full && <span className="text-[0.75rem] font-medium text-muted-foreground">Menu</span>}

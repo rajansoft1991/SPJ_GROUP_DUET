@@ -4,8 +4,8 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight, Database } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
-import { navSections, resolveActive } from "@/lib/navigation";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
+import { adminMenu, masterMenu, navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -69,7 +69,7 @@ const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 h
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
 export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
   const pathname = usePathname();
@@ -97,6 +97,11 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
   const opsActive = isActive(OPERATIONS_HOME.path);
   const mastersActive = isActive("masters");
   const masterInMenu = menu.some((g) => g.items.some((i) => i.path === "masters"));
+  const showMasters = !masterInMenu && masterMenu(perms).length > 0;
+  const AdminIcon = ADMIN_HOME.icon;
+  const adminActive = isActive(ADMIN_HOME.path);
+  const adminInMenu = menu.some((g) => g.items.some((i) => i.path === "admin"));
+  const showAdmin = !adminInMenu && adminMenu(perms).length > 0;
 
   return (
     <div className="space-y-5">
@@ -113,7 +118,7 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
             {!collapsed && <span className="truncate">{DASHBOARD.title}</span>}
           </Link>
         </Tooltip>
-        {!masterInMenu && (
+        {showMasters && (
           <Tooltip content="Master Dashboard" disabled={!collapsed}>
             <Link
               href={href("masters")}
@@ -137,6 +142,19 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
             {!collapsed && <span className="truncate">{OPERATIONS_HOME.title}</span>}
           </Link>
         </Tooltip>
+        {showAdmin && (
+          <Tooltip content={ADMIN_HOME.title} disabled={!collapsed}>
+            <Link
+              href={href(ADMIN_HOME.path)}
+              onClick={onNavigate}
+              className={cn(itemBase, adminActive && itemActive, collapsed && "justify-center px-0")}
+              aria-current={adminActive ? "page" : undefined}
+            >
+              <AdminIcon className="size-[1.125rem] shrink-0" />
+              {!collapsed && <span className="truncate">{ADMIN_HOME.title}</span>}
+            </Link>
+          </Tooltip>
+        )}
       </div>
 
       {navSections(menu).map((section) => (

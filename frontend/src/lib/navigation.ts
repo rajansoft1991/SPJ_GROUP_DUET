@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -66,13 +66,38 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
   }).filter((g) => g.items.length > 0);
 }
 
-/** Business Operations menu for a style. Master Dashboard pages are not listed here. */
+const REPORT_REGISTER = new Set<string>(REPORT_REGISTERS);
+const REPORT_ORDER = [
+  "reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing",
+  "reports.inventory", "inventory.godown-stock", "inventory.ledger",
+  "reports.finance", "reports.gst", "finance.daybook", "finance.tds",
+  "reports.consolidated", "sales.einvoices", "sales.ewaybills",
+];
+
+/** Business Operations menu: module groups for vouchers, and Reports for reports and reporting registers. */
 export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
-  const menu = style === "business" ? businessMenu(p, ctx) : visibleAreaMenu(p, "operations");
-  if (style !== "business") return menu;
-  return menu
-    .map((g) => ({ ...g, items: g.items.filter((i) => i.create || DESTINATIONS.find((d) => d.key === i.key)?.area !== "masters") }))
-    .filter((g) => g.items.length > 0);
+  if (!p) return [];
+  const registers: MenuItem[] = [];
+  const groups = visibleAreaMenu(p, "operations").flatMap((g) => {
+    const keep = g.items.filter((i) => {
+      if (!REPORT_REGISTER.has(i.key)) return true;
+      registers.push(i);
+      return false;
+    });
+    return keep.length ? [{ ...g, items: keep }] : [];
+  });
+  const reports = groups.find((g) => g.key === "reports");
+  if (reports || registers.length) {
+    const items = [...(reports?.items ?? []), ...registers].sort((a, b) => REPORT_ORDER.indexOf(a.key) - REPORT_ORDER.indexOf(b.key));
+    if (reports) reports.items = items;
+    else groups.push({ key: "reports", title: "Reports", module: "reports", icon: MENU.find((g) => g.key === "reports")!.icon, sectionId: "insights", items });
+  }
+  if (style !== "business") return groups.filter((g) => g.items.length > 0);
+  const branchId = ctx?.branchId ?? null;
+  return groups.map((g) => {
+    const creates = ACTIONS_NEW.filter((a) => mayCreate(p, a, branchId) && DESTINATIONS.find((d) => d.key === a.of)?.module === g.module && g.key !== "reports");
+    return { ...g, items: [...creates, ...g.items] };
+  }).filter((g) => g.items.length > 0);
 }
 
 /** Master Dashboard menu: Party Masters and the group's shared masters. */
@@ -80,9 +105,16 @@ export function masterMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   return visibleAreaMenu(p, "masters");
 }
 
+/** Admin Dashboard menu: organisation, users, roles, audit, backup and module control. */
+export function adminMenu(p: PermissionsResponse | undefined): MenuGroup[] {
+  return visibleAreaMenu(p, "admin");
+}
+
 /** The menu shown for a style and area. A style never adds a page the other style cannot open. */
 export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null, area: MenuArea = "operations"): MenuGroup[] {
-  return area === "masters" ? masterMenu(p) : operationsMenu(style, p, ctx);
+  if (area === "masters") return masterMenu(p);
+  if (area === "admin") return adminMenu(p);
+  return operationsMenu(style, p, ctx);
 }
 
 /** Search entries: every page and create entry point the user may use, once each, whatever the menu style. */

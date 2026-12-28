@@ -12,7 +12,7 @@ file must be corrected in the same PR.
   and search (`searchEntries`) are all derived from those two tables. Nothing is defined twice.
 - The menu style changes only how these are grouped. It grants nothing: each entry is shown only when the same rule
   as before allows it, and the server still checks every request.
-- Master Dashboard (`masters`) and Business Operations (`operations`) are separate pages. Master Dashboard lists Party Masters and group masters. Business Operations lists sales, purchase, stock, finance and Reports, including E-Documents. Routes and rights of the moved pages are unchanged. Invoice generate and cancel stay on the invoice.
+- Master Dashboard (`masters`), Business Operations (`operations`) and Admin Dashboard (`admin`) are separate pages and menus. Master Dashboard lists Party Masters and the other masters. Business Operations lists vouchers and approvals by module, and Reports, including reporting registers and E-Documents. Admin Dashboard lists organisation, users, roles, audit, backup and Business Modules. Routes and rights of the moved pages are unchanged. Invoice generate and cancel stay on the invoice.
 
 ## 2. Rules every entry follows (as tested)
 

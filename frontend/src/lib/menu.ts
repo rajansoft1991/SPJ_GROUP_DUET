@@ -137,9 +137,10 @@ export type MenuGroup = {
 
 export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
 export const OPERATIONS_HOME = { title: "Business Operations", path: "operations", icon: BriefcaseBusiness };
+export const ADMIN_HOME = { title: "Admin Dashboard", path: "admin", icon: Settings };
 
-/** Where the page is listed. Masters pages use the Master Dashboard menu; the rest use Business Operations. */
-export type MenuArea = "masters" | "operations";
+/** Where the page is listed: Master Dashboard, Business Operations, or Admin Dashboard. */
+export type MenuArea = "masters" | "operations" | "admin";
 
 export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection; area: MenuArea; place?: "party" | "edocuments" };
 
@@ -229,20 +230,22 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "party", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, area: "masters", place: "party", description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
   d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
   // Group Business (group administrators)
-  d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, description: "The group's name and the whole tree from categories down to branches." }),
-  d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Top level such as Trading or Services, with default modules." }),
-  d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, description: "Second level inside a business category." }),
-  d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, description: "Third level, such as Fixed Pump or Wholesale." }),
-  d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, description: "Companies of the group, their types of business and locations." }),
-  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, description: "Branch locations of the companies, each kept by its own company." }),
+  d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, area: "admin", description: "The group's name and the whole tree from categories down to branches." }),
+  d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
+  d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Second level inside a business category." }),
+  d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, area: "admin", description: "Third level, such as Fixed Pump or Wholesale." }),
+  d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, area: "admin", description: "Companies of the group, their types of business and locations." }),
+  d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, area: "admin", description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
-  d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, description: "Legal details, numbering and defaults." }),
-  d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, description: "Branches, plants, warehouses and stores." }),
-  d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, description: "Who can sign in, and their grants here." }),
-  d("admin", "admin", "company", { key: "admin.roles", title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, description: "Bundles of permissions given to users." }),
-  d("admin", "admin", "company", { key: "admin.audit", title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, description: "Who did what, and when." }),
-  d("admin", "admin", "company", { key: "admin.recycle-bin", title: "Recycle Bin", path: "admin/recycle-bin", resource: "admin.recycle_bin", icon: Trash2, description: "Deleted vouchers and closed masters, ready to restore." }),
-  d("admin", "admin", "platform", { key: "admin.backups", title: "Database Backup", path: "admin/backups", resource: "admin.company", icon: DatabaseBackup, superAdminOnly: true, description: "Make, download and restore backups of the whole database." }),
+  d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
+  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Switch this company's modules on or off. The same control as Company settings." }),
+  d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
+  d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
+  d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, area: "admin", description: "Who can sign in, and their grants here." }),
+  d("admin", "admin", "company", { key: "admin.roles", title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, area: "admin", description: "Bundles of permissions given to users." }),
+  d("admin", "admin", "company", { key: "admin.audit", title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, area: "admin", description: "Who did what, and when." }),
+  d("admin", "admin", "company", { key: "admin.recycle-bin", title: "Recycle Bin", path: "admin/recycle-bin", resource: "admin.recycle_bin", icon: Trash2, area: "admin", description: "Deleted vouchers and closed masters, ready to restore." }),
+  d("admin", "admin", "platform", { key: "admin.backups", title: "Database Backup", path: "admin/backups", resource: "admin.company", icon: DatabaseBackup, superAdminOnly: true, area: "admin", description: "Make, download and restore backups of the whole database." }),
 ];
 
 /**
@@ -326,29 +329,57 @@ const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
 const MASTER_PATHS = ["masters", "sales/customers", "purchase/suppliers", "inventory/items", "inventory/godowns", "manufacturing/boms", "finance/accounts", "finance/cost-centres", "finance/years", "hr/employees", "payroll/settings"];
 
-/** Reports → E-Documents: the heading shown once, above the first e-invoice or e-way bill in that menu. */
+/** Reporting registers that sit under Business Operations → Reports, with the other reports. */
+export const REPORT_REGISTERS = ["finance.daybook", "finance.tds", "inventory.godown-stock", "inventory.ledger"] as const;
+
+const REPORT_HEADING: Record<string, string> = {
+  "reports.sales": "Sales",
+  "reports.receivable-ageing": "Sales",
+  "reports.purchase": "Purchase",
+  "reports.payable-ageing": "Purchase",
+  "reports.inventory": "Stock",
+  "inventory.godown-stock": "Stock",
+  "inventory.ledger": "Stock",
+  "reports.finance": "Finance",
+  "reports.gst": "Finance",
+  "finance.daybook": "Finance",
+  "finance.tds": "Finance",
+  "reports.consolidated": "Other reports",
+};
+
+/** Reports headings, including E-Documents, shown once above the first item of that group. */
 export function menuHeading(items: MenuItem[], index: number): string | null {
-  if (BY_KEY.get(items[index]?.key ?? "")?.place !== "edocuments") return null;
-  if (index > 0 && BY_KEY.get(items[index - 1].key)?.place === "edocuments") return null;
-  return "E-Documents";
+  const key = items[index]?.key ?? "";
+  if (BY_KEY.get(key)?.place === "edocuments") {
+    if (index > 0 && BY_KEY.get(items[index - 1].key)?.place === "edocuments") return null;
+    return "E-Documents";
+  }
+  const heading = REPORT_HEADING[key];
+  if (!heading) return null;
+  if (index > 0 && REPORT_HEADING[items[index - 1].key] === heading) return null;
+  return heading;
 }
 
-/** The menu a company path belongs to. Master screens use Master Dashboard. */
+/** The menu a company path belongs to. */
 export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
+  if (clean === "admin" || clean.startsWith("admin/")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";
 }
 
 
 /** Whether the user may open the page: module on, and VIEW where the rules say. */
-export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "key" | "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">) {
+export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem, "key" | "resource" | "groupOnly" | "superAdminOnly" | "anyMaster">): boolean {
   // Party Masters stay on the sales and purchase rights. The dashboard also opens for those rights,
   // so a user who can see customers is not asked for a group-master or administration right.
   if (i.key === "masters.dashboard") {
     const group = moduleEnabled(p, "admin") && !!i.anyMaster?.some((r) => !!p.permissions[r]?.includes("VIEW"));
     const companyMaster = DESTINATIONS.some((d) => d.area === "masters" && d.key !== "masters.dashboard" && d.scope !== "group-master" && mayOpen(p, d.module, d));
     return group || companyMaster;
+  }
+  if (i.key === "admin.dashboard") {
+    return moduleEnabled(p, "admin") && DESTINATIONS.some((d) => d.area === "admin" && d.key !== "admin.dashboard" && mayOpen(p, d.module, d));
   }
   if (!moduleEnabled(p, module)) return false;
   // Administration is company-wide only: a grant limited to one branch never opens it.

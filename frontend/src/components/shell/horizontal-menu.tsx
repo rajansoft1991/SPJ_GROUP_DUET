@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
-import { orderedGroups } from "@/lib/navigation";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
+import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -17,7 +17,7 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
   const current = useActiveItem(menu);
@@ -32,7 +32,7 @@ export function HorizontalMenu() {
           {DASHBOARD.title}
           {dashActive && <ActiveBar />}
         </Link>
-        {!menu.some((g) => g.items.some((i) => i.path === "masters")) && (
+        {!menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0 && (
           <Link href={href("masters")} className={cn(tab, isActive("masters") && tabActive, "relative")} aria-current={isActive("masters") ? "page" : undefined}>
             Master Dashboard
             {isActive("masters") && <ActiveBar />}
@@ -42,6 +42,12 @@ export function HorizontalMenu() {
           {OPERATIONS_HOME.title}
           {isActive(OPERATIONS_HOME.path) && <ActiveBar />}
         </Link>
+        {!menu.some((g) => g.items.some((i) => i.path === "admin")) && adminMenu(perms).length > 0 && (
+          <Link href={href(ADMIN_HOME.path)} className={cn(tab, isActive(ADMIN_HOME.path) && tabActive, "relative")} aria-current={isActive(ADMIN_HOME.path) ? "page" : undefined}>
+            {ADMIN_HOME.title}
+            {isActive(ADMIN_HOME.path) && <ActiveBar />}
+          </Link>
+        )}
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
           const Icon = g.icon;

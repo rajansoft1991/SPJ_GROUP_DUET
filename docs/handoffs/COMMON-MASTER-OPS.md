@@ -2,11 +2,12 @@
 
 | Field | Entry |
 |---|---|
-| Assignment | Master Dashboard and Business Operations as separate pages and menus. Party Masters, remaining masters, Reports → E-Documents. |
+| Assignment | Three dashboards: Master Dashboard, Business Operations and Admin Dashboard, each with its own page and menu. |
 | Branch | Pushed as `cursor-common-master-ops-uat-9bfb` from main after #129. The remote branch `cursor` blocks the `cursor/` prefix. |
 | Previous pushed SHA | `1a0e3cd006d28d71e4d8f4d5a1367d9fda4baa08` |
 | CI on that SHA | Frontend lint failed on an unescaped apostrophe in the company dashboard. Backend `TestRepositoryBoundaries` failed because `app/c/[companyId]/operations` had no owning module. Frontend tests did not run on that SHA. |
-| This checkpoint | Keeps villages, panchayats, towns and post offices that share an official name when the source codes differ, stores a numeric police confidence, lists coordinate post offices with parent and PIN, and documents the server import when the browser times out. |
+| This checkpoint | ERP home opens Master Dashboard, Business Operations and Admin Dashboard. Masters stay on Master Dashboard. Vouchers and reports stay on Business Operations, grouped by module, with reporting registers and E-Documents under Reports. Administration and the existing company module switches stay on Admin Dashboard. |
+| Business Modules not yet in Common | Specific Business install and remove are not built. Branch-wise module ON/OFF is not built. The company module switch already on Company settings is reused on Admin → Business Modules. No dummy buttons. Petroleum stays on the Duet demo. |
 | Current developer | Cursor |
 | Records and rights | Routes, party records, links and permissions unchanged. Group masters stay independent of company, branch and financial year. |
 | Petroleum | Not included. |

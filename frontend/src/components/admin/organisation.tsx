@@ -1046,7 +1046,7 @@ function TypesCard({ s }: { s: CompanySettings }) {
   );
 }
 
-function ModulesCard({ s }: { s: CompanySettings }) {
+export function ModulesCard({ s }: { s: CompanySettings }) {
   const { call, refresh } = useAdminCall();
   const save = useMutation({
     mutationFn: ({ m, value }: { m: ModuleRow; value: boolean | null }) => call("company/modules", "PUT", { modules: { [m.code]: value } }),

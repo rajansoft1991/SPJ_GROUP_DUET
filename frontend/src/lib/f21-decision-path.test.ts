@@ -30,7 +30,7 @@ const VIEWS: { view: string; ctx: { branchId: string | null } }[] = [
 const STYLES: MenuStyle[] = ["modules", "business"];
 
 const bothMenus = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
-  [...menuFor(style, p, ctx, "operations"), ...menuFor(style, p, ctx, "masters")];
+  [...menuFor(style, p, ctx, "operations"), ...menuFor(style, p, ctx, "masters"), ...menuFor(style, p, ctx, "admin")];
 const pages = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
   bothMenus(p, style, ctx).flatMap((g) => g.items.filter((i) => !i.create).map((i) => i.key)).sort();
 const entries = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>

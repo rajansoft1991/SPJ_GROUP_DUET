@@ -1,0 +1,63 @@
+"use client";
+
+import Link from "next/link";
+import { adminMenu } from "@/lib/navigation";
+import { useAdmin, type CompanySettings } from "@/lib/admin";
+import { useDocumentTitle } from "@/lib/use-document-title";
+import { buttonClass } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/display";
+import { AdminPage, Loaded } from "@/components/admin/shared";
+import { ModulesCard } from "@/components/admin/organisation";
+import { useCompany } from "@/components/shell/context";
+import { PageHeader } from "@/components/shell/page-header";
+
+/** Admin Dashboard: organisation, users, roles, audit, backup and the existing module switches. */
+export function AdminDashboardView() {
+  const { company, perms, href } = useCompany();
+  useDocumentTitle(`Admin Dashboard · ${company.name} · SPJ GROUP ERP`);
+  const groups = adminMenu(perms);
+  if (groups.length === 0) {
+    return (
+      <Card className="mx-auto mt-10 max-w-lg">
+        <CardBody className="py-12 text-center text-sm text-muted-foreground">You cannot open Admin Dashboard</CardBody>
+      </Card>
+    );
+  }
+  return (
+    <>
+      <PageHeader
+        title="Admin Dashboard"
+        description="Organisation setup, company and branch settings, users, roles, audit, backup and module control."
+        crumbs={[{ label: "Admin Dashboard" }]}
+      />
+      <div className="grid gap-4 lg:grid-cols-2">
+        {groups.map((g) => (
+          <Card key={g.key} data-admin-group={g.key}>
+            <CardHeader title={g.title} />
+            <CardBody className="flex flex-wrap gap-2">
+              {g.items.filter((i) => i.path !== "admin").map((i) => (
+                <Link key={i.key} href={href(i.path)} className={buttonClass("outline", "sm")}>
+                  {i.title}
+                </Link>
+              ))}
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Admin → Business Modules: the company module switches already used on Company settings. */
+export function BusinessModulesView() {
+  const settings = useAdmin<CompanySettings>("company");
+  return (
+    <AdminPage
+      resource="admin.company"
+      title="Business Modules"
+      description="Modules come from the types of business. A group administrator can switch one on or off for this company. Specific Business install and remove are not available in Common yet."
+    >
+      <Loaded query={settings} rows={6}>{(s) => <ModulesCard s={s} />}</Loaded>
+    </AdminPage>
+  );
+}

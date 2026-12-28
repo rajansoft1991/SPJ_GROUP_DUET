@@ -62,13 +62,13 @@ function CompanyMasterDashboard() {
     <>
       <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Operations." crumbs={[{ label: "Master Dashboard" }]} />
       <CompanyMasterSections href={href} />
-      {group ? <DashboardBody /> : null}
+      {group ? <DashboardBody hide={["parties"]} /> : null}
     </>
   );
 }
 
 const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
-  { title: "Party Masters", keys: ["sales.customers", "purchase.suppliers"], testId: "party-masters" },
+  { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers"], testId: "party-masters" },
   { title: "Product masters", keys: ["inventory.items", "manufacturing.boms"], testId: "product-masters" },
   { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
 ];
@@ -105,12 +105,14 @@ function CompanyMasterSections({ href }: { href: (path: string) => string }) {
   );
 }
 
-function DashboardBody() {
+function DashboardBody({ hide = [] }: { hide?: string[] }) {
   const query = useMasters<MasterDashboard>("");
   const { href } = useMasterScope();
   return (
     <Loaded query={query}>
-      {(d) => (
+      {(d) => {
+        const masters = d.masters.filter((m) => !hide.includes(m.key));
+        return (
         <div className="space-y-4">
           <Alert tone="info" title={`Group: ${d.group.name}`}>
             {d.group.companies === 1 ? "1 company uses" : `${d.group.companies} companies use`} these lists. A change made here
@@ -122,9 +124,9 @@ function DashboardBody() {
                 You do not have the right to view any group master yet.
               </EmptyState>
             </Card>
-          ) : (
+          ) : masters.length === 0 ? null : (
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {d.masters.map((m) => (
+              {masters.map((m) => (
                 <Card key={m.key} className="flex flex-col" data-master={m.key}>
                   <CardHeader title={m.title} description={rightsLabel(m.can)} />
                   <CardBody className="flex flex-1 flex-col gap-4">
@@ -144,7 +146,8 @@ function DashboardBody() {
           )}
           <ReferenceLists />
         </div>
-      )}
+        );
+      }}
     </Loaded>
   );
 }
