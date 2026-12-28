@@ -327,6 +327,7 @@
   "app/c/[companyId]/admin/roles": "identity",
   "app/c/[companyId]/admin/users": "identity",
   "app/c/[companyId]/dashboard": "client-shell",
+  "app/c/[companyId]/operations": "client-shell",
   "app/c/[companyId]/finance": "accounting",
   "app/c/[companyId]/hr": "hr",
   "app/c/[companyId]/inventory": "inventory",

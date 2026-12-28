@@ -29,10 +29,12 @@ const VIEWS: { view: string; ctx: { branchId: string | null } }[] = [
 ];
 const STYLES: MenuStyle[] = ["modules", "business"];
 
+const bothMenus = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
+  [...menuFor(style, p, ctx, "operations"), ...menuFor(style, p, ctx, "masters")];
 const pages = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
-  menuFor(style, p, ctx).flatMap((g) => g.items.filter((i) => !i.create).map((i) => i.key)).sort();
+  bothMenus(p, style, ctx).flatMap((g) => g.items.filter((i) => !i.create).map((i) => i.key)).sort();
 const entries = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
-  menuFor(style, p, ctx).flatMap((g) => g.items.filter((i) => i.create).map((i) => i.key)).sort();
+  bothMenus(p, style, ctx).flatMap((g) => g.items.filter((i) => i.create).map((i) => i.key)).sort();
 const searched = (p: PermissionsResponse, ctx: { branchId: string | null }) => searchEntries(p, ctx).map((e) => e.item.key);
 
 const ACCOUNTS: { name: string; p: PermissionsResponse }[] = [
@@ -75,7 +77,7 @@ describe("F21: one decision path for menus, search and selector views", () => {
 
   it("views 05 and 04 give exactly the same menu: choosing a line of business adds and removes nothing", () => {
     for (const { p } of ACCOUNTS) for (const style of STYLES) {
-      expect(menuFor(style, p, VIEWS[1].ctx)).toEqual(menuFor(style, p, VIEWS[0].ctx));
+      expect(bothMenus(p, style, VIEWS[1].ctx)).toEqual(bothMenus(p, style, VIEWS[0].ctx));
     }
   });
 

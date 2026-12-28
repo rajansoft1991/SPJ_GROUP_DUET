@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
 import { DESTINATIONS, GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
-import { can, moduleEnabled } from "@/lib/permissions";
+import { moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import { buttonClass } from "@/components/ui/button";
