@@ -58,6 +58,9 @@ CREATE TABLE pump_opening_allocations (
   CHECK (checked_by IS NULL OR checked_by <> proposed_by)
 );
 CREATE UNIQUE INDEX pump_opening_allocations_live ON pump_opening_allocations (tank_id) WHERE status <> 'rejected';
+-- A first dip accepted by an approved opening allocation carries the cause "opening".
+ALTER TABLE pump_dips DROP CONSTRAINT pump_dips_cause_check;
+ALTER TABLE pump_dips ADD CONSTRAINT pump_dips_cause_check CHECK (cause IS NULL OR cause IN ('evaporation', 'temperature', 'shortage', 'excess', 'measuring_error', 'opening'));
 
 -- +goose StatementBegin
 DO $$
@@ -107,6 +110,9 @@ BEGIN
 END $$;
 -- +goose StatementEnd
 DROP TABLE pump_opening_allocations, pump_return_links;
+UPDATE pump_dips SET cause = 'measuring_error' WHERE cause = 'opening';
+ALTER TABLE pump_dips DROP CONSTRAINT pump_dips_cause_check;
+ALTER TABLE pump_dips ADD CONSTRAINT pump_dips_cause_check CHECK (cause IS NULL OR cause IN ('evaporation', 'temperature', 'shortage', 'excess', 'measuring_error'));
 ALTER TABLE pump_shifts DROP CONSTRAINT pump_shifts_reversed;
 ALTER TABLE pump_shifts DROP COLUMN corrects_shift_id, DROP COLUMN reverse_reason, DROP COLUMN reversed_at, DROP COLUMN reversed_by;
 ALTER TABLE pump_shifts DROP CONSTRAINT pump_shifts_status_check;

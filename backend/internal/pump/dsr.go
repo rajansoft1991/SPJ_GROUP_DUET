@@ -1,6 +1,7 @@
 package pump
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -44,6 +45,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		Meter      string  `json:"meter"`
 		Testing    string  `json:"testing"`
 		Sales      string  `json:"sales"`
+		TestingNet string  `json:"testingTransfer"` // testing fuel returned into the tank from other tanks, less its own returned to others
 		Book       *string `json:"book"`
 		Closing    *string `json:"closing"`
 		Variation  *string `json:"variation"`
@@ -82,20 +84,16 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 			s := signed(tax.MulDiv(v, 100000, 1, base)) // thousandths of a percent → shown with 3 decimals
 			return &s
 		}
+		// Each day and tank: the tank's book comes from the one calculation the tank book and the
+		// stock check use (tankFlow): its last accepted dip before the day, carried to the day's start
+		// and through the day by receipts, sales and testing fuel returned between tanks. A dip still
+		// waiting for its check opens nothing.
 		rows, err := tx.Query(q.ctx, `
-			SELECT d.day::text, d.status, t.code, i.name,
-			       (SELECT (p.measured * 1000)::bigint FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
-			         AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date < d.day ORDER BY p.measured_at DESC LIMIT 1),
-			       (SELECT COALESCE(sum(CASE WHEN r.status = 'rejected' THEN r.billed ELSE r.dip_after - r.dip_before END), 0) * 1000 FROM pump_receipts r
-			         WHERE r.tank_id = t.id AND (r.received_at AT TIME ZONE 'Asia/Kolkata')::date = d.day)::bigint,
+			SELECT d.day, d.status, t.id, t.code, i.name,
 			       (SELECT COALESCE(sum(rd.closing - rd.opening + rd.jump), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
 			       (SELECT COALESCE(sum(rd.testing), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
-			       (SELECT COALESCE(sum(a.litres), 0) * 1000 FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-			         WHERE s.day_id = d.id AND s.status = 'closed' AND a.tank_id = t.id)::bigint,
-			       (SELECT (p.measured * 1000)::bigint FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
-			         AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date = d.day ORDER BY p.measured_at DESC LIMIT 1),
 			       (SELECT (l.pct * 100)::bigint FROM pump_loss_limits l WHERE l.branch_id = d.branch_id AND l.item_id = t.item_id)
 			  FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id JOIN items i ON i.id = t.item_id
 			 WHERE d.branch_id = $1 AND d.day BETWEEN $2 AND $3
@@ -103,36 +101,64 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var x row
-			var opening, closing, limit *int64
-			var receipts, meter, testing, sales int64
-			if err := rows.Scan(&x.Day, &x.DayStatus, &x.Tank, &x.Product, &opening, &receipts, &meter, &testing, &sales, &closing, &limit); err != nil {
+		type dayTank struct {
+			day                time.Time
+			status, code, name string
+			tank               uuid.UUID
+			meter, testing     int64
+			limit              *int64
+		}
+		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayTank, error) {
+			var x dayTank
+			return x, r.Scan(&x.day, &x.status, &x.tank, &x.code, &x.name, &x.meter, &x.testing, &x.limit)
+		})
+		if err != nil {
+			return err
+		}
+		for _, dt := range list {
+			start := time.Date(dt.day.Year(), dt.day.Month(), dt.day.Day(), 0, 0, 0, 0, india)
+			end := start.Add(24 * time.Hour)
+			x := row{Day: dt.day.Format("2006-01-02"), DayStatus: dt.status, Tank: dt.code, Product: dt.name, Meter: fx(dt.meter), Testing: fx(dt.testing)}
+			// The closing dip: the day's last dip that is not rejected (a waiting one is a reading too).
+			var closeAt *time.Time
+			var closing *int64
+			if err := tx.QueryRow(q.ctx, `SELECT measured_at, (measured * 1000)::bigint FROM pump_dips WHERE tank_id = $1 AND status <> 'rejected'
+				AND measured_at >= $2 AND measured_at < $3 ORDER BY measured_at DESC LIMIT 1`, dt.tank, start, end).Scan(&closeAt, &closing); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			x.Receipts, x.Meter, x.Testing, x.Sales = fx(receipts), fx(meter), fx(testing), fx(sales)
+			upTo := end
+			if closeAt != nil {
+				upTo = *closeAt
+			}
+			day, err := tankFlow(q, tx, dt.tank, &start, upTo)
+			if err != nil {
+				return err
+			}
+			x.Receipts, x.Sales, x.TestingNet = fx(day.receipts), fx(day.sales), fx(day.testingIn-day.testingOut)
 			t := totals[x.Tank]
 			if t == nil {
 				t = &tot{product: x.Product}
 				totals[x.Tank] = t
 				order = append(order, x.Tank)
 			}
-			t.receipts += receipts
-			t.sales += sales
-			t.testing += testing
+			t.receipts += day.receipts
+			t.sales += day.sales
+			t.testing += dt.testing
+			opening, err := tankBookAt(q, tx, dt.tank, start)
+			if err != nil {
+				return err
+			}
 			if opening != nil {
-				o, b := fx(*opening), *opening+receipts-sales
+				o, b := fx(*opening), *opening+day.net()
 				bs := fx(b)
 				x.Opening, x.Book = &o, &bs
 				if closing != nil {
 					v := *closing - b
 					vs := fx(v)
-					x.Variation, x.VariationP = &vs, pct(v, sales)
+					x.Variation, x.VariationP = &vs, pct(v, day.sales)
 					t.variance += v
-					t.varSales += sales
-					// a loss beyond the allowed percent of the day's sales
-					if limit != nil && v < 0 && -v*10000 > *limit*sales {
+					t.varSales += day.sales
+					if dt.limit != nil && v < 0 && -v*10000 > *dt.limit*day.sales {
 						x.Beyond = true
 					}
 				}
@@ -141,15 +167,12 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 				c := fx(*closing)
 				x.Closing = &c
 			}
-			if limit != nil {
-				l := tax.FormatFixed(*limit, 2)
+			if dt.limit != nil {
+				l := tax.FormatFixed(*dt.limit, 2)
 				x.LimitPct = &l
-				t.limit = limit
+				t.limit = dt.limit
 			}
 			out.Rows = append(out.Rows, x)
-		}
-		if err := rows.Err(); err != nil {
-			return err
 		}
 		for _, code := range order {
 			t := totals[code]
@@ -164,17 +187,17 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wantsFile(r) {
-		rows := [][]string{{"Day", "Tank", "Product", "Opening dip", "Receipts", "Meter", "Testing", "Sales", "Book", "Closing dip", "Variation", "Variation %", "Allowed %", "Beyond"}}
+		rows := [][]string{{"Day", "Tank", "Product", "Opening", "Receipts", "Meter", "Testing", "Testing between tanks", "Sales", "Book", "Closing dip", "Variation", "Variation %", "Allowed %", "Beyond"}}
 		for _, x := range out.Rows {
 			beyond := ""
 			if x.Beyond {
 				beyond = "Beyond"
 			}
-			rows = append(rows, []string{x.Day, x.Tank, x.Product, orDash(x.Opening), x.Receipts, x.Meter, x.Testing, x.Sales, orDash(x.Book), orDash(x.Closing),
+			rows = append(rows, []string{x.Day, x.Tank, x.Product, orDash(x.Opening), x.Receipts, x.Meter, x.Testing, x.TestingNet, x.Sales, orDash(x.Book), orDash(x.Closing),
 				orDash(x.Variation), orDash(x.VariationP), orDash(x.LimitPct), beyond})
 		}
 		for _, x := range out.Totals {
-			rows = append(rows, []string{"Total", x.Tank, x.Product, "", x.Receipts, "", x.Testing, x.Sales, "", "", x.Variation, orDash(x.VariationP), "", ""})
+			rows = append(rows, []string{"Total", x.Tank, x.Product, "", x.Receipts, "", x.Testing, "", x.Sales, "", "", x.Variation, orDash(x.VariationP), "", ""})
 		}
 		sendCSV(w, "dsr-"+r.URL.Query().Get("from")+"-to-"+r.URL.Query().Get("to")+".csv", rows)
 		return
@@ -290,3 +313,6 @@ func (h *Handler) stockCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
+
+// india is the clock pump days run on.
+var india = time.FixedZone("IST", 5*3600+1800)

@@ -1744,6 +1744,10 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 			book = measured
 			if alone {
 				book = stock
+			} else {
+				// A product held in several tanks: the first dip of each is no opening balance until
+				// the product's stock is allocated across its tanks and someone else approves that.
+				status = "pending"
 			}
 		}
 		if measured != book {
@@ -1818,6 +1822,12 @@ func (h *Handler) checkDip(w http.ResponseWriter, r *http.Request) {
 		if status != "pending" {
 			return problem(http.StatusConflict, "not_pending", "Only a dip that differs from the book waits for a check.")
 		}
+		// A first dip of a product held in several tanks is accepted only by an approved opening allocation.
+		if first, err := openingDip(q, tx, id); err != nil {
+			return err
+		} else if first {
+			return problem(http.StatusConflict, "opening_allocation", "This is the tank's first dip, and its product is held in several tanks: allocate the product's opening stock across them first (Tank dips › Opening allocation).")
+		}
 		if by != nil && *by == q.p.UserID {
 			return problem(http.StatusForbidden, "same_person", "Someone other than the person who took the dip checks it.")
 		}
@@ -1870,19 +1880,68 @@ func (s salesmanSet) pick(name string) (*string, bool) {
 // from it that went back into another tank, out; testing from another tank's nozzle returned into
 // it, in. A shift counts by when it opened, so one closed late still falls before a dip it preceded.
 func tankMoved(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) (int64, error) {
-	var taken string
-	if err := tx.QueryRow(q.ctx, `SELECT (COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-			  WHERE a.tank_id = $1 AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)
-			+ COALESCE((SELECT COALESCE(sum(r.testing) FILTER (WHERE r.tank_id = $1), 0) - COALESCE(sum(r.testing) FILTER (WHERE r.testing_tank_id = $1), 0) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
-			  WHERE r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id AND (r.tank_id = $1 OR r.testing_tank_id = $1)
-			    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0))::text`, tank, to, from).Scan(&taken); err != nil {
-		return 0, err
-	}
-	var received string
-	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END), 0)::text
-			FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)`, tank, to, from).Scan(&received); err != nil {
-		return 0, err
+	f, err := tankFlow(q, tx, tank, from, to)
+	return f.net(), err
+}
+
+// flow is what came into and went out of a tank over a span, in thousandths of a litre: the one
+// calculation behind the tank book (a dip's book), the Daily Stock Register and the stock check.
+type flow struct {
+	receipts   int64 // tankers and stock transfers received into it (an approved difference as measured, a rejected one as billed)
+	sales      int64 // its litres in closed shifts (testing fuel returned to it excluded)
+	testingOut int64 // testing fuel drawn from it and returned to another tank
+	testingIn  int64 // testing fuel drawn from another tank and returned to it
+	// stock transfers sent out of its branch for its product, when it is the product's only tank
+	// there (a bowser draining back to the pump): what left it by a Common stock transfer
+	transfersOut int64
+}
+
+func (f flow) net() int64 { return f.receipts - f.sales - f.testingOut + f.testingIn - f.transfersOut }
+
+// tankFlow is the tank's flow after from (nil: from the start) up to and including to. A shift
+// counts by when it opened; shifts that are open or were reversed count in nothing.
+func tankFlow(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) (flow, error) {
+	var s, out, in, rec, tr string
+	if err := tx.QueryRow(q.ctx, `SELECT
+		COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
+		  WHERE a.tank_id = $1 AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
+		  WHERE r.tank_id = $1 AND r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id
+		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
+		  WHERE r.testing_tank_id = $1 AND r.tank_id <> $1
+		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		COALESCE((SELECT sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END)
+		  FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)), 0)::text,
+		COALESCE((SELECT sum(l.qty) FROM pump_tanks t JOIN stock_docs d ON d.kind = 'transfer' AND d.status = 'posted' AND d.branch_id = t.branch_id
+		  JOIN stock_doc_lines l ON l.doc_id = d.id AND l.item_id = t.item_id
+		  WHERE t.id = $1 AND d.posted_at <= $2 AND ($3::timestamptz IS NULL OR d.posted_at > $3)
+		    AND NOT EXISTS (SELECT 1 FROM pump_tanks o WHERE o.branch_id = t.branch_id AND o.item_id = t.item_id AND o.id <> t.id AND o.is_active)), 0)::text`,
+		tank, to, from).Scan(&s, &out, &in, &rec, &tr); err != nil {
+		return flow{}, err
 	}
 	p := func(s string) int64 { n, _ := tax.ParseFixed(s, tax.ScaleQty); return n }
-	return p(received) - p(taken), nil
+	return flow{receipts: p(rec), sales: p(s), testingOut: p(out), testingIn: p(in), transfersOut: p(tr)}, nil
+}
+
+// tankBookAt is where the tank's book stands at a moment: its last accepted dip (matched, approved,
+// or accepted by an opening allocation) before it, carried forward by tankFlow; nil before its
+// first accepted dip.
+func tankBookAt(q *req, tx pgx.Tx, tank uuid.UUID, at time.Time) (*int64, error) {
+	var dipAt time.Time
+	var measured int64
+	err := tx.QueryRow(q.ctx, `SELECT measured_at, (measured * 1000)::bigint FROM pump_dips WHERE tank_id = $1 AND status IN ('matched', 'approved') AND measured_at < $2
+		ORDER BY measured_at DESC LIMIT 1`, tank, at).Scan(&dipAt, &measured)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f, err := tankFlow(q, tx, tank, &dipAt, at)
+	if err != nil {
+		return nil, err
+	}
+	b := measured + f.net()
+	return &b, nil
 }
