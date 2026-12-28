@@ -521,7 +521,7 @@ flowchart TD
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
 | shared-libraries | organisation | modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
-| shared-libraries | platform | migration_checksums | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its old version 104 record) |
+| shared-libraries | platform | migration_checksums, migration_history_archive | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum) |
 
 ### Existing cross-module writes (reviewed exceptions)
 

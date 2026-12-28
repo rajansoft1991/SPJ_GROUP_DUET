@@ -1838,9 +1838,10 @@
   {
    "from": "shared-libraries",
    "to": "platform",
-   "via": "Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its old version 104 record)",
+   "via": "Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum)",
    "tables": [
-    "migration_checksums"
+    "migration_checksums",
+    "migration_history_archive"
    ]
   }
  ],

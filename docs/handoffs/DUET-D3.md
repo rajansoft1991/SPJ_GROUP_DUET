@@ -306,10 +306,10 @@ Built on demo with synthetic data only. Acceptance rows C6a-C6v in docs/uat/DUET
 
 | Contract | What the module needs from Common | Adapter now | Proof |
 |---|---|---|---|
-| C-REG-1 | Common migration number for the plug-in registry, and the adoption rule for a demo database made before it was renumbered | 00105_plugin_registry.sql; plugin.AdoptLegacyDemo in release.Run before db.Migrate | TestDuetDemoUpgrade, TestReadinessSchemaDriftIsNotMasked |
+| C-REG-1 | Common migration number for the plug-in registry, and the adoption rule for a demo database made before it was renumbered | 00108_plugin_registry.sql (next free number after Common #124's 00107); plugin.PlanLegacyDemo (read only, before the newer-database check) and AdoptLegacyDemo (after the safety backup, before db.Migrate) in release.Run, matching file name and checksum | TestDuetDemoUpgrade (from 00104 and 00105, registry ahead of Common, unknown checksum), TestReadinessSchemaDriftIsNotMasked |
 | C-REV-1 | Cancel a posted receipt and a posted invoice that a module made, inside the module's transaction, on a given date (today Common refuses module vouchers from Finance and Sales, and exports no such call) | commonCancelReceipt, commonCancelInvoice in internal/pump/correction.go: Common's own steps and engines in Common's order (allocations and events, stock.SalesInvoice, ledger.ReverseOn, e-invoice/e-way bill, settled and notes guards) | TestPumpShiftReversal |
-| C-HOLD-1 | Party credit hold (Rajan D4: manual block, credit limit, bill overdue more than 60 days, one-bill override) | pump.SetPartyHold: Common registers one function; the module asks before booking an order and billing a credit slip | TestFuelOnCallDelivery (synthetic hold) |
-| C-PAY-1 | Payroll reads what each employee owes under Salary advances (shift shortages, handover shortages recovered) instead of a typed other deduction | the Shortages list carries both, per employee | TestFixedPumpShift (E001 owes ₹150) |
+| C-HOLD-1 | Party credit hold (Rajan D4: manual block, credit limit, bill overdue more than 60 days, one-bill override) | pump.SetPartyHold: Common registers one function; the module asks before booking an order and billing a credit slip | Synthetic only: TestFuelOnCallDelivery registers a test hold. Real integration: none yet. Common has the item and branch billing hold (billing_hold), not a party credit hold, in demo or #124, and nothing calls SetPartyHold, so a demo order or slip is held by no real rule |
+| C-PAY-1 | Payroll reads what each employee owes under Salary advances (shift shortages, handover shortages recovered) instead of a typed other deduction | the Shortages list carries both, per employee | Synthetic only: TestFixedPumpShift (E001 owes ₹150). Real integration: none yet. Common payroll (internal/hr/payroll.go) takes a typed other deduction and does not read Salary advances, in demo or #124 |
 | C-POST-1 | A registered list of journal sources instead of the journal_entries source CHECK, so a Common migration that redefines the CHECK cannot drop a module's sources | Fuel station schema 2 adds its source to whatever the CHECK allows (never replacing Common's) | TestDuetDemoUpgrade, release suite |
 | C-BAK-1 | Backup folder contents check for a module remove | backup.Store.Contents (pg_restore --list), passed to moduleadmin as an interface | TestBusinessModules |
 
@@ -318,3 +318,40 @@ Built on demo with synthetic data only. Acceptance rows C6a-C6v in docs/uat/DUET
 - The GST portal (e-invoice, e-way bill) and bank or oil company settlement files: none called.
 - Real devices and browsers for the screens: the cloud browser cannot open localhost; the screens
   are covered by component tests (pump.test.tsx) and the API by the tests above.
+
+## Final compatibility checkpoint (Rajan, 28 Dec 11:28 IST): Common #124, same draft PR #126
+
+- Common #124 (head 8b1282d, not merged) adds 00105_party_aliases, 00106_tax_reference_rules and
+  00107_document_party_snapshots. The plug-in registry is now 00108_plugin_registry.sql, the next
+  free number; no Common migration was edited or renumbered. If Common adds more before this
+  merges, the registry moves again and the same adoption covers it.
+- Earlier demo databases hold the registry at 00104 (e828fd6) or 00105 (275327a, 622c4d1). The
+  release step reads the record first, changing nothing: it is adopted only when its file name and
+  checksum are one a Duet build wrote (knownRegistry in internal/plugin) or this build's own file,
+  and it is the newest migration applied. After the safety backup and before the migrations, its
+  goose and checksum records move to migration_history_archive in one transaction, with an audit
+  row; registry tables, module schema, vouchers and every record stay. A second release finds
+  nothing to adopt and adds no archive or audit row.
+- An unknown checksum, two registry records, or a registry record with a newer migration after it
+  stop the release before the safety backup, with nothing changed.
+- A database migrated by this build while Common's next migrations were not yet in demo (registry
+  00108 applied, 00105 to 00107 not) is adopted the same way, so Common's apply in order and the
+  registry re-applies over its kept tables.
+- 00108 takes over existing registry tables only when the archive holds an adopted registry record;
+  otherwise it stops as drift.
+
+| Check | duet-d3 (demo) | Local checkout: duet-d3 with #124 merged in (not pushed) |
+|---|---|---|
+| Clean install, then module install (TestDuetCleanInstallThenModule) | pass | pass |
+| Upgrade from e828fd6 (registry 00104), made by that build's binary with its demo seed | pass | pass |
+| Upgrade from 622c4d1 (registry 00105), made by that build's binary with its demo seed | pass | pass |
+| The same two upgrades from those builds' files (as CI runs them) | pass | pass |
+| Registry ahead of Common migrations below it | pass (no gap: nothing archived) | pass (3 Common migrations below: archived and applied in order) |
+| Unknown registry checksum changes nothing, no safety backup written | pass | pass |
+| Release suite, readiness | pass | pass |
+| Fuel station and module tests (TestBusinessModules, TestFixedPumpShift, TestFuelOnCallDelivery, TestPumpModuleSwitch, TestPumpShiftReversal) | pass (full cmd/api) | pass |
+
+Merging #124 into duet-d3 conflicts only in generated or listing files: docs/API_ROUTES.md and
+docs/MODULES.md (regenerate), internal/archcheck/ownership.json (keep both sides), and
+newestTables in internal/readiness/readiness_db_test.go (Common's 105 to 107, then 108 for the
+registry).
