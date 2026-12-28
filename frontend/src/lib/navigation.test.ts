@@ -31,7 +31,7 @@ const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates 
 const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
-  "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
+  "Inventory:masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -39,7 +39,7 @@ const LEGACY = [
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties",
-  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/ledgers",
+  "Masters:masters,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -86,6 +86,10 @@ describe("one table of pages", () => {
     const operations = keys(menuFor("modules", full(), { branchId: null }, "operations"));
     const admin = keys(menuFor("modules", full(), { branchId: null }, "admin"));
     expect(masters).toEqual(expect.arrayContaining(["masters.dashboard", "sales.customers", "purchase.suppliers", "masters.units"]));
+    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "inventory")!.items.map((i) => i.key)).toEqual([
+      "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
+      "masters.manufacturers", "masters.packing-sizes", "masters.products", "inventory.items", "inventory.godowns",
+    ]);
     expect(masters).not.toContain("sales.invoices");
     expect(operations).toEqual(expect.arrayContaining(["sales.quotations", "sales.orders", "sales.invoices", "sales.challans", "sales.credit-notes", "sales.einvoices", "purchase.bills"]));
     const reports = menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "reports")!;
@@ -394,7 +398,7 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   it("opens nothing else: with one new master, the Units page and the other masters stay hidden", () => {
     const q = p({ permissions: { "master.packing_size": ["VIEW"] } });
     for (const groups of [visibleMenu(q), menuFor("business", q, null, "masters")]) {
-      expect(keys(groups).filter((k) => k.startsWith("masters."))).toEqual(["masters.dashboard", "masters.packing-sizes"]);
+      expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.dashboard", "masters.packing-sizes"]);
     }
   });
 

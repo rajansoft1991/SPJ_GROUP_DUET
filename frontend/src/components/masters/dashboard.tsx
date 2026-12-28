@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
-import { DESTINATIONS, GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
+import { DESTINATIONS, GROUP_MASTER_RESOURCES, MASTER_CARD_ORDER, mayOpen } from "@/lib/menu";
 import { moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -111,7 +111,11 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
   return (
     <Loaded query={query}>
       {(d) => {
-        const masters = d.masters.filter((m) => !hide.includes(m.key));
+        const masters = d.masters.filter((m) => !hide.includes(m.key)).slice().sort((a, b) => {
+          const ai = MASTER_CARD_ORDER.indexOf(a.key as (typeof MASTER_CARD_ORDER)[number]);
+          const bi = MASTER_CARD_ORDER.indexOf(b.key as (typeof MASTER_CARD_ORDER)[number]);
+          return (ai < 0 ? MASTER_CARD_ORDER.length : ai) - (bi < 0 ? MASTER_CARD_ORDER.length : bi);
+        });
         return (
         <div className="space-y-4">
           <Alert tone="info" title={`Group: ${d.group.name}`}>

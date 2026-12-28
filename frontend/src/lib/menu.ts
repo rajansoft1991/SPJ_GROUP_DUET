@@ -312,17 +312,33 @@ function strip(x: Destination): MenuItem {
   return item;
 }
 
+/** Inventory product masters, in the order they are entered: units first, products last. */
+export const INVENTORY_MASTER_KEYS = [
+  "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
+  "masters.manufacturers", "masters.packing-sizes", "masters.products",
+] as const;
+
+const INVENTORY_MASTER = new Set<string>(INVENTORY_MASTER_KEYS);
+
+/** Master Dashboard card order: the same entry sequence, then Parties. */
+export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
+
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (g.key === "party") return x.place === "party";
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
+  if (g.key === "inventory") return x.module === "inventory" || INVENTORY_MASTER.has(x.key);
+  if (g.key === "masters") return x.module === "admin" && x.business === "masters" && !INVENTORY_MASTER.has(x.key);
   return x.module === g.module && (!g.business || x.business === g.business);
 }
+
+const INVENTORY_MENU_ORDER = [...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns", "inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers", "inventory.godown-stock", "inventory.ledger"];
 
 export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => {
   const items = DESTINATIONS.filter((x) => inModuleGroup(x, { ...g, business }));
   // Reports first, then the E-Documents lists that sit under Reports.
   if (g.key === "reports") items.sort((a, b) => Number(a.place === "edocuments") - Number(b.place === "edocuments"));
+  if (g.key === "inventory") items.sort((a, b) => INVENTORY_MENU_ORDER.indexOf(a.key) - INVENTORY_MENU_ORDER.indexOf(b.key));
   return { ...g, items: items.map(strip) };
 });
 
