@@ -95,7 +95,7 @@ var RefCatalogues = []RefCatalogue{
 		Description: "Urban places, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "villages", Cat: "village", Res: ResGeography, Section: "Geography", Title: "Villages and panchayats", Noun: "village or panchayat",
 		Description: "Rural places, each under its block.", Parent: "block", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
-	{Key: "police-stations", Cat: "police_station", Res: ResGeography, Section: "Geography", Title: "Police stations (थाना)", Noun: "police station",
+	{Key: "police-stations", Cat: "police_station", Res: ResGeography, Section: "Geography", Title: "Police stations", Noun: "police station",
 		Description: "Police stations, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "post-offices", Cat: "post_office", Res: ResGeography, Section: "Geography", Title: "Post offices", Noun: "post office",
 		Description: "Post offices with their PIN, each under its district.", Parent: "district", ParentRequired: true,
