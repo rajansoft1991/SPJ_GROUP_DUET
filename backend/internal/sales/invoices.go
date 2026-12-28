@@ -32,16 +32,18 @@ import (
 // ---- Input ----
 
 type lineInput struct {
-	ItemID        *uuid.UUID `json:"itemId"`
-	Description   string     `json:"description"`
-	HSN           string     `json:"hsn"`
-	Quantity      tax.Dec    `json:"quantity"`
-	Unit          string     `json:"unit"`
-	Rate          tax.Dec    `json:"rate"`
-	DiscountPct   tax.Dec    `json:"discountPct"`
-	GSTRate       tax.Dec    `json:"gstRate"`
-	ChallanLineNo *int       `json:"challanLineNo"`
-	GodownID      *uuid.UUID `json:"godownId"`
+	ItemID         *uuid.UUID `json:"itemId"`
+	Description    string     `json:"description"`
+	HSN            string     `json:"hsn"`
+	Quantity       tax.Dec    `json:"quantity"`
+	Unit           string     `json:"unit"`
+	Rate           tax.Dec    `json:"rate"`
+	DiscountPct    tax.Dec    `json:"discountPct"`
+	GSTRate        tax.Dec    `json:"gstRate"`
+	ChallanLineNo  *int       `json:"challanLineNo"`
+	GodownID       *uuid.UUID `json:"godownId"`
+	ManufacturerID *uuid.UUID `json:"manufacturerId"` // Duet D2.4: the approved manufacturer picked
+	PackID         *uuid.UUID `json:"packId"`         // and its pack (a packing size)
 }
 
 type invoiceInput struct {
@@ -64,6 +66,8 @@ type parsedLine struct {
 	qty, rate, disc, gstBps int64
 	challanLine             *int
 	godown                  *uuid.UUID
+	maker, pack             *uuid.UUID
+	makerChosen             bool // chosen on the invoice for a challan line saved without one
 }
 
 type parsedInvoice struct {
@@ -138,6 +142,7 @@ func (in *invoiceInput) parse() (*parsedInvoice, map[string]string) {
 			f[key+"unit"] = "Enter a unit, like NOS."
 		}
 		pl.challanLine, pl.godown = l.ChallanLineNo, l.GodownID
+		pl.maker, pl.pack = l.ManufacturerID, l.PackID
 		if pl.qty, err = tax.ParseFixed(string(l.Quantity), tax.ScaleQty); err != nil || pl.qty == 0 {
 			f[key+"quantity"] = "Enter a quantity above 0, up to 3 decimals."
 		}
@@ -241,6 +246,40 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
 		}
+		dispatched := false
+		// Duet D2.5: a line that bills a challan line carries that line's manufacturer and pack.
+		// A challan line saved without them (an older challan, or one saved before the product
+		// needed its manufacturer) is left as it is; the invoice line then takes the approved
+		// manufacturer and pack the user chooses, checked by the same rule below.
+		if p.in.ChallanID != nil && l.challanLine != nil {
+			var cm, cp *uuid.UUID
+			err := tx.QueryRow(q.ctx, `SELECT manufacturer_id, packing_size_id FROM delivery_challan_lines WHERE challan_id = $1 AND line_no = $2`,
+				*p.in.ChallanID, *l.challanLine).Scan(&cm, &cp)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return err
+			case cm == nil && cp == nil:
+				p.lines[i].makerChosen = l.maker != nil
+			case l.maker == nil && l.pack == nil:
+				p.lines[i].maker, p.lines[i].pack = cm, cp
+				l = p.lines[i]
+				dispatched = true
+			case !sameItem(l.maker, cm) || !sameItem(l.pack, cp):
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): "Use the manufacturer and pack of the delivery challan line."})
+			default:
+				dispatched = true
+			}
+		}
+		// The pair the goods were dispatched with is billed as it went out, even if that
+		// manufacturer or pack has since been made inactive; anything else needs an active approval.
+		if !dispatched {
+			if problem, err := lineMakerProblem(q.ctx, tx, l.itemID, l.maker, l.pack); err != nil {
+				return err
+			} else if problem != "" {
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+			}
+		}
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
 	p.totals = tax.ComputeTotals(p.amounts)
@@ -269,6 +308,10 @@ func verb(a authz.Action) string {
 }
 
 func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) error {
+	// The challan first, so the line guard can see which dispatch a line's manufacturer came from.
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
+		return err
+	}
 	for i, l := range p.lines {
 		a := p.amounts[i]
 		if _, err := tx.Exec(q.ctx, `
@@ -287,9 +330,17 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) 
 				return err
 			}
 		}
-	}
-	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET challan_id = $2 WHERE id = $1`, id, p.in.ChallanID); err != nil {
-		return err
+		// After the challan line is set, so the guard sees which dispatch the pair came from.
+		if l.maker != nil || l.pack != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE sales_invoice_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE invoice_id = $1 AND line_no = $2`,
+				id, i+1, l.maker, l.pack); err != nil {
+				return err
+			}
+		}
+		if l.makerChosen && l.challanLine != nil {
+			q.audit(tx, "sales.challan_line_manufacturer_chosen", "sales_invoice", id.String(), map[string]any{
+				"challanId": p.in.ChallanID, "challanLineNo": *l.challanLine, "manufacturerId": l.maker, "packId": l.pack})
+		}
 	}
 	return nil
 }
@@ -626,8 +677,26 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
-		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+		if err := checkChallanBill(q, tx, id, s.branch, in.OverrideNegativeStock, q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch), in.NegativeStockReason); err != nil {
 			return err
+		}
+		if line, problem, err := firstSalesLineProblem(q.ctx, tx, id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
+		}
+		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
+		}, items)
+		if err != nil {
+			return err
+		}
+		if !open {
+			if err := checkInvoiceMakers(q, tx, id, s.branch, s.date); err != nil {
+				return err
+			}
 		}
 		if err := allocateChallanCost(q, tx, id); err != nil {
 			return err
@@ -775,6 +844,11 @@ type lineView struct {
 	SGST        string     `json:"sgst"`
 	IGST        string     `json:"igst"`
 	Total       string     `json:"total"`
+	// Duet D2.5 and D2.4: kept on reopen, so an edit saves the challan line, godown, manufacturer and pack again.
+	ChallanLineNo  *int       `json:"challanLineNo"`
+	GodownID       *uuid.UUID `json:"godownId"`
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type ref struct {
@@ -799,6 +873,7 @@ type invoiceView struct {
 	SupplyType     string              `json:"supplyType"`
 	Reference      string              `json:"reference"`
 	Notes          string              `json:"notes"`
+	ChallanID      *uuid.UUID          `json:"challanId"` // Duet D2.5: kept on reopen so an edit keeps the link
 	Lines          []lineView          `json:"lines"`
 	Subtotal       string              `json:"subtotal"`
 	CGST           string              `json:"cgst"`
@@ -835,7 +910,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		       COALESCE(i.reference, ''), COALESCE(i.notes, ''), i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text,
 		       i.round_off::text, i.total::text, i.amount_paid::text, i.amount_credited::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
 		       i.print_count, i.version, cu.full_name, i.created_at, uu.full_name, i.updated_at,
-		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason
+		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason, i.challan_id
 		  FROM sales_invoices i
 		  JOIN branches b        ON b.id = i.branch_id
 		  JOIN business_types t  ON t.id = i.business_type_id
@@ -847,7 +922,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name, &v.Linked,
 			&v.CustomerID, &v.Customer, &v.InvoiceDate, &v.DueDate, &v.PlaceOfSupply, &v.SupplyType, &v.Reference, &v.Notes,
 			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
-			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
+			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.ChallanID)
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +936,8 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
-		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text
+		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, challan_line_no, godown_id,
+		       manufacturer_id, packing_size_id
 		  FROM sales_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`, id)
 	if err != nil {
 		return nil, err
@@ -869,7 +945,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
 		var l lineView
 		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
-			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total)
+			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ChallanLineNo, &l.GodownID, &l.ManufacturerID, &l.PackID)
 		return l, err
 	})
 	if err != nil {
@@ -1056,7 +1132,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []invoiceRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var postedValue, outstanding string

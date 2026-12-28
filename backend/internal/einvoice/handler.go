@@ -489,7 +489,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	invoices, notes := anywhere(q.scope, resInvoice, authz.View), anywhere(q.scope, resCreditNote, authz.View)
 	counter := anywhere(q.scope, resPOSSale, authz.View)
 	resource := resInvoice

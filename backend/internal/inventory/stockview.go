@@ -182,7 +182,7 @@ func (h *Handler) stockSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
 	if badBranch(w, r, err) {
 		return
@@ -485,7 +485,7 @@ func (h *Handler) ledger(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	branches, err := h.stockBranches(q, authz.View, r.URL.Query().Get("branch"))
 	if badBranch(w, r, err) {
 		return

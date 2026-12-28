@@ -1,6 +1,7 @@
 "use client";
 
-import { LIST_DATE_LABELS, LIST_DATE_PRESETS, listDateParams, resolveListDates, type ListDatePreset } from "@/lib/list-dates";
+import { dateReset, LIST_DATE_LABELS, LIST_DATE_PRESETS, listDateParams, resolveListDates, todayIST, type ListDatePreset } from "@/lib/list-dates";
+import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/controls";
 import { Input } from "@/components/ui/form";
 
@@ -56,11 +57,20 @@ export function ListDateFilter({
               className="h-9 w-[9.5rem]"
               value={to}
               min={from || undefined}
+              max={todayIST()}
               onChange={(e) => onChange({ range: "custom", from, to: e.target.value })}
             />
           </label>
         </>
       )}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={dates.preset === "current_year" ? "Reset dates to the current quarter" : "Reset dates to the current financial year"}
+        onClick={() => onChange(listDateParams({ preset: dateReset(dates.preset), from: "", to: "" }))}
+      >
+        Date Reset
+      </Button>
     </>
   );
 }

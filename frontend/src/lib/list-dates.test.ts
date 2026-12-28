@@ -37,3 +37,12 @@ describe("F61 list dates", () => {
     expect(d.to).toBe("2027-01-15");
   });
 });
+
+describe("Date Reset (Duet D2.6)", () => {
+  it("goes to the current financial year first, then back to the current quarter", async () => {
+    const { dateReset } = await import("./list-dates");
+    expect(dateReset("current_quarter")).toBe("current_year");
+    expect(dateReset("current_year")).toBe("current_quarter");
+    expect(dateReset("all")).toBe("current_year");
+  });
+});

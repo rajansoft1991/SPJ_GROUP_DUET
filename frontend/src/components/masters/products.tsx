@@ -1,6 +1,7 @@
 "use client";
 
 import { BillingOffDialog } from "@/components/documents/billing-switch";
+import { ProductStockDialog } from "./product-stock";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, History, Link2, Package, Pencil, Plus, Ruler, ScanBarcode, Tags } from "lucide-react";
@@ -84,6 +85,7 @@ function ProductList() {
   const resubmit = useResubmit();
   // DUET-FIX 14: Product Stop Billing, group-wide, with a reason when it is turned on.
   const [stopping, setStopping] = useState<Product | null>(null);
+  const [stock, setStock] = useState<{ product: Product; canEdit: boolean } | null>(null);
   const { call: billingCall, refresh: billingRefresh } = useMastersCall();
   const billing = useMutation({
     mutationFn: ({ p, stop, reason }: { p: Product; stop: boolean; reason?: string }) =>
@@ -209,7 +211,7 @@ function ProductList() {
                           )}
                         </TD>
                         <TD className="tabular-nums">
-                          {p.hsn} · {p.gstRate}% · {p.unit}
+                          {p.hsn} · {p.gstRate}% · {p.unit || <span className="text-warning">base unit not confirmed</span>}
                         </TD>
                         <TD className="text-[0.8125rem]">
                           {[p.productGroup, p.productSubGroup, p.category, p.manufacturer, p.packingSize]
@@ -259,6 +261,9 @@ function ProductList() {
                                 )}
                               </>
                             )}
+                            <Button variant="ghost" size="sm" aria-label={`Stock settings of ${p.code}`} onClick={() => setStock({ product: p, canEdit: d.can.edit })}>
+                              Stock
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`Other units of ${p.code}`} onClick={() => setUnits({ product: p, canEdit: d.can.edit })}>
                               <Ruler className="text-muted-foreground" />
                             </Button>
@@ -304,6 +309,7 @@ function ProductList() {
         onConfirm={(reason) => stopping && billing.mutate({ p: stopping, stop: true, reason })}
       />
       {history && <HistoryDialog product={history} onClose={() => setHistory(null)} />}
+      {stock && <ProductStockDialog product={stock.product} canEdit={stock.canEdit} onClose={() => setStock(null)} />}
       {units && <UnitsDialog product={units.product} canEdit={units.canEdit} onClose={() => setUnits(null)} />}
       {codes && <CodesDialog product={codes.product} canEdit={codes.canEdit} onClose={() => setCodes(null)} />}
       {attrs && <ProductAttributesDialog product={attrs.product} canEdit={attrs.canEdit} onClose={() => setAttrs(null)} />}
@@ -347,7 +353,16 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
   const [version, setVersion] = useState(product?.version ?? 0);
   const [tried, setTried] = useState(false);
   const [now, setNow] = useState<Product | null>(null);
-  const set = (k: keyof Draft, v: string) => setDraft((d) => ({ ...d, [k]: v, ...(k === "productGroupId" ? { productSubGroupId: "" } : {}) }));
+  const set = (k: keyof Draft, v: string) =>
+    setDraft((d) => {
+      // Duet D2.4: a group narrows the sub-groups; a sub-group chosen first selects its group.
+      if (k === "productGroupId") return { ...d, productGroupId: v, productSubGroupId: "" };
+      if (k === "productSubGroupId" && v) {
+        const parent = choices.data?.subGroups.find((s) => s.id === v)?.parentId;
+        return { ...d, productSubGroupId: v, productGroupId: parent ?? d.productGroupId };
+      }
+      return { ...d, [k]: v };
+    });
   const changed = FIELDS.filter((k) => draft[k].trim() !== base[k].trim());
   const codeProblem = product ? null : entryCodeProblem(draft.code, tried);
   const locked = !!product?.locked;
@@ -386,7 +401,9 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
   const errors = fieldErrors(save.error);
   const general = conflict ? null : formError(save.error, ["code", ...FIELDS]);
   const c = choices.data;
-  const subs = (c?.subGroups ?? []).filter((s) => s.parentId === draft.productGroupId);
+  const subs = (c?.subGroups ?? []).filter((s) => !draft.productGroupId || s.parentId === draft.productGroupId);
+  // A base unit that is set stays set; it can change only while no company item uses it.
+  const unitSet = !!product?.unit;
   const keep = (list: { id: string; code: string; name: string }[], current: { id: string; code: string; name: string } | null | undefined) =>
     current && !list.some((x) => x.id === current.id) ? [current, ...list] : list;
   const select = (k: keyof Draft, label: string, list: { id: string; code: string; name: string }[], disabled = false) => (
@@ -463,10 +480,15 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
               ))}
             </Select>
           </Field>
-          <Field label="Unit of measure" htmlFor="pm-unit" error={errors.unit}>
+          <Field
+            label="Base unit"
+            htmlFor="pm-unit"
+            error={errors.unit}
+            hint={unitSet ? undefined : "Can wait. A company item can be made only after the base unit is confirmed."}
+          >
             <Select id="pm-unit" disabled={locked || save.isPending} value={draft.unit} onChange={(e) => set("unit", e.target.value)}>
-              <option value="">Choose a unit</option>
-              {keep((c?.units ?? []).map((u) => ({ id: u.code, code: u.code, name: u.name })), product ? { id: product.unit, code: product.unit, name: product.unit } : null).map((u) => (
+              {!unitSet && <option value="">Not confirmed yet</option>}
+              {keep((c?.units ?? []).map((u) => ({ id: u.code, code: u.code, name: u.name })), product?.unit ? { id: product.unit, code: product.unit, name: product.unit } : null).map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.code} · {u.name}
                 </option>
@@ -476,7 +498,7 @@ function ProductDialog({ product, onClose }: { product: Product | null; onClose:
         </div>
         <div className="grid grid-cols-2 gap-3">
           {select("productGroupId", "Product group", keep(c?.productGroups ?? [], product?.productGroup))}
-          {select("productSubGroupId", "Product sub-group", keep(subs, draft.productGroupId === base.productGroupId ? product?.productSubGroup : null), !draft.productGroupId)}
+          {select("productSubGroupId", "Product sub-group", keep(subs, draft.productGroupId === base.productGroupId ? product?.productSubGroup : null))}
           {select("categoryId", "Category", keep(c?.categories ?? [], product?.category))}
           {select("manufacturerId", "Manufacturer", keep(c?.manufacturers ?? [], product?.manufacturer))}
           {select("packingSizeId", "Packing size", keep(c?.packingSizes ?? [], product?.packingSize))}

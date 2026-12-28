@@ -47,7 +47,7 @@ export type ReceiptsResponse = {
   pageSize: number;
   counts: Record<"all" | DocumentStatus | "unbilled", number>;
   unbilledValue: string;
-  can: { create: boolean };
+  can: { create: boolean; download: boolean };
 };
 
 export type ReceiptSupplier = { name: string; gstin?: string; stateCode?: string; state?: string; address?: Partial<Address> };

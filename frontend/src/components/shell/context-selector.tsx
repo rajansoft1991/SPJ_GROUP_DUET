@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Building2, Check, ChevronRight, ChevronsUpDown, Layers, MapPin, Search, ShieldAlert, X } from "lucide-react";
-import { useState } from "react";
-import { backTo, EMPTY_DRAFT, resolveDraft, STEPS, type BlockReason, type Choice, type Draft, type Step } from "@/lib/context-steps";
+import { ArrowLeft, Boxes, Building2, Check, ChevronRight, ChevronsUpDown, FolderTree, Layers, MapPin, Network, Search, ShieldAlert, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { backTo, EMPTY_DRAFT, resolveDraft, STEPS, typeFirst, type BlockReason, type Choice, type Draft, type Step } from "@/lib/context-steps";
+import { api } from "@/lib/api";
 import {
   branchLabel,
   OPERATIONAL_VIEWS,
@@ -16,7 +17,7 @@ import {
   type ScopeMode,
 } from "@/lib/operational-context";
 import { rememberCompany } from "@/lib/session";
-import type { Branch, Company, TypePath } from "@/lib/types";
+import type { Branch, Company, NavCompany, NavigationResponse, TypePath } from "@/lib/types";
 import { confirmLeave, confirmSwitch } from "@/lib/unsaved";
 import { cn } from "@/lib/utils";
 import { Alert } from "@/components/ui/display";
@@ -25,17 +26,15 @@ import { BRANCH_ICON } from "./branch-picker";
 import { useCompany } from "./context";
 
 /*
- * The operational context selector: one control, three views, one working context.
+ * The operational context selector: one control, nine ways of choosing, one working context.
  *
- * TODO(operational-views): only views 04 Business Type Wise, 05 Company Wise (the default) and
- * 07 Branch Wise are built. The other seven are future views, each needing separate owner approval
- * before any work starts: 01 Group Wise, 02 Business Category Wise, 03 Business Sub-Category Wise,
- * 06 Company Business Wise, 08 Location Wise, 09 Module Wise and 10 Consolidated View. Their flows,
- * dependencies and compatibility checks are in docs/OPERATIONAL_VIEWS.md. Do not add tabs or hidden
- * paths for them here.
+ * Views 01 to 09 of docs/OPERATIONAL_VIEWS.md all end in the same Company, Branch and Type. Group,
+ * category, sub-category, location and module steps only narrow what /me already returned, so no
+ * way of choosing widens what a user may read, export or post. View 10 Consolidated is reporting
+ * only: it opens the consolidated report and never sets an entry context.
  */
 
-export function ContextSelector({ className, full }: { className?: string; full?: boolean }) {
+export function ContextSelector({ className, full, navigation }: { className?: string; full?: boolean; navigation?: NavCompany[] }) {
   const { me, company, operational, setOperational, pending, operationalScope, perms, href } = useCompany();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -43,13 +42,26 @@ export function ContextSelector({ className, full }: { className?: string; full?
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [hold, setHold] = useState<Step | null>(null);
   const [query, setQuery] = useState("");
+  // Views 08 and 09 need each company's branch locations and enabled modules.
+  const [loaded, setLoaded] = useState<NavCompany[] | null>(null);
+  useEffect(() => {
+    if (!open || navigation || loaded) return;
+    let live = true;
+    api<NavigationResponse>("/me/navigation")
+      .then((r) => live && setLoaded(r.companies ?? []))
+      .catch(() => undefined); // views 08 and 09 then offer nothing; the others are unaffected
+    return () => {
+      live = false;
+    };
+  }, [open, navigation, loaded]);
+  const nav: NavCompany[] = navigation ?? loaded ?? [];
 
   const branch = company.branches.find((b) => b.id === operational.branchId) ?? null;
   const type = company.types.find((t) => t.typeId === operational.typeId) ?? null;
   const res = resolveType(company, operational.branchId, operational.typeId);
 
   // One resolved draft drives the trail, the step shown, choosing, going back and completing.
-  const resolved = resolveDraft(view, draft, me.companies, hold);
+  const resolved = resolveDraft(view, draft, me.companies, hold, nav);
   const d = resolved.draft;
   const dc = me.companies.find((c) => c.id === d.companyId) ?? null;
 
@@ -87,7 +99,7 @@ export function ContextSelector({ className, full }: { className?: string; full?
 
   // A pick by the user: when it decides every remaining step, it is applied at once.
   const choose = (c: Choice) => {
-    const next = resolveDraft(view, { ...d, ...c.patch }, me.companies, null);
+    const next = resolveDraft(view, { ...d, ...c.patch }, me.companies, null, nav);
     setQuery("");
     setHold(null);
     if (next.state.kind === "done") complete(next.draft);
@@ -158,7 +170,7 @@ export function ContextSelector({ className, full }: { className?: string; full?
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-[min(26rem,calc(100vw-1rem))] overflow-hidden" data-testid="context-panel">
-        <div role="tablist" aria-label="How to choose" className="flex gap-1 border-b p-1.5">
+        <div role="tablist" aria-label="How to choose" className="grid grid-cols-3 gap-1 border-b p-1.5" data-testid="context-views">
           {OPERATIONAL_VIEWS.map((v) => (
             <button
               key={v.id}
@@ -166,18 +178,20 @@ export function ContextSelector({ className, full }: { className?: string; full?
               role="tab"
               aria-selected={view === v.id}
               data-testid={`view-${v.code}`}
+              aria-label={v.label}
+              title={`${v.code} ${v.label}: ${v.path}`}
               onClick={() => start(v.id)}
               className={cn(
-                "flex-1 rounded-md px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-hover",
+                "rounded-md px-1.5 py-1 text-center text-xs font-medium transition-colors hover:bg-hover",
                 view === v.id ? "bg-primary/10 text-primary" : "text-muted-foreground",
               )}
             >
-              {v.label}
+              {v.short}
             </button>
           ))}
         </div>
 
-        <Trail view={view} draft={d} company={dc} companies={me.companies} onBack={goBack} />
+        <Trail view={view} draft={d} company={dc} companies={me.companies} nav={nav} onBack={goBack} />
 
         {resolved.state.kind === "ask" && (
           <div className="flex items-center gap-2 border-b px-3">
@@ -188,7 +202,13 @@ export function ContextSelector({ className, full }: { className?: string; full?
               onChange={(e) => setQuery(e.target.value)}
               aria-label="Search"
               placeholder={
-                resolved.state.step === "company" ? "Search companies…" : resolved.state.step === "branch" ? "Search branches…" : "Search lines of business…"
+                resolved.state.step === "company"
+                  ? "Search companies…"
+                  : resolved.state.step === "branch"
+                    ? "Search branches…"
+                    : resolved.state.step === "type"
+                      ? "Search lines of business…"
+                      : `Search ${STEP_NAME[resolved.state.step]}…`
               }
               className="h-10 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
@@ -205,7 +225,11 @@ export function ContextSelector({ className, full }: { className?: string; full?
               current={operational}
               currentCompany={company.id}
               onPick={choose}
-              hint={resolved.state.step === "type" && view !== "type" ? "This branch runs more than one line of business. Choose the one you are working in." : null}
+              hint={
+                resolved.state.step === "type" && !typeFirst(view) && view !== "companyType"
+                  ? "This branch runs more than one line of business. Choose the one you are working in."
+                  : null
+              }
             />
           )}
           {resolved.state.kind === "done" && dc && (
@@ -226,7 +250,7 @@ export function ContextSelector({ className, full }: { className?: string; full?
                 const p = prev(resolved.state.step);
                 return p ? () => goBack(p) : null;
               })()}
-              onCompanyWise={view === "type" ? () => start("company") : null}
+              onCompanyWise={view !== "company" && view !== "branch" ? () => start("company") : null}
             />
           )}
         </div>
@@ -240,6 +264,18 @@ export function ContextSelector({ className, full }: { className?: string; full?
               </span>
             )}
           </span>
+          <Link
+            href={href("reports/consolidated")}
+            data-testid="view-10"
+            title="10 Consolidated: several companies, branches or lines of business at once, reports only"
+            onClick={(e) => {
+              if (!confirmLeave("Opening the consolidated report")) e.preventDefault();
+              else setOpen(false);
+            }}
+            className="shrink-0 font-medium text-primary hover:underline"
+          >
+            Consolidated
+          </Link>
           <Link
             href="/select-company"
             onClick={(e) => {
@@ -261,16 +297,27 @@ function Trail({
   draft,
   company,
   companies,
+  nav,
   onBack,
 }: {
   view: OperationalView;
   draft: Draft;
   company: Company | null;
   companies: Company[];
+  nav: NavCompany[];
   onBack: (s: Step) => void;
 }) {
   const parts: { step: Step; label: string }[] = [];
+  const types = companies.flatMap((c) => c.types);
   for (const s of STEPS[view]) {
+    if (s === "group" && draft.groupId) parts.push({ step: s, label: companies.find((c) => c.groupId === draft.groupId)?.group ?? "Group" });
+    if (s === "category" && draft.categoryId) parts.push({ step: s, label: types.find((t) => t.categoryId === draft.categoryId)?.category ?? "Category" });
+    if (s === "subCategory" && draft.subCategoryId) parts.push({ step: s, label: types.find((t) => t.subCategoryId === draft.subCategoryId)?.subCategory ?? "Sub-category" });
+    if (s === "location" && draft.locationId) {
+      const p = nav.flatMap((n) => n.branches).find((x) => x.locationId === draft.locationId);
+      parts.push({ step: s, label: p ? `${p.location} (${p.locationCode})` : "Location" });
+    }
+    if (s === "module" && draft.moduleCode) parts.push({ step: s, label: nav.flatMap((n) => n.modules).find((m) => m.code === draft.moduleCode)?.name ?? draft.moduleCode });
     if (s === "company" && company) parts.push({ step: s, label: company.name });
     if (s === "branch" && draft.branchSet && company) {
       const b = company.branches.find((x) => x.id === draft.branchId);
@@ -337,6 +384,11 @@ function Row({
   );
 }
 
+const STEP_NAME: Record<Step, string> = {
+  group: "groups", category: "categories", subCategory: "sub-categories", location: "locations", module: "modules",
+  company: "companies", branch: "branches", type: "lines of business",
+};
+
 const matches = (q: string, ...texts: string[]) => !q || texts.join(" ").toLowerCase().includes(q.trim().toLowerCase());
 
 function StepRows({
@@ -359,6 +411,7 @@ function StepRows({
   hint: string | null;
 }) {
   const rows = list.filter((c) => {
+    if (c.label !== undefined) return matches(query, c.label, c.detail ?? "");
     if (step === "company") return matches(query, c.company!.name, c.company!.code, c.company!.legalName);
     if (step === "branch") return c.branch ? matches(query, c.branch.name, c.branch.code, c.company!.name, c.company!.code) : matches(query, "company level all branches");
     return matches(query, c.type!.type, c.type!.subCategory, c.type!.category);
@@ -368,6 +421,20 @@ function StepRows({
       {hint && <p className="px-2 pb-1 pt-1 text-xs text-muted-foreground">{hint}</p>}
       {!rows.length && <Empty>Nothing matches.</Empty>}
       {rows.map((c) => {
+        if (c.label !== undefined) {
+          const Icon = step === "location" ? MapPin : step === "module" ? Boxes : step === "group" ? Network : FolderTree;
+          return (
+            <Row
+              key={c.key}
+              testId={`${step}-${c.key}`}
+              icon={<Icon />}
+              title={c.label}
+              note={c.enabled ? c.detail : `${c.detail ? c.detail + " · " : ""}${c.problem === "review" ? "access review needed" : "no branch of yours can be used for business entries here"}`}
+              disabled={!c.enabled}
+              onClick={() => onPick(c)}
+            />
+          );
+        }
         if (step === "company") {
           const co = c.company!;
           return (
@@ -384,7 +451,7 @@ function StepRows({
                     : "No branch of yours carries this line of business here"
               }
               disabled={!c.enabled}
-              current={co.id === currentCompany && view !== "type"}
+              current={co.id === currentCompany && !typeFirst(view)}
               onClick={() => onPick(c)}
             />
           );

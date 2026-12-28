@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Building2, Plus, RotateCw, Trash2, Truck } from "lucide-react";
+import { Boxes, Building2, Plus, RotateCw, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
+import { MakerSelect, StockPicker, type Picked } from "@/components/stockpick/stock-picker";
 import { can } from "@/lib/permissions";
 import {
   amountInWords,
@@ -109,6 +110,8 @@ type LineDraft = {
   gstRate: string;
   /** Kept from a bill made from a goods receipt: the receipt line this line bills. */
   receiptLineNo?: number;
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 let lineSeq = 0;
@@ -119,7 +122,7 @@ const blankLine = (): LineDraft => ({
 
 const FORM_FIELDS = [
   "branchId", "businessTypeId", "supplierId", "supplierInvoiceNo", "supplierInvoiceDate", "billDate", "dueDate", "placeOfSupply",
-  "reference", "notes", "lines",
+  "reference", "notes", "supplierIrn", "supplierIrnDate", "supplierEwbNo", "supplierEwbDate", "lines",
 ];
 const ZERO = "0.00";
 
@@ -140,16 +143,37 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   const [reverseCharge, setReverseCharge] = useState(bill?.reverseCharge ?? false);
   const [reference, setReference] = useState(bill?.reference ?? "");
   const [notes, setNotes] = useState(bill?.notes ?? "");
+  const [supplierIrn, setSupplierIrn] = useState(bill?.supplierIrn ?? "");
+  const [supplierIrnDate, setSupplierIrnDate] = useState(bill?.supplierIrnDate ?? "");
+  const [supplierEwbNo, setSupplierEwbNo] = useState(bill?.supplierEwbNo ?? "");
+  const [supplierEwbDate, setSupplierEwbDate] = useState(bill?.supplierEwbDate ?? "");
   const [lines, setLines] = useState<LineDraft[]>(() =>
     bill
       ? bill.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
           rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate, receiptLineNo: l.receiptLineNo,
+          manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : [blankLine()],
   );
   const identity = useRequestIdentity();
   const [newSupplier, setNewSupplier] = useState(false);
+  // Duet D2.4: inward takes any item of the branch, zero stock included, with its approved
+  // manufacturer and pack and the exact quantity in the item's unit.
+  const [picking, setPicking] = useState(false);
+  const addPicked = async (p: Picked) => {
+    try {
+      const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/purchase/bills/items?q=${encodeURIComponent(p.row.itemCode)}`);
+      const it = found.items.find((x) => x.id === p.row.itemId);
+      if (!it) throw new Error("This item cannot be billed here.");
+      const line: LineDraft = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit,
+        rate: it.rate, gstRate: it.gstRate, quantity: p.quantity, manufacturerId: p.manufacturerId, packId: p.packId };
+      setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
+      setPicking(false);
+    } catch (e) {
+      toast.error(e instanceof Error && !(e instanceof ApiError) ? e.message : errorMessage(e));
+    }
+  };
 
   const branch = options.branches.find((b) => b.id === branchId);
   const place = pos || branch?.stateCode || "";
@@ -195,10 +219,15 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     reverseCharge,
     reference,
     notes,
+    supplierIrn,
+    supplierIrnDate,
+    supplierEwbNo,
+    supplierEwbDate,
     version: bill?.version ?? 0,
     lines: lines.map((l) => ({
       itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
       discountPct: l.discountPct, gstRate: rateOf(l), receiptLineNo: l.receiptLineNo,
+      manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
     })),
   };
 
@@ -361,6 +390,56 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 />
               </Field>
             </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Supplier IRN" htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
+                <Input
+                  id="pb-irn"
+                  maxLength={64}
+                  className="font-mono uppercase"
+                  value={supplierIrn}
+                  aria-invalid={!!errors.supplierIrn}
+                  onChange={(e) => {
+                    const next = e.target.value.toUpperCase();
+                    setSupplierIrn(next);
+                    if (!next.trim()) setSupplierIrnDate("");
+                  }}
+                />
+              </Field>
+              <Field label="IRN date" htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
+                <Input
+                  id="pb-irn-date"
+                  type="date"
+                  max={options.today}
+                  value={supplierIrnDate}
+                  aria-invalid={!!errors.supplierIrnDate}
+                  onChange={(e) => setSupplierIrnDate(e.target.value)}
+                />
+              </Field>
+              <Field label="Supplier e-way bill" htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
+                <Input
+                  id="pb-ewb"
+                  maxLength={12}
+                  className="font-mono"
+                  value={supplierEwbNo}
+                  aria-invalid={!!errors.supplierEwbNo}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "");
+                    setSupplierEwbNo(next);
+                    if (!next) setSupplierEwbDate("");
+                  }}
+                />
+              </Field>
+              <Field label="E-way bill date" htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
+                <Input
+                  id="pb-ewb-date"
+                  type="date"
+                  max={options.today}
+                  value={supplierEwbDate}
+                  aria-invalid={!!errors.supplierEwbDate}
+                  onChange={(e) => setSupplierEwbDate(e.target.value)}
+                />
+              </Field>
+            </div>
             <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
               <div>
                 <label htmlFor="pb-rcm" className="text-sm font-medium">
@@ -515,13 +594,20 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
           title="Lines"
           description="Pick an item or type a description. Rates are before tax, as on the supplier's invoice."
           action={
-            <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
-              <Plus />
-              Add line
-            </Button>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
+                <Boxes />
+                Pick item
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
+                <Plus />
+                Add line
+              </Button>
+            </div>
           }
         />
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
+        {picking && branchId && <StockPicker branchId={branchId} purpose="inward" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[60rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
@@ -562,6 +648,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         onPick={(it) =>
                           setLine(l.key, {
                             itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate === ZERO ? l.rate : it.rate, gstRate: it.gstRate,
+                            manufacturerId: null, packId: null,
                           })
                         }
                         render={(it) => (
@@ -578,6 +665,11 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                         <p className="mt-1 text-[0.75rem] text-muted-foreground">Line {l.receiptLineNo} of the goods receipt</p>
                       )}
                       <CellError text={lineError(i, "description")} />
+                      {l.itemId && (
+                        <MakerSelect itemId={l.itemId} maker={l.manufacturerId ?? null} pack={l.packId ?? null} locked={false} label={`Line ${i + 1}`}
+                          onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
+                      )}
+                      <CellError text={lineError(i, "manufacturerId")} />
                     </td>
                     <td className="px-2 py-1.5">
                       <Input

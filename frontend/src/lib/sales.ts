@@ -117,6 +117,10 @@ export type InvoiceLine = {
   sgst: string;
   igst: string;
   total: string;
+  challanLineNo?: number | null;
+  godownId?: string | null;
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 export type Invoice = {
@@ -133,6 +137,8 @@ export type Invoice = {
   dueDate: string;
   placeOfSupply: string;
   placeOfSupplyName: string;
+  /** Duet D2.5: the delivery challan this invoice bills, if any. */
+  challanId?: string | null;
   supplyType: "intra" | "inter";
   reference: string;
   notes: string;

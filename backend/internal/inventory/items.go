@@ -152,7 +152,7 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 	f := readItemQuery(r)
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	var list []item
 	var units []masters.UnitChoice
 	var total, lowCount int
@@ -573,13 +573,22 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		if p.in.IsActive != nil {
 			active = *p.in.IsActive
 		}
-		if _, err := tx.Exec(q.ctx, `
+		same := old.name == p.in.Name && old.kind == p.in.Kind && old.hsn == p.in.HSN && old.unit == p.in.Unit &&
+			old.sale == tax.Money(p.sale) && old.purchase == tax.Money(p.purchase) &&
+			old.gst == tax.FormatFixed(p.gst, tax.ScalePct) && old.rorl == tax.FormatFixed(p.rorl, tax.ScaleQty) &&
+			old.active == active
+		if same && p.levels == nil {
+			return nil
+		}
+		if !same {
+			if _, err := tx.Exec(q.ctx, `
 			UPDATE items SET name = $2, kind = $3, hsn_code = $4, unit = $5, sale_price = $6::numeric, purchase_price = $7::numeric,
 			       gst_rate = $8::numeric, reorder_level = $9::numeric, is_active = $10, updated_by = $11, updated_at = now()
 			 WHERE id = $1`,
-			id, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
-			tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), active, q.p.UserID); err != nil {
-			return err
+				id, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
+				tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), active, q.p.UserID); err != nil {
+				return err
+			}
 		}
 		// Price and tax changes are what auditors look for, so they are recorded with both values.
 		details := map[string]any{"item": p.in.Name}
@@ -606,6 +615,14 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if levels != nil {
 			details["branchLevels"] = levels
+		}
+		if same && levels == nil {
+			return nil
+		}
+		if same {
+			if _, err := tx.Exec(q.ctx, `UPDATE items SET updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
+				return err
+			}
 		}
 		q.audit(tx, "inventory.item_updated", "item", id.String(), details)
 		return nil
@@ -692,7 +709,7 @@ func loadGroupProduct(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (gr
 	var gp groupProduct
 	var active bool
 	err := tx.QueryRow(ctx, `
-		SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code, p.is_active AND p.approval_status = 'approved'
+		SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, COALESCE(p.unit_code, ''), p.is_active AND p.approval_status = 'approved'
 		  FROM products p JOIN companies c ON c.group_id = p.group_id
 		 WHERE c.id = $1 AND p.id = $2 FOR SHARE OF p`, company, id).
 		Scan(&gp.ID, &gp.Code, &gp.Name, &gp.Kind, &gp.HSN, &gp.GSTRate, &gp.Unit, &active)
@@ -704,6 +721,9 @@ func loadGroupProduct(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (gr
 	}
 	if !active {
 		return gp, invalid(map[string]string{"productId": fmt.Sprintf("%s is inactive or not yet approved in Product Master.", gp.Code)})
+	}
+	if gp.Unit == "" {
+		return gp, invalid(map[string]string{"productId": fmt.Sprintf("%s has no base unit yet. Confirm its base unit in Product Master first.", gp.Code)})
 	}
 	var have string
 	err = tx.QueryRow(ctx, `SELECT code FROM items WHERE company_id = $1 AND product_id = $2 ORDER BY code LIMIT 1`, company, id).Scan(&have)
@@ -740,7 +760,7 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT p.id, p.code, p.name, p.kind, p.hsn_code, p.gst_rate::text, p.unit_code
 			  FROM products p JOIN companies c ON c.group_id = p.group_id
-			 WHERE c.id = $1 AND p.is_active AND p.approval_status = 'approved'
+			 WHERE c.id = $1 AND p.is_active AND p.approval_status = 'approved' AND p.unit_code IS NOT NULL
 			   AND NOT EXISTS (SELECT 1 FROM items i WHERE i.company_id = $1 AND i.product_id = p.id)
 			   AND ($2 = '' OR p.code ILIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
 			 ORDER BY p.name LIMIT 50`, q.company, search)

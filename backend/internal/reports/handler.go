@@ -35,7 +35,8 @@ const (
 )
 
 type Handler struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	engine *authz.Engine // the consolidated report reads each company with its own rights
 }
 
 func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }

@@ -21,6 +21,8 @@ export class ApiError extends Error {
 type Options = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  /** Bytes sent as they are (a file upload), in place of a JSON body. */
+  rawBody?: Blob;
   branchId?: string | null;
   signal?: AbortSignal;
   retry?: boolean;
@@ -60,6 +62,7 @@ function sessionEnded() {
 export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const headers: Record<string, string> = { ...opts.headers, "X-Requested-With": "XMLHttpRequest", Accept: "application/json" };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  else if (opts.rawBody !== undefined) headers["Content-Type"] = opts.rawBody.type || "application/octet-stream";
   if (opts.branchId) headers["X-Branch-ID"] = opts.branchId;
   const fy = workingFiscalYear();
   if (fy && path.startsWith("/c/")) headers["X-Fiscal-Year"] = fy;
@@ -71,7 +74,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     method: opts.method ?? "GET",
     headers,
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : opts.rawBody,
     credentials: "same-origin",
     cache: "no-store",
     signal: opts.signal,

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, ReceiptText, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, Printer, ReceiptText, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, formatAmount, usePurchase, type BillsResponse, type BillStatus } from "@/lib/purchase";
@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { formatDate, Loaded, Pager, PurchasePage, Segmented, StatusBadge } from "./shared";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
 import { ImportButton } from "./bill-import";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
 
@@ -54,13 +55,16 @@ export function BillsView() {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (overdue) query.set("overdue", "1");
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = usePurchase<BillsResponse>(`bills?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
 
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/purchase/bills/export?${p}`, branchId);
@@ -80,11 +84,21 @@ export function BillsView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
             <Link href={href("purchase/bills/new")} className={buttonClass("primary")}>
@@ -125,8 +139,8 @@ export function BillsView() {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:flex-wrap xl:items-center">
+          <div className="relative min-w-64 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -138,6 +152,7 @@ export function BillsView() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -182,6 +197,19 @@ export function BillsView() {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((b) => ({
+                      id: b.id,
+                      href: href(`purchase/bills/${b.id}`),
+                      title: b.number ?? "Draft",
+                      subtitle: b.supplier,
+                      meta: `Inv. ${b.supplierInvoiceNo} · ${formatDate(b.billDate)}`,
+                      amount: `₹${formatAmount(b.total)}`,
+                      status: <StatusBadge status={b.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
@@ -251,7 +279,8 @@ export function BillsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                )}
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

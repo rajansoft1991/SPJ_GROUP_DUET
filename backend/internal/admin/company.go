@@ -51,6 +51,8 @@ type branchRow struct {
 	EDocumentNote string `json:"eDocumentNote,omitempty"`
 	// BillingEnabled is Branch All Billing (DUET-FIX 14).
 	BillingEnabled bool `json:"billingEnabled"`
+	// AllowNegativeStock is the branch's Allow Negative Stock switch (Duet D2.4), off by default.
+	AllowNegativeStock bool `json:"allowNegativeStock"`
 }
 
 type branchType struct {
@@ -73,7 +75,7 @@ func (h *Handler) listBranches(w http.ResponseWriter, r *http.Request) {
 // writeBranches lists the locations of q.company. The group setup calls it for any company of the group.
 func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, canCreate, canEdit bool) {
 	rows, err := h.pool.Query(q.ctx, `
-		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), COALESCE(b.gstin, ''), b.is_active, b.billing_enabled,
+		SELECT b.id, b.code, b.name, b.kind, COALESCE(b.address, '{}'), COALESCE(b.gstin, ''), b.is_active, b.billing_enabled, b.allow_negative_stock,
 		       (SELECT count(DISTINCT ra.user_id) FROM role_assignments ra WHERE ra.branch_id = b.id),
 		       COALESCE((SELECT array_agg(c.short_name ORDER BY c.short_name) FROM branches o JOIN companies c ON c.id = o.company_id
 		                  WHERE o.location_id = b.location_id AND o.company_id <> b.company_id AND o.is_active), '{}'),
@@ -89,7 +91,7 @@ func (h *Handler) writeBranches(w http.ResponseWriter, r *http.Request, q *req, 
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (branchRow, error) {
 		var b branchRow
 		var addr, types []byte
-		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.BillingEnabled, &b.Users, &b.SharedWith, &types); err != nil {
+		if err := row.Scan(&b.ID, &b.Code, &b.Name, &b.Kind, &addr, &b.GSTIN, &b.IsActive, &b.BillingEnabled, &b.AllowNegativeStock, &b.Users, &b.SharedWith, &types); err != nil {
 			return b, err
 		}
 		b.EDocumentNote = codes.EDocumentNote(b.Code)
@@ -564,14 +566,15 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		Group           string    `json:"group"`
 		CreatedAt       time.Time `json:"createdAt"`
 		CostingMethod   string    `json:"costingMethod"`
-		BillingEnabled  bool      `json:"billingEnabled"` // DUET-FIX 14: Company All Billing
+		BillingEnabled  bool      `json:"billingEnabled"`     // DUET-FIX 14: Company All Billing
+		AllowNegative   bool      `json:"allowNegativeStock"` // Duet D2.4, off by default
 	}
 	err := h.pool.QueryRow(q.ctx, `
 		SELECT c.id, c.code, c.legal_name, c.short_name, c.tax_id, c.base_currency, c.fiscal_year_start, c.status, g.name, c.created_at,
-		       c.costing_method, c.billing_enabled
+		       c.costing_method, c.billing_enabled, c.allow_negative_stock
 		  FROM companies c JOIN company_groups g ON g.id = c.group_id WHERE c.id = $1`, q.company).
 		Scan(&c.ID, &c.Code, &c.LegalName, &c.ShortName, &c.TaxID, &c.Currency, &c.FiscalYearStart, &c.Status, &c.Group, &c.CreatedAt,
-			&c.CostingMethod, &c.BillingEnabled)
+			&c.CostingMethod, &c.BillingEnabled, &c.AllowNegative)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

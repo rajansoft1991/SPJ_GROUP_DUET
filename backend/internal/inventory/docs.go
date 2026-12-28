@@ -48,6 +48,9 @@ type docLineInput struct {
 	Rate     tax.Dec    `json:"rate"`
 	Note     string     `json:"note"`
 	GodownID *uuid.UUID `json:"godownId"`
+	// Duet D2.4: the approved manufacturer and pack (a packing size) picked for the line.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 type docInput struct {
@@ -69,6 +72,8 @@ type docLine struct {
 	name, unit string
 	value      int64
 	godown     *uuid.UUID
+	maker      *uuid.UUID
+	pack       *uuid.UUID
 }
 
 type parsedDoc struct {
@@ -140,7 +145,7 @@ func (d *docs) parse(in *docInput, cost bool) (*parsedDoc, map[string]string) {
 	seen := map[uuid.UUID]int{}
 	for i, l := range in.Lines {
 		key := fmt.Sprintf("lines.%d.", i)
-		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID}
+		dl := docLine{itemID: l.ItemID, rate: -1, note: strings.TrimSpace(l.Note), godown: l.GodownID, maker: l.ManufacturerID, pack: l.PackID}
 		if l.ItemID == uuid.Nil {
 			f[key+"itemId"] = "Choose an item."
 		} else if j, dup := seen[l.ItemID]; dup {
@@ -315,6 +320,12 @@ func verb(a authz.Action) string {
 
 func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 	for i, l := range p.lines {
+		item := l.itemID
+		if problem, err := lineMakerProblem(q.ctx, tx, &item, l.maker, l.pack); err != nil {
+			return err
+		} else if problem != "" {
+			return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO stock_doc_lines (doc_id, line_no, company_id, item_id, qty, rate, value, note)
 			VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, NULLIF($8, ''))`,
@@ -326,6 +337,12 @@ func (d *docs) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedDoc) error {
 				return invalid(map[string]string{"godownId": err.Error()})
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET godown_id = $3 WHERE doc_id = $1 AND line_no = $2`, id, i+1, l.godown); err != nil {
+				return err
+			}
+		}
+		if l.maker != nil || l.pack != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE stock_doc_lines SET manufacturer_id = $3, packing_size_id = $4 WHERE doc_id = $1 AND line_no = $2`,
+				id, i+1, l.maker, l.pack); err != nil {
 				return err
 			}
 		}
@@ -574,6 +591,11 @@ func (d *docs) approve(w http.ResponseWriter, r *http.Request) {
 		if len(inactive) > 0 {
 			return conflict("item_inactive", strings.Join(inactive, ", ")+" is marked inactive. Make the item active again before approving.")
 		}
+		if line, problem, err := firstLineMakerProblem(q.ctx, tx, "stock_doc_lines", "doc_id", id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", fmt.Sprintf("A %s dated in the future cannot be approved yet. Change its date or approve it on that day.", d.k.noun))
 		}
@@ -718,7 +740,144 @@ func (d *docs) checkStock(q *req, tx pgx.Tx, id uuid.UUID, at branchInfo, on tim
 	if err != nil {
 		return false, issueErr(err)
 	}
+	if err := d.checkMakers(q, tx, id, at.ID, on); err != nil {
+		return false, err
+	}
 	return overrode, nil
+}
+
+// checkMakers refuses an outward line whose manufacturer and pack do not hold the quantity.
+func (d *docs) checkMakers(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id, manufacturer_id, packing_size_id
+		  FROM stock_doc_lines WHERE doc_id = $1 ORDER BY line_no`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type line struct {
+		item   uuid.UUID
+		qty    int64
+		godown *uuid.UUID
+		maker  *uuid.UUID
+		pack   *uuid.UUID
+	}
+	var lines []line
+	for rows.Next() {
+		var n line
+		if err := rows.Scan(&n.item, &n.qty, &n.godown, &n.maker, &n.pack); err != nil {
+			return err
+		}
+		lines = append(lines, n)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	need := map[string]int64{}
+	type key struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		maker  *uuid.UUID
+		pack   *uuid.UUID
+	}
+	grouped := map[string]struct {
+		key
+		qty int64
+	}{}
+	for _, n := range lines {
+		qty := n.qty
+		if d.k.name == "transfer" || qty < 0 {
+			if qty < 0 {
+				qty = -qty
+			}
+		} else {
+			continue
+		}
+		k := n.item.String() + "|" + uuidText(n.godown) + "|" + uuidText(n.maker) + "|" + uuidText(n.pack)
+		g := grouped[k]
+		g.key = key{n.item, n.godown, n.maker, n.pack}
+		g.qty += qty
+		grouped[k] = g
+		need[k] = g.qty
+	}
+	godownNeed := map[string]struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}{}
+	for _, g := range grouped {
+		k := g.item.String() + "|" + uuidText(g.godown)
+		n := godownNeed[k]
+		n.item, n.godown = g.item, g.godown
+		n.qty += g.qty
+		godownNeed[k] = n
+		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty, on)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("maker_short", msg)
+		}
+	}
+	for _, n := range godownNeed {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("godown_short", msg)
+		}
+	}
+	return nil
+}
+
+func uuidText(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
+}
+
+func (d *docs) checkCancelMakers(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id, manufacturer_id, packing_size_id
+		  FROM stock_doc_lines WHERE doc_id = $1 AND qty > 0`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	grouped := map[string]struct {
+		item          uuid.UUID
+		qty           int64
+		godown, maker *uuid.UUID
+		pack          *uuid.UUID
+	}{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		var godown, maker, pack *uuid.UUID
+		if err := rows.Scan(&item, &qty, &godown, &maker, &pack); err != nil {
+			return err
+		}
+		k := item.String() + "|" + uuidText(godown) + "|" + uuidText(maker) + "|" + uuidText(pack)
+		g := grouped[k]
+		g.item, g.godown, g.maker, g.pack = item, godown, maker, pack
+		g.qty += qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, g := range grouped {
+		msg, err := stock.MakerShort(q.ctx, tx, branch, g.item, g.godown, g.maker, g.pack, g.qty, on)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("maker_short", msg)
+		}
+	}
+	return nil
 }
 
 // checkCancelStock refuses a cancel that would take a branch below zero: a positive adjustment
@@ -751,6 +910,12 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 		}, need)
 		if err != nil {
 			return false, issueErr(err)
+		}
+		if err := d.checkCancelMakers(q, tx, id, s.branch, s.date); err != nil {
+			return false, err
+		}
+		if err := d.checkCancelGodowns(q, tx, id, s.branch, s.date); err != nil {
+			return false, err
 		}
 		return overrode, nil
 	}
@@ -793,7 +958,57 @@ func (d *docs) checkCancelStock(q *req, tx pgx.Tx, id uuid.UUID, s docState, ove
 	if err != nil {
 		return false, issueErr(err)
 	}
+	if err := d.checkCancelGodowns(q, tx, id, *s.to, on); err != nil {
+		return false, err
+	}
 	return overrode, nil
+}
+
+// checkCancelGodowns refuses a cancel that would take a named godown below the quantity
+// the original inward move put there. Stock in another godown does not cover it.
+func (d *docs) checkCancelGodowns(q *req, tx pgx.Tx, id, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (qty * 1000)::bigint, godown_id
+		  FROM stock_moves
+		 WHERE doc_id = $1 AND branch_id = $2 AND NOT reversal AND qty > 0`, id, branch)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	grouped := map[string]struct {
+		item   uuid.UUID
+		godown *uuid.UUID
+		qty    int64
+	}{}
+	for rows.Next() {
+		var item uuid.UUID
+		var qty int64
+		var godown *uuid.UUID
+		if err := rows.Scan(&item, &qty, &godown); err != nil {
+			return err
+		}
+		if godown == nil {
+			continue
+		}
+		k := item.String() + godown.String()
+		g := grouped[k]
+		g.item, g.godown = item, godown
+		g.qty += qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, g := range grouped {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, g.item, g.godown, g.qty, on, false)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("godown_short", msg)
+		}
+	}
+	return nil
 }
 
 // qtyText writes thousandths without trailing zeros: 12500 → "12.5".
@@ -958,6 +1173,9 @@ func (d *docs) receive(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := stock.TransferReceived(q.ctx, tx, id, q.p.UserID); err != nil {
+			return err
+		}
+		if err := stock.PlaceDocMoves(q.ctx, tx, d.k.resource, id); err != nil {
 			return err
 		}
 		if err := ledger.Post(q.ctx, tx, ledger.SourceTransferReceipt, id, q.p.UserID); err != nil {

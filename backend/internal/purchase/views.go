@@ -36,6 +36,9 @@ type lineView struct {
 	Total       string     `json:"total"`
 	// The goods receipt line this line bills, on a bill made from a receipt.
 	ReceiptLineNo *int `json:"receiptLineNo,omitempty"`
+	// Duet D2.4: kept on reopen.
+	ManufacturerID *uuid.UUID `json:"manufacturerId"`
+	PackID         *uuid.UUID `json:"packId"`
 }
 
 // receiptRef is the goods receipt a bill was made from.
@@ -70,6 +73,10 @@ type billView struct {
 	ReverseCharge       bool                `json:"reverseCharge"`
 	Reference           string              `json:"reference"`
 	Notes               string              `json:"notes"`
+	SupplierIRN         string              `json:"supplierIrn"`
+	SupplierIRNDate     string              `json:"supplierIrnDate"`
+	SupplierEWBNo       string              `json:"supplierEwbNo"`
+	SupplierEWBDate     string              `json:"supplierEwbDate"`
 	Lines               []lineView          `json:"lines"`
 	Receipt             *receiptRef         `json:"receipt"`
 	Subtotal            string              `json:"subtotal"`
@@ -104,7 +111,10 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 		SELECT p.id, p.bill_no, p.status, b.id, b.code, b.name, t.id, t.name, (p.order_id IS NOT NULL OR p.receipt_id IS NOT NULL), to_char(p.bill_date, 'YYYY-MM-DD'),
 		       p.supplier_id, p.supplier, p.supplier_invoice_no, to_char(p.supplier_invoice_date, 'YYYY-MM-DD'),
 		       to_char(p.due_date, 'YYYY-MM-DD'), p.place_of_supply, p.supply_type, p.reverse_charge,
-		       COALESCE(p.reference, ''), COALESCE(p.notes, ''), p.subtotal::text, p.cgst::text, p.sgst::text, p.igst::text,
+		       COALESCE(p.reference, ''), COALESCE(p.notes, ''),
+		       COALESCE(p.supplier_irn, ''), COALESCE(to_char(p.supplier_irn_date, 'YYYY-MM-DD'), ''),
+		       COALESCE(p.supplier_ewb_no, ''), COALESCE(to_char(p.supplier_ewb_date, 'YYYY-MM-DD'), ''),
+		       p.subtotal::text, p.cgst::text, p.sgst::text, p.igst::text,
 		       p.round_off::text, p.total::text, p.amount_paid::text, p.amount_credited::text, (p.total * 100)::bigint, ((p.amount_paid + p.amount_credited) * 100)::bigint,
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at,
 		       pu.full_name, p.posted_at, xu.full_name, p.cancelled_at, p.cancel_reason
@@ -119,6 +129,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name, &v.Linked,
 			&v.BillDate, &v.SupplierID, &v.Supplier, &v.SupplierInvoiceNo, &v.SupplierInvoiceDate, &v.DueDate,
 			&v.PlaceOfSupply, &v.SupplyType, &v.ReverseCharge, &v.Reference, &v.Notes,
+			&v.SupplierIRN, &v.SupplierIRNDate, &v.SupplierEWBNo, &v.SupplierEWBDate,
 			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
 			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason)
 	if err != nil {
@@ -142,7 +153,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
-		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, receipt_line_no
+		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, receipt_line_no, manufacturer_id, packing_size_id
 		  FROM purchase_bill_lines WHERE bill_id = $1 ORDER BY line_no`, id)
 	if err != nil {
 		return nil, err
@@ -150,7 +161,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
 		var l lineView
 		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
-			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ReceiptLineNo)
+			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ReceiptLineNo, &l.ManufacturerID, &l.PackID)
 		return l, err
 	})
 	if err != nil {
@@ -383,7 +394,7 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []billRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var postedValue, outstanding string

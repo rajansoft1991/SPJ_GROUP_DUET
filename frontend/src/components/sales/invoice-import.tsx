@@ -9,7 +9,7 @@ const spec: ImportSpec<ImportedInvoice> = {
   path: "invoices/import",
   listKey: "invoices",
   title: "Import sales invoices",
-  description: "One row per invoice line. Rows with the same invoice key make one invoice. Invoices are saved as drafts, to approve as usual.",
+  description: "Vertical: one row per invoice line. Horizontal: one row per invoice, with Item code 1, Quantity 1 and later lines. Both use the same check and save invoices as drafts.",
   hint: "Item code fills the description, HSN, unit, rate and GST from the item; a blank due date uses the customer's credit days.",
   noun: ["invoice", "invoices"],
   columns: [

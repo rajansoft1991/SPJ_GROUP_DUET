@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, ClipboardList, Download, Plus, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ClipboardList, Download, Plus, Printer, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, formatAmount, ORDER_KINDS, orderHref, useOrders, type OrderKindKey, type OrdersResponse, type OrderTab } from "@/lib/orders";
@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { formatDate, Loaded, OrderPage, Pager, Segmented, StatusBadge } from "./shared";
 import { PeriodFilter, usePeriod } from "@/components/ui/period-filter";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
 
 export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
   const k = ORDER_KINDS[key];
@@ -48,12 +49,17 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
+  // Duet D2.6: the row size the person chose (5 to 500, All pages at 500).
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useOrders<OrdersResponse>(k, `?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
 
+  // Duet D2.6: CSV or XLSX of the same filters; both are checked and audited on the server.
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/${k.module}/${k.path}/export?${p}`, branchId);
@@ -75,11 +81,21 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.create && (
             <Link href={href(orderHref(k, "new"))} className={buttonClass("primary")}>
               <Plus />
@@ -111,8 +127,8 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:flex-wrap xl:items-center">
+          <div className="relative min-w-64 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -124,6 +140,7 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -159,6 +176,19 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((o) => ({
+                      id: o.id,
+                      href: href(orderHref(k, o.id)),
+                      title: o.number ?? "Draft",
+                      subtitle: o.party,
+                      meta: formatDate(o.orderDate),
+                      amount: `₹${formatAmount(o.total)}`,
+                      status: <StatusBadge status={o.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
@@ -217,7 +247,8 @@ export function OrdersView({ kind: key }: { kind: OrderKindKey }) {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                )}
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

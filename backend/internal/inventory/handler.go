@@ -75,6 +75,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resItem, authz.Create)).Get("/items/group-products", h.listGroupProducts)
 		r.With(authz.Require(resItem, authz.Import)).Get("/items/import/template", h.itemTemplate)
 		r.With(authz.Require(resItem, authz.Import)).Post("/items/import", h.importItems)
+		r.With(authz.Require(resItem, authz.View)).Get("/items/{itemID}/history", h.itemHistory)
 		r.With(authz.Require(resItem, authz.Edit)).Put("/items/{itemID}", h.updateItem)
 
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock", h.stockSummary)
@@ -83,6 +84,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resLedger, authz.View)).Get("/stock/layers", h.stockLayers)
 		r.With(authz.Require(resLedger, authz.View)).Get("/product-stock", h.productStock)
 		r.With(authz.Require(resLedger, authz.View)).Get("/godown-stock", h.godownStock)
+		r.With(authz.Require(resLedger, authz.View)).Get("/maker-stock", h.makerStock)
 		r.With(authz.Require("inventory.stock_transfer", authz.View)).Get("/godown-transfers", h.listGodownTransfers)
 		r.With(authz.Require("inventory.stock_transfer", authz.Create)).Post("/godown-transfers", h.createGodownTransfer)
 		r.With(authz.Require("inventory.stock_transfer", authz.Read)).Get("/godown-transfers/{transferID}", h.getGodownTransfer)

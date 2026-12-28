@@ -75,7 +75,8 @@ func masterResources() []string {
 	for _, c := range catalogues {
 		out = append(out, c.Res)
 	}
-	return append(out, ResProduct, ResParty)
+	out = append(out, refResources()...)
+	return append(out, ResProduct, ResParty, ResLedger)
 }
 
 // need lets a request in only with View on the given master screen in this company.
@@ -258,7 +259,7 @@ func getEntry(ctx context.Context, tx pgx.Tx, c catalogue, group, id uuid.UUID, 
 }
 
 // MaxPageSize is the most entries one page of a list returns.
-const MaxPageSize = 100
+const MaxPageSize = httpx.MaxPage // Duet D2.6: row sizes up to 500
 
 func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

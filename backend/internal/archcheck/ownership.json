@@ -143,6 +143,8 @@
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
   "internal/notes": "trade-documents",
+  "internal/navigation": "identity",
+  "internal/places": "masters",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
@@ -155,6 +157,7 @@
   "internal/regression": "operations",
   "internal/release": "operations",
   "internal/reports": "reports",
+  "internal/xlsx": "reports",
   "internal/sales": "sales",
   "internal/seed": "operations",
   "internal/stock": "stock-engine",
@@ -271,6 +274,7 @@
   "suppliers": "purchase",
   "units_of_measure": "masters",
   "product_groups": "masters",
+  "reference_entries": "masters",
   "product_sub_groups": "masters",
   "product_categories": "masters",
   "manufacturers": "masters",
@@ -291,7 +295,16 @@
   "product_attribute_values": "masters",
   "product_attribute_choices": "masters",
   "parties": "masters",
-  "party_gstins": "masters"
+  "party_gstins": "masters",
+  "party_addresses": "masters",
+  "party_contacts": "masters",
+  "product_manufacturers": "masters",
+  "product_manufacturer_packs": "masters",
+  "godowns": "masters",
+  "godown_bins": "masters",
+  "cost_centres": "masters",
+  "group_ledgers": "masters",
+  "company_ledger_scopes": "masters"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -334,6 +347,8 @@
   "app/g/[groupId]/masters/product-groups/page.tsx": "masters",
   "app/g/[groupId]/masters/product-sub-groups/page.tsx": "masters",
   "app/g/[groupId]/masters/products/page.tsx": "masters",
+  "app/g/[groupId]/masters/ref/[key]/page.tsx": "masters",
+  "app/g/[groupId]/masters/ledgers/page.tsx": "masters",
   "app/g/[groupId]/masters/units/page.tsx": "masters",
   "app/favicon.ico": "client-shell",
   "app/globals.css": "client-shell",
@@ -354,6 +369,8 @@
   "components/inventory": "inventory",
   "components/manufacturing": "inventory",
   "components/masters": "masters",
+  "components/places": "masters",
+  "components/stockpick": "inventory",
   "components/notes": "trade-documents",
   "components/orders": "trade-documents",
   "components/payroll": "hr",
@@ -376,6 +393,7 @@
   "lib/codes.test.ts": "organisation",
   "lib/codes.ts": "organisation",
   "lib/context-steps.ts": "identity",
+  "lib/context-views.test.ts": "identity",
   "lib/documents.ts": "client-shell",
   "lib/download.test.ts": "client-shell",
   "lib/einvoice.ts": "tax-compliance",
@@ -392,6 +410,7 @@
   "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
+  "lib/refcat.ts": "masters",
   "lib/menu.ts": "client-shell",
   "lib/navigation.test.ts": "client-shell",
   "lib/navigation.ts": "client-shell",
@@ -798,6 +817,30 @@
  ],
  "reads": [
   {
+   "from": "inventory",
+   "to": "masters",
+   "via": "Cursor #122: godown stock and godown transfer name the Duet godown masters",
+   "tables": [
+    "godowns"
+   ]
+  },
+  {
+   "from": "stock-engine",
+   "to": "masters",
+   "via": "Cursor #122: a stock move placed in a godown checks the godown master",
+   "tables": [
+    "godowns"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "ledger-engine",
+   "via": "Duet D2.6: the company account linked to a group ledger",
+   "tables": [
+    "accounts"
+   ]
+  },
+  {
    "from": "platform",
    "to": "organisation",
    "via": "F36 read-only baseline: company, branch and numbering counters",
@@ -989,7 +1032,7 @@
   {
    "from": "identity",
    "to": "organisation",
-   "via": "scope resolution: grants by group, category, sub-category, type, company and branch",
+   "via": "scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08",
    "tables": [
     "branch_business_types",
     "branches",
@@ -999,6 +1042,7 @@
     "companies",
     "company_business_types",
     "company_groups",
+    "locations",
     "modules"
    ]
   },
@@ -1163,6 +1207,7 @@
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
+    "branches",
     "companies",
     "company_groups"
    ]
@@ -1645,7 +1690,8 @@
    "via": "PM-01: the group product an item is linked to",
    "tables": [
     "packing_sizes",
-    "products"
+    "products",
+    "units_of_measure"
    ]
   },
   {
@@ -1683,6 +1729,11 @@
   }
  ],
  "write_exceptions": [
+  {
+   "package": "internal/masters",
+   "table": "accounts",
+   "reason": "Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule."
+  },
   {
    "package": "internal/seed",
    "table": "company_financial_years",

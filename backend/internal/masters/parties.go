@@ -113,6 +113,7 @@ func (h *Handler) partyRoutes(r chi.Router) {
 		r.With(authz.ProtectDownload).Get("/{partyID}/ledger/export", h.exportPartyLedger)
 		r.Post("/{partyID}/accounts", h.linkAccount)
 		r.Post("/{partyID}/accounts/new", h.newPartyAccount)
+		h.partyContactRoutes(r) // D2.3: addresses, contacts, identity extras, attachments
 		r.Post("/{partyID}/accounts/{role}/{accountID}/unlink", h.unlinkAccount)
 	})
 }

@@ -12,6 +12,7 @@ import {
   type UnitHistoryEntry,
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
+import { PartyDetailsDialog } from "./party-details";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
@@ -82,6 +83,7 @@ function PartyList() {
   const [history, setHistory] = useState<Party | null>(null);
   const [deciding, setDeciding] = useState<{ party: Party; approve: boolean } | null>(null);
   const [accounts, setAccounts] = useState<Party | null>(null);
+  const [details, setDetails] = useState<Party | null>(null);
   const [ledger, setLedger] = useState<Party | null>(null);
   const { call, refresh } = useMastersCall();
   const resubmit = useMutation({
@@ -236,6 +238,9 @@ function PartyList() {
                                 Edit
                               </Button>
                             )}
+                            <Button variant="ghost" size="sm" aria-label={`Details of ${p.code}`} onClick={() => setDetails(p)}>
+                              Details
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`Accounts of ${p.code}`} onClick={() => setAccounts(p)}>
                               <Users className="text-muted-foreground" />
                             </Button>
@@ -271,6 +276,7 @@ function PartyList() {
       {editing && editing !== "new" && <EditPartyDialog party={editing} onClose={() => setEditing(null)} />}
       {history && <PartyHistoryDialog party={history} onClose={() => setHistory(null)} />}
       {accounts && <PartyAccountsDialog party={accounts} onClose={() => setAccounts(null)} />}
+      {details && <PartyDetailsDialog party={details} onClose={() => setDetails(null)} />}
       {ledger && <PartyLedgerDialog party={ledger} onClose={() => setLedger(null)} />}
       {deciding && <PartyDecisionDialog party={deciding.party} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>

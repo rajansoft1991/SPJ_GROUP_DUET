@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
+import type { RefCatalogueRow } from "@/lib/refcat";
 import { buttonClass } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
@@ -74,8 +75,44 @@ function DashboardBody() {
               ))}
             </div>
           )}
+          <ReferenceLists />
         </div>
       )}
     </Loaded>
+  );
+}
+
+/** The reference catalogues (Duet D2.2) the user may view, by section. */
+function ReferenceLists() {
+  const query = useMasters<{ catalogues: RefCatalogueRow[] }>("ref");
+  const { href } = useMasterScope();
+  const rows = query.data?.catalogues ?? [];
+  if (!rows.length) return null;
+  const sections = [...new Set(rows.map((r) => r.section))];
+  return (
+    <div className="space-y-3" data-testid="reference-lists">
+      <h2 className="text-sm font-semibold">Reference lists</h2>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {sections.map((sec) => (
+          <Card key={sec} data-section={sec}>
+            <CardHeader title={sec} />
+            <CardBody>
+              <ul className="space-y-1.5 text-sm">
+                {rows
+                  .filter((r) => r.section === sec)
+                  .map((r) => (
+                    <li key={r.key} className="flex items-center justify-between gap-2">
+                      <Link href={href(`masters/ref/${r.key}`)} className="text-primary hover:underline">
+                        {r.title}
+                      </Link>
+                      <span className="text-[0.75rem] tabular-nums text-muted-foreground">{r.count}</span>
+                    </li>
+                  ))}
+              </ul>
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+    </div>
   );
 }

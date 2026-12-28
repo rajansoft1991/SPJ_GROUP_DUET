@@ -99,6 +99,9 @@ export type BillLine = {
   total: string;
   /** Set on a line billed from a goods receipt: its line on the receipt. */
   receiptLineNo?: number;
+  /** Duet D2.4: the approved manufacturer and pack picked for the line. */
+  manufacturerId?: string | null;
+  packId?: string | null;
 };
 
 export type Bill = {
@@ -121,6 +124,10 @@ export type Bill = {
   reverseCharge: boolean;
   reference: string;
   notes: string;
+  supplierIrn: string;
+  supplierIrnDate: string;
+  supplierEwbNo: string;
+  supplierEwbDate: string;
   lines: BillLine[];
   /** The goods receipt the bill was made from, if any. */
   receipt: { id: string; number: string | null; date: string } | null;

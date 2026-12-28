@@ -30,7 +30,16 @@ import { fieldErrors, formError } from "@/components/admin/shared";
 export function EWayBillCard({ kind, docId }: { kind: EWayBillKind; docId: string }) {
   const view = useSales<EWayBillView>(`ewaybills/${kind}/${docId}`);
   const v = view.data;
-  if (!v || (!v.applicable && !v.record)) return null;
+  if (!v) return null;
+  if (!v.applicable && !v.record) {
+    if (!v.reason) return null;
+    return (
+      <Card className="h-fit">
+        <CardHeader title="E-way bill" />
+        <CardBody className="text-sm text-muted-foreground">{v.reason}</CardBody>
+      </Card>
+    );
+  }
   return <Panel kind={kind} v={v} />;
 }
 
@@ -149,7 +158,7 @@ function Panel({ kind, v }: { kind: EWayBillKind; v: EWayBillView }) {
           <Alert tone="error" title="Fix these first">
             <ul className="list-disc space-y-0.5 pl-4">
               {v.problems.map((p, i) => (
-                <li key={i}>{p.message}</li>
+                <li key={i}>{p.field ? `${p.field}: ${p.message}` : p.message}</li>
               ))}
             </ul>
           </Alert>

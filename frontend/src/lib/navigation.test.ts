@@ -29,16 +29,16 @@ const keys = (groups: { items: { key: string; create?: boolean }[] }[], creates 
  * MASTER-02 adds one group, Masters (the group masters), and changes no existing route.
  */
 const LEGACY = [
-  "Sales:sales/quotations,sales/orders,sales/invoices,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
+  "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes,sales/einvoices,sales/ewaybills,sales/customers",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes,purchase/suppliers",
-  "Inventory:inventory/items,inventory/transfers,inventory/adjustments,inventory/ledger",
+  "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Finance:finance/journals,finance/day-book,finance/accounts,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
+  "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
-  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst",
-  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties",
+  "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated",
+  "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
@@ -93,10 +93,10 @@ describe("one table of pages", () => {
     expect(masters.note).toMatch(/Group masters/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
       "masters.dashboard", "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
-      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties",
+      "masters.manufacturers", "masters.packing-sizes", "masters.products", "masters.parties", "masters.ledgers",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
-      ["sales.customers", "purchase.suppliers", "inventory.items", "manufacturing.boms", "finance.accounts"],
+      ["sales.customers", "purchase.suppliers", "inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
     );
   });
 });
@@ -117,7 +117,7 @@ describe("rights decide; a menu style never adds access", () => {
 
   it("report-only: only the reports, in both menus", () => {
     const perm = p({ permissions: { "reports.sales": ["VIEW"], "reports.gst": ["VIEW"] } });
-    expect(same(perm)).toEqual(["reports.sales", "reports.receivable-ageing", "reports.gst"]);
+    expect(same(perm)).toEqual(["reports.sales", "reports.receivable-ageing", "reports.gst", "reports.consolidated"]);
     expect(businessMenu(perm, { branchId: null }).map((g) => g.title)).toEqual(["Reports"]);
   });
 
