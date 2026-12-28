@@ -122,7 +122,7 @@ const blankLine = (): LineDraft => ({
 
 const FORM_FIELDS = [
   "branchId", "businessTypeId", "supplierId", "supplierInvoiceNo", "supplierInvoiceDate", "billDate", "dueDate", "placeOfSupply",
-  "reference", "notes", "lines",
+  "reference", "notes", "supplierIrn", "supplierIrnDate", "supplierEwbNo", "supplierEwbDate", "lines",
 ];
 const ZERO = "0.00";
 
@@ -143,6 +143,10 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
   const [reverseCharge, setReverseCharge] = useState(bill?.reverseCharge ?? false);
   const [reference, setReference] = useState(bill?.reference ?? "");
   const [notes, setNotes] = useState(bill?.notes ?? "");
+  const [supplierIrn, setSupplierIrn] = useState(bill?.supplierIrn ?? "");
+  const [supplierIrnDate, setSupplierIrnDate] = useState(bill?.supplierIrnDate ?? "");
+  const [supplierEwbNo, setSupplierEwbNo] = useState(bill?.supplierEwbNo ?? "");
+  const [supplierEwbDate, setSupplierEwbDate] = useState(bill?.supplierEwbDate ?? "");
   const [lines, setLines] = useState<LineDraft[]>(() =>
     bill
       ? bill.lines.map((l) => ({
@@ -215,6 +219,10 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
     reverseCharge,
     reference,
     notes,
+    supplierIrn,
+    supplierIrnDate,
+    supplierEwbNo,
+    supplierEwbDate,
     version: bill?.version ?? 0,
     lines: lines.map((l) => ({
       itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate,
@@ -379,6 +387,56 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                     setInvoiceDate(e.target.value);
                     dueFrom(e.target.value, supplier);
                   }}
+                />
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Supplier IRN" htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
+                <Input
+                  id="pb-irn"
+                  maxLength={64}
+                  className="font-mono uppercase"
+                  value={supplierIrn}
+                  aria-invalid={!!errors.supplierIrn}
+                  onChange={(e) => {
+                    const next = e.target.value.toUpperCase();
+                    setSupplierIrn(next);
+                    if (!next.trim()) setSupplierIrnDate("");
+                  }}
+                />
+              </Field>
+              <Field label="IRN date" htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
+                <Input
+                  id="pb-irn-date"
+                  type="date"
+                  max={options.today}
+                  value={supplierIrnDate}
+                  aria-invalid={!!errors.supplierIrnDate}
+                  onChange={(e) => setSupplierIrnDate(e.target.value)}
+                />
+              </Field>
+              <Field label="Supplier e-way bill" htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
+                <Input
+                  id="pb-ewb"
+                  maxLength={12}
+                  className="font-mono"
+                  value={supplierEwbNo}
+                  aria-invalid={!!errors.supplierEwbNo}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "");
+                    setSupplierEwbNo(next);
+                    if (!next) setSupplierEwbDate("");
+                  }}
+                />
+              </Field>
+              <Field label="E-way bill date" htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
+                <Input
+                  id="pb-ewb-date"
+                  type="date"
+                  max={options.today}
+                  value={supplierEwbDate}
+                  aria-invalid={!!errors.supplierEwbDate}
+                  onChange={(e) => setSupplierEwbDate(e.target.value)}
                 />
               </Field>
             </div>

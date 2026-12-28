@@ -79,18 +79,19 @@ func (h *Handler) productStock(w http.ResponseWriter, r *http.Request) {
 			SELECT i.id, i.code, i.name, i.unit, i.product_id, p.code, p.manufacturer_id,
 			       trim_scale(COALESCE(sum(m.qty), 0))::text,
 			       COALESCE(c.allow_negative_stock AND b.allow_negative_stock AND p.allow_negative_stock, false),
-			       trim_scale(COALESCE(pb.packed_packs, 0))::text,
-			       trim_scale(COALESCE(pb.loose_qty, COALESCE(sum(m.qty), 0)))::text,
+			       trim_scale(COALESCE((SELECT sum(pb.packed_packs) FROM pack_buckets pb
+			         WHERE pb.company_id = i.company_id AND pb.branch_id = $2 AND pb.item_id = i.id), 0))::text,
+			       trim_scale(COALESCE((SELECT sum(pb.loose_qty) FROM pack_buckets pb
+			         WHERE pb.company_id = i.company_id AND pb.branch_id = $2 AND pb.item_id = i.id), COALESCE(sum(m.qty), 0)))::text,
 			       COALESCE(p.allow_loose_sale, false)
 			  FROM items i
 			  JOIN companies c ON c.id = i.company_id
 			  JOIN branches b ON b.id = $2 AND b.company_id = i.company_id
 			  LEFT JOIN products p ON p.id = i.product_id
 			  LEFT JOIN stock_moves m ON m.item_id = i.id AND m.branch_id = $2 AND m.move_date <= $3::date
-			  LEFT JOIN pack_buckets pb ON pb.company_id = i.company_id AND pb.branch_id = $2 AND pb.item_id = i.id
 			 WHERE i.company_id = $1 AND i.kind = 'goods' AND i.is_active
-			 GROUP BY i.id, p.code, p.manufacturer_id, c.allow_negative_stock, b.allow_negative_stock, p.allow_negative_stock,
-			          pb.packed_packs, pb.loose_qty, p.allow_loose_sale
+			 GROUP BY i.id, i.company_id, p.code, p.manufacturer_id, c.allow_negative_stock, b.allow_negative_stock, p.allow_negative_stock,
+			          p.allow_loose_sale
 			 ORDER BY i.name, i.id`, q.company, branch, asOf)
 		if err != nil {
 			return err

@@ -308,15 +308,21 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	if len(res.Before.Pending) > 0 {
 		slog.Info("release: applying migrations", "from", res.Before.Current(), "to", res.Before.Target(), "count", len(res.Before.Pending))
+		// Duet D3 (demo): a demo database made by an earlier Duet build has its old version 104
+		// record (the plug-in registry, now 00105) moved to migration_history_archive first.
+		if _, err := plugin.AdoptLegacyDemo(ctx, o.DatabaseURL); err != nil {
+			return res, err
+		}
 		if err := db.Migrate(o.DatabaseURL); err != nil {
 			return res, fmt.Errorf("migrations stopped; every finished migration stays applied and the failed one was rolled back. "+
 				"Fix the cause and run %q again, or restore the safety backup %s: %w", Command, orNone(res.SafetyBackup), err)
 		}
-		// Duet D3 (demo): the plug-in business modules this build carries that an admin asked to
-		// install, or that are installed and carry newer migrations, get their own schema now.
-		if err := plugin.ApplyRequested(ctx, o.DatabaseURL); err != nil {
-			return res, fmt.Errorf("business module schema stopped; Common's schema is applied. Fix the cause and run %q again: %w", Command, err)
-		}
+	}
+	// Duet D3 (demo): the plug-in business modules this build carries that an admin asked to
+	// install, or that are installed and carry newer migrations, get their own schema now, on every
+	// release, whether or not Common had a migration pending.
+	if err := plugin.ApplyRequested(ctx, o.DatabaseURL); err != nil {
+		return res, fmt.Errorf("business module schema stopped; Common's schema is applied. Fix the cause and run %q again: %w", Command, err)
 	}
 	// The serving API's own login gets exactly what it needs on the schema as it now stands.
 	if o.RuntimeRole != "" {

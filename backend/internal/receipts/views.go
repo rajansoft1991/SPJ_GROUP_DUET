@@ -338,7 +338,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	list := []receiptRow{}
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0, "unbilled": 0}
 	var unbilledValue string
@@ -402,7 +402,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"items": list, "total": total, "page": page, "pageSize": size, "counts": counts, "unbilledValue": unbilledValue,
-		"can": map[string]bool{"create": opscope.Offered(q.scope, resource, authz.Create)},
+		"can": map[string]bool{"create": opscope.Offered(q.scope, resource, authz.Create), "download": anywhere(q.scope, resource, authz.Download)},
 	})
 }
 

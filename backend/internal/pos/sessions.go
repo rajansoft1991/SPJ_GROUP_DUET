@@ -105,7 +105,7 @@ func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(v.Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []session
 	var total int
 	counts := map[string]int{}

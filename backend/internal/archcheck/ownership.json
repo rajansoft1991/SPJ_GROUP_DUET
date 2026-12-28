@@ -347,7 +347,8 @@
   "pump_cash_handovers": "inventory",
   "plugin_installs": "organisation",
   "plugin_branches": "organisation",
-  "yard_notes": "operations"
+  "yard_notes": "operations",
+  "migration_history_archive": "platform"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1746,7 +1747,8 @@
    "via": "PM-01: the group product an item is linked to",
    "tables": [
     "packing_sizes",
-    "products"
+    "products",
+    "units_of_measure"
    ]
   },
   {
@@ -1823,6 +1825,14 @@
    "via": "Duet D3: the plug-in module registry reads and records which modules are installed",
    "tables": [
     "plugin_installs"
+   ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "platform",
+   "via": "Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its old version 104 record)",
+   "tables": [
+    "migration_checksums"
    ]
   }
  ],
@@ -2171,6 +2181,16 @@
    "package": "internal/plugin",
    "table": "plugin_installs",
    "reason": "Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "audit_log",
+   "reason": "Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_checksums",
+   "reason": "Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else)"
   }
  ],
  "dynamic_writers": [

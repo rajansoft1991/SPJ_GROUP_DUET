@@ -59,6 +59,10 @@ type billInput struct {
 	ReverseCharge       bool        `json:"reverseCharge"`
 	Reference           string      `json:"reference"`
 	Notes               string      `json:"notes"`
+	SupplierIRN         string      `json:"supplierIrn"`
+	SupplierIRNDate     string      `json:"supplierIrnDate"`
+	SupplierEWBNo       string      `json:"supplierEwbNo"`
+	SupplierEWBDate     string      `json:"supplierEwbDate"`
 	Lines               []lineInput `json:"lines"`
 	Version             int         `json:"version"`
 }
@@ -93,10 +97,16 @@ type parsedBill struct {
 	totals    tax.Totals
 	supplierS string     // the supplier's state code
 	receipt   *uuid.UUID // the goods receipt the bill was made from
+	irn       string
+	irnDate   *time.Time
+	ewbNo     string
+	ewbDate   *time.Time
 }
 
 // GST invoice numbers are at most 16 characters: letters, digits, / and -.
 var invoiceNoPattern = regexp.MustCompile(`^[A-Z0-9/-]{1,16}$`)
+var supplierIRNPattern = regexp.MustCompile(`^[0-9A-F]{64}$`)
+var supplierEWBPattern = regexp.MustCompile(`^[0-9]{12}$`)
 
 // parse checks what can be checked without the database.
 func (in *billInput) parse() (*parsedBill, map[string]string) {
@@ -148,6 +158,7 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 	if httpx.CharCount(p.notes) > 1000 {
 		f["notes"] = "Keep it under 1,000 characters."
 	}
+	in.applyEvidence(p, f, today)
 	if len(in.Lines) == 0 {
 		f["lines"] = "Add at least one line."
 	}
@@ -187,6 +198,101 @@ func (in *billInput) parse() (*parsedBill, map[string]string) {
 		p.lines = append(p.lines, pl)
 	}
 	return p, f
+}
+
+type evidenceKeys struct {
+	irn, irnDate, ewb, ewbDate bool
+}
+
+func readEvidenceKeys(raw []byte) evidenceKeys {
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &keys)
+	_, irn := keys["supplierIrn"]
+	_, irnDate := keys["supplierIrnDate"]
+	_, ewb := keys["supplierEwbNo"]
+	_, ewbDate := keys["supplierEwbDate"]
+	return evidenceKeys{irn: irn, irnDate: irnDate, ewb: ewb, ewbDate: ewbDate}
+}
+
+// keepOmittedEvidence leaves a saved supplier IRN or e-way bill in place when an older
+// request format does not send that field. An explicit empty value still clears it.
+func dropOmittedEvidenceErrors(fields map[string]string, keys evidenceKeys) {
+	if !keys.irn {
+		delete(fields, "supplierIrn")
+	}
+	if !keys.irnDate {
+		delete(fields, "supplierIrnDate")
+	}
+	if !keys.ewb {
+		delete(fields, "supplierEwbNo")
+	}
+	if !keys.ewbDate {
+		delete(fields, "supplierEwbDate")
+	}
+}
+
+func (in *billInput) keepOmittedEvidence(keys evidenceKeys, irn, irnDate, ewb, ewbDate string) {
+	if !keys.irn {
+		in.SupplierIRN = irn
+	}
+	if !keys.irnDate {
+		in.SupplierIRNDate = irnDate
+	}
+	if !keys.ewb {
+		in.SupplierEWBNo = ewb
+	}
+	if !keys.ewbDate {
+		in.SupplierEWBDate = ewbDate
+	}
+}
+
+func (in *billInput) applyEvidence(p *parsedBill, f map[string]string, today time.Time) {
+	p.irn = strings.ToUpper(strings.Join(strings.Fields(in.SupplierIRN), ""))
+	p.irnDate = nil
+	if p.irn != "" && !supplierIRNPattern.MatchString(p.irn) {
+		f["supplierIrn"] = "Enter the 64-character IRN from the supplier's e-invoice."
+	}
+	if d := strings.TrimSpace(in.SupplierIRNDate); d != "" {
+		t, err := time.Parse(tax.DateLayout, d)
+		if err != nil {
+			f["supplierIrnDate"] = "Enter the IRN date."
+		} else if t.After(today) {
+			f["supplierIrnDate"] = "An IRN cannot be dated in the future."
+		} else if tax.BeforeBooksStart(t) {
+			f["supplierIrnDate"] = "Use a date on or after 1 January 2008."
+		} else {
+			p.irnDate = &t
+		}
+	}
+	if p.irn != "" && strings.TrimSpace(in.SupplierIRNDate) == "" {
+		f["supplierIrnDate"] = "Enter the IRN date."
+	}
+	if p.irn == "" && strings.TrimSpace(in.SupplierIRNDate) != "" {
+		f["supplierIrn"] = "Enter the IRN that belongs to this date."
+	}
+	p.ewbNo = strings.Join(strings.Fields(in.SupplierEWBNo), "")
+	p.ewbDate = nil
+	if p.ewbNo != "" && !supplierEWBPattern.MatchString(p.ewbNo) {
+		f["supplierEwbNo"] = "Enter the 12-digit e-way bill number."
+	}
+	if d := strings.TrimSpace(in.SupplierEWBDate); d != "" {
+		t, err := time.Parse(tax.DateLayout, d)
+		if err != nil {
+			f["supplierEwbDate"] = "Enter the e-way bill date."
+		} else if t.After(today) {
+			f["supplierEwbDate"] = "An e-way bill cannot be dated in the future."
+		} else if tax.BeforeBooksStart(t) {
+			f["supplierEwbDate"] = "Use a date on or after 1 January 2008."
+		} else {
+			p.ewbDate = &t
+		}
+	}
+	if p.ewbNo != "" && strings.TrimSpace(in.SupplierEWBDate) == "" {
+		f["supplierEwbDate"] = "Enter the e-way bill date."
+	}
+	if p.ewbNo == "" && strings.TrimSpace(in.SupplierEWBDate) != "" {
+		f["supplierEwbNo"] = "Enter the e-way bill number that belongs to this date."
+	}
 }
 
 type branchRow struct {
@@ -279,6 +385,9 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	if err := matchSupplierEvidence(q, tx, p, self); err != nil {
+		return err
+	}
 
 	// The line of business: the one chosen, a draft's own (fixed when it came from an order or a
 	// goods receipt), or by the common rule the branch's only one; checked when enforced.
@@ -342,6 +451,74 @@ func duplicateInvoice(err error) bool {
 }
 
 var errDuplicate = invalid(map[string]string{"supplierInvoiceNo": "This supplier invoice is already recorded in another bill."})
+
+func matchSupplierEvidence(q *req, tx pgx.Tx, p *parsedBill, self uuid.UUID) error {
+	if p.irn != "" {
+		where, found, err := evidenceOwner(q, tx, `
+			SELECT bill_no, branch_id, business_type_id FROM purchase_bills
+			 WHERE company_id = $1 AND supplier_irn = $2 AND status <> 'cancelled' AND deleted_at IS NULL AND id <> $3
+			 LIMIT 1`, q.company, p.irn, self)
+		if err != nil {
+			return err
+		}
+		if found {
+			return invalid(map[string]string{"supplierIrn": "This IRN is already recorded on " + where + "."})
+		}
+	}
+	if p.ewbNo != "" {
+		where, found, err := evidenceOwner(q, tx, `
+			SELECT bill_no, branch_id, business_type_id FROM purchase_bills
+			 WHERE company_id = $1 AND supplier_ewb_no = $2 AND status <> 'cancelled' AND deleted_at IS NULL AND id <> $3
+			 LIMIT 1`, q.company, p.ewbNo, self)
+		if err != nil {
+			return err
+		}
+		if found {
+			return invalid(map[string]string{"supplierEwbNo": "This e-way bill is already recorded on " + where + "."})
+		}
+	}
+	return nil
+}
+
+func evidenceOwner(q *req, tx pgx.Tx, query string, args ...any) (string, bool, error) {
+	var number *string
+	var branch, typ uuid.UUID
+	err := tx.QueryRow(q.ctx, query, args...).Scan(&number, &branch, &typ)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !q.perms.CanSeeSaved(resBill, branch, &typ) {
+		return "another bill", true, nil
+	}
+	if number != nil {
+		return "bill " + *number, true, nil
+	}
+	return "a draft bill", true, nil
+}
+
+func duplicateEvidence(err error) map[string]string {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		return nil
+	}
+	switch pgErr.ConstraintName {
+	case "purchase_bills_supplier_irn":
+		return map[string]string{"supplierIrn": "This IRN is already recorded on another bill."}
+	case "purchase_bills_supplier_ewb":
+		return map[string]string{"supplierEwbNo": "This e-way bill is already recorded on another bill."}
+	}
+	return nil
+}
+
+func dateOrNil(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return *t
+}
 
 func verb(a authz.Action) string {
 	switch a {
@@ -456,12 +633,15 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO purchase_bills (id, company_id, branch_id, business_type_id, bill_date, supplier_id, supplier,
 			       supplier_invoice_no, supplier_invoice_date, supplier_invoice_fy, due_date, place_of_supply, supply_type,
-			       reverse_charge, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+			       reverse_charge, reference, notes, supplier_irn, supplier_irn_date, supplier_ewb_no, supplier_ewb_date,
+			       subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULLIF($15, ''), NULLIF($16, ''),
-			        $17::numeric, $18::numeric, $19::numeric, $20::numeric, $21::numeric, $22::numeric, $23, $24)`,
+			        NULLIF($17, ''), $18, NULLIF($19, ''), $20,
+			        $21::numeric, $22::numeric, $23::numeric, $24::numeric, $25::numeric, $26::numeric, $27, $28)`,
 			id, q.company, p.branch.ID, p.typeID, p.billDate, p.in.SupplierID, p.supplier,
 			p.invNo, p.invDate, p.invFY, p.due, p.pos, supply(p.intra),
-			p.in.ReverseCharge, p.ref, p.notes, tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST),
+			p.in.ReverseCharge, p.ref, p.notes, p.irn, dateOrNil(p.irnDate), p.ewbNo, dateOrNil(p.ewbDate),
+			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST),
 			tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID); err != nil {
 			return err
 		}
@@ -485,6 +665,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	}
 	if duplicateInvoice(err) {
 		err = errDuplicate
+	}
+	if fields := duplicateEvidence(err); fields != nil {
+		err = invalid(fields)
 	}
 	if err != nil {
 		fail(w, r, err)
@@ -530,7 +713,9 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	keys := readEvidenceKeys(httpx.Raw(r))
 	p, fields := in.parse()
+	dropOmittedEvidenceErrors(fields, keys)
 	if len(fields) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
 		return
@@ -550,6 +735,19 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Version != s.version {
 			return conflict("stale", "Someone else saved this bill after you opened it. Reload it to see their changes.")
+		}
+		var savedIRN, savedIRNDate, savedEWB, savedEWBDate string
+		if err := tx.QueryRow(q.ctx, `
+			SELECT COALESCE(supplier_irn, ''), COALESCE(to_char(supplier_irn_date, 'YYYY-MM-DD'), ''),
+			       COALESCE(supplier_ewb_no, ''), COALESCE(to_char(supplier_ewb_date, 'YYYY-MM-DD'), '')
+			  FROM purchase_bills WHERE id = $1`, id).Scan(&savedIRN, &savedIRNDate, &savedEWB, &savedEWBDate); err != nil {
+			return err
+		}
+		in.keepOmittedEvidence(keys, savedIRN, savedIRNDate, savedEWB, savedEWBDate)
+		evidence := map[string]string{}
+		in.applyEvidence(p, evidence, tax.Today())
+		if len(evidence) > 0 {
+			return invalid(evidence)
 		}
 		p.receipt = s.receipt
 		// Changing a saved entry needs the right where it is saved, and one made from another
@@ -572,11 +770,12 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 			UPDATE purchase_bills SET branch_id = $2, business_type_id = $3, bill_date = $4, supplier_id = $5, supplier = $6,
 			       supplier_invoice_no = $7, supplier_invoice_date = $8, supplier_invoice_fy = $9, due_date = $10,
 			       place_of_supply = $11, supply_type = $12, reverse_charge = $13, reference = NULLIF($14, ''), notes = NULLIF($15, ''),
-			       subtotal = $16::numeric, cgst = $17::numeric, sgst = $18::numeric, igst = $19::numeric,
-			       round_off = $20::numeric, total = $21::numeric, version = version + 1, updated_by = $22, updated_at = now()
+			       supplier_irn = NULLIF($16, ''), supplier_irn_date = $17, supplier_ewb_no = NULLIF($18, ''), supplier_ewb_date = $19,
+			       subtotal = $20::numeric, cgst = $21::numeric, sgst = $22::numeric, igst = $23::numeric,
+			       round_off = $24::numeric, total = $25::numeric, version = version + 1, updated_by = $26, updated_at = now()
 			 WHERE id = $1`,
 			id, p.branch.ID, p.typeID, p.billDate, p.in.SupplierID, p.supplier, p.invNo, p.invDate, p.invFY, p.due,
-			p.pos, supply(p.intra), p.in.ReverseCharge, p.ref, p.notes,
+			p.pos, supply(p.intra), p.in.ReverseCharge, p.ref, p.notes, p.irn, dateOrNil(p.irnDate), p.ewbNo, dateOrNil(p.ewbDate),
 			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total),
 			q.p.UserID); err != nil {
 			return err
@@ -594,6 +793,9 @@ func (h *Handler) updateBill(w http.ResponseWriter, r *http.Request) {
 	})
 	if duplicateInvoice(err) {
 		err = errDuplicate
+	}
+	if fields := duplicateEvidence(err); fields != nil {
+		err = invalid(fields)
 	}
 	if err != nil {
 		fail(w, r, err)
@@ -695,6 +897,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if err := stock.PurchaseBill(q.ctx, tx, id, q.p.UserID, false); err != nil {
 			return err
 		}
+		if err := stock.PlacePurchaseMoves(q.ctx, tx, id); err != nil {
+			return err
+		}
 		// And the books: stock or expenses, input GST, and what the supplier is owed.
 		if err := ledger.PurchaseBill(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
@@ -763,6 +968,9 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
+		if err := checkBillMakers(q, tx, id, s.branch, s.date); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `UPDATE purchase_bills SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 			cancel_reason = $3, version = version + 1 WHERE id = $1`, id, q.p.UserID, in.Reason); err != nil {
 			return err
@@ -782,6 +990,53 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func checkBillMakers(q *req, tx pgx.Tx, bill, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT item_id, (quantity * 1000)::bigint, manufacturer_id, packing_size_id
+		  FROM purchase_bill_lines WHERE bill_id = $1`, bill)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item  uuid.UUID
+		qty   int64
+		maker *uuid.UUID
+		pack  *uuid.UUID
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.maker, &n.pack); err != nil {
+			return err
+		}
+		k := n.item.String()
+		if n.maker != nil {
+			k += n.maker.String()
+		}
+		if n.pack != nil {
+			k += n.pack.String()
+		}
+		g := grouped[k]
+		g.item, g.maker, g.pack = n.item, n.maker, n.pack
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, nil, n.maker, n.pack, n.qty, on)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("maker_short", msg)
+		}
+	}
+	return nil
 }
 
 func (h *Handler) deleteBill(w http.ResponseWriter, r *http.Request) {

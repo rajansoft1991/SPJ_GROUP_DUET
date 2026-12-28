@@ -52,6 +52,7 @@ export function EWayBillsView() {
   };
 
   const query = new URLSearchParams({ status, kind, q: get("q"), page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useSales<EWayBillsResponse>(`ewaybills?${query}`, { keepPrevious: true });
   const counts = list.data?.counts;
@@ -202,7 +203,7 @@ export function EWayBillsView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

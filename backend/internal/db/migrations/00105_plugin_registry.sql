@@ -1,11 +1,15 @@
--- Duet D3 (demo branch): the registry of plug-in business modules. A business module (Fuel station,
+-- Duet D3 (demo branch): the registry of plug-in business modules (version 105, after Common's
+-- 00104 supplier IRN and E-Way Bill). A demo database made by an earlier Duet build, where this
+-- registry was version 104, is adopted by the release step first (plugin.AdoptLegacyDemo): its old
+-- version 104 record moves to migration_history_archive, nothing else changes, and the tables it
+-- made are kept, so every statement here also runs on them unchanged. A business module (Fuel station,
 -- and any later one) is a versioned optional package with its own schema, applied by the release
 -- step when it is installed; Common carries only this registry, never a module's tables.
 --   * plugin_installs: each module's state in this deployment: asked to install, installed at a
 --     version, or removed (its data kept; a compatible reinstall shows it again).
 --   * plugin_branches: inside a company that has a module on, the branches it is switched on at.
 -- +goose Up
-CREATE TABLE plugin_installs (
+CREATE TABLE IF NOT EXISTS plugin_installs (
   code          text PRIMARY KEY CHECK (code ~ '^[a-z][a-z0-9_]{1,30}$'),
   version       text NOT NULL CHECK (char_length(version) BETWEEN 1 AND 20),
   status        text NOT NULL CHECK (status IN ('install_requested', 'installed', 'removed')),
@@ -19,7 +23,7 @@ CREATE TABLE plugin_installs (
 );
 GRANT SELECT, INSERT, UPDATE ON plugin_installs TO erp_app;
 
-CREATE TABLE plugin_branches (
+CREATE TABLE IF NOT EXISTS plugin_branches (
   company_id  uuid NOT NULL,
   branch_id   uuid NOT NULL,
   code        text NOT NULL REFERENCES plugin_installs(code),
@@ -31,10 +35,23 @@ CREATE TABLE plugin_branches (
 );
 ALTER TABLE plugin_branches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE plugin_branches FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS company_isolation ON plugin_branches;
 CREATE POLICY company_isolation ON plugin_branches
   USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
   WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+
+-- Migration records that an adoption moved aside, kept as they were with why and when.
+CREATE TABLE IF NOT EXISTS migration_history_archive (
+  id          bigserial PRIMARY KEY,
+  version_id  bigint NOT NULL,
+  filename    text,
+  sha256      text,
+  applied_at  timestamptz,
+  archived_at timestamptz NOT NULL DEFAULT now(),
+  reason      text NOT NULL
+);
 GRANT SELECT, INSERT, UPDATE, DELETE ON plugin_branches TO erp_app;
 
 -- +goose Down
 DROP TABLE plugin_branches, plugin_installs;
+-- migration_history_archive stays: it is history.

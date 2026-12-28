@@ -257,10 +257,13 @@ func Note(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID, cancelled bo
 		  FROM notes d
 		  JOIN note_lines l ON l.note_id = d.id
 		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		  LEFT JOIN sales_invoices inv ON d.kind = 'credit_note' AND inv.id = d.invoice_id
+		  LEFT JOIN sales_invoice_lines il ON d.kind = 'credit_note' AND il.invoice_id = d.invoice_id AND il.line_no = l.doc_line_no
 		  LEFT JOIN LATERAL (
 		        SELECT sum(m.qty) AS qty, sum(m.value) AS value FROM stock_moves m
-		         WHERE d.kind = 'credit_note' AND m.doc_type = '`+DocSales+`' AND m.doc_id = d.invoice_id
-		           AND m.line_no = l.doc_line_no AND NOT m.reversal AND m.value IS NOT NULL) sm ON true
+		         WHERE d.kind = 'credit_note' AND NOT m.reversal AND m.value IS NOT NULL
+		           AND ((il.challan_line_no IS NOT NULL AND m.doc_type = '`+DocChallan+`' AND m.doc_id = inv.challan_id AND m.line_no = il.challan_line_no)
+		             OR (il.challan_line_no IS NULL AND m.doc_type = '`+DocSales+`' AND m.doc_id = d.invoice_id AND m.line_no = l.doc_line_no))) sm ON true
 		 WHERE d.id = $1 AND (d.reason = 'return' OR d.kind = 'debit_note')
 		 ORDER BY l.line_no`, noteID)
 	if err != nil {

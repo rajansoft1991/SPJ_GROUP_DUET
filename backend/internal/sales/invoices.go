@@ -678,13 +678,26 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
-		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+		if err := checkChallanBill(q, tx, id, s.branch, in.OverrideNegativeStock, q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch), in.NegativeStockReason); err != nil {
 			return err
 		}
 		if line, problem, err := firstSalesLineProblem(q.ctx, tx, id); err != nil {
 			return err
 		} else if problem != "" {
 			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
+		}
+		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
+		}, items)
+		if err != nil {
+			return err
+		}
+		if !open {
+			if err := checkInvoiceMakers(q, tx, id, s.branch, s.date); err != nil {
+				return err
+			}
 		}
 		if err := allocateChallanCost(q, tx, id); err != nil {
 			return err
@@ -1125,7 +1138,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []invoiceRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var postedValue, outstanding string

@@ -68,7 +68,7 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
 	from, to := httpx.ListDates(r)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	var list []customer
 	var total int
 	err := h.tx(q, resCustomer, authz.View, func(tx pgx.Tx) error {
@@ -284,11 +284,15 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	addr, _ := json.Marshal(in.Address)
 	err := h.tx(q, resCustomer, authz.Edit, func(tx pgx.Tx) error {
-		var oldName, oldGSTIN string
-		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(gstin, ''), is_active FROM customers WHERE id = $1 FOR UPDATE`, cid).Scan(&oldName, &oldGSTIN, &active); err != nil {
+		var oldName, oldGSTIN, oldState, oldEmail, oldPhone string
+		var oldAddr []byte
+		var oldCredit int
+		var wasActive, active bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(gstin, ''), state_code, address, COALESCE(email, ''), COALESCE(phone, ''), credit_days, is_active FROM customers WHERE id = $1 FOR UPDATE`, cid).
+			Scan(&oldName, &oldGSTIN, &oldState, &oldAddr, &oldEmail, &oldPhone, &oldCredit, &wasActive); err != nil {
 			return err
 		}
+		active = wasActive
 		if in.GSTIN != "" && in.GSTIN != oldGSTIN {
 			if p := tax.GSTINProblem(in.GSTIN); p != "" {
 				return invalid(map[string]string{"gstin": p})
@@ -296,6 +300,11 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.IsActive != nil {
 			active = *in.IsActive
+		}
+		var saved address
+		_ = json.Unmarshal(oldAddr, &saved)
+		if oldName == in.Name && oldGSTIN == in.GSTIN && oldState == in.StateCode && saved == in.Address && oldEmail == in.Email && oldPhone == in.Phone && oldCredit == in.CreditDays && wasActive == active {
+			return nil
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE customers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
@@ -306,6 +315,10 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 		details := map[string]any{"customer": in.Name}
 		if oldName != in.Name {
 			details["previousName"] = oldName
+			details["name"] = map[string]string{"from": oldName, "to": in.Name}
+		}
+		if oldGSTIN != in.GSTIN {
+			details["gstin"] = map[string]string{"from": maskGSTIN(oldGSTIN), "to": maskGSTIN(in.GSTIN)}
 		}
 		q.audit(tx, "sales.customer_updated", "customer", cid.String(), details)
 		return nil

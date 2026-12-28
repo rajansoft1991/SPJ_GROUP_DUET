@@ -117,7 +117,7 @@ func (h *Handler) listSales(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(v.Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []saleRow
 	var total int
 	var amount string

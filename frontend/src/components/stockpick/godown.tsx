@@ -213,7 +213,7 @@ export function GodownTransfersView() {
         {create.error && !Object.keys(fe).length && <Alert tone="error" className="sm:col-span-4">{errorMessage(create.error)}</Alert>}
         <div className="sm:col-span-4"><Button loading={create.isPending} disabled={!from || !to || lines.length === 0} onClick={() => create.mutate()}>Save transfer</Button></div>
       </Card>
-      {picking && <StockPicker branchId={branch} asOf={date} purpose="transfer" onPick={(p) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]); setPicking(false); }} onClose={() => setPicking(false)} />}
+      {picking && <StockPicker branchId={branch} asOf={date} purpose="transfer" godownId={from || undefined} onPick={(p) => { setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]); setPicking(false); }} onClose={() => setPicking(false)} />}
       <Card className="overflow-x-auto">
         {(list.data?.transfers ?? []).length === 0 ? (
           <EmptyState icon={<Warehouse />} title="No godown transfer yet">Saved transfers show here.</EmptyState>

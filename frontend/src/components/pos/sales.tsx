@@ -23,10 +23,11 @@ export function SalesView() {
   const [search, setSearch] = useState("");
   const [periodParams, setPeriodParams] = useState<Record<string, string>>({});
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("25");
   const period = usePeriod((k) => periodParams[k] ?? "", company.fiscalYearStart);
   const { from, to } = period;
   const q = useDebounced(search.trim(), 250);
-  const list = usePOS<SalesResponse>(`sales?${new URLSearchParams({ status, branch, q, from, to, page: String(page) })}`, { keepPrevious: true });
+  const list = usePOS<SalesResponse>(`sales?${new URLSearchParams({ status, branch, q, from, to, page: String(page), pageSize })}`, { keepPrevious: true });
   const counts = list.data?.counts ?? {};
   const reset = () => setPage(1);
   const setParams = (next: Record<string, string>) => (setPeriodParams((p) => ({ ...p, ...next })), reset());
@@ -133,7 +134,7 @@ export function SalesView() {
                     </tr>
                   </tfoot>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }

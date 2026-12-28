@@ -143,7 +143,36 @@ func Apply(ctx context.Context, ownerURL, code string) error {
 		return err
 	}
 	defer db.Close()
+	// A module whose dependency is not installed here, or whose schema in this database is newer
+	// than this build carries, stops with a plain reason and nothing applied.
+	for _, dep := range m.Requires {
+		var st string
+		err := db.QueryRowContext(ctx, `SELECT status FROM plugin_installs WHERE code = $1`, dep).Scan(&st)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if st != "installed" {
+			return fmt.Errorf("plugin %s needs %s installed first (it is %s here); nothing was applied", code, dep, orText(st, "not installed"))
+		}
+	}
 	if m.Migrations != nil {
+		pkg, err := PackageVersion(m)
+		if err != nil {
+			return err
+		}
+		var have int64
+		var exists bool
+		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, versionTable(code)).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			if err := db.QueryRowContext(ctx, `SELECT COALESCE(max(version_id), 0) FROM `+versionTable(code)+` WHERE is_applied`).Scan(&have); err != nil {
+				return err
+			}
+		}
+		if have > pkg {
+			return fmt.Errorf("%w: plugin %s schema %d in this database, this build carries %d; deploy that version or later", ErrNewerSchema, code, have, pkg)
+		}
 		p, err := goose.NewProvider(goose.DialectPostgres, db, m.Migrations, goose.WithTableName(versionTable(code)), goose.WithDisableGlobalRegistry(true))
 		if err != nil {
 			return err
@@ -236,4 +265,78 @@ func Gate(pool *pgxpool.Pool, code string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 		})
 	}
+}
+
+// ErrLegacyDemo is a demo database from a Duet build too old to adopt.
+var ErrLegacyDemo = errors.New("plugin: this demo database comes from a Duet build before the plug-in registry (version 104 is 00104_fixed_pump.sql); restore it from its backup or rebuild the synthetic demo; nothing was changed")
+
+// AdoptLegacyDemo prepares a demo database made by an earlier Duet build for this one. Those builds
+// numbered the plug-in registry 00104, which Common has since used for its own migration. When the
+// database's version 104 record names 00104_plugin_registry.sql, its goose and checksum records move
+// to migration_history_archive with the reason, in one transaction; the registry's tables, the
+// modules' own schema and every record stay. Common's 00104 then applies, and 00105 finds the
+// registry already there. It answers whether it adopted anything. A database from before the
+// registry (00104_fixed_pump.sql) is refused with ErrLegacyDemo and left as it is.
+func AdoptLegacyDemo(ctx context.Context, ownerURL string) (bool, error) {
+	db, err := sql.Open("pgx", ownerURL)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var ready bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('migration_checksums') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return false, err
+	}
+	var filename, sum string
+	err = db.QueryRowContext(ctx, `SELECT filename, sha256 FROM migration_checksums WHERE version_id = 104`).Scan(&filename, &sum)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch filename {
+	case "00104_plugin_registry.sql":
+	case "00104_fixed_pump.sql":
+		return false, ErrLegacyDemo
+	default:
+		return false, nil // Common's own 00104, or any other: not ours to touch
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // committed below
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS migration_history_archive (
+		id bigserial PRIMARY KEY, version_id bigint NOT NULL, filename text, sha256 text, applied_at timestamptz,
+		archived_at timestamptz NOT NULL DEFAULT now(), reason text NOT NULL)`); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO migration_history_archive (version_id, filename, sha256, applied_at, reason)
+		SELECT 104, $1, $2, (SELECT max(tstamp) FROM goose_db_version WHERE version_id = 104),
+		       'Duet demo upgrade: the plug-in registry was version 104 in this database; Common now owns 00104, so the registry is 00105. Its tables and data are kept.'`,
+		filename, sum); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id = 104`); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM migration_checksums WHERE version_id = 104`); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (action, entity, entity_id, details)
+		VALUES ('module.legacy_adopted', 'migration', '104', jsonb_build_object('filename', $1::text, 'sha256', $2::text))`, filename, sum); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// ErrNewerSchema is a module whose schema in the database is newer than this build carries.
+var ErrNewerSchema = errors.New("plugin: the database holds a newer schema of this module than this build")
+
+func orText(s, alt string) string {
+	if s == "" {
+		return alt
+	}
+	return s
 }

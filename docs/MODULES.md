@@ -238,7 +238,7 @@ flowchart TD
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/category`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `request_keys`, `security_incidents`
+- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `migration_history_archive`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
@@ -511,7 +511,7 @@ flowchart TD
 | trade-documents | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | trade-documents | purchase | goods_receipt_lines, goods_receipts, purchase_bills | order conversion and notes against invoices and bills |
 | trade-documents | sales | sales_invoices | order conversion and notes against invoices and bills |
-| inventory | masters | packing_sizes, products | PM-01: the group product an item is linked to |
+| inventory | masters | packing_sizes, products, units_of_measure | PM-01: the group product an item is linked to |
 | stock-engine | masters | packing_sizes, products | loose-sale hold reads the linked product and its packing size |
 | stock-engine | inventory | pack_buckets | loose-sale hold reads the confirmed packed quantity |
 | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
@@ -521,6 +521,7 @@ flowchart TD
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
 | shared-libraries | organisation | plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed |
+| shared-libraries | platform | migration_checksums | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its old version 104 record) |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -595,6 +596,8 @@ flowchart TD
 | internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
 | internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
 | internal/plugin | plugin_installs | organisation | Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it. |
+| internal/plugin | audit_log | platform | Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction |
+| internal/plugin | migration_checksums | platform | Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else) |
 
 ### Writes whose table is chosen at run time
 

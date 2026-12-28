@@ -97,6 +97,7 @@ function StockOnHand() {
   const [search, setSearch] = useState(get("q"));
   const timer = useRef<number | undefined>(undefined);
   const query = new URLSearchParams({ q: get("q"), asOf: get("asOf"), filter, page: get("page") || "1" });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useInventory<StockResponse>(`stock?${query}`, { keepPrevious: true });
   // The branch filter lists the branches of the unfiltered view, so a choice can be undone.
@@ -258,7 +259,7 @@ function StockOnHand() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => set({ page: String(p) }, true)} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => set({ page: String(p) }, true)} onPageSize={(n) => set({ pageSize: String(n) })} />
               </div>
             )
           }
@@ -279,6 +280,7 @@ function Movements() {
   const { get, set } = useParamsState();
   const item = get("item");
   const query = new URLSearchParams({ item, type: get("type"), from: get("from"), to: get("to"), page: get("page") || "1" });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useInventory<LedgerResponse>(`ledger?${query}`, { keepPrevious: true });
   const allBranches = useInventory<LedgerResponse>("ledger?page=1", { enabled: !branchId });
@@ -449,7 +451,7 @@ function Movements() {
                   })}
                 </tbody>
               </Table>
-              <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => set({ page: String(p) }, true)} />
+              <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => set({ page: String(p) }, true)} onPageSize={(n) => set({ pageSize: String(n) })} />
             </div>
           )
         }

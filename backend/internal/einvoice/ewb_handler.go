@@ -548,7 +548,7 @@ func (h *Handler) ewbList(w http.ResponseWriter, r *http.Request) {
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	invoices := anywhere(q.scope, resInvoice, authz.View) && kindFilter != "transfer"
 	transfers := anywhere(q.scope, resTransfer, authz.View) && kindFilter != "invoice"
 	var branch *uuid.UUID
