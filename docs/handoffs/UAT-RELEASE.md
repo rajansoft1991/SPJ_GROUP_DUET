@@ -1,25 +1,23 @@
 # UAT release
 
-Current developer: Cursor, 27 December 2026.
+Current developer: Cursor, 28 December 2026.
 
 | Field | Entry |
 |---|---|
-| Assignment | Rajan, 27 December 2026: start independent Common UAT on draft #124. Map T01–T64. Leave #125 unchanged. |
-| Branch | `cursor-uat-release-9bfb`, from main `66ea1b212814135dd695d738adc4ee24bfe55222` after #122 merged. |
-| Previous pushed full SHA | `63b2a09b0fd33d0b31373fd25c9a74b015057f11` |
-| Migrations | None on this branch. Combined schema on main is `00103`. |
-| Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #126 untouched. |
+| Assignment | Rajan, 28 December 2026: Common UAT evidence and release handoff on draft #124. Keep #128 head `2cb51a322049ba62492f2a4f3792efc26b3ecf8a` stable. |
+| Branch | `cursor-uat-release-9bfb`. |
+| Previous pushed full SHA | `847dc39062da295794df30c4573ce6c9e0bee705` |
+| Migrations | None on this branch. Main schema is `00103`. #128 adds Common `00104_supplier_irn_ewb.sql` and is not merged. |
+| Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #126 and #128 untouched. |
 
 ## Done
 
-`docs/B09_F56_REGISTER.md` maps T01–T64 to current Common evidence on main `4acfc14`: verified 29, gap 31, blocked 4, not applicable 0. Each row has one source and owner Cursor.
+`docs/B09_F56_REGISTER.md` maps T01–T64: verified on main 37, draft evidence on #128 4, gap 20, blocked 3. Draft evidence is T33, T61, T62 and T64 on head `2cb51a322049ba62492f2a4f3792efc26b3ecf8a`. All 12 checks on that head passed. Those rows are not verified on main.
 
-Independent synthetic smoke on that main: login, MFA gate, scoped `/me`, password reset through a local mail catcher, and desktop plus 390×844 browser emulation. Targeted API and frontend tests named in `docs/UAT_RELEASE.md` passed.
+T24 A39 routes, screens and fields are mapped. The owner crosswalk stays open. T56 MASTER-07 Keep is unchanged. In-scope master workflow is recorded separately. T03 and T14 inputs and steps are recorded.
 
-Blocker, once: this host has no approved staging URL, no physical device lab, and no real test mailbox. Local catcher and browser emulation are not those proofs.
-
-#124 stays draft. F56, F95 and UAT stay HOLD.
+`docs/UAT_RELEASE.md` labels the #128 proof as pre-merge draft evidence. UAT, Operations and F95 stay HOLD.
 
 ## Next
 
-Main is `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea` after #127 merged. Post-merge CI and Infrastructure on that SHA succeeded. F56 records #127 evidence for T15, T16, T60, T36, T35, T11 and T34, and the evidence check of the remaining rows. T33 and T62 stay code gaps on this main. Staging, device and mailbox stay HOLD. #124 stays Draft/HOLD. Rajan decides merge. Do not merge.
+#128 is still a draft awaiting Rajan's merge. After that merge, verify the actual main SHA and its post-merge CI and Infrastructure before marking any #128 row verified on main. Then update this same #124 with the final matrix. Do not merge.

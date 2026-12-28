@@ -49,15 +49,23 @@ After those checks, the existing production deploy workflow deployed `45da761` a
 
 ## F56
 
-Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row to current Common evidence: verified 37, gap 23, blocked 4, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
+Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row: verified on main 37, draft evidence on #128 4, gap 20, blocked 3, not applicable 0. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the gaps and blocked rows are closed or accepted.
 
 #127 is merged. Main is `b1b4cd30dab45c6d2a4eb34ddf983520eb586bea`. Post-merge CI on that main SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829535. Infrastructure on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52127829588.
 
 On that main, `TestD3TransferNumbers`, `TestF43POSNumberLengths`, `TestF43POSNumbersLive`, `TestT60ClientFlowsReconcile`, `TestT36HorizontalImportRejectsPartial`, `TestT35RegisterExport` and `TestT11CompanyMasterHistory` passed. That is the #127 evidence for T15, T16, T60, T36, T35, T11 and T34. `TestMakerPackStock` passed for T54.
 
-Remaining evidence rows were checked against existing code and tests on this main. They stay gap where the original check is wider than the proof. T33 Card/Table and T62 supplier IRN/EWB are still code gaps on this main.
+Remaining evidence rows were checked against existing code and tests on this main. They stay gap where the original check is wider than the proof.
 
-Remaining blockers: staging, physical devices and a real mailbox HOLD; A39 and MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off.
+## Pre-merge draft evidence on #128
+
+Recorded 28 December 2026. Draft PR #128 head `2cb51a322049ba62492f2a4f3792efc26b3ecf8a` is still unmerged. This section is draft evidence, not a main verdict.
+
+All 12 checks passed on that head. CI: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183. Infrastructure: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020227. Backend: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183/job/161239330475. Frontend: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183/job/161239330675. Deploy, failure and rollback: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020227/job/161242827032.
+
+Draft evidence: T33 Card/Table, T61 e-document reason, T62 supplier IRN/EWB, T64 credit and debit notes. Stock and reversal proof is `TestChallanInvoiceCreditReturn`. Reconciliation reuse is `TestT60ClientFlowsReconcile`. Register page size and customer no-op stay partial on T28 and T10. T24 A39 routes, screens and fields are mapped in the F56 register. T56 MASTER-07 Keep is unchanged and is not the remaining in-scope master workflow.
+
+Remaining blockers: T03 live rollout; staging, physical devices and a real mailbox HOLD; A39 owner crosswalk; MASTER-07 Keep; live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. After Rajan merges #128, this record waits for the actual main SHA and its post-merge CI and Infrastructure before any #128 row is marked verified on main.
 
 ## Independent smoke on main `4acfc14`
 
@@ -73,7 +81,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #127 is on main `b1b4cd3`. Post-merge CI and Infrastructure on that SHA succeeded. The synthetic mixed workload recorded earlier finished with 0 errors. Independent login, MFA, scoped-access, local mail-catcher and local browser smokes ran. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. No approved staging URL, device lab or test mailbox is available on this host. Production was not used as a substitute.
+UAT technical verdict: HOLD. #127 is on main `b1b4cd3`. Post-merge CI and Infrastructure on that SHA succeeded. #128 draft evidence is recorded and is not verified on main. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -87,7 +95,9 @@ F95 production: HOLD until an authorised release.
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
 | #127 merge and the Common build after it | #127 is merged as main `b1b4cd3`. Post-merge CI and Infrastructure succeeded. Remaining UAT on that SHA is still open. |
-| T33 and T62 | Card/Table and supplier IRN/EWB are not on this main. |
+| T33, T61, T62 and T64 | Draft evidence on #128. Not verified on main until #128 merges and post-merge CI and Infrastructure pass. |
+| T03 live rollout | Live flags stay off. Inputs and steps are in `docs/B09_F56_REGISTER.md`. |
+| T14 staging, devices and mailbox | Inputs and steps are in `docs/B09_F56_REGISTER.md`. |
 
 ## Workload
 
@@ -103,7 +113,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `b1b4cd3` CI and Infrastructure succeeded. The synthetic 100/500/500/100 workload finished with 0 errors. Independent local smokes ran. Staging, physical devices, mailbox and remaining F56 rows stay open.
+1. Do not merge #124. Main `b1b4cd3` CI and Infrastructure succeeded. #128 draft evidence is recorded. Staging, physical devices, mailbox and remaining F56 rows stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.
