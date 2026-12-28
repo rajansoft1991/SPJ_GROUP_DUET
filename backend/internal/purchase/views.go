@@ -17,7 +17,9 @@ import (
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 type lineView struct {
@@ -135,6 +137,7 @@ func (h *Handler) loadBill(q *req, tx pgx.Tx, id uuid.UUID) (*billView, error) {
 	if err != nil {
 		return nil, err
 	}
+	v.Supplier = partysnap.View(v.Supplier, q.perms.Can(partysnap.Resource, authz.View))
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
 	v.Balance, v.PaymentStatus = tax.Money(max(total-paid, 0)), ledger.PaymentStatus(v.Status, total, paid)
 	v.Payments = []ledger.Settlement{}
@@ -519,8 +522,13 @@ func (h *Handler) billOptions(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	taxRules, err := taxref.GSTOptions(q.ctx, h.pool, q.p.UserID, q.company)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(),
+		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(), "taxRules": taxRules,
 		"today": tax.Today().Format(tax.DateLayout),
 	})
 }

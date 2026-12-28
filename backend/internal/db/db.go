@@ -122,7 +122,7 @@ func Migrate(url string) error {
 	if err := refuseEditedMigrations(ctx, conn); err != nil {
 		return err
 	}
-	// AllowMissing applies a lower version that appears in a later build (Common 00105–00107 after
+	// AllowMissing applies a lower version that appears in a later build (for example 00108 after
 	// GEO-01 00109). It does not skip those files: goose applies every unrecorded version present
 	// in this binary. A version that is not in the binary is still refused by the checksum guard
 	// when the database already recorded it.

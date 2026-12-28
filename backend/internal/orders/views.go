@@ -18,7 +18,9 @@ import (
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // link points to another document: the quotation a sales order came from, or what an order became.
@@ -170,6 +172,7 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*orderView, er
 	if err != nil {
 		return nil, err
 	}
+	v.Party = partysnap.View(v.Party, q.perms.Can(partysnap.Resource, authz.View))
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
 	if sourceID != nil {
 		s := &link{Type: "quotation", ID: *sourceID}
@@ -636,8 +639,13 @@ func (h *Handler) options(k *kind) http.HandlerFunc {
 			}
 		}
 		rows.Close()
+		taxRules, err := taxref.GSTOptions(q.ctx, h.pool, q.p.UserID, q.company)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
 		httpx.JSON(w, http.StatusOK, map[string]any{
-			"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(),
+			"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": tax.Rates(), "taxRules": taxRules,
 			"today": tax.Today().Format(tax.DateLayout),
 		})
 	}
@@ -659,7 +667,7 @@ func (h *Handler) lookupParties(k *kind) http.HandlerFunc {
 		err := h.tx(q, k.resource, formAction(q, k), func(tx pgx.Tx) error {
 			rows, err := tx.Query(q.ctx, `
 				SELECT `+partyCols+` FROM `+partyTable(k)+` p
-				 WHERE p.is_active AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.code ILIKE $1 || '%' OR p.gstin ILIKE '%' || $1 || '%')
+				 WHERE p.is_active AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.code ILIKE $1 || '%' OR p.gstin ILIKE '%' || $1 || '%' OR party_alias_matches(p.party_id, p.company_id, $1))
 				 ORDER BY p.name LIMIT 20`, search)
 			if err != nil {
 				return err

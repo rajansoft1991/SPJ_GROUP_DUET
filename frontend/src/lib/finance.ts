@@ -1,5 +1,7 @@
 "use client";
 
+import type { TaxRule } from "./tax-rules";
+
 import { formatAmount, useModuleCall, useModuleQuery, type DocumentStatus, type CallOpts, type QueryOpts } from "./documents";
 
 export * from "./documents";
@@ -32,6 +34,10 @@ export type Account = {
   balance: string;
   moved: boolean;
   ownerBranchId?: string | null;
+  createdBy?: string;
+  updatedBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string | null;
 };
 
 export type AccountsResponse = {
@@ -385,6 +391,7 @@ export type Payment = {
   /** What went through the cash or bank account: the amount less TDS. */
   netPaid: string;
   partyPan: string;
+  partySnapshot?: { gstin?: string; address?: { line1?: string; line2?: string; city?: string; postalCode?: string } };
   allocations: Allocation[];
   allocated: string;
   unallocated: string;
@@ -416,6 +423,7 @@ export type PaymentOptions = {
   modes: { value: PaymentMode; label: string }[];
   today: string;
   tdsSections: TDSSection[];
+  taxRules?: TaxRule[];
 };
 
 export type TDSSection = { code: string; label: string; reference: string; rate: string; threshold: string };

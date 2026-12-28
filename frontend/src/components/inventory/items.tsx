@@ -29,6 +29,7 @@ import { useCompany } from "@/components/shell/context";
 import { fieldErrors, formError, InventoryPage, Loaded, Pager, Segmented, useDebounced, useSeesCost } from "./shared";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { ItemImportButton } from "./item-import";
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
@@ -167,6 +168,7 @@ export function ItemsView() {
                         {data.stockAt && <span className="block text-[0.6875rem] font-normal normal-case">at {data.stockAt}</span>}
                       </TH>
                       <TH>Status</TH>
+                      <ChangedHead />
                       <TH className="w-12">
                         <span className="sr-only">Edit</span>
                       </TH>
@@ -224,6 +226,7 @@ export function ItemsView() {
                         <TD>
                           <Badge tone={it.isActive ? "success" : "outline"}>{it.isActive ? "Active" : "Inactive"}</Badge>
                         </TD>
+                        <ChangedCell by={it.updatedBy} at={it.updatedAt} createdBy={it.createdBy} createdAt={it.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${it.code}`} onClick={() => setHistory(it)}>
                             <History className="text-muted-foreground" />

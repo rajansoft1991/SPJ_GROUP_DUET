@@ -42,18 +42,25 @@ type supplier struct {
 	IsActive   bool       `json:"isActive"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	UpdatedAt  *time.Time `json:"updatedAt"`
+	CreatedBy  string     `json:"createdBy"`
+	UpdatedBy  *string    `json:"updatedBy"`
 	Bills      int        `json:"bills"`     // approved bills
 	Purchased  string     `json:"purchased"` // their total
 }
 
+const supplierFrom = ` FROM suppliers s
+	LEFT JOIN users cu ON cu.id = s.created_by
+	LEFT JOIN users uu ON uu.id = s.updated_by`
+
 const supplierCols = `s.id, s.code, s.name, COALESCE(s.gstin, ''), s.state_code, s.address, COALESCE(s.email, ''),
-	COALESCE(s.phone, ''), s.credit_days, s.is_active, s.created_at, s.updated_at, COALESCE(s.pan, '')`
+	COALESCE(s.phone, ''), s.credit_days, s.is_active, s.created_at, s.updated_at, COALESCE(s.pan, ''),
+	COALESCE(cu.full_name, ''), uu.full_name`
 
 func scanSupplier(row pgx.Row, extra ...any) (supplier, error) {
 	var s supplier
 	var addr []byte
 	dest := append([]any{&s.ID, &s.Code, &s.Name, &s.GSTIN, &s.StateCode, &addr, &s.Email, &s.Phone,
-		&s.CreditDays, &s.IsActive, &s.CreatedAt, &s.UpdatedAt, &s.PAN}, extra...)
+		&s.CreditDays, &s.IsActive, &s.CreatedAt, &s.UpdatedAt, &s.PAN, &s.CreatedBy, &s.UpdatedBy}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return s, err
 	}
@@ -82,7 +89,7 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 	var total int
 	err := h.tx(q, resSupplier, authz.View, func(tx pgx.Tx) error {
 		where := `($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%'
-		          OR s.phone ILIKE '%' || $1 || '%')
+		          OR s.phone ILIKE '%' || $1 || '%' OR party_alias_matches(s.party_id, s.company_id, $1))
 		      AND ($2 = 'all' OR s.is_active = ($2 <> 'inactive'))
 		      AND ($3 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
 		      AND ($4 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
@@ -94,7 +101,7 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 			SELECT `+supplierCols+`,
 			       (SELECT count(*) FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted'),
 			       (SELECT COALESCE(sum(b.total), 0)::text FROM purchase_bills b WHERE b.supplier_id = s.id AND b.status = 'posted')
-			  FROM suppliers s WHERE `+where+`
+			  `+supplierFrom+` WHERE `+where+`
 			 ORDER BY s.name LIMIT $5 OFFSET $6`, search, status, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
@@ -359,8 +366,8 @@ func (h *Handler) lookupSuppliers(w http.ResponseWriter, r *http.Request) {
 	var list []supplier
 	err := h.tx(q, resBill, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT `+supplierCols+` FROM suppliers s
-			 WHERE s.is_active AND ($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%')
+			SELECT `+supplierCols+supplierFrom+`
+			 WHERE s.is_active AND ($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%' OR party_alias_matches(s.party_id, s.company_id, $1))
 			 ORDER BY s.name LIMIT 20`, search)
 		if err != nil {
 			return err

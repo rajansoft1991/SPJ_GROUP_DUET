@@ -65,6 +65,7 @@ export type EmployeesResponse = {
   page: number;
   pageSize: number;
   departments: string[];
+  designations: string[];
   branches: BranchRef[];
   createBranches: BranchRef[];
   editBranches: BranchRef[];

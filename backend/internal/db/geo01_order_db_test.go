@@ -13,8 +13,8 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-// GEO-01 migration order: clean install, upgrade from main (104), and a later Common migration
-// numbered below 109 is applied rather than skipped. 00108 is not required.
+// GEO-01 migration order: clean install, upgrade from schema 104 and from current main (107),
+// and a later migration numbered below 109 is applied rather than skipped. 00108 is not required.
 func TestGeo01MigrationOrder(t *testing.T) {
 	admin := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
@@ -24,23 +24,35 @@ func TestGeo01MigrationOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertApplied(t, ctx, clean.url, latestMigration(t))
+	assertVersion(t, ctx, clean.url, 108, false)
 
+	fromOldMain := openBaselineDB(t, ctx, admin, "geo01old")
+	if err := MigrateTo(fromOldMain.url, 104); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(fromOldMain.url); err != nil {
+		t.Fatal(err)
+	}
+	assertApplied(t, ctx, fromOldMain.url, latestMigration(t))
+
+	// Current main is #124: schema 107, then 00109. 00108 stays absent.
 	fromMain := openBaselineDB(t, ctx, admin, "geo01main")
-	if err := MigrateTo(fromMain.url, 104); err != nil {
+	if err := MigrateTo(fromMain.url, 107); err != nil {
 		t.Fatal(err)
 	}
 	if err := Migrate(fromMain.url); err != nil {
 		t.Fatal(err)
 	}
 	assertApplied(t, ctx, fromMain.url, latestMigration(t))
+	assertVersion(t, ctx, fromMain.url, 108, false)
 
-	// Common lands after GEO-01: the database is already at 109, then 00105 appears.
+	// A lower version that appears after this database is already at 109 is applied, not skipped.
 	later := openBaselineDB(t, ctx, admin, "geo01later")
 	if err := Migrate(later.url); err != nil {
 		t.Fatal(err)
 	}
 	dir := overlayMigrations(t, map[string]string{
-		"00105_common_standin.sql": "-- +goose Up\nCREATE TABLE geo_order_probe (id int);\n-- +goose Down\nDROP TABLE geo_order_probe;\n",
+		"00108_later_standin.sql": "-- +goose Up\nCREATE TABLE geo_order_probe (id int);\n-- +goose Down\nDROP TABLE geo_order_probe;\n",
 	})
 	sqlDB, err := sql.Open("pgx", later.url)
 	if err != nil {
@@ -53,39 +65,11 @@ func TestGeo01MigrationOrder(t *testing.T) {
 	}
 	var probe bool
 	if err := sqlDB.QueryRow(`SELECT to_regclass('public.geo_order_probe') IS NOT NULL`).Scan(&probe); err != nil || !probe {
-		t.Fatalf("later Common migration was not applied: %v %v", probe, err)
+		t.Fatalf("later migration below 109 was not applied: %v %v", probe, err)
 	}
-	var has105, has108 bool
-	if err := sqlDB.QueryRow(`SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 105 AND is_applied),
-		EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 108 AND is_applied)`).Scan(&has105, &has108); err != nil {
-		t.Fatal(err)
-	}
-	if !has105 || has108 {
-		t.Fatalf("applied 105=%v 108=%v", has105, has108)
-	}
-
-	// Common lands first: 104, then 105-107, then 109. 108 stays absent.
-	first := openBaselineDB(t, ctx, admin, "geo01first")
-	dir = overlayMigrations(t, map[string]string{
-		"00105_common_standin.sql": "-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n",
-		"00106_common_standin.sql": "-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n",
-		"00107_common_standin.sql": "-- +goose Up\nSELECT 1;\n-- +goose Down\nSELECT 1;\n",
-	})
-	sqlDB2, err := sql.Open("pgx", first.url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB2.Close()
-	if err := goose.Up(sqlDB2, dir); err != nil {
-		t.Fatal(err)
-	}
-	var max int64
-	if err := sqlDB2.QueryRow(`SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&max); err != nil || max != 109 {
-		t.Fatalf("common first ended at %d %v", max, err)
-	}
-	var n int
-	if err := sqlDB2.QueryRow(`SELECT count(*) FROM goose_db_version WHERE version_id IN (105, 106, 107, 109) AND is_applied`).Scan(&n); err != nil || n != 4 {
-		t.Fatalf("common first applied %d of 105-107 and 109: %v", n, err)
+	var has108 bool
+	if err := sqlDB.QueryRow(`SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = 108 AND is_applied)`).Scan(&has108); err != nil || !has108 {
+		t.Fatalf("applied 108=%v %v", has108, err)
 	}
 }
 
@@ -106,6 +90,16 @@ func assertApplied(t *testing.T, ctx context.Context, url string, want int64) {
 		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = $1 AND is_applied)`, v).Scan(&ok); err != nil || !ok {
 			t.Fatalf("migration %d was not applied", v)
 		}
+	}
+}
+
+func assertVersion(t *testing.T, ctx context.Context, url string, version int64, want bool) {
+	t.Helper()
+	pool := openBaselinePool(t, ctx, url)
+	defer pool.Close()
+	var ok bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM goose_db_version WHERE version_id = $1 AND is_applied)`, version).Scan(&ok); err != nil || ok != want {
+		t.Fatalf("migration %d applied=%v, want %v: %v", version, ok, want, err)
 	}
 }
 

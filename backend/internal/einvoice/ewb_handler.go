@@ -399,7 +399,7 @@ func (h *Handler) ewbVehicle(w http.ResponseWriter, r *http.Request) {
 			bad["vehicleNo"] = "Enter the vehicle number."
 		}
 		in.FromPlace, in.Remark = strings.TrimSpace(in.FromPlace), strings.TrimSpace(in.Remark)
-		if len(in.FromPlace) < 3 || len(in.FromPlace) > 50 {
+		if httpx.CharCount(in.FromPlace) < 3 || httpx.CharCount(in.FromPlace) > 50 {
 			bad["fromPlace"] = "Enter the place the goods are now, 3 to 50 characters."
 		}
 		if first {
@@ -407,10 +407,10 @@ func (h *Handler) ewbVehicle(w http.ResponseWriter, r *http.Request) {
 		} else if _, ok := VehicleReasons[in.Reason]; !ok || in.Reason == "4" {
 			bad["reason"] = "Choose why the vehicle changes."
 		}
-		if in.Reason == "3" && len(in.Remark) < 3 {
+		if in.Reason == "3" && httpx.CharCount(in.Remark) < 3 {
 			bad["remark"] = "Say why, in a few words."
 		}
-		if len(in.Remark) > 50 {
+		if httpx.CharCount(in.Remark) > 50 {
 			bad["remark"] = "The portal takes up to 50 characters."
 		}
 		if len(bad) > 0 {
@@ -470,7 +470,7 @@ func (h *Handler) ewbCancel(w http.ResponseWriter, r *http.Request) {
 	if _, ok := EWBCancelReasons[in.Reason]; !ok {
 		bad["reason"] = "Choose a reason."
 	}
-	if len(in.Remark) < 3 || len(in.Remark) > 50 {
+	if httpx.CharCount(in.Remark) < 3 || httpx.CharCount(in.Remark) > 50 {
 		bad["remark"] = "Give a remark of 3 to 50 characters."
 	}
 	if len(bad) > 0 {

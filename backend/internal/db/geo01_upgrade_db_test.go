@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// GEO-01: an upgrade from main (schema 104) with saved geography, GST codes, PINs, a party address
-// link and an alias keeps every row, id, key and link; the new fields start empty; the down
-// migration removes only what 00109 added.
+// GEO-01: an upgrade from schema 104 with saved geography, GST codes, PINs, a party address
+// link and an alias keeps every row, id, key and link; the new fields start empty; rolling back
+// to 104 removes what 00105–00107 and 00109 added and keeps the saved geography rows.
 func TestGeo01UpgradeKeepsMasters(t *testing.T) {
 	admin := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()

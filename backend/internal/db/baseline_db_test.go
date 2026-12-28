@@ -145,7 +145,7 @@ func latestMigration(t *testing.T) int64 {
 }
 
 // previousMigration is the highest version in this binary that is strictly below the latest file.
-// Numbers are not contiguous: GEO-01 is 00109 while 00105–00108 are reserved on other branches.
+// Numbers are not contiguous: GEO-01 is 00109 and 00108 is not in this build.
 func previousMigration(t *testing.T) int64 {
 	t.Helper()
 	versions, err := MigrationVersions()

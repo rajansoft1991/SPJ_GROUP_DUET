@@ -76,12 +76,9 @@ Rules:
 
 ## Migration order
 
-`00109` is the next free number. `#124` holds `00105`–`00107`. `#126` holds `00108` on the demo
-branch and is not part of Common main. This build upgrades current main (schema 104) and does not
-need `00108`. A database already upgraded by `#124` is refused until this branch also contains
-`00105`–`00107`, by rebasing onto main after `#124` lands. If this change lands first, `#124` is
-rebased onto it and the runner applies `00105`–`00107` afterwards. Those files are applied, not
-skipped.
+`#124` is on main `10c29a6` and ends at `00107`. This branch keeps `00109` and upgrades that main
+107→109. `00108` stays on the demo branch (`#126`) and is not required. A database still at 104
+applies `00105`–`00107` and then `00109`. A later lower migration is applied, not skipped.
 
 ## Operator steps for the later live import
 

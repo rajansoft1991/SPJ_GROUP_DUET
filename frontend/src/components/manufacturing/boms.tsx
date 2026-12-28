@@ -24,7 +24,7 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { CODE_LOCKED } from "@/lib/codes";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
-import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Segmented, useDebounced, useSeesCost } from "./shared";
+import { fieldErrors, formatDate, formError, Loaded, Lookup, MfgPage, Pager, Segmented, useDebounced, useSeesCost } from "./shared";
 import { LinesEditor, linesCost, newKey, type EditLine } from "./lines-editor";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
@@ -33,12 +33,18 @@ export function BomsView() {
   const cost = useSeesCost();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"active" | "inactive" | "all">("active");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("50");
   const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const q = useDebounced(search.trim(), 250);
   const dates = resolveListDates({ range, from, to });
-  const list = useMfg<BomsResponse>(`boms?${new URLSearchParams({ q, status, from: dates.from, to: dates.to })}`, { keepPrevious: true });
+  const list = useMfg<BomsResponse>(`boms?${new URLSearchParams({ q, status, page: String(page), pageSize, from: dates.from, to: dates.to })}`, { keepPrevious: true });
+  const resetPage = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setPage(1);
+  };
   const [editing, setEditing] = useState<string | "new" | null>(null);
   const [deleting, setDeleting] = useState<Bom | null>(null);
   const { call, refresh } = useMfgCall();
@@ -69,12 +75,12 @@ export function BomsView() {
         <div className="flex flex-wrap items-center gap-2 border-b p-4">
           <div className="relative min-w-56 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input aria-label="Search" className="h-9 pl-8" placeholder="Search by code, name or product" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <Input aria-label="Search" className="h-9 pl-8" placeholder="Search by code, name or product" value={search} onChange={(e) => resetPage(setSearch)(e.target.value)} />
           </div>
           <Segmented
             label="Status"
             value={status}
-            onChange={setStatus}
+            onChange={resetPage(setStatus)}
             options={[
               { value: "active", label: "Active" },
               { value: "inactive", label: "Inactive" },
@@ -89,6 +95,7 @@ export function BomsView() {
               setRange(next.range);
               setFrom(next.from);
               setTo(next.to);
+              setPage(1);
             }}
           />
         </div>
@@ -158,6 +165,7 @@ export function BomsView() {
                     ))}
                   </tbody>
                 </Table>
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }
