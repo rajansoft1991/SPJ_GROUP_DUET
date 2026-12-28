@@ -245,7 +245,7 @@ func htPlay(ctx context.Context, e env) error {
 		trate(r2wh, "", "MT", "60")
 		// Two vendors, two ways of billing: the fertiliser company pays a tonne and a tonne-km; the
 		// cement company pays a bag for unloading and a trip for transport.
-		c1 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v1, "code": "VFERT-26", "name": "Fertiliser handling 2026-27", "validFrom": yday, "freeHours": 9,
+		c1 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v1, "code": "VFERT-26", "name": "Fertiliser handling 2026-27", "validFrom": yday, "freeHours": 9, "workOrderNo": "WO-SYN-FERT-01",
 			"rates": []map[string]any{{"serviceId": sD, "basis": "MT", "clientRate": "120"}, {"serviceId": sI, "basis": "MT", "clientRate": "175"}, {"serviceId": sT, "basis": "MTKM", "clientRate": "3.50"},
 				{"serviceId": sStitch, "basis": "NOS", "clientRate": "2"}, {"serviceId": sStor, "basis": "MTDAY", "clientRate": "2.50"}}})
 		c2 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v2, "code": "VCEM-26", "name": "Cement handling 2026-27", "validFrom": yday, "freeHours": 7, "transportGst": "rcm",

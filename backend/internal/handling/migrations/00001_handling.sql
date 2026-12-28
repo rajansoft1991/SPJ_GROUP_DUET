@@ -214,6 +214,14 @@ CREATE TABLE handling_contracts (
   -- goods transport agency under reverse charge: the vendor pays 5% to the government, so the
   -- transport goes on its own bill with no tax and the RCM note).
   transport_gst text NOT NULL DEFAULT 'forward' CHECK (transport_gst IN ('forward', 'rcm')),
+  -- GST exemptions the vendor's goods qualify for (Notification 12/2017-CT(Rate)): transport of
+  -- food grains, agricultural produce or organic manure by a GTA (entry 21), and loading, unloading,
+  -- storage or warehousing of agricultural produce (entry 54). Exempt lines carry no tax.
+  transport_exempt boolean NOT NULL DEFAULT false,
+  handling_exempt  boolean NOT NULL DEFAULT false,
+  CHECK (NOT (transport_exempt AND transport_gst = 'rcm')),
+  -- The vendor's work order or purchase order for this contract, quoted on every bill.
+  work_order_no text CHECK (work_order_no IS NULL OR char_length(btrim(work_order_no)) BETWEEN 1 AND 40),
   is_active    boolean NOT NULL DEFAULT true,
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -294,6 +302,17 @@ CREATE TABLE handling_wagons (
   rr_bags     int CHECK (rr_bags IS NULL OR rr_bags > 0),
   UNIQUE (job_id, wagon_no),
   FOREIGN KEY (company_id, job_id) REFERENCES handling_jobs (company_id, id) ON DELETE CASCADE
+);
+
+-- The contract's rates as they stood when a rake closed: the rake is billed at these even if the
+-- contract's rates change before the bill. Reopening the rake drops them.
+CREATE TABLE handling_job_rates (
+  job_id      uuid NOT NULL REFERENCES handling_jobs(id) ON DELETE CASCADE,
+  service_id  uuid NOT NULL REFERENCES handling_services(id),
+  company_id  uuid NOT NULL,
+  basis       text NOT NULL,
+  client_rate numeric(12,2) NOT NULL,
+  PRIMARY KEY (job_id, service_id)
 );
 
 -- A gang's wages for a rake, made by itself when the rake closes: a posted purchase bill to the gang's
@@ -576,7 +595,7 @@ DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['handling_services', 'handling_sites', 'handling_gang_types', 'handling_gangs', 'handling_labour_rates', 'handling_transporters', 'handling_truck_rates', 'handling_hire_bills', 'handling_vehicles', 'handling_distances', 'handling_railway_charges', 'handling_contracts', 'handling_contract_rates', 'handling_branches',
                            'handling_jobs', 'handling_wagons', 'handling_labour_bills', 'handling_unloads', 'handling_loads', 'handling_godown_issues',
-                           'handling_job_expenses', 'handling_job_extras', 'handling_storage_bills', 'handling_custody_moves'] LOOP
+                           'handling_job_expenses', 'handling_job_extras', 'handling_storage_bills', 'handling_custody_moves', 'handling_job_rates'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -593,7 +612,7 @@ END $$;
 
 -- +goose Down
 DROP FUNCTION IF EXISTS handling_storage_no_overlap() CASCADE;
-DROP TABLE handling_custody_moves, handling_storage_bills, handling_job_extras, handling_job_expenses, handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
+DROP TABLE handling_job_rates, handling_custody_moves, handling_storage_bills, handling_job_extras, handling_job_expenses, handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');

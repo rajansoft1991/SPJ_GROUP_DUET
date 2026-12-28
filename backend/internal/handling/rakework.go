@@ -426,6 +426,9 @@ func (h *Handler) reopenJob(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET status = 'open', closed_by = NULL, closed_at = NULL, version = version + 1 WHERE id = $1`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(q.ctx, `DELETE FROM handling_job_rates WHERE job_id = $1`, id); err != nil {
+			return err
+		}
 		q.audit(tx, "rake_reopened", "handling_job", id.String(), map[string]any{"no": no, "reason": reason, "cancelledBills": cancelled})
 		return nil
 	})

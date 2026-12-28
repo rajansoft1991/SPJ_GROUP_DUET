@@ -171,9 +171,18 @@ func (h *Handler) billStorage(w http.ResponseWriter, r *http.Request) {
 		id := uuid.New()
 		period := from.Format("02/01/2006") + " to " + to.Format("02/01/2006")
 		day := istDate(time.Now())
-		bill := []billLine{{Kind: "storage", Service: c.name, Basis: c.basis, Quantity: q3(c.qty), Rate: tax.Money(c.rate), Amount: tax.Money(c.amount), svc: c.service, rate: c.rate}}
+		var exempt bool
+		var wo *string
+		if err := tx.QueryRow(q.ctx, `SELECT handling_exempt, work_order_no FROM handling_contracts WHERE id = $1`, c.contract).Scan(&exempt, &wo); err != nil {
+			return err
+		}
+		ref := "Storage " + period
+		if wo != nil {
+			ref += ", WO " + *wo
+		}
+		bill := []billLine{{Kind: "storage", Service: c.name, Basis: c.basis, Quantity: q3(c.qty), Rate: tax.Money(c.rate), Amount: tax.Money(c.amount), Exempt: exempt, svc: c.service, rate: c.rate}}
 		inv, num, total, err := postJobInvoice(q, tx, jobInvoice{job: id, part: "storage", branch: branch, contract: c.contract, customer: vendor, day: day,
-			reference: "Storage " + period, notes: fmt.Sprintf("Storage of goods held in custody, %s: %s tonne-days", period, q3(c.mtDays)), bill: bill})
+			reference: ref, notes: fmt.Sprintf("Storage of goods held in custody, %s: %s tonne-days", period, q3(c.mtDays)) + exemptNote(bill), bill: bill})
 		if err != nil {
 			return postErr(err)
 		}

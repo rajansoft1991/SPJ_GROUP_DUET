@@ -268,6 +268,8 @@ func TestHandlingRake(t *testing.T) {
 		t.Fatalf("rake before close: %+v", rake)
 	}
 	w.must(200, "POST", jp+"/close", nil)
+	// A rate changed after closing does not reach the rake: it is billed at the rates it closed with.
+	w.must(204, "PUT", base+"/contracts/"+contract+"/rates", map[string]any{"rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "999"}}})
 	var bill struct{ InvoiceID, InvoiceNo, Total string }
 	decode(w.must(200, "POST", jp+"/bill", nil), &bill)
 	var sub, cg, sg, tot string
@@ -324,6 +326,31 @@ func TestHandlingRake(t *testing.T) {
 	if sub != "800.00" || tot != "0.00" || !strings.Contains(notes, "reverse charge") {
 		t.Fatalf("RCM transport bill: %s %s %q", sub, tot, notes)
 	}
+	// Goods whose handling and transport are exempt from GST (agricultural produce, food grains): no tax.
+	refuse(422, "cannot be under reverse charge", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": far, "code": "VBR2", "name": "Bad", "validFrom": yesterday,
+		"transportGst": "rcm", "transportExempt": true, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}}})
+	agri := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": unreg, "code": "VNG2", "name": "Synthetic wheat contract", "validFrom": yesterday,
+		"transportExempt": true, "handlingExempt": true, "workOrderNo": "WO-SYN-7",
+		"rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "80"}}}), "id")
+	w.must(201, "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": stackType, "operation": "direct", "basis": "MT", "rate": "30", "validFrom": yesterday})
+	j3 := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": agri, "siteId": rp, "rrNo": "RR-SYN-WHEAT", "placedAt": placed,
+		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Wheat", "rrQty": "5"}}}), "id")
+	var r3 struct{ Wagons []struct{ ID string } }
+	decode(w.must(200, "GET", base+"/jobs/"+j3, nil), &r3)
+	w.must(201, "POST", base+"/jobs/"+j3+"/unloads", map[string]any{"wagonId": r3.Wagons[0].ID, "gangId": g3, "operation": "direct", "workDate": today, "quantity": "5"})
+	w.must(201, "POST", base+"/jobs/"+j3+"/loads", map[string]any{"loadDate": today, "vehicleId": v1, "goods": "Wheat", "source": "wagon", "quantity": "5", "toKind": "party",
+		"party": "Synthetic mill", "distanceId": toParty})
+	w.must(204, "POST", base+"/jobs/"+j3+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	w.must(200, "POST", base+"/jobs/"+j3+"/close", nil)
+	var bill3 struct{ InvoiceID string }
+	decode(w.must(200, "POST", base+"/jobs/"+j3+"/bill", nil), &bill3)
+	var ref3 string
+	if err := w.pool.QueryRow(context.Background(), `SELECT subtotal::text, igst::text, notes, reference FROM sales_invoices WHERE id = $1`, bill3.InvoiceID).Scan(&sub, &tot, &notes, &ref3); err != nil {
+		t.Fatal(err)
+	}
+	if sub != "900.00" || tot != "0.00" || !strings.Contains(notes, "Exempt from GST") || !strings.Contains(ref3, "WO-SYN-7") {
+		t.Fatalf("exempt bill: %s %s %q %q", sub, tot, notes, ref3)
+	}
 
 	// Closing made the expense bills, posted to each party's ledger: G1 60 MT x 40 = 2,400; G2 at RP1
 	// 1,160 bags x 1.50 = 1,740; the local transporter one trip Rs 6,000; the truck owner 29 MT x 50 =
@@ -351,7 +378,7 @@ func TestHandlingRake(t *testing.T) {
 		}
 	}
 	decode(w.must(200, "GET", base+"/expense-bills?branch="+br, nil), &eb)
-	if len(eb.Bills) != 6 { // five live and the one reversed by the reopening
+	if len(eb.Bills) != 7 { // six live (the wheat rake's gang too) and the one reversed by the reopening
 		t.Fatalf("expense bill list: %+v", eb)
 	}
 	// A wrong gang bill is cancelled (reversed) and made again from the rake.
@@ -456,7 +483,7 @@ func TestHandlingRake(t *testing.T) {
 		}
 	}
 	decode(w.must(200, "GET", base+"/reports/vehicles?branch="+br+"&from="+today+"&to="+today, nil), &veh)
-	if len(veh.Rows) != 3 || veh.Rows[1].VehicleNo != "JH02 AB 1234" || veh.Rows[1].Trips != 3 || veh.Rows[1].MTKm != "1508" {
+	if len(veh.Rows) != 3 || veh.Rows[1].VehicleNo != "JH02 AB 1234" || veh.Rows[1].Trips != 4 || veh.Rows[1].MTKm != "1908" {
 		t.Fatalf("vehicle report: %+v", veh)
 	}
 	for _, rep := range []string{"jobs", "clients", "gangs", "turnaround", "vouchers", "railway", "profit", "custody"} {

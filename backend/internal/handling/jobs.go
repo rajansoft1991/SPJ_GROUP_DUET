@@ -136,6 +136,7 @@ type billLine struct {
 	Rate     string `json:"rate"`
 	Amount   string `json:"amount"` // before GST
 	RCM      bool   `json:"rcm"`    // transport under reverse charge: its own bill, no tax charged
+	Exempt   bool   `json:"exempt"` // exempt from GST for the vendor's goods (the contract says): no tax
 	svc      uuid.UUID
 	rate     int64
 }
@@ -182,6 +183,10 @@ type jobView struct {
 	TInvoiceNo   *string         `json:"transportInvoiceNo"`
 	TInvoiceTt   *string         `json:"transportInvoiceTotal"`
 	TransportGST string          `json:"transportGst"`
+	TExempt      bool            `json:"transportExempt"`
+	HExempt      bool            `json:"handlingExempt"`
+	WorkOrder    *string         `json:"workOrderNo"`
+	RatesFrozen  bool            `json:"ratesFrozen"` // billed at the contract's rates as at closing
 	Railway      []railwayView   `json:"railwayCharges"`
 	RailwayAmt   string          `json:"railwayAmount"`
 	Extras       []extraView     `json:"extras"`
@@ -218,13 +223,14 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	err := tx.QueryRow(q.ctx, `
 		SELECT j.id, j.job_no, j.branch_id, j.contract_id, c.code || ' ' || c.name, c.customer_id, cu.name, j.site_id, s.code || ' ' || s.name,
 		       j.rr_no, j.placed_at, j.released_at, c.free_hours, j.status, j.cancel_reason, u.full_name, j.invoice_id, i.invoice_no, i.total::text, j.version,
-		       j.transport_invoice_id, ti.invoice_no, ti.total::text, c.transport_gst, COALESCE(cu.gstin, '')
+		       j.transport_invoice_id, ti.invoice_no, ti.total::text, c.transport_gst, COALESCE(cu.gstin, ''), c.transport_exempt, c.handling_exempt, c.work_order_no,
+		       EXISTS (SELECT 1 FROM handling_job_rates WHERE job_id = j.id)
 		  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
 		  JOIN handling_sites s ON s.id = j.site_id LEFT JOIN users u ON u.id = j.closed_by LEFT JOIN sales_invoices i ON i.id = j.invoice_id
 		  LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		 WHERE j.id = $1`, id).Scan(&v.ID, &v.No, &v.BranchID, &v.ContractID, &v.Contract, &v.CustomerID, &v.Customer, &v.SiteID, &v.Site,
 		&v.RRNo, &v.PlacedAt, &v.ReleasedAt, &v.FreeHours, &v.Status, &v.Reason, &v.ClosedBy, &v.InvoiceID, &v.InvoiceNo, &v.InvoiceTot, &v.Version,
-		&v.TInvoiceID, &v.TInvoiceNo, &v.TInvoiceTt, &v.TransportGST, &v.CustGSTIN)
+		&v.TInvoiceID, &v.TInvoiceNo, &v.TInvoiceTt, &v.TransportGST, &v.CustGSTIN, &v.TExempt, &v.HExempt, &v.WorkOrder, &v.RatesFrozen)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +287,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rates, err := contractRates(q, tx, v.ContractID)
+	rates, err := jobRates(q, tx, v.ID, v.ContractID)
 	if err != nil {
 		return nil, err
 	}
@@ -439,13 +445,13 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		a := tax.MulDiv(n, r.client, 1, 1000)
 		amt += a
 		v.Bill = append(v.Bill, billLine{Kind: kind, Service: r.name, Basis: r.basis, Quantity: q3(n), Rate: tax.Money(r.client), Amount: tax.Money(a),
-			RCM: kind == "transport" && v.TransportGST == "rcm", svc: r.service, rate: r.client})
+			RCM: kind == "transport" && v.TransportGST == "rcm", Exempt: (kind == "transport" && v.TExempt) || (kind != "transport" && v.HExempt), svc: r.service, rate: r.client})
 	}
 	// Other services done on the rake, at the contract's rate for each.
 	rows, err = tx.Query(q.ctx, `SELECT x.id, s.id, s.name, (x.quantity * 1000)::bigint, x.note, r.basis, (r.client_rate * 100)::bigint
 		FROM handling_job_extras x JOIN handling_services s ON s.id = x.service_id JOIN handling_jobs j ON j.id = x.job_id
-		LEFT JOIN handling_contract_rates r ON r.contract_id = j.contract_id AND r.service_id = s.id
-		WHERE x.job_id = $1 ORDER BY x.created_at`, id)
+		LEFT JOIN (`+jobRatesSQL+`) r ON r.service_id = s.id
+		WHERE x.job_id = $1 ORDER BY x.created_at`, id, v.ContractID)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +495,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		e := extras[sid]
 		a := tax.MulDiv(e.qty, e.rate, 1, 1000)
 		amt += a
-		v.Bill = append(v.Bill, billLine{Kind: "other:" + sid.String(), Service: e.name, Basis: e.basis, Quantity: q3(e.qty), Rate: tax.Money(e.rate), Amount: tax.Money(a), svc: sid, rate: e.rate})
+		v.Bill = append(v.Bill, billLine{Kind: "other:" + sid.String(), Service: e.name, Basis: e.basis, Quantity: q3(e.qty), Rate: tax.Money(e.rate), Amount: tax.Money(a), Exempt: v.HExempt, svc: sid, rate: e.rate})
 	}
 	// Other costs of the rake, each a bill to its party.
 	rows, err = tx.Query(q.ctx, `SELECT e.id, e.expense_date::text, sp.code || ' ' || sp.name, i.name, e.description, trim_scale(e.quantity)::text, e.rate::text, e.amount::text,
@@ -578,10 +584,15 @@ const wageRateJoin = `LEFT JOIN LATERAL (
 // wageExpr is what the unloading earns at that rate (null with no rate).
 const wageExpr = `round(lr.rate * CASE lr.basis WHEN 'BAG' THEN u.bags ELSE u.quantity END, 2)`
 
-// contractRates answers the contract's rate for each billed kind (direct, indirect, transport).
-func contractRates(q *req, tx pgx.Tx, contract uuid.UUID) (map[string]kindRate, error) {
+// jobRatesSQL: the rates a rake ($1) is billed at: frozen when it closed, else its contract's ($2).
+const jobRatesSQL = `SELECT service_id, basis, client_rate FROM handling_job_rates WHERE job_id = $1
+	UNION ALL
+	SELECT service_id, basis, client_rate FROM handling_contract_rates WHERE contract_id = $2 AND NOT EXISTS (SELECT 1 FROM handling_job_rates WHERE job_id = $1)`
+
+// jobRates answers the rake's rate for each billed kind (direct, indirect, transport).
+func jobRates(q *req, tx pgx.Tx, job, contract uuid.UUID) (map[string]kindRate, error) {
 	rows, err := tx.Query(q.ctx, `SELECT s.kind, s.id, s.name, r.basis, (r.client_rate * 100)::bigint
-		FROM handling_contract_rates r JOIN handling_services s ON s.id = r.service_id WHERE r.contract_id = $1 AND s.kind <> 'other'`, contract)
+		FROM (`+jobRatesSQL+`) r JOIN handling_services s ON s.id = r.service_id WHERE s.kind IN ('direct', 'indirect', 'transport')`, job, contract)
 	if err != nil {
 		return nil, err
 	}
@@ -1334,6 +1345,11 @@ func (h *Handler) closeJob(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "job_not_ready", strings.Join(v.Problems, " "))
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET status = 'closed', closed_by = $2, closed_at = now(), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
+			return err
+		}
+		// The rake is billed at the contract's rates as they stand at closing.
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_job_rates (job_id, service_id, company_id, basis, client_rate)
+			SELECT $1, r.service_id, r.company_id, r.basis, r.client_rate FROM handling_contract_rates r WHERE r.contract_id = (SELECT contract_id FROM handling_jobs WHERE id = $1)`, id); err != nil {
 			return err
 		}
 		// The gangs' wage bills and the hired trucks' hire bills are made by themselves now.

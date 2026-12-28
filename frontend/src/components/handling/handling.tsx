@@ -41,7 +41,7 @@ type Setup = {
   suppliers: Opt[];
   serviceItems: Opt[];
   distances: { id: string; fromSiteId: string; from: string; toSiteId: string | null; to: string; km: string; active: boolean }[];
-  contracts: { id: string; code: string; name: string; customerId: string; customer: string; validFrom: string; validTo: string | null; freeHours: number; transportGst: string; active: boolean;
+  contracts: { id: string; code: string; name: string; customerId: string; customer: string; validFrom: string; validTo: string | null; freeHours: number; transportGst: string; active: boolean; transportExempt?: boolean; handlingExempt?: boolean; workOrderNo?: string | null;
     rates: { serviceId: string; service: string; kind: string; basis: string; clientRate: string }[] }[];
   settings: { labourItemId: string | null; hireItemId: string | null; demurrageItemId: string | null; wharfageItemId: string | null; railwaySupplierId: string | null; railwaySupplier: string | null } | null;
 };
@@ -55,7 +55,8 @@ type Job = {
     hire: string | null; hiredFrom: string | null; hireEntryNo: string | null; hireBasis?: string | null; grossWt?: string | null; tareWt?: string | null; driver?: string | null;
     ewayBillNo?: string | null; goodsValue?: string | null; consigneeGstin?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receiptNote?: string | null; transitShort?: string | null }[];
   position: { goods: string; rrQty: string; direct: string; indirect: string; inWagons: string; fromWagon: string; fromPlatform: string; onPlatform: string; directOpen: string; toGodown: string; toParty: string }[];
-  bill: { kind: string; service: string; basis: string; quantity: string; rate: string; amount: string; rcm: boolean }[];
+  bill: { kind: string; service: string; basis: string; quantity: string; rate: string; amount: string; rcm: boolean; exempt?: boolean }[];
+  workOrderNo?: string | null; ratesFrozen?: boolean;
   transportInvoiceId: string | null; transportInvoiceNo: string | null; transportInvoiceTotal: string | null; transportGst: string;
   railwayCharges: { id: string; kind: string; date: string; units: string; period: string; rate: string; amount: string; circular: string | null; receiptNo: string | null; purchaseBillNo: string | null; entryNo: string; cancelReason?: string | null }[];
   railwayAmount: string;
@@ -342,12 +343,12 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
   const { companyId } = useCompany();
   const { call, refresh } = useHandlingCall();
   const customers = useQuery({ queryKey: ["handling-customers", companyId], queryFn: () => api<{ items: { id: string; code: string; name: string }[] }>(`/c/${companyId}/sales/customers?pageSize=200`), enabled: edit });
-  const [f, setF] = useState({ customerId: "", code: "", name: "", validFrom: today(), validTo: "", freeHours: "9", transportGst: "forward" });
+  const [f, setF] = useState({ customerId: "", code: "", name: "", validFrom: today(), validTo: "", freeHours: "9", transportGst: "forward", workOrderNo: "", transportExempt: false, handlingExempt: false });
   const [rates, setRates] = useState<Record<string, { basis: string; clientRate: string }>>({});
   const save = useMutation({
     mutationFn: () => call("contracts", "POST", { ...f, branchId: branch, freeHours: Number(f.freeHours || "9"),
       rates: Object.entries(rates).filter(([, r]) => r.clientRate).map(([serviceId, r]) => ({ serviceId, ...r })) }),
-    onSuccess: () => { setF({ customerId: "", code: "", name: "", validFrom: today(), validTo: "", freeHours: "9", transportGst: "forward" }); setRates({}); refresh(); },
+    onSuccess: () => { setF({ customerId: "", code: "", name: "", validFrom: today(), validTo: "", freeHours: "9", transportGst: "forward", workOrderNo: "", transportExempt: false, handlingExempt: false }); setRates({}); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
@@ -357,7 +358,7 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
       <p className="mb-2 text-xs text-muted-foreground">Each place bills its own way: a tonne or a bag for unloading; a tonne, a tonne-km, a bag or a trip for transport; a tonne a day or a month for storage; a unit, tonne, bag or trip for other services. Rates are before GST.</p>
       {d.contracts.length === 0 ? <p className="text-sm text-muted-foreground">No contract yet.</p> : d.contracts.map((c) => (
         <div key={c.id} className="mb-2 text-sm" data-contract={c.code}>
-          <div><code>{c.code}</code> · {c.name} · {c.customer} · from {c.validFrom.split("-").reverse().join("/")}{c.validTo ? ` to ${c.validTo.split("-").reverse().join("/")}` : ""} · {c.freeHours} free hours · transport {c.transportGst === "rcm" ? "GTA under RCM (separate bill, no tax)" : "GST charged"}<ActiveToggle kind="contracts" id={c.id} active={c.active} edit={change} /></div>
+          <div><code>{c.code}</code> · {c.name} · {c.customer} · from {c.validFrom.split("-").reverse().join("/")}{c.validTo ? ` to ${c.validTo.split("-").reverse().join("/")}` : ""} · {c.freeHours} free hours · transport {c.transportExempt ? "exempt from GST" : c.transportGst === "rcm" ? "GTA under RCM (separate bill, no tax)" : "GST charged"}{c.handlingExempt ? " · handling and storage exempt" : ""}{c.workOrderNo ? ` · WO ${c.workOrderNo}` : ""}<ActiveToggle kind="contracts" id={c.id} active={c.active} edit={change} /></div>
           <div className="text-muted-foreground">{c.rates.map((r) => `${r.service}: ₹${r.clientRate} ${BASIS[r.basis]}`).join(" · ")}</div>
         </div>
       ))}
@@ -374,6 +375,13 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
           <Field label="Valid from" htmlFor="hc-from" error={fe.validFrom}><Input id="hc-from" type="date" value={f.validFrom} onChange={(e) => setF({ ...f, validFrom: e.target.value })} /></Field>
           <Field label="Valid to" htmlFor="hc-to" error={fe.validTo}><Input id="hc-to" type="date" value={f.validTo} onChange={(e) => setF({ ...f, validTo: e.target.value })} /></Field>
           <Field label="Free hours at the siding" htmlFor="hc-free" error={fe.freeHours}><Input id="hc-free" type="number" value={f.freeHours} onChange={(e) => setF({ ...f, freeHours: e.target.value })} /></Field>
+          <Field label="Vendor's work order / PO no" htmlFor="hc-wo" error={fe.workOrderNo}><Input id="hc-wo" value={f.workOrderNo} onChange={(e) => setF({ ...f, workOrderNo: e.target.value })} /></Field>
+          <Field label="Transport exempt (food grains, agricultural produce, organic manure)" htmlFor="hc-tex">
+            <Select id="hc-tex" value={f.transportExempt ? "yes" : "no"} onChange={(e) => setF({ ...f, transportExempt: e.target.value === "yes" })}><option value="no">No</option><option value="yes">Yes, no GST</option></Select>
+          </Field>
+          <Field label="Handling and storage exempt (agricultural produce)" htmlFor="hc-hex">
+            <Select id="hc-hex" value={f.handlingExempt ? "yes" : "no"} onChange={(e) => setF({ ...f, handlingExempt: e.target.value === "yes" })}><option value="no">No</option><option value="yes">Yes, no GST</option></Select>
+          </Field>
           <Field label="Transport GST" htmlFor="hc-gst" error={fe.transportGst}>
             <Select id="hc-gst" value={f.transportGst} onChange={(e) => setF({ ...f, transportGst: e.target.value })}>
               <option value="forward">GST charged on the bill (service item rate)</option>
@@ -654,7 +662,7 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                 <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
                 <tbody>
                   {j.bill.map((b) => (
-                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD>
+                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}{b.exempt && <Badge tone="outline" className="ml-2">Exempt</Badge>}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD>
                       <TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>
                   ))}
                   <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
@@ -666,6 +674,8 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                 </tbody>
               </Table>
               {j.transportGst === "rcm" && <p className="mt-2 text-xs text-muted-foreground">Transport goes on its own bill with no tax: GTA under reverse charge, the vendor pays GST at 5%.</p>}
+              {j.ratesFrozen && <p className="mt-1 text-xs text-muted-foreground">Billed at the contract&apos;s rates as they stood when the rake closed.</p>}
+              {j.workOrderNo && <p className="mt-1 text-xs text-muted-foreground">Vendor&apos;s work order {j.workOrderNo} goes on the bill.</p>}
             </Card>
             <RailwayCharges jobId={jobId} job={j} />
             <OtherExpenses jobId={jobId} job={j} />
@@ -1220,7 +1230,7 @@ export function HandlingRakeStatementView({ jobId }: { jobId: string }) {
         <div className="mx-auto max-w-4xl space-y-4 print:max-w-none" data-statement={j.no}>
           <div className="text-center">
             <h1 className="text-lg font-semibold">{company.name}</h1>
-            <p className="text-sm">Rake statement · rake {j.no}, RR {j.rrNo}</p>
+            <p className="text-sm">Rake statement · rake {j.no}, RR {j.rrNo}{j.workOrderNo ? ` · WO ${j.workOrderNo}` : ""}</p>
             <p className="text-xs text-muted-foreground">{j.customer}{j.customerGstin ? ` (GSTIN ${j.customerGstin})` : ""} · {j.site} · placed {showTime(j.placedAt)}, released {showTime(j.releasedAt)}</p>
           </div>
           <Table>
@@ -1238,7 +1248,7 @@ export function HandlingRakeStatementView({ jobId }: { jobId: string }) {
           <Table>
             <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
             <tbody>
-              {j.bill.map((b) => <TR key={b.kind}><TD>{b.service}{b.rcm ? " (separate bill, RCM)" : ""}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD><TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>)}
+              {j.bill.map((b) => <TR key={b.kind}><TD>{b.service}{b.rcm ? " (separate bill, RCM)" : ""}{b.exempt ? " (exempt)" : ""}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD><TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>)}
               <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
             </tbody>
           </Table>

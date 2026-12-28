@@ -94,7 +94,17 @@ All of it is one custody ledger in the code (trucks received, deliveries, shifts
 | B2 | Vehicle papers were flagged only after they ran out. | Papers due within 15 days are marked "renew soon". |
 | B3 | Demurrage entry had to be worked out by hand. | The railway charge form starts with the rake's wagons and its hours past the railway's free time. |
 
-## 6. Out of this round (open points for Rajan)
+## 6. Fifth review (same day): GST exemptions, rates at billing, work order
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| T1 | Handling and transport of food grains, agricultural produce or organic manure are exempt from GST (Notification 12/2017-CT(Rate), entries 21 and 54), but every bill charged 18%. | Contract flags "transport exempt" and "handling and storage exempt". Exempt lines carry no tax and the bill notes the exemption; exempt transport cannot be under RCM. |
+| T2 | A rate changed after a rake closed changed what the rake was billed. | Closing freezes the contract's rates for that rake; reopening drops them. The rake screen says when frozen rates apply. |
+| T3 | The vendor's work order or PO number was nowhere on our bills. | Work order no on the contract, shown on rake and storage bills (reference) and on the rake statement. |
+
+Common dependency: an invoice that is wholly exempt should be a bill of supply; Common sales invoices have no such type yet, so H&T issues a tax invoice with GST 0 and the exemption note (same approach as the RCM bill).
+
+## 7. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

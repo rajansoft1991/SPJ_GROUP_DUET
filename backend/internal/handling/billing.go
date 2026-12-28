@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -41,6 +42,20 @@ type billOut struct {
 
 // rcmNote is printed on a transport bill under reverse charge: the vendor pays the GST.
 const rcmNote = "GTA service: GST at 5% on this bill is payable by the recipient under reverse charge (RCM); no tax is charged by us."
+
+// exemptNote names the exempt lines of a bill, for the vendor and the GST return.
+func exemptNote(bill []billLine) string {
+	var names []string
+	for _, b := range bill {
+		if b.Exempt {
+			names = append(names, b.Service)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return ". Exempt from GST under Notification 12/2017-Central Tax (Rate): " + strings.Join(names, ", ") + "."
+}
 
 func (h *Handler) billJob(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
@@ -89,11 +104,19 @@ func (h *Handler) billJob(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		base := jobInvoice{job: id, no: no, branch: branch, contract: contract, customer: customer, day: day, reference: "RR " + ref}
+		var wo *string
+		if err := tx.QueryRow(q.ctx, `SELECT work_order_no FROM handling_contracts WHERE id = $1`, contract).Scan(&wo); err != nil {
+			return err
+		}
+		reference := "RR " + ref
+		if wo != nil {
+			reference += ", WO " + *wo
+		}
+		base := jobInvoice{job: id, no: no, branch: branch, contract: contract, customer: customer, day: day, reference: reference}
 		var first *uuid.UUID
 		if len(main) > 0 {
 			x := base
-			x.notes, x.bill = fmt.Sprintf("Handling of rake %d (RR %s) at %s", no, ref, site), main
+			x.notes, x.bill = fmt.Sprintf("Handling of rake %d (RR %s) at %s", no, ref, site)+exemptNote(main), main
 			inv, num, total, err := postJobInvoice(q, tx, x)
 			if err != nil {
 				return postErr(err)
@@ -220,7 +243,7 @@ func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string,
 			return uuid.Nil, "", "", err
 		}
 		x.desc = b.Service
-		if j.rcm {
+		if j.rcm || b.Exempt {
 			x.gst = 0
 		}
 		x.qty, _ = tax.ParseFixed(b.Quantity, tax.ScaleQty)

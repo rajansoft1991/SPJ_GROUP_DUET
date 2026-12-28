@@ -134,6 +134,9 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		ValidTo      *string   `json:"validTo"`
 		FreeHours    int       `json:"freeHours"`
 		TransportGST string    `json:"transportGst"`
+		TExempt      bool      `json:"transportExempt"`
+		HExempt      bool      `json:"handlingExempt"`
+		WorkOrder    *string   `json:"workOrderNo"`
 		Active       bool      `json:"active"`
 		Rates        []rate    `json:"rates"`
 		id           uuid.UUID
@@ -286,14 +289,14 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		}
 		out["gangTypes"], out["labourRates"], out["vehicles"], out["distances"], out["transporters"] = types, labour, vehicles, distances, transporters
 		out["truckRates"], out["suppliers"], out["serviceItems"] = truckRates, suppliers, serviceItems
-		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active
+		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active, c.transport_exempt, c.handling_exempt, c.work_order_no
 			FROM handling_contracts c JOIN customers cu ON cu.id = c.customer_id WHERE c.branch_id = $1 ORDER BY c.code`, branch)
 		if err != nil {
 			return err
 		}
 		contracts, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (contract, error) {
 			x := contract{Rates: []rate{}}
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.TransportGST, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.TransportGST, &x.Active, &x.TExempt, &x.HExempt, &x.WorkOrder)
 		})
 		if err != nil {
 			return err
@@ -512,9 +515,10 @@ type rateIn struct {
 
 func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, CustomerID, Code, Name, ValidFrom, ValidTo, TransportGST string
-		FreeHours                                                          *int
-		Rates                                                              []rateIn
+		BranchID, CustomerID, Code, Name, ValidFrom, ValidTo, TransportGST, WorkOrderNo string
+		FreeHours                                                                       *int
+		TransportExempt, HandlingExempt                                                 bool
+		Rates                                                                           []rateIn
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -563,6 +567,13 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 	if free < 0 || free > 240 {
 		f["freeHours"] = "Give free hours from 0 to 240."
 	}
+	if in.TransportExempt && gstMode == "rcm" {
+		f["transportGst"] = "Exempt transport carries no GST, so it cannot be under reverse charge."
+	}
+	wo := optText(in.WorkOrderNo)
+	if wo != nil && len([]rune(*wo)) > 40 {
+		f["workOrderNo"] = "Give the vendor's work order or PO number, up to 40 characters."
+	}
 	rates, rf := parseRates(in.Rates)
 	for k, v := range rf {
 		f[k] = v
@@ -583,8 +594,10 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"transportGst": "Reverse charge (RCM) applies only to a vendor registered under GST; this vendor has no GSTIN."}
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, id, q.company, branch, cust, code, name, from, to, free, gstMode, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by,
+			transport_exempt, handling_exempt, work_order_no)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`, id, q.company, branch, cust, code, name, from, to, free, gstMode, q.p.UserID,
+			in.TransportExempt, in.HandlingExempt, wo); err != nil {
 			return err
 		}
 		if err := saveRates(q, tx, id, rates); err != nil {

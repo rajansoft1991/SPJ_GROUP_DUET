@@ -43,6 +43,8 @@ Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `intern
 - Gang and truck bills are made when the rake closes (one bill a gang and one a transporter or owner per rake). Expense items carry GST 0 in the demo; the gang sardar is a supplier in Common.
 - A transporter's own truck rate comes before the general rate for the route.
 - The Indirect labour rate covers dumping and reloading from the platform.
+- Exempt goods (contract flags) get a tax invoice with GST 0 and an exemption note until Common has a bill of supply. A rake is billed at the rates it closed with.
+- The fertiliser contract carries work order WO-SYN-FERT-01 (synthetic); it shows on Rake 1's and the storage bill's reference.
 - Transport is billed per load; a trip is one truck load.
 - The demo rates (₹120/MT Direct, ₹175/MT or ₹4.50/bag Indirect, ₹3.50/MT-km or ₹1,800/trip transport; gangs ₹40/MT Direct, ₹65/MT or ₹1.50/bag Indirect) are invented.
 
