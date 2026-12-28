@@ -43,6 +43,26 @@ func embeddedMigrations() ([]migrationFile, error) {
 	return out, nil
 }
 
+// MigrationFile is one migration embedded in this build, with the sha256 that
+// migration_checksums records for it.
+type MigrationFile struct {
+	Version          int64
+	Filename, SHA256 string
+}
+
+// MigrationFiles lists the migrations embedded in this build, in version order.
+func MigrationFiles() ([]MigrationFile, error) {
+	files, err := embeddedMigrations()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MigrationFile, len(files))
+	for i, f := range files {
+		out[i] = MigrationFile{Version: f.version, Filename: f.filename, SHA256: f.sha256}
+	}
+	return out, nil
+}
+
 func checksumTableReady(ctx context.Context, conn *sql.Conn) (bool, error) {
 	var ready bool
 	err := conn.QueryRowContext(ctx, `SELECT to_regclass('public.migration_checksums') IS NOT NULL`).Scan(&ready)

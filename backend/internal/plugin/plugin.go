@@ -26,6 +26,7 @@ import (
 	"io/fs"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/go-chi/chi/v5"
@@ -273,62 +274,186 @@ func Gate(pool *pgxpool.Pool, code string) func(http.Handler) http.Handler {
 // ErrLegacyDemo is a demo database from a Duet build too old to adopt.
 var ErrLegacyDemo = errors.New("plugin: this demo database comes from a Duet build before the plug-in registry (version 104 is 00104_fixed_pump.sql); restore it from its backup or rebuild the synthetic demo; nothing was changed")
 
-// AdoptLegacyDemo prepares a demo database made by an earlier Duet build for this one. Those builds
-// numbered the plug-in registry 00104, which Common has since used for its own migration. When the
-// database's version 104 record names 00104_plugin_registry.sql, its goose and checksum records move
-// to migration_history_archive with the reason, in one transaction; the registry's tables, the
-// modules' own schema and every record stay. Common's 00104 then applies, and 00105 finds the
-// registry already there. It answers whether it adopted anything. A database from before the
-// registry (00104_fixed_pump.sql) is refused with ErrLegacyDemo and left as it is.
-func AdoptLegacyDemo(ctx context.Context, ownerURL string) (bool, error) {
+// ErrUnknownRegistry is a plug-in registry record whose file name or checksum no Duet build wrote.
+var ErrUnknownRegistry = errors.New("plugin: unknown plug-in registry record")
+
+// knownRegistry is every plug-in registry migration an earlier Duet build applied, by file name and
+// the sha256 of the file, as migration_checksums records it. Only these are adopted.
+var knownRegistry = map[string][]string{
+	"00104_plugin_registry.sql": {"3f9320fccd735472aff6e8f9061d1acfe57f33b3b7a209404db32375f1903b7b"}, // PR #126 at e828fd6
+	"00105_plugin_registry.sql": {"95b3512fc20aaa0f3330a6a1192684605f83ec16c675608a63c6035a5fbe5b95"}, // PR #126 at 275327a and 622c4d1
+}
+
+// IsRegistryFile says whether a Common migration file name is the plug-in registry's.
+func IsRegistryFile(name string) bool { return strings.HasSuffix(name, "_plugin_registry.sql") }
+
+// BuildMigration is one Common migration file in this build.
+type BuildMigration struct {
+	Version          int64
+	Filename, SHA256 string
+}
+
+// Adoption is a plug-in registry record that must move aside before Common's migrations run.
+type Adoption struct {
+	Version          int64
+	Filename, SHA256 string
+	Reason           string
+}
+
+// PlanLegacyDemo reads, and changes nothing. The plug-in registry is a Common migration that a Duet
+// demo branch carries and Common does not, so it always takes the next free number after Common's
+// last one, and Common can later use the number it had (00104, then 00105). A demo database made by
+// an earlier Duet build therefore holds the registry at an older number. PlanLegacyDemo answers
+// with the record to move aside when that is so: the registry is applied under another file name
+// than this build's, or under the same one while Common migrations below it in this build are not
+// applied (goose would refuse them as missing). The record is matched on file name and checksum
+// together, against knownRegistry or this build's own file, and only when it is the newest applied
+// migration. Anything else is refused with nothing changed: a pump schema from before the registry
+// (ErrLegacyDemo), an unknown file name or checksum, two registry records, or a registry record
+// with a newer migration after it (ErrUnknownRegistry).
+func PlanLegacyDemo(ctx context.Context, ownerURL string, build []BuildMigration) (*Adoption, error) {
+	db, err := sql.Open("pgx", ownerURL)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var ready bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('public.migration_checksums') IS NOT NULL
+		AND to_regclass('public.goose_db_version') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT version_id, filename, sha256 FROM migration_checksums
+		WHERE filename LIKE '%\_plugin\_registry.sql' OR filename = '00104_fixed_pump.sql' ORDER BY version_id`)
+	if err != nil {
+		return nil, err
+	}
+	var recs []Adoption
+	for rows.Next() {
+		var a Adoption
+		if err := rows.Scan(&a.Version, &a.Filename, &a.SHA256); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		recs = append(recs, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, r := range recs {
+		if r.Filename == "00104_fixed_pump.sql" {
+			return nil, ErrLegacyDemo
+		}
+	}
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	if len(recs) > 1 {
+		return nil, fmt.Errorf("%w: the database records the registry %d times (versions %d and %d); restore it from its backup; nothing was changed",
+			ErrUnknownRegistry, len(recs), recs[0].Version, recs[1].Version)
+	}
+	rec := recs[0]
+	var mine *BuildMigration
+	for i := range build {
+		if IsRegistryFile(build[i].Filename) {
+			mine = &build[i]
+		}
+	}
+	applied := map[int64]bool{}
+	var newest int64
+	vrows, err := db.QueryContext(ctx, `SELECT version_id FROM goose_db_version WHERE is_applied AND version_id > 0`)
+	if err != nil {
+		return nil, err
+	}
+	for vrows.Next() {
+		var v int64
+		if err := vrows.Scan(&v); err != nil {
+			vrows.Close()
+			return nil, err
+		}
+		applied[v] = true
+		newest = max(newest, v)
+	}
+	vrows.Close()
+	if err := vrows.Err(); err != nil {
+		return nil, err
+	}
+	same := mine != nil && mine.Version == rec.Version && mine.Filename == rec.Filename
+	missing := 0
+	for _, m := range build {
+		if m.Version < rec.Version && !applied[m.Version] {
+			missing++
+		}
+	}
+	if same && missing == 0 {
+		return nil, nil // the registry stands where this build has it; Common's own guard checks its checksum
+	}
+	known := same && rec.SHA256 == mine.SHA256
+	for _, sum := range knownRegistry[rec.Filename] {
+		known = known || sum == rec.SHA256
+	}
+	if !known {
+		return nil, fmt.Errorf("%w: version %d is recorded as %s with checksum %s, which no Duet build applied. "+
+			"Restore the database from its backup, or rebuild the synthetic demo; nothing was changed", ErrUnknownRegistry, rec.Version, rec.Filename, rec.SHA256)
+	}
+	if newest != rec.Version {
+		return nil, fmt.Errorf("%w: version %d (%s) is not the newest migration applied (%d is), so it cannot be moved aside safely. "+
+			"Restore the database from its backup; nothing was changed", ErrUnknownRegistry, rec.Version, rec.Filename, newest)
+	}
+	to := "none"
+	if mine != nil {
+		to = mine.Filename
+	}
+	rec.Reason = fmt.Sprintf("Duet demo upgrade: the plug-in registry was version %d (%s) in this database; this build has it as %s "+
+		"and Common migrations below it (%d not yet applied) apply first. Its tables and data are kept.", rec.Version, rec.Filename, to, missing)
+	return &rec, nil
+}
+
+// AdoptLegacyDemo moves the plug-in registry record that PlanLegacyDemo found to
+// migration_history_archive, in one transaction: its goose_db_version and migration_checksums
+// records go, the archive keeps them with the reason, and an audit row module.legacy_adopted is
+// written. The registry's tables, the modules' own schema and every record stay. It checks the record
+// again inside the transaction and changes nothing if it no longer matches. A second release finds
+// nothing to adopt, and the archive never holds the same record twice.
+func AdoptLegacyDemo(ctx context.Context, ownerURL string, a Adoption) (bool, error) {
 	db, err := sql.Open("pgx", ownerURL)
 	if err != nil {
 		return false, err
 	}
 	defer db.Close()
-	var ready bool
-	if err := db.QueryRowContext(ctx, `SELECT to_regclass('migration_checksums') IS NOT NULL`).Scan(&ready); err != nil || !ready {
-		return false, err
-	}
-	var filename, sum string
-	err = db.QueryRowContext(ctx, `SELECT filename, sha256 FROM migration_checksums WHERE version_id = 104`).Scan(&filename, &sum)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	switch filename {
-	case "00104_plugin_registry.sql":
-	case "00104_fixed_pump.sql":
-		return false, ErrLegacyDemo
-	default:
-		return false, nil // Common's own 00104, or any other: not ours to touch
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback() //nolint:errcheck // committed below
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM migration_checksums
+		WHERE version_id = $1 AND filename = $2 AND sha256 = $3 FOR UPDATE) r`, a.Version, a.Filename, a.SHA256).Scan(&n); err != nil {
+		return false, err
+	}
+	if n != 1 {
+		return false, nil
+	}
 	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS migration_history_archive (
 		id bigserial PRIMARY KEY, version_id bigint NOT NULL, filename text, sha256 text, applied_at timestamptz,
 		archived_at timestamptz NOT NULL DEFAULT now(), reason text NOT NULL)`); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO migration_history_archive (version_id, filename, sha256, applied_at, reason)
-		SELECT 104, $1, $2, (SELECT max(tstamp) FROM goose_db_version WHERE version_id = 104),
-		       'Duet demo upgrade: the plug-in registry was version 104 in this database; Common now owns 00104, so the registry is 00105. Its tables and data are kept.'`,
-		filename, sum); err != nil {
+		SELECT $1, $2, $3, (SELECT max(tstamp) FROM goose_db_version WHERE version_id = $1), $4
+		WHERE NOT EXISTS (SELECT 1 FROM migration_history_archive WHERE version_id = $1 AND filename = $2 AND sha256 = $3)`,
+		a.Version, a.Filename, a.SHA256, a.Reason); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id = 104`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id = $1`, a.Version); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM migration_checksums WHERE version_id = 104`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM migration_checksums WHERE version_id = $1`, a.Version); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (action, entity, entity_id, details)
-		VALUES ('module.legacy_adopted', 'migration', '104', jsonb_build_object('filename', $1::text, 'sha256', $2::text))`, filename, sum); err != nil {
+		VALUES ('module.legacy_adopted', 'migration', $1::text, jsonb_build_object('filename', $2::text, 'sha256', $3::text))`,
+		fmt.Sprint(a.Version), a.Filename, a.SHA256); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()
