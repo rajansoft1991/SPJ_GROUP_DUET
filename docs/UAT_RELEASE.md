@@ -51,15 +51,15 @@ After those checks, the existing production deploy workflow deployed `45da761` a
 
 Rajan supplied the redacted T01–T64 extract on 27 December 2026. `docs/B09_F56_REGISTER.md` maps each row. Before this gap batch: verified on main 37, draft evidence 4, gap 20, blocked 3. After the batch on this #124 branch: verified on main 37, draft evidence 19, gap 5, blocked 3. Old M/P/E/B/C marks were not reused as verdicts. F56 stays HOLD until the remaining gaps and blocked rows are closed or accepted.
 
-#128 is merged. Main is `63d7e878129150d768add37577a760b877c147a4`. Post-merge CI on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688386. Infrastructure: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688295. Deploy, failure and rollback was still running when this record was written, so T33, T61, T62 and T64 stay draft evidence.
+#128 is merged. Main is `63d7e878129150d768add37577a760b877c147a4`. Post-merge CI on that SHA succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688386. Infrastructure failed: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688295. Deploy, failure and rollback failed after Docker Hub returned 502 for `golang:1.27-alpine`. Production deploy was refused and skipped. T33, T61, T62 and T64 stay draft evidence.
 
 On that main, `TestD3TransferNumbers`, `TestF43POSNumberLengths`, `TestF43POSNumbersLive`, `TestT60ClientFlowsReconcile`, `TestT36HorizontalImportRejectsPartial`, `TestT35RegisterExport` and `TestT11CompanyMasterHistory` passed. That is the #127 evidence for T15, T16, T60, T36, T35, T11 and T34. `TestMakerPackStock` passed for T54.
 
 Remaining evidence rows were checked against existing code and tests on this main. They stay gap where the original check is wider than the proof.
 
-## #128 merged; post-merge Infrastructure still open
+## #128 merged; post-merge Infrastructure failed
 
-Recorded 28 December 2026. #128 merged as main `63d7e878129150d768add37577a760b877c147a4`. Pre-merge head was `2cb51a322049ba62492f2a4f3792efc26b3ecf8a`. T33, T61, T62 and T64 stay draft evidence until post-merge CI and Infrastructure on `63d7e87` both succeed.
+Recorded 28 December 2026. #128 merged as main `63d7e878129150d768add37577a760b877c147a4`. Pre-merge head was `2cb51a322049ba62492f2a4f3792efc26b3ecf8a`. Post-merge CI succeeded. Post-merge Infrastructure failed. T33, T61, T62 and T64 stay draft evidence until a later Infrastructure run on `63d7e87` succeeds.
 
 All 12 checks passed on that head. CI: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183. Infrastructure: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020227. Backend: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183/job/161239330475. Frontend: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020183/job/161239330675. Deploy, failure and rollback: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52144020227/job/161242827032.
 
@@ -81,7 +81,7 @@ The 11 categories and 13 December baseline scores are in `docs/B12_F94_RESCORE.m
 
 ## F95 and operations
 
-UAT technical verdict: HOLD. #128 is on main `63d7e87`. Post-merge CI on that SHA succeeded. Infrastructure deploy scenarios were still running. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. Production was not used as a substitute.
+UAT technical verdict: HOLD. #128 is on main `63d7e87`. Post-merge CI on that SHA succeeded. Infrastructure deploy scenarios failed. Staging, physical devices and a real mailbox are still missing. F56 has gaps and blocked rows. Production was not used as a substitute.
 Operations verdict: HOLD.
 F95 production: HOLD until an authorised release.
 
@@ -95,7 +95,7 @@ F95 production: HOLD until an authorised release.
 | Off-server backup copy and recovery drill on the final SHA | F34 and F88–F90 RTO ≤2h and RPO ≤15min are not newly measured here. |
 | T01–T64 gaps and blocked rows | F56 stays HOLD. See `docs/B09_F56_REGISTER.md`. |
 | #127 merge and the Common build after it | #127 is merged as main `b1b4cd3`. Post-merge CI and Infrastructure succeeded. Remaining UAT on that SHA is still open. |
-| T33, T61, T62 and T64 | Draft evidence. #128 is merged as main `63d7e87`. Not verified on main until post-merge CI and Infrastructure both succeed. |
+| T33, T61, T62 and T64 | Draft evidence. #128 is merged as main `63d7e87`. Post-merge CI succeeded. Post-merge Infrastructure failed, so these rows are not verified on main. |
 | T03 live rollout | Live flags stay off. Inputs and steps are in `docs/B09_F56_REGISTER.md`. |
 | T14 staging, devices and mailbox | Inputs and steps are in `docs/B09_F56_REGISTER.md`. |
 
@@ -113,7 +113,7 @@ F95 production: HOLD until an authorised release.
 
 ## Suggested UAT steps
 
-1. Do not merge #124. Main `63d7e87` post-merge CI succeeded. Infrastructure deploy scenarios were still running. Staging, physical devices, mailbox and remaining F56 rows stay open.
+1. Do not merge #124. Main `63d7e87` post-merge CI succeeded. Infrastructure deploy scenarios failed. Staging, physical devices, mailbox and remaining F56 rows stay open.
 2. On a synthetic company, confirm a sale cannot go below zero unless product, company and branch flags are all Yes, and billing hold runs first.
 3. Confirm a new product starts with Allow Loose Sale No, and loose sale cannot be turned off while loose stock is open.
 4. Confirm a closed group ledger refuses journal create, edit and approve, and a posted journal stays readable.

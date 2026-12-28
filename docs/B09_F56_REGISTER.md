@@ -2,7 +2,7 @@
 
 Recorded 28 December 2026. Source: Rajan's redacted T01–T64 extract. Old M/P/E/B/C marks are not current verdicts. Old C/D task names are reference only. Owner of every row is Cursor.
 
-Main under test is `63d7e878129150d768add37577a760b877c147a4`, schema 104, after #128 merged. Post-merge CI on that SHA succeeded. Infrastructure deploy, failure and rollback was still running when this map was written, so T33, T61, T62 and T64 stay **draft evidence** until that Infrastructure run succeeds. Remaining Common gaps were checked on this #124 branch after merging that main. Synthetic data only. This map does not close F56. UAT and production stay on HOLD.
+Main under test is `63d7e878129150d768add37577a760b877c147a4`, schema 104, after #128 merged. Post-merge CI on that SHA succeeded. Infrastructure deploy, failure and rollback failed: Docker Hub returned 502 while pulling `golang:1.27-alpine`, then later scenarios failed from that broken state. Production deploy was refused and skipped. T33, T61, T62 and T64 stay **draft evidence** until a later Infrastructure run on that same SHA succeeds. Remaining Common gaps were checked on this #124 branch after merging that main. Synthetic data only. This map does not close F56. UAT and production stay on HOLD.
 
 Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch or on #128, not yet verified on main), **gap**, **blocked**, **not applicable**.
 
@@ -77,7 +77,7 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 
 Before this gap batch: verified on main 37 · draft evidence 4 · gap 20 · blocked 3.
 
-After this gap batch, still waiting on #128 post-merge Infrastructure: verified on main 37 · draft evidence 19 · gap 5 · blocked 3 · not applicable 0.
+After this gap batch, #128 post-merge Infrastructure failed, so T33, T61, T62 and T64 stay draft evidence: verified on main 37 · draft evidence 19 · gap 5 · blocked 3 · not applicable 0.
 
 Draft evidence is T04, T09, T10, T18, T20, T22, T23, T26, T27, T28, T29, T37, T49, T55, T57 on this #124 branch, and T33, T61, T62, T64 from #128. Remaining gaps: T03, T12, T21, T40, T50. Blocked: T14, T24, T56.
 
@@ -147,6 +147,10 @@ Head `2cb51a322049ba62492f2a4f3792efc26b3ecf8a`. All 12 checks passed on that he
 | `register-pagesize.test.ts` | Page size on the listed Common registers. |
 | `applicability.test.ts` | E-invoice and e-way panels show the server reason and field. |
 | Browser | `t33-invoices-1-table.png`, `t33-invoices-2-card.png`, `t33-bills-2-card.png`, `t62-1-new-bill-form-filled.png`, `t62-2-draft-detail.png`, `t33-t62-purchase-bill-card-and-irn.webm`. Local emulation, not a physical device. |
+
+## #128 post-merge Infrastructure
+
+Recorded 28 December 2026 on main `63d7e878129150d768add37577a760b877c147a4`. Post-merge CI succeeded: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688386. Infrastructure failed: https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688295. The first failed scenario was `B migrated, then failed its checks` after Docker Hub returned 502 for `golang:1.27-alpine`. Later scenarios then failed from that state. Production deploy was refused and skipped. T33, T61, T62 and T64 stay draft evidence.
 
 ## Remaining Common gap batch
 

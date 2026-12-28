@@ -6,7 +6,7 @@ Current developer: Cursor, 28 December 2026.
 |---|---|
 | Assignment | Rajan, 28 December 2026: consolidate remaining F56 Common gaps on draft #124. Main is `63d7e878129150d768add37577a760b877c147a4` after #128 merged. |
 | Branch | `cursor-uat-release-9bfb`. |
-| Previous pushed full SHA | `6490ea095fc8e20f9af74cb18378b5f805d44fad` |
+| Previous pushed full SHA | `3fb754b20195a1b14b84ed2d5092a57f414f44e6` |
 | Migrations | None on this branch. Main schema is `00104` after #128. |
 | Not changed | Six levels, Head Office, live settings, secrets, deploy. No merge. #126 untouched. |
 
@@ -18,10 +18,10 @@ Code and tests: company master attribution, account and BOM no-op saves, Hindi c
 
 `docs/B09_F56_REGISTER.md`: before 20 gaps; after 5 gaps. Draft evidence on this branch: T04, T09, T10, T18, T20, T22, T23, T26, T27, T28, T29, T37, T49, T55, T57. Remaining gaps: T03, T12, T21, T40, T50. Blocked: T14, T24, T56.
 
-T33, T61, T62 and T64 stay draft evidence until post-merge CI and Infrastructure on main `63d7e87` both succeed. Post-merge CI succeeded. Infrastructure deploy scenarios were still running.
+T33, T61, T62 and T64 stay draft evidence. Post-merge CI on main `63d7e87` succeeded. Infrastructure deploy scenarios failed after Docker Hub returned 502 for `golang:1.27-alpine`. Production deploy was refused and skipped.
 
 UAT, Operations and F95 stay HOLD.
 
 ## Next
 
-When Infrastructure on main `63d7e87` succeeds, mark T33, T61, T62 and T64 verified on main. Keep T14, T24 and T56 labelled. Do not merge.
+If a later Infrastructure run on main `63d7e87` succeeds, mark T33, T61, T62 and T64 verified on main. Keep T14, T24 and T56 labelled. Do not merge. Do not rerun or deploy from this branch.
