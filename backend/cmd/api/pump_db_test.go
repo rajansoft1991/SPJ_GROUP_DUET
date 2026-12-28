@@ -76,6 +76,34 @@ func TestFixedPumpShift(t *testing.T) {
 	n1 := w.field(w.must(201, "POST", base+"/nozzles", map[string]any{"branchId": br, "code": "N1", "tankId": t1}), "id")
 	n2 := w.field(w.must(201, "POST", base+"/nozzles", map[string]any{"branchId": br, "code": "N2", "tankId": t2}), "id")
 	n3 := w.field(w.must(201, "POST", base+"/nozzles", map[string]any{"branchId": br, "code": "N3", "tankId": t3}), "id")
+	// The Dispenser master (schema 3): D1 holds the two HSD nozzles; a code is once per branch.
+	d1 := w.field(w.must(201, "POST", base+"/dispensers", map[string]any{"branchId": br, "code": "D1", "name": "Dispenser 1", "make": "Synthetic make", "serialNo": "SYN-001"}), "id")
+	if st, b := w.call("POST", base+"/dispensers", map[string]any{"branchId": br, "code": "d1"}); st != 422 || !strings.Contains(string(b), "already has a dispenser") {
+		t.Fatalf("duplicate dispenser: %d %s", st, b)
+	}
+	w.must(204, "PUT", base+"/nozzles/"+n1+"/dispenser", map[string]any{"dispenserId": d1})
+	w.must(204, "PUT", base+"/nozzles/"+n2+"/dispenser", map[string]any{"dispenserId": d1})
+	if st, b := w.call("PUT", base+"/nozzles/"+n3+"/dispenser", map[string]any{"dispenserId": uuid.NewString()}); st != 422 {
+		t.Fatalf("unknown dispenser: %d %s", st, b)
+	}
+	{
+		var setup struct {
+			Dispensers []struct {
+				Code    string `json:"code"`
+				Nozzles int    `json:"nozzles"`
+			} `json:"dispensers"`
+			Nozzles []struct {
+				Code      string  `json:"code"`
+				Dispenser *string `json:"dispenser"`
+			} `json:"nozzles"`
+		}
+		if err := json.Unmarshal(w.must(200, "GET", base+"/setup?branch="+br, nil), &setup); err != nil {
+			t.Fatal(err)
+		}
+		if len(setup.Dispensers) != 1 || setup.Dispensers[0].Nozzles != 2 || setup.Nozzles[0].Dispenser == nil || *setup.Nozzles[0].Dispenser != "D1" || setup.Nozzles[2].Dispenser != nil {
+			t.Fatalf("dispensers in setup: %+v", setup)
+		}
+	}
 	from := time.Now().Add(-24 * time.Hour).Format(time.RFC3339)
 	w.must(201, "POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "90", "from": from})
 	w.must(201, "POST", base+"/rates", map[string]any{"branchId": br, "itemId": ms, "rate": "100", "from": from})
@@ -342,6 +370,49 @@ func TestFixedPumpShift(t *testing.T) {
 	// A retry makes no second voucher.
 	if st, _ := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 {
 		t.Fatalf("closed again: %d", st)
+	}
+	// The day lists each voucher the close posted once, with the shift and what posted it, so a
+	// report row opens the shift and the shift its source vouchers.
+	{
+		var dv struct {
+			Vouchers []struct {
+				Kind    string  `json:"kind"`
+				ID      string  `json:"id"`
+				No      *string `json:"no"`
+				Status  string  `json:"status"`
+				Shift   *int    `json:"shift"`
+				ShiftID *string `json:"shiftId"`
+				From    string  `json:"from"`
+			} `json:"vouchers"`
+		}
+		if err := json.Unmarshal(w.must(200, "GET", base+"/days/"+day+"/vouchers", nil), &dv); err != nil {
+			t.Fatal(err)
+		}
+		by := map[string]int{}
+		seen := map[string]bool{}
+		for _, x := range dv.Vouchers {
+			if x.No == nil || x.Status != "posted" || x.Shift == nil || *x.Shift != 1 || x.ShiftID == nil || *x.ShiftID != shift || seen[x.Kind+x.ID] {
+				t.Fatalf("day voucher: %+v", x)
+			}
+			seen[x.Kind+x.ID] = true
+			by[x.Kind+":"+strings.Fields(x.From)[0]]++
+		}
+		if by["invoice:Summary"] != 2 || by["receipt:Tender"] != 2 || by["receipt:Collection"] != 1 || by["journal:Shift"] != 1 || by["invoice:Bill"] < 1 {
+			t.Fatalf("day vouchers by kind: %v", by)
+		}
+		var rep struct {
+			Rows []struct {
+				Shift   int    `json:"shift"`
+				ShiftID string `json:"shiftId"`
+				DayID   string `json:"dayId"`
+			} `json:"rows"`
+		}
+		if err := json.Unmarshal(w.must(200, "GET", base+"/report?branch="+br+"&from="+today+"&to="+today, nil), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Rows) == 0 || rep.Rows[0].ShiftID != shift || rep.Rows[0].DayID != day {
+			t.Fatalf("report row drill-down: %+v", rep.Rows)
+		}
 	}
 	if st, _ := w.call("PUT", base+"/shifts/"+shift, body); st != 409 {
 		t.Fatalf("closed shift changed: %d", st)

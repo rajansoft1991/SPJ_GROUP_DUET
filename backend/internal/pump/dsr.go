@@ -38,6 +38,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		Day        string  `json:"day"`
 		DayStatus  string  `json:"dayStatus"`
+		DayID      string  `json:"dayId"` // opens the day's closing and the vouchers it posted
 		Tank       string  `json:"tank"`
 		Product    string  `json:"product"`
 		Opening    *string `json:"opening"`
@@ -89,7 +90,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		// and through the day by receipts, sales and testing fuel returned between tanks. A dip still
 		// waiting for its check opens nothing.
 		rows, err := tx.Query(q.ctx, `
-			SELECT d.day, d.status, t.id, t.code, i.name,
+			SELECT d.day, d.status, d.id::text, t.id, t.code, i.name,
 			       (SELECT COALESCE(sum(rd.closing - rd.opening + rd.jump), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
 			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
 			       (SELECT COALESCE(sum(rd.testing), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
@@ -104,13 +105,14 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		type dayTank struct {
 			day                time.Time
 			status, code, name string
+			dayID              string
 			tank               uuid.UUID
 			meter, testing     int64
 			limit              *int64
 		}
 		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayTank, error) {
 			var x dayTank
-			return x, r.Scan(&x.day, &x.status, &x.tank, &x.code, &x.name, &x.meter, &x.testing, &x.limit)
+			return x, r.Scan(&x.day, &x.status, &x.dayID, &x.tank, &x.code, &x.name, &x.meter, &x.testing, &x.limit)
 		})
 		if err != nil {
 			return err
@@ -118,7 +120,7 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		for _, dt := range list {
 			start := time.Date(dt.day.Year(), dt.day.Month(), dt.day.Day(), 0, 0, 0, 0, india)
 			end := start.Add(24 * time.Hour)
-			x := row{Day: dt.day.Format("2006-01-02"), DayStatus: dt.status, Tank: dt.code, Product: dt.name, Meter: fx(dt.meter), Testing: fx(dt.testing)}
+			x := row{Day: dt.day.Format("2006-01-02"), DayStatus: dt.status, DayID: dt.dayID, Tank: dt.code, Product: dt.name, Meter: fx(dt.meter), Testing: fx(dt.testing)}
 			// The closing dip: the day's last dip that is not rejected (a waiting one is a reading too).
 			var closeAt *time.Time
 			var closing *int64

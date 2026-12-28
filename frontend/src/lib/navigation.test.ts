@@ -35,12 +35,19 @@ const LEGACY = [
   "Inventory:inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Fuel station:pump/days,pump/orders,pump/dips,pump/report,pump/setup",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/mis,reports/inventory,reports/finance,reports/gst,reports/consolidated",
   "Masters:masters,masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,masters/parties,masters/ledgers",
+  // Petroleum (plug-in, Duet D3): vouchers and reports by the kind of work, masters apart. The
+  // routes pump/days, pump/orders, pump/dips, pump/report and pump/setup are unchanged.
+  "Fixed Pump:pump/days",
+  "Shift Closing:pump/closing",
+  "Tank Dip:pump/dips",
+  "Fuel On Call:pump/orders",
+  "Petroleum reports:pump/dsr,pump/settlements,pump/stock-check,pump/report",
+  "Petroleum masters:pump/setup",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups,admin/business-modules",
 ];
@@ -86,6 +93,7 @@ describe("one table of pages", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
       "Vouchers & transactions", "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Group Business", "Administration",
+      "Fixed Pump", "Shift Closing", "Tank Dip", "Fuel On Call", "Petroleum reports",
     ]);
     expect(b[0].items.slice(0, 6).map((i) => i.title)).toEqual(["Sales invoice", "Purchase bill", "Receipt", "Payment", "Journal", "Contra"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -324,17 +332,18 @@ describe("sections by stable id (point 3)", () => {
       expect(org.label).toBe("Organisation");
       expect(org.groups.map((g) => g.title)).toEqual(["Group Business"]);
     }
-    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
-    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "organisation", "system"]);
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["operations", "modules", "insights", "setup", "organisation", "system"]);
+    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "operations", "insights", "setup", "organisation", "system"]);
   });
 
   it("separated groups of one section are grouped once, in the approved order, each group once", () => {
     const m = visibleMenu(full());
     const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
     const s = navSections(reordered);
-    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
+    expect(s.map((x) => x.id)).toEqual(["operations", "modules", "insights", "setup", "organisation", "system"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
-    expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "pump", "finance", "hr", "payroll"]);
+    expect(s[0].groups.map((g) => g.key)).toEqual(["pump.fixed", "pump.closing", "pump.dip", "pump.foc", "pump.reports"]);
+    expect(s[1].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
   });
 
@@ -373,5 +382,48 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
 
   it("uses the same list of masters as the dashboard screen", () => {
     expect([...GROUP_MASTER_RESOURCES].sort()).toEqual([...MASTER_RESOURCES].sort());
+  });
+});
+
+describe("Petroleum menus (Duet D3, plug-in module)", () => {
+  const pumpKeys = (groups: MenuGroup[]) => groups.flatMap((g) => g.items.map((i) => i.key)).filter((k) => k.startsWith("pump."));
+  const groupOf = (groups: MenuGroup[], key: string) => groups.find((g) => g.items.some((i) => i.key === key))?.title;
+
+  it("masters sit with the Masters, and Business operations hold only vouchers and reports, by the kind of work", () => {
+    for (const menu of [visibleMenu(full()), businessMenu(full(), { branchId: "b-pl" })]) {
+      expect(groupOf(menu, "pump.days")).toBe("Fixed Pump");
+      expect(groupOf(menu, "pump.closing")).toBe("Shift Closing");
+      expect(groupOf(menu, "pump.dips")).toBe("Tank Dip");
+      expect(groupOf(menu, "pump.orders")).toBe("Fuel On Call");
+      const reports = menu.find((g) => g.title === "Petroleum reports")!;
+      expect(reports.items.map((i) => i.title)).toEqual(["Daily Stock Register (DSR)", "Settlement", "Stock reconciliation", "Petroleum MIS"]);
+      const ops = navSections(menu).find((s) => s.id === "operations")!;
+      expect(ops.label).toBe("Business operations");
+      expect(ops.groups.flatMap((g) => g.items.map((i) => i.key))).not.toContain("pump.setup");
+      expect(navSections(menu).find((s) => s.id === "setup")!.groups.flatMap((g) => g.items.map((i) => i.key))).toContain("pump.setup");
+    }
+    expect(groupOf(businessMenu(full(), { branchId: "b-pl" }), "pump.setup")).toBe("Masters");
+    expect(groupOf(visibleMenu(full()), "pump.setup")).toBe("Petroleum masters");
+    // No Petroleum page in a Common group (vouchers, registers or reports).
+    const b = businessMenu(full(), { branchId: "b-pl" });
+    for (const t of ["Vouchers & transactions", "Registers", "Reports"]) expect(pumpKeys(b.filter((g) => g.title === t))).toEqual([]);
+  });
+
+  it("with the module off for the company, every Petroleum master, voucher and report leaves both menus and search", () => {
+    const off = p({ modules: ALL_MODULES.filter((m) => m !== "pump"), permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
+    for (const menu of [visibleMenu(off), businessMenu(off, { branchId: "b-pl" })]) {
+      expect(pumpKeys(menu)).toEqual([]);
+      expect(navSections(menu).map((s) => s.id)).not.toContain("operations");
+    }
+    expect(searchEntries(off, { branchId: "b-pl" }).map((e) => e.item.key).filter((k) => k.startsWith("pump."))).toEqual([]);
+  });
+
+  it("each page needs its own VIEW right: a shift clerk without the setup right sees no masters", () => {
+    const clerk = p({ permissions: { "pump.shift": ["VIEW", "CREATE", "EDIT"], "pump.day": ["VIEW"], "pump.dip": ["VIEW"] }, scopedPermissions: {} });
+    const keysShown = pumpKeys(businessMenu(clerk, { branchId: "b-pl" }));
+    expect(keysShown).toEqual(expect.arrayContaining(["pump.days", "pump.closing", "pump.dips", "pump.orders", "pump.dsr", "pump.report"]));
+    expect(keysShown).not.toContain("pump.setup");
+    const none = p({ permissions: {}, scopedPermissions: {} });
+    expect(pumpKeys(businessMenu(none, { branchId: "b-pl" }))).toEqual([]);
   });
 });

@@ -8,7 +8,7 @@
  *
  * The menu only shows what the user may open; the server stays authoritative for every action.
  */
-import { PUMP_DESTINATIONS } from "./menu-pump";
+import { PUMP_DESTINATIONS, PUMP_MASTERS, PUMP_WORK_GROUPS } from "./menu-pump";
 import { moduleBuilt } from "./modules-build";
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
@@ -114,10 +114,13 @@ export type MenuItem = {
  * stable and separate from the shown label, so two sections may share a label and a group can be
  * moved without breaking React keys. Shown in this order; a section with no groups is left out.
  */
-export type SectionId = "daily" | "modules" | "insights" | "setup" | "organisation" | "system";
+export type SectionId = "daily" | "operations" | "modules" | "insights" | "setup" | "organisation" | "system";
 
 export const NAV_SECTIONS: { id: SectionId; label: string }[] = [
   { id: "daily", label: "Daily work" },
+  // Business operations: a plug-in business module's vouchers and reports, by the kind of work.
+  // Empty, and so not shown, in a Common-only build or with no business module on.
+  { id: "operations", label: "Business operations" },
   { id: "modules", label: "Modules" },
   { id: "insights", label: "Insights" },
   { id: "setup", label: "Setup" },
@@ -139,7 +142,8 @@ export type MenuGroup = {
 
 export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
 
-export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection };
+/** `work` names the Business operations group of a plug-in business module's page (menu-pump.ts). */
+export type Destination = Omit<MenuItem, "create"> & { module: string; business: BusinessSection; work?: string };
 
 const d = (module: string, business: BusinessSection, scope: DataScope, x: Omit<MenuItem, "scope" | "create">): Destination => ({ ...x, module, business, scope });
 
@@ -188,7 +192,7 @@ const ALL_DESTINATIONS: Destination[] = [
   // Fuel station (Duet D3, plug-in module): left out of a build without it, code and all, because
   // next.config.ts inlines NEXT_PUBLIC_SPJ_MODULE_PUMP and the dead branch is dropped.
   ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [
-    ...PUMP_DESTINATIONS.map(([business, x]) => d("pump", business, "branch", x)),
+    ...PUMP_DESTINATIONS.map(([business, work, x]) => ({ ...d("pump", business, "branch", x), ...(work ? { work } : {}) })),
   ]),
   // Finance
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
@@ -287,35 +291,49 @@ export const ACTIONS_NEW: CreateAction[] = [
 ];
 
 /** The Modules menu: module groups in their familiar order (routes and bookmarks unchanged). */
-const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })[] = [
+const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection; work?: string })[] = [
   { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart, sectionId: "modules" },
   { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag, sectionId: "modules" },
   { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
-  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [{ key: "pump", title: "Fuel station", module: "pump", icon: Fuel, sectionId: "modules" as const }]),
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
   { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
   { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
+  // Petroleum (plug-in): its work groups under Business operations, its masters under Setup.
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [
+    ...PUMP_WORK_GROUPS.map(({ work, key, title, icon, sectionId, note }) => ({ key, title, module: "pump", icon, sectionId, note, work })),
+    { key: "pump.masters", title: PUMP_MASTERS.title, module: "pump", icon: Fuel, business: "masters" as const, sectionId: "setup" as const },
+  ]),
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
   { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
 ];
 
 function strip(x: Destination): MenuItem {
-  const { module: _module, business: _business, ...item } = x;
+  const { module: _module, business: _business, work: _work, ...item } = x;
   void _module;
   void _business;
+  void _work;
   return item;
 }
 
-export const MENU: MenuGroup[] = MODULE_GROUPS.filter((g) => moduleBuilt(g.module)).map(({ business, ...g }) => ({
+export const MENU: MenuGroup[] = MODULE_GROUPS.filter((g) => moduleBuilt(g.module)).map(({ business, work, ...g }) => ({
   ...g,
-  items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business)).map(strip),
+  items: DESTINATIONS.filter((x) => x.module === g.module && (!business || x.business === business) && (work ? x.work === work : !x.work || !!business)).map(strip),
 }));
+
+/** The Business operations work groups of the plug-in business modules this build carries. */
+export const WORK_GROUPS: Omit<MenuGroup, "items">[] = MENU.filter((g) => g.sectionId === "operations").map(({ items: _i, ...g }) => {
+  void _i;
+  return g;
+});
+
+/** Masters of plug-in business modules, for the Master Dashboard (none in a Common-only build). */
+export const MODULE_MASTERS: (typeof PUMP_MASTERS)[] = process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [PUMP_MASTERS];
 
 
 /** Whether the user may open the page: module on, and VIEW where the rules say. */

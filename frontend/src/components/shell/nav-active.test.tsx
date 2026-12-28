@@ -298,7 +298,7 @@ describe("sections by stable id, rendered (point 3)", () => {
     expect(links.length).toBe(1 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard + every item
     const ids = sectionIds(container);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));
+    expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "operations", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "operations", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));
   });
 
   it("Group Business is under the Organisation heading; restricted, non-group-admin and disabled-module menus stay unique", () => {

@@ -423,8 +423,12 @@ func stage(ctx context.Context, e env) error {
 
 // grantRolePerms gives the demo roles every right whose resource exists now. The Fuel station's
 // rights exist only once it is installed, so masters runs this again.
+// demoReadGrants lets the seed's auditor read the Petroleum screens in the demo group only, so the
+// report-to-voucher walk can be shown read-only. Nothing outside the demo database changes.
+var demoReadGrants = []roleDef{{code: "AUDITOR", perms: []string{"pump.%:VIEW"}}}
+
 func grantRolePerms(ctx context.Context, tx pgx.Tx) error {
-	for _, r := range demoRoles {
+	for _, r := range append(append([]roleDef{}, demoRoles...), demoReadGrants...) {
 		for _, p := range r.perms {
 			pattern, acts, _ := strings.Cut(p, ":")
 			var actions []string
@@ -715,8 +719,12 @@ func masters(ctx context.Context, e env) error {
 		t1 := tank(w.pmp, "T1", "HSD tank 1", hsd, "15000", nil)
 		t2 := tank(w.pmp, "T2", "HSD tank 2", hsd, "15000", nil)
 		t3 := tank(w.pmp, "T3", "MS tank", ms, "15000", nil)
-		for _, n := range []struct{ code, tank string }{{"N1", t1}, {"N2", t2}, {"N3", t3}} {
-			adm.id(201, "POST", pump+"/nozzles", map[string]any{"branchId": w.pmp, "code": n.code, "tankId": n.tank})
+		// Dispensers (Petroleum masters): D1 holds the two HSD nozzles, D2 the MS nozzle.
+		d1 := adm.id(201, "POST", pump+"/dispensers", map[string]any{"branchId": w.pmp, "code": "D1", "name": "Dispenser 1 (HSD)", "make": "Synthetic make", "serialNo": "SYN-D1"})
+		d2 := adm.id(201, "POST", pump+"/dispensers", map[string]any{"branchId": w.pmp, "code": "D2", "name": "Dispenser 2 (MS)", "make": "Synthetic make", "serialNo": "SYN-D2"})
+		for _, n := range []struct{ code, tank, disp string }{{"N1", t1, d1}, {"N2", t2, d1}, {"N3", t3, d2}} {
+			id := adm.id(201, "POST", pump+"/nozzles", map[string]any{"branchId": w.pmp, "code": n.code, "tankId": n.tank})
+			adm.must(204, "PUT", pump+"/nozzles/"+id+"/dispenser", map[string]any{"dispenserId": n.disp}, nil)
 		}
 		from := time.Now().Add(-48 * time.Hour).Format(time.RFC3339)
 		adm.must(201, "POST", pump+"/rates", map[string]any{"branchId": w.pmp, "itemId": hsd, "rate": "90", "from": from}, nil)
@@ -736,7 +744,7 @@ func masters(ctx context.Context, e env) error {
 			}
 		}
 		fmt.Println("Masters loaded: HSD and MS (pump price, no tax line), delivery charge ₹1.18 a litre; opening stock at PMP1 20,000 L HSD and 10,000 L MS (yesterday);")
-		fmt.Println("tanks T1 and T2 (HSD) and T3 (MS) with nozzles N1 to N3, bowser B1 with meter BM1 at FOC1; rates HSD ₹90, MS ₹100;")
+		fmt.Println("tanks T1 and T2 (HSD) and T3 (MS) with nozzles N1 to N3 on dispensers D1 (N1, N2) and D2 (N3), bowser B1 with meter BM1 at FOC1; rates HSD ₹90, MS ₹100;")
 		fmt.Println("customers CASHP, CASHF, CUST1, CUST2; supplier OMC1; accounts UPICARD (UPI and card clearing) and MDRFEE; salesmen FS01, FS02, driver FD01.")
 	})
 }

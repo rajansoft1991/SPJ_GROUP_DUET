@@ -1,7 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useContext } from "react";
 import { ArrowRight, Database } from "lucide-react";
+import { CompanyContext } from "@/components/shell/context";
+import { MODULE_MASTERS } from "@/lib/menu";
+import { can, moduleEnabled } from "@/lib/permissions";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { buttonClass } from "@/components/ui/button";
@@ -75,10 +79,44 @@ function DashboardBody() {
               ))}
             </div>
           )}
+          <ModuleMasters />
           <ReferenceLists />
         </div>
       )}
     </Loaded>
+  );
+}
+
+/**
+ * Masters of the business modules on in this company (Petroleum: tanks, nozzles, dispensers, pump
+ * rates), for a user who may view them. None in a Common-only build, with the module off, or in
+ * the group view (no company).
+ */
+function ModuleMasters() {
+  const company = useContext(CompanyContext);
+  if (!company) return null;
+  const shown = MODULE_MASTERS.filter((m) => moduleEnabled(company.perms, m.module) && can(company.perms, m.resource, "VIEW"));
+  if (!shown.length) return null;
+  return (
+    <div className="space-y-3" data-testid="module-masters">
+      <h2 className="text-sm font-semibold">Business module masters</h2>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {shown.map((m) => (
+          <Card key={m.module} data-module-master={m.module}>
+            <CardHeader title={m.title} description="Kept by each branch that runs the module." />
+            <CardBody>
+              <ul className="space-y-1.5 text-sm">
+                {m.links.map((l) => (
+                  <li key={l.path}>
+                    <Link href={company.href(l.path)} className="text-primary hover:underline">{l.title}</Link>
+                  </li>
+                ))}
+              </ul>
+            </CardBody>
+          </Card>
+        ))}
+      </div>
+    </div>
   );
 }
 

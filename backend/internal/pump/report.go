@@ -42,6 +42,8 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		Variance string  `json:"variance"`
 		Amount   string  `json:"summaryAmount"`
 		Closed   *string `json:"closedBy"`
+		ShiftID  string  `json:"shiftId"` // opens the shift and its source vouchers
+		DayID    string  `json:"dayId"`
 	}
 	type tankRow struct {
 		Tank    string `json:"tank"`
@@ -59,14 +61,14 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 	}{Rows: []row{}, Tanks: []tankRow{}, Tenders: []tenderRow{}}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			WITH sh AS (SELECT s.id, d.day, s.shift_no, u.full_name AS closer FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id LEFT JOIN users u ON u.id = s.closed_by
+			WITH sh AS (SELECT s.id, d.id AS day_id, d.day, s.shift_no, u.full_name AS closer FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id LEFT JOIN users u ON u.id = s.closed_by
 			             WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3),
 			     sold AS (SELECT r.shift_id, r.item_id, sum(r.closing - r.opening + r.jump - r.testing) AS l FROM pump_readings r JOIN sh ON sh.id = r.shift_id GROUP BY 1, 2),
 			     bill AS (SELECT b.shift_id, b.item_id, sum(b.litres) AS l FROM pump_shift_bills b JOIN sh ON sh.id = b.shift_id GROUP BY 1, 2),
 			     res  AS (SELECT x.shift_id, x.item_id, sum(x.litres) FILTER (WHERE x.kind = 'summary_sale') AS s, sum(x.litres) FILTER (WHERE x.kind = 'variance') AS v,
 			                     sum(x.amount) AS a FROM pump_resolutions x JOIN sh ON sh.id = x.shift_id GROUP BY 1, 2)
 			SELECT sh.day::text, sh.shift_no, i.name, trim_scale(sold.l)::text, trim_scale(COALESCE(bill.l, 0))::text, trim_scale(COALESCE(res.s, 0))::text,
-			       trim_scale(COALESCE(res.v, 0))::text, COALESCE(res.a, 0)::text, sh.closer
+			       trim_scale(COALESCE(res.v, 0))::text, COALESCE(res.a, 0)::text, sh.closer, sh.id::text, sh.day_id::text
 			  FROM sh JOIN sold ON sold.shift_id = sh.id JOIN items i ON i.id = sold.item_id
 			  LEFT JOIN bill ON bill.shift_id = sh.id AND bill.item_id = sold.item_id
 			  LEFT JOIN res ON res.shift_id = sh.id AND res.item_id = sold.item_id
@@ -76,7 +78,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		}
 		list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.Day, &x.Shift, &x.Product, &x.Sold, &x.Billed, &x.Summary, &x.Variance, &x.Amount, &x.Closed)
+			return x, r.Scan(&x.Day, &x.Shift, &x.Product, &x.Sold, &x.Billed, &x.Summary, &x.Variance, &x.Amount, &x.Closed, &x.ShiftID, &x.DayID)
 		})
 		if err != nil {
 			return err

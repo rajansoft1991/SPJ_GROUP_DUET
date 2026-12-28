@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, WORK_GROUPS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -51,16 +51,21 @@ export function mayCreate(p: PermissionsResponse, a: (typeof ACTIONS_NEW)[number
 export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
-  return BUSINESS_SECTIONS.map((s) => {
+  const page = (x: (typeof DESTINATIONS)[number]): MenuItem => {
+    const { module: _m, business: _b, work: _w, ...item } = x;
+    void _m;
+    void _b;
+    void _w;
+    return item;
+  };
+  const sections = BUSINESS_SECTIONS.map((s) => {
     const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
-    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
-      const { module: _m, business: _b, ...item } = x;
-      void _m;
-      void _b;
-      return item;
-    });
+    // A plug-in module's voucher or report page sits in its Business operations work group instead.
+    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && !x.work && mayOpen(p, x.module, x)).map(page);
     return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
-  }).filter((g) => g.items.length > 0);
+  });
+  const work = WORK_GROUPS.map((g) => ({ ...g, key: `business.${g.key}`, items: DESTINATIONS.filter((x) => x.module === g.module && x.work && `${x.module}.${x.work}` === g.key && mayOpen(p, x.module, x)).map(page) }));
+  return [...sections, ...work].filter((g) => g.items.length > 0);
 }
 
 /** The menu shown for a style. Both come from the same table; only the grouping differs. */

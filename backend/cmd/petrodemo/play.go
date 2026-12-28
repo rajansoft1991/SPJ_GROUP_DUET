@@ -218,6 +218,40 @@ func flow2(ctx context.Context, w *world, s, d, a *client) {
 	var checked struct{ AdjustmentNo string }
 	d.must(200, "POST", pump+"/dips/"+dp.ID+"/check", map[string]any{"approve": true, "reason": "Evaporation and handling loss overnight", "cause": "evaporation"}, &checked)
 	expect("T1 book %s, dip %s, difference -12 L; stock adjustment %s posted (reason physical count)", book["T1"], measured, checked.AdjustmentNo)
+
+	step(2, 12, "report to source voucher: the MIS row opens shift 1, and the day lists every voucher it posted")
+	var rep struct {
+		Rows []struct {
+			Shift   int    `json:"shift"`
+			Product string `json:"product"`
+			ShiftID string `json:"shiftId"`
+			DayID   string `json:"dayId"`
+		} `json:"rows"`
+	}
+	d.must(200, "GET", pump+"/report?branch="+w.pmp+"&from="+day1+"&to="+day1, nil, &rep)
+	want(len(rep.Rows) > 0 && rep.Rows[0].ShiftID != "" && rep.Rows[0].DayID == dayID, "MIS rows %+v", rep.Rows)
+	var dv struct {
+		Vouchers []struct {
+			Kind  string  `json:"kind"`
+			No    *string `json:"no"`
+			Shift *int    `json:"shift"`
+			From  string  `json:"from"`
+		} `json:"vouchers"`
+	}
+	d.must(200, "GET", pump+"/days/"+dayID+"/vouchers", nil, &dv)
+	kinds := map[string]int{}
+	for _, v := range dv.Vouchers {
+		want(v.No != nil, "a day voucher without a number: %+v", v)
+		where := "day"
+		if v.Shift != nil {
+			where = fmt.Sprintf("shift %d", *v.Shift)
+		}
+		fmt.Printf("    %-16s %-18s %-8s %s\n", v.Kind, *v.No, where, v.From)
+		kinds[v.Kind]++
+	}
+	want(kinds["invoice"] >= 3 && kinds["receipt"] >= 3 && kinds["journal"] >= 2 && kinds["stock_adjustment"] >= 1, "day vouchers by kind %v", kinds)
+	expect("MIS row %s · shift %d opens the shift; the day posted %d invoices, %d receipts, %d journals and %d stock adjustment(s), each opening its own voucher screen",
+		rep.Rows[0].Product, rep.Rows[0].Shift, kinds["invoice"], kinds["receipt"], kinds["journal"], kinds["stock_adjustment"])
 }
 
 func atoi(s string) int {

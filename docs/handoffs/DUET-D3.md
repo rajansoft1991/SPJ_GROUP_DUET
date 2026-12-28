@@ -355,3 +355,31 @@ Merging #124 into duet-d3 conflicts only in generated or listing files: docs/API
 docs/MODULES.md (regenerate), internal/archcheck/ownership.json (keep both sides), and
 newestTables in internal/readiness/readiness_db_test.go (Common's 105 to 107, then 108 for the
 registry).
+
+## Petroleum menus, Dispenser master, report to source voucher (Rajan, 28 Dec 19:37 IST): same draft PR #126
+
+- **Menus.** Petroleum masters (tanks, nozzles, dispensers, pump rates, then branch settings) sit
+  with the Masters and on the Master Dashboard (*Business module masters*, company view only).
+  A new sidebar heading *Business operations* holds only vouchers and reports, by kind of work:
+  Fixed Pump, Shift Closing, Tank Dip, Fuel On Call, and *Petroleum reports* (DSR, Settlement,
+  Stock reconciliation, Petroleum MIS). Same in both menu styles. Old routes kept; new routes
+  `pump/closing`, `pump/dsr`, `pump/settlements`, `pump/stock-check`. The heading is empty, and so
+  not shown, in a Common-only build or with no business module on.
+- **Dispenser master.** Fuel station 1.2.0, module schema 3 (`internal/pump/migrations/00003_dispensers.sql`,
+  a new module migration; Common's migrations untouched). A nozzle may sit on one dispenser of its
+  own branch; readings, stock and sales still go by nozzle and tank.
+- **Report to source voucher.** `GET /pump/days/{id}/vouchers` lists every voucher a pump day posted
+  through the shared engines (invoices, receipts, journals, stock adjustments) with the shift and
+  the pump record behind it. The MIS row opens its shift, the shift lists its source vouchers, and
+  a DSR day opens Shift Closing with the day's vouchers. A voucher links only for a user who may view
+  that kind.
+- **Module switch.** Off for the company: the permissions' module list drops `pump`, so every
+  Petroleum master, voucher and report leaves both menus and the Master Dashboard; every pump route
+  answers 403 (tested route by route, writes too); reinstall brings the data back, dispensers
+  included. Tested beside the Sample yard.
+- **Demo.** `petrodemo masters` adds D1 (N1, N2) and D2 (N3); `play` flow 2 step 12 walks MIS row to
+  shift to 12 numbered vouchers; the seed's auditor gets view of the Petroleum screens in the demo
+  group only. PETROLEUM-DEMO.md section 4a (menus and switch) and Flow 4 (Rajan's PC steps).
+- **Still pending on Common (unchanged):** C-REV-1, C-HOLD-1 (party credit hold), C-PAY-1 (payroll
+  recovery of salesman shortages), C-POST-1. Cursor's #130, `main`, production and live data are
+  outside this work. No merge, no deploy, no new PR.

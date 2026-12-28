@@ -44,6 +44,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/tanks", h.createTank)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/nozzles", h.createNozzle)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/nozzles/{nozzleID}/tank", h.mapNozzle)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/dispensers", h.createDispenser)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/nozzles/{nozzleID}/dispenser", h.setNozzleDispenser)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/rates", h.createRate)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days", h.listDays)
@@ -89,6 +91,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/accept", h.acceptHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/resolve", h.resolveDifference)
 		r.With(authz.Require(ResShift, authz.View)).Get("/days/{dayID}/summary", h.daySummary)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/vouchers", h.dayVouchers)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/compliance", h.saveCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/compliance/{complianceID}", h.saveCompliance)
@@ -283,27 +286,53 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		type nozzle struct {
-			ID     uuid.UUID  `json:"id"`
-			Code   string     `json:"code"`
-			Name   string     `json:"name"`
-			TankID *uuid.UUID `json:"tankId"`
-			Tank   *string    `json:"tank"`
-			Since  *time.Time `json:"since"`
-			Active bool       `json:"active"`
+			ID          uuid.UUID  `json:"id"`
+			Code        string     `json:"code"`
+			Name        string     `json:"name"`
+			TankID      *uuid.UUID `json:"tankId"`
+			Tank        *string    `json:"tank"`
+			Since       *time.Time `json:"since"`
+			Active      bool       `json:"active"`
+			DispenserID *uuid.UUID `json:"dispenserId"`
+			Dispenser   *string    `json:"dispenser"`
 		}
-		rows, err = tx.Query(q.ctx, `SELECT n.id, n.code, n.name, m.tank_id, t.code, m.valid_from, n.is_active
+		rows, err = tx.Query(q.ctx, `SELECT n.id, n.code, n.name, m.tank_id, t.code, m.valid_from, n.is_active, n.dispenser_id, ds.code
 			FROM pump_nozzles n LEFT JOIN pump_nozzle_tanks m ON m.nozzle_id = n.id AND m.valid_to IS NULL LEFT JOIN pump_tanks t ON t.id = m.tank_id
+			LEFT JOIN pump_dispensers ds ON ds.id = n.dispenser_id
 			WHERE n.branch_id = $1 ORDER BY n.code`, branch)
 		if err != nil {
 			return err
 		}
 		nozzles, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (nozzle, error) {
 			var x nozzle
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TankID, &x.Tank, &x.Since, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TankID, &x.Tank, &x.Since, &x.Active, &x.DispenserID, &x.Dispenser)
 		})
 		if err != nil {
 			return err
 		}
+		type dispenser struct {
+			ID      uuid.UUID `json:"id"`
+			Code    string    `json:"code"`
+			Name    string    `json:"name"`
+			Make    *string   `json:"make"`
+			Serial  *string   `json:"serialNo"`
+			Active  bool      `json:"active"`
+			Nozzles int       `json:"nozzles"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT ds.id, ds.code, ds.name, ds.make, ds.serial_no, ds.is_active,
+			(SELECT count(*) FROM pump_nozzles n WHERE n.dispenser_id = ds.id)::int
+			FROM pump_dispensers ds WHERE ds.branch_id = $1 ORDER BY ds.code`, branch)
+		if err != nil {
+			return err
+		}
+		dispensers, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (dispenser, error) {
+			var x dispenser
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Make, &x.Serial, &x.Active, &x.Nozzles)
+		})
+		if err != nil {
+			return err
+		}
+		out["dispensers"] = dispensers
 		type rate struct {
 			ItemID uuid.UUID `json:"itemId"`
 			Item   string    `json:"item"`

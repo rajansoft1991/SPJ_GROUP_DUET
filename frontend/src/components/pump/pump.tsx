@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fuel, Lock } from "lucide-react";
@@ -15,6 +15,7 @@ import { PageHeader } from "@/components/shell/page-header";
 import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
+import { can } from "@/lib/permissions";
 
 /*
  * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates, the summary sale party), the Day
@@ -26,7 +27,8 @@ import { downloadFile } from "@/lib/documents";
 
 type Setup = {
   tanks: { id: string; code: string; name: string; itemId: string; item: string; capacity: string; kind?: string; vehicle?: string | null; active: boolean }[];
-  nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean }[];
+  nozzles: { id: string; code: string; name: string; tankId: string | null; tank: string | null; since: string | null; active: boolean; dispenserId?: string | null; dispenser?: string | null }[];
+  dispensers?: { id: string; code: string; name: string; make: string | null; serialNo: string | null; active: boolean; nozzles: number }[];
   rates: { itemId: string; item: string; rate: string; from: string }[];
   summaryParty: { customerId: string; customer: string; businessTypeId: string; businessType: string;
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
@@ -112,11 +114,43 @@ export function PumpSetupView() {
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
-      <PageHeader title="Pump setup" description="Tanks, the nozzles that draw from them, and pump rates by the moment they take effect." />
+      <PageHeader title="Petroleum masters" description="Tanks, the nozzles that draw from them, the dispensers that hold the nozzles, and pump rates by the moment they take effect." />
       <BranchPick value={branch} onChange={setBranch} />
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-4">
+          <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
+            <Card className="p-3" id="tanks" data-master="tanks">
+              <h2 className="mb-2 font-medium">Tanks</h2>
+              {d.tanks.length === 0 ? <p className="text-sm text-muted-foreground">No tank yet.</p> : d.tanks.map((t) => (
+                <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {t.kind === "bowser" && <Badge tone="outline">Bowser {t.vehicle}</Badge>} {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
+              ))}
+              <AddTank branch={branch} />
+              {d.tanks.length > 0 && <TankChart tanks={d.tanks} />}
+            </Card>
+            <Card className="p-3" id="nozzles" data-master="nozzles">
+              <h2 className="mb-2 font-medium">Nozzles</h2>
+              {d.nozzles.length === 0 ? <p className="text-sm text-muted-foreground">No nozzle yet.</p> : d.nozzles.map((n) => (
+                <NozzleRow key={n.id} nozzle={n} dispensers={d.dispensers ?? []} />
+              ))}
+              <AddNozzle branch={branch} tanks={d.tanks} />
+            </Card>
+            <Card className="p-3" id="dispensers" data-master="dispensers">
+              <h2 className="mb-2 font-medium">Dispensers</h2>
+              {(d.dispensers ?? []).length === 0 ? <p className="text-sm text-muted-foreground">No dispenser yet.</p> : (d.dispensers ?? []).map((x) => (
+                <div key={x.id} className="text-sm" data-dispenser={x.code}><code>{x.code}</code> · {x.name}{x.make ? ` · ${x.make}` : ""}{x.serialNo ? ` · ${x.serialNo}` : ""} · {x.nozzles} {x.nozzles === 1 ? "nozzle" : "nozzles"} {!x.active && <Badge tone="outline">Inactive</Badge>}</div>
+              ))}
+              <AddDispenser branch={branch} />
+            </Card>
+            <Card className="p-3" id="rates" data-master="rates">
+              <h2 className="mb-2 font-medium">Rates</h2>
+              {d.rates.length === 0 ? <p className="text-sm text-muted-foreground">No rate yet.</p> : d.rates.map((r) => (
+                <div key={r.itemId + r.from} className="text-sm">{r.item}: ₹{r.rate} from {new Date(r.from).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</div>
+              ))}
+              <AddRate branch={branch} tanks={d.tanks} />
+            </Card>
+          </div>
+          <h2 className="pt-2 text-sm font-semibold">Branch settings</h2>
           <SummaryParty branch={branch} current={d.summaryParty} accounts={d.tenderAccounts ?? []} />
           {d.summaryParty && d.tanks.some((t) => t.kind === "bowser") && <DeliveryCharge branch={branch} current={d.summaryParty} />}
           <div className="grid gap-4 lg:grid-cols-2">
@@ -125,30 +159,6 @@ export function PumpSetupView() {
             <CustomerDiscounts tanks={d.tanks} />
           </div>
           <Compliance branch={branch} nozzles={d.nozzles} tanks={d.tanks} />
-          <div className="grid gap-4 lg:grid-cols-3">
-            <Card className="p-3">
-              <h2 className="mb-2 font-medium">Tanks</h2>
-              {d.tanks.length === 0 ? <p className="text-sm text-muted-foreground">No tank yet.</p> : d.tanks.map((t) => (
-                <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.item} · {t.capacity} L {t.kind === "bowser" && <Badge tone="outline">Bowser {t.vehicle}</Badge>} {!t.active && <Badge tone="outline">Inactive</Badge>}</div>
-              ))}
-              <AddTank branch={branch} />
-              {d.tanks.length > 0 && <TankChart tanks={d.tanks} />}
-            </Card>
-            <Card className="p-3">
-              <h2 className="mb-2 font-medium">Nozzles</h2>
-              {d.nozzles.length === 0 ? <p className="text-sm text-muted-foreground">No nozzle yet.</p> : d.nozzles.map((n) => (
-                <div key={n.id} className="text-sm"><code>{n.code}</code> → {n.tank ?? "no tank"}</div>
-              ))}
-              <AddNozzle branch={branch} tanks={d.tanks} />
-            </Card>
-            <Card className="p-3">
-              <h2 className="mb-2 font-medium">Rates</h2>
-              {d.rates.length === 0 ? <p className="text-sm text-muted-foreground">No rate yet.</p> : d.rates.map((r) => (
-                <div key={r.itemId + r.from} className="text-sm">{r.item}: ₹{r.rate} from {new Date(r.from).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}</div>
-              ))}
-              <AddRate branch={branch} tanks={d.tanks} />
-            </Card>
-          </div>
           </div>
         )}
       </Loaded>
@@ -490,6 +500,48 @@ function AddNozzle({ branch, tanks }: { branch: string; tanks: Setup["tanks"] })
   );
 }
 
+function AddDispenser({ branch }: { branch: string }) {
+  const { call, refresh } = usePumpCall();
+  const blank = { code: "", name: "", make: "", serialNo: "" };
+  const [f, setF] = useState(blank);
+  const add = useMutation({
+    mutationFn: () => call("dispensers", "POST", { ...f, branchId: branch }),
+    onSuccess: () => { setF(blank); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(add.error);
+  return (
+    <div className="mt-3 space-y-2 border-t pt-3">
+      <Field label="Dispenser code" htmlFor="ds-code" error={fe.code}><Input id="ds-code" value={f.code} onChange={(e) => setF({ ...f, code: e.target.value.toUpperCase() })} /></Field>
+      <Field label="Dispenser name" htmlFor="ds-name" error={fe.name}><Input id="ds-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+      <Field label="Make" htmlFor="ds-make" error={fe.make}><Input id="ds-make" value={f.make} onChange={(e) => setF({ ...f, make: e.target.value })} /></Field>
+      <Field label="Serial no" htmlFor="ds-serial" error={fe.serialNo}><Input id="ds-serial" value={f.serialNo} onChange={(e) => setF({ ...f, serialNo: e.target.value })} /></Field>
+      <Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add dispenser</Button>
+    </div>
+  );
+}
+
+// A nozzle, the tank it draws from, and the dispenser it sits on (changeable here).
+function NozzleRow({ nozzle: n, dispensers }: { nozzle: Setup["nozzles"][number]; dispensers: NonNullable<Setup["dispensers"]> }) {
+  const { call, refresh } = usePumpCall();
+  const set = useMutation({
+    mutationFn: (dispenserId: string) => call(`nozzles/${n.id}/dispenser`, "PUT", { dispenserId: dispenserId || null }),
+    onSuccess: () => refresh(),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <div className="flex items-center justify-between gap-2 text-sm" data-nozzle={n.code}>
+      <span><code>{n.code}</code> → {n.tank ?? "no tank"}</span>
+      {dispensers.length > 0 ? (
+        <Select aria-label={`Dispenser of ${n.code}`} className="h-7 w-28 text-xs" value={n.dispenserId ?? ""} disabled={set.isPending} onChange={(e) => set.mutate(e.target.value)}>
+          <option value="">No dispenser</option>
+          {dispensers.filter((x) => x.active || x.id === n.dispenserId).map((x) => <option key={x.id} value={x.id}>{x.code}</option>)}
+        </Select>
+      ) : n.dispenser ? <span className="text-muted-foreground">{n.dispenser}</span> : null}
+    </div>
+  );
+}
+
 function AddRate({ branch, tanks }: { branch: string; tanks: Setup["tanks"] }) {
   const { call, refresh } = usePumpCall();
   const products = [...new Map(tanks.map((t) => [t.itemId, t.item])).entries()];
@@ -526,13 +578,21 @@ function AddRate({ branch, tanks }: { branch: string; tanks: Setup["tanks"] }) {
 
 // ---------- Days ----------
 
-export function PumpDaysView() {
+/**
+ * The pump days of a branch, for one kind of work: Fixed Pump entry (open the day and its shifts) or
+ * Shift Closing (close shifts and the day, the day's summary and the vouchers it posted).
+ */
+export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" }) {
   const { company, branchId, href } = useCompany();
   const allowed = useAllowed("pump.day");
+  const closing = mode === "closing";
   const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
   const q = usePump<{ days: Day[] }>(`days?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
-  const [summary, setSummary] = useState("");
+  // A DSR row opens Shift Closing at its day (?day=…), with the day's summary and vouchers.
+  const asked = useSearchParams().get("day") ?? "";
+  const [picked, setSummary] = useState<string | null>(null);
+  const summary = picked ?? (closing ? asked : "");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const act = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => call(path, "POST", body ?? {}),
@@ -542,8 +602,12 @@ export function PumpDaysView() {
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
-      <PageHeader title="Pump days" description="The Day Manager opens and closes each day. A day closes only after all its shifts close."
-        actions={<Button loading={act.isPending} onClick={() => act.mutate({ path: "days", body: { branchId: branch, day: today } })}>Open today</Button>} />
+      {closing ? (
+        <PageHeader title="Shift and day closing" description="Close each shift from its page once its stock, tenders and cash agree, then close the day. Each day lists the vouchers it posted." />
+      ) : (
+        <PageHeader title="Pump days and shifts" description="The Day Manager opens each day and its shifts; the Shift Manager enters meter readings, bills, tenders and credit slips on the shift."
+          actions={<Button loading={act.isPending} onClick={() => act.mutate({ path: "days", body: { branchId: branch, day: today } })}>Open today</Button>} />
+      )}
       <BranchPick value={branch} onChange={setBranch} />
       <Loaded query={q}>
         {(d) => d.days.length === 0 ? (
@@ -559,17 +623,17 @@ export function PumpDaysView() {
                     <TD><Badge tone={day.status === "open" ? "warning" : "success"}>{day.status === "open" ? "Open" : "Closed"}</Badge></TD>
                     <TD>
                       <div className="flex flex-wrap gap-2">
-                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>Shift {s.no} ({s.status})</Link>)}
+                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>{closing && s.status === "open" ? `Close shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
                       </div>
                     </TD>
                     <TD>{day.openedBy}</TD>
                     <TD>{day.closedBy}</TD>
                     <TD>
-                      <Button variant="ghost" size="sm" onClick={() => setSummary(summary === day.id ? "" : day.id)}>{summary === day.id ? "Hide summary" : "Summary"}</Button>
+                      {closing && <Button variant="ghost" size="sm" onClick={() => setSummary(summary === day.id ? "" : day.id)}>{summary === day.id ? "Hide summary" : "Summary and vouchers"}</Button>}
                       {day.status === "open" && (
                         <div className="flex gap-1">
-                          <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/shifts` })}>Open shift</Button>
-                          <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>Close day</Button>
+                          {!closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/shifts` })}>Open shift</Button>}
+                          {closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>Close day</Button>}
                         </div>
                       )}
                     </TD>
@@ -580,9 +644,82 @@ export function PumpDaysView() {
           </Card>
         )}
       </Loaded>
-      {summary && <Card className="overflow-x-auto p-3"><h2 className="mb-1 font-medium">Day summary</h2><DaySummaryCard dayId={summary} /></Card>}
+      {closing && summary && <Card className="overflow-x-auto p-3"><h2 className="mb-1 font-medium">Day summary</h2><DaySummaryCard dayId={summary} /></Card>}
+      {closing && summary && <Card className="overflow-x-auto p-3" data-testid="day-vouchers"><h2 className="mb-1 font-medium">Vouchers this day posted</h2><DayVouchers dayId={summary} /></Card>}
+      {!closing && branch && <Complaints branch={branch} />}
+    </div>
+  );
+}
+
+type DayVoucher = { kind: string; resource: string; id: string; no: string | null; date: string; amount: string; status: string; shift: number | null; shiftId: string | null; from: string };
+
+const voucherPaths: Record<string, string> = { invoice: "sales/invoices", receipt: "finance/payments", journal: "finance/journals", stock_adjustment: "inventory/adjustments" };
+const voucherNames: Record<string, string> = { invoice: "Sales invoice", receipt: "Receipt", journal: "Journal", stock_adjustment: "Stock adjustment" };
+
+/**
+ * The vouchers a pump day posted through the shared engines, each opening its own Common screen
+ * (the source voucher) when the user may view it; one shift's when shiftId is given.
+ */
+export function DayVouchers({ dayId, shiftId }: { dayId: string; shiftId?: string }) {
+  const { href, perms } = useCompany();
+  const q = usePump<{ vouchers: DayVoucher[] }>(`days/${dayId}/vouchers`, !!dayId);
+  return (
+    <Loaded query={q}>
+      {(d) => {
+        const rows = shiftId ? d.vouchers.filter((v) => v.shiftId === shiftId) : d.vouchers;
+        if (rows.length === 0) return <p className="text-sm text-muted-foreground">No voucher posted yet. Vouchers post when a shift or the day closes, or a dip difference is approved.</p>;
+        return (
+          <Table>
+            <THead><tr><TH>Voucher</TH><TH>No</TH><TH>Date</TH><TH>Amount ₹</TH><TH>Shift</TH><TH>From</TH></tr></THead>
+            <tbody>
+              {rows.map((v) => {
+                const may = can(perms, v.resource, "VIEW");
+                const label = v.no ?? `${voucherNames[v.kind]} (draft)`;
+                return (
+                  <TR key={`${v.kind}-${v.id}`} data-voucher={v.no ?? v.id}>
+                    <TD>{voucherNames[v.kind] ?? v.kind}</TD>
+                    <TD>{may ? <Link className="underline" href={href(`${voucherPaths[v.kind]}/${v.id}`)}>{label}</Link> : label}</TD>
+                    <TD>{v.date.split("-").reverse().join("/")}</TD>
+                    <TD className="tabular-nums">{v.kind === "stock_adjustment" ? "" : v.amount}</TD>
+                    <TD>{v.shift && v.shiftId ? <Link className="underline" href={href(`pump/shifts/${v.shiftId}`)}>Shift {v.shift}</Link> : "Day"}</TD>
+                    <TD>{v.from}</TD>
+                  </TR>
+                );
+              })}
+            </tbody>
+          </Table>
+        );
+      }}
+    </Loaded>
+  );
+}
+
+/** Settlement (Petroleum reports): card, UPI and fleet card payouts against what was tendered. */
+export function PumpSettlementsView() {
+  const { company, branchId } = useCompany();
+  const allowed = useAllowed("pump.day");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Settlement" description="What the bank or oil company paid out of each clearing account, less its charges, against what was tendered." />
+      <BranchPick value={branch} onChange={setBranch} />
       {branch && <Settlements branch={branch} />}
-      {branch && <Complaints branch={branch} />}
+    </div>
+  );
+}
+
+/** Stock reconciliation (Petroleum reports): book stock against each tank's last accepted dip. */
+export function PumpStockCheckView() {
+  const { company, branchId } = useCompany();
+  const allowed = useAllowed("pump.dip");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Stock reconciliation" description="Each tank's book stock against its last accepted dip. A difference is settled on Tank dips by a checked dip." />
+      <BranchPick value={branch} onChange={setBranch} />
+
     </div>
   );
 }
@@ -1031,6 +1168,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
       <CashHandovers shift={shift} salesmen={salesmen} />
       {shift.delivery && shift.status !== "open" && <TripCard shiftId={shift.id} />}
+      {shift.status !== "open" && <Card className="overflow-x-auto p-3" data-testid="shift-vouchers"><h2 className="mb-1 font-medium">Source vouchers</h2><DayVouchers dayId={shift.dayId} shiftId={shift.id} /></Card>}
       <Card className="p-3">
         <h2 className="mb-2 font-medium">Stock and cash check</h2>
         <Table>
@@ -1328,13 +1466,13 @@ function ListCard<T>({ title, open, rows, onChange, blank, render }: { title: st
 // ---------- Register ----------
 
 type Report = {
-  rows: { day: string; shift: number; product: string; sold: string; billed: string; summary: string; variance: string; summaryAmount: string; closedBy: string | null }[];
+  rows: { day: string; shift: number; product: string; sold: string; billed: string; summary: string; variance: string; summaryAmount: string; closedBy: string | null; shiftId?: string; dayId?: string }[];
   tanks: { tank: string; product: string; litres: string }[];
   tenders: { mode: string; amount: string }[];
 };
 type Trip = { shiftId: string; day: string; shift: number; driver: string; helper: string | null; kmStart: string; kmEnd: string | null; km: string | null; deliveries: number; litres: string };
 type Dsr = {
-  rows: { day: string; dayStatus: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; testingTransfer?: string; sales: string;
+  rows: { day: string; dayStatus: string; dayId?: string; tank: string; product: string; opening: string | null; receipts: string; meter: string; testing: string; testingTransfer?: string; sales: string;
     book: string | null; closing: string | null; variation: string | null; variationPct: string | null; limitPct?: string | null; beyond?: boolean }[];
   totals: { tank: string; product: string; receipts: string; sales: string; testing: string; variation: string; variationPct: string | null; beyond?: boolean }[];
 };
@@ -1345,31 +1483,39 @@ type Salesmen = {
   totals: { salesman: string; litres: string; value: string }[];
 };
 
-export function PumpReportView() {
-  const { company, branchId, companyId } = useCompany();
+/** Petroleum reports: the DSR, or the MIS (register, salesmen, trips, credit, margin, shortages). */
+export function PumpReportView({ part = "mis" }: { part?: "mis" | "dsr" }) {
+  const dsrOnly = part === "dsr";
+  const { company, branchId, companyId, href } = useCompany();
   const allowed = useAllowed("pump.shift");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
   const [from, setFrom] = useState(today.slice(0, 8) + "01");
   const [to, setTo] = useState(today);
-  const q = usePump<Report>(`report?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
-  const sm = usePump<Salesmen>(`report/salesmen?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
-  const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
-  const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
-  const tp = usePump<Trip[]>(`report/trips?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
-  const mg = usePump<Margin>(`report/margin?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  const mis = allowed && !!branch && !dsrOnly;
+  const q = usePump<Report>(`report?branch=${branch}&from=${from}&to=${to}`, mis);
+  const sm = usePump<Salesmen>(`report/salesmen?branch=${branch}&from=${from}&to=${to}`, mis);
+  const sh = usePump<Shortages>(`report/shortages?branch=${branch}&from=${from}&to=${to}`, mis);
+  const ds = usePump<Dsr>(`report/dsr?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch && dsrOnly);
+  const tp = usePump<Trip[]>(`report/trips?branch=${branch}&from=${from}&to=${to}`, mis);
+  const mg = usePump<Margin>(`report/margin?branch=${branch}&from=${from}&to=${to}`, mis);
   const [routeShift, setRouteShift] = useState("");
   const rt = usePump<{ stops: { slipNo: string; customer: string; site: string | null; litres: string; latitude: string; longitude: string; pinnedAt: string; kmFromLast: string | null }[]; unpinned: number; km: string }>(
     `report/route?shift=${routeShift}`, allowed && !!routeShift);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
-      <PageHeader title="Pump register" description="Closed shifts by product, tank and tender. Litres in, out and resolved, with who closed each shift." />
+      {dsrOnly ? (
+        <PageHeader title="Daily Stock Register (DSR)" description="Each tank's opening, receipts, meter sales, testing, book stock and closing dip by day. A day opens its closing and the vouchers it posted." />
+      ) : (
+        <PageHeader title="Petroleum MIS" description="Closed shifts by product, tank and tender, with who closed each shift. A row opens its shift, and the shift lists its source vouchers." />
+      )}
       <div className="flex flex-wrap items-end gap-3">
         <BranchPick value={branch} onChange={setBranch} />
         <Field label="From" htmlFor="pr-from"><Input id="pr-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="To" htmlFor="pr-to"><Input id="pr-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
+      {!dsrOnly && <>
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-4">
@@ -1378,8 +1524,8 @@ export function PumpReportView() {
                 <THead><tr><TH>Day</TH><TH>Shift</TH><TH>Product</TH><TH>Sold (L)</TH><TH>On bills</TH><TH>Summary sale</TH><TH>Variance</TH><TH>Summary ₹</TH><TH>Closed by</TH></tr></THead>
                 <tbody>
                   {d.rows.length === 0 ? <TR><TD colSpan={9} className="text-muted-foreground">No closed shift in these dates.</TD></TR> : d.rows.map((r) => (
-                    <TR key={`${r.day}-${r.shift}-${r.product}`}>
-                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.shift}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.sold}</TD>
+                    <TR key={`${r.day}-${r.shift}-${r.product}`} data-mis={`${r.day}-${r.shift}-${r.product}`}>
+                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD>{r.shiftId ? <Link className="underline" href={href(`pump/shifts/${r.shiftId}`)}>{r.shift}</Link> : r.shift}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.sold}</TD>
                       <TD className="tabular-nums">{r.billed}</TD><TD className="tabular-nums">{r.summary}</TD><TD className="tabular-nums">{r.variance}</TD>
                       <TD className="tabular-nums">{r.summaryAmount}</TD><TD>{r.closedBy}</TD>
                     </TR>
@@ -1445,7 +1591,8 @@ export function PumpReportView() {
           )}
         </Loaded>
       )}
-      <Loaded query={ds}>
+      </>}
+      {dsrOnly && <Loaded query={ds}>
         {(d) => (
           <Card className="overflow-x-auto p-3">
             <div className="mb-2 flex items-center gap-2"><h2 className="font-medium">Daily Stock Register (DSR)</h2>
@@ -1456,7 +1603,7 @@ export function PumpReportView() {
                 <tbody>
                   {d.rows.map((r) => (
                     <TR key={`${r.day}-${r.tank}`} data-dsr={`${r.day}-${r.tank}`}>
-                      <TD>{r.day.split("-").reverse().join("/")}</TD><TD><code>{r.tank}</code> · {r.product}</TD>
+                      <TD>{r.dayId ? <Link className="underline" href={href(`pump/closing?day=${r.dayId}`)}>{r.day.split("-").reverse().join("/")}</Link> : r.day.split("-").reverse().join("/")}</TD><TD><code>{r.tank}</code> · {r.product}</TD>
                       <TD className="tabular-nums">{r.opening ?? "—"}</TD><TD className="tabular-nums">{r.receipts}</TD><TD className="tabular-nums">{r.meter}</TD>
                       <TD className="tabular-nums">{r.testing}</TD><TD className="tabular-nums">{r.testingTransfer ?? "0.000"}</TD><TD className="tabular-nums">{r.sales}</TD><TD className="tabular-nums">{r.book ?? "—"}</TD>
                       <TD className="tabular-nums">{r.closing ?? "—"}</TD><TD className="tabular-nums">{r.variation ?? "—"}</TD><TD className="tabular-nums">{r.variationPct ?? ""}</TD>
@@ -1476,7 +1623,8 @@ export function PumpReportView() {
             )}
           </Card>
         )}
-      </Loaded>
+      </Loaded>}
+      {!dsrOnly && <>
       <CreditStatement from={from} to={to} />
       <Loaded query={mg}>
         {(d) => (
@@ -1512,6 +1660,7 @@ export function PumpReportView() {
           </Card>
         )}
       </Loaded>
+      </>}
     </div>
   );
 }

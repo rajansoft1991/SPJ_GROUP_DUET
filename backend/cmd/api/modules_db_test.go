@@ -60,12 +60,32 @@ func TestBusinessModules(t *testing.T) {
 		}
 		return out
 	}
+	// The modules the menu shows: /me/permissions lists a business module only while it is on for
+	// the company; the menu hides its masters, vouchers and reports otherwise.
+	menuModules := func() []string {
+		var p struct{ Modules []string }
+		if err := json.Unmarshal(w.must(200, "GET", w.base+"/me/permissions", nil), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p.Modules
+	}
+	hasModule := func(code string) bool {
+		for _, m := range menuModules() {
+			if m == code {
+				return true
+			}
+		}
+		return false
+	}
 
 	// 1. Common alone: the build carries the Fuel station and Sample yard, but neither is installed,
 	// so no table of theirs exists and their routes answer "not installed".
 	m := modules()
-	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.1.0" || m["pump"].PackageSchema != 2 || m["yard"].Status != "not_installed" {
+	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.2.0" || m["pump"].PackageSchema != 3 || m["yard"].Status != "not_installed" {
 		t.Fatalf("modules before install: %+v", m)
+	}
+	if hasModule("pump") || hasModule("yard") {
+		t.Fatalf("Common alone: the menu lists a business module: %v", menuModules())
 	}
 	if exists("pump_shifts") || exists("yard_notes") {
 		t.Fatal("a module's tables exist before it is installed")
@@ -89,7 +109,7 @@ func TestBusinessModules(t *testing.T) {
 	if !exists("pump_shifts") || exists("yard_notes") {
 		t.Fatal("pump schema not applied, or yard applied without being asked")
 	}
-	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 2 {
+	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 3 {
 		t.Fatalf("pump installed: %+v", m["pump"])
 	}
 
@@ -113,6 +133,14 @@ func TestBusinessModules(t *testing.T) {
 	}
 	// A permitted branch answers; the other is refused.
 	w.must(200, "GET", w.base+"/pump/setup?branch="+br, nil)
+	if !hasModule("pump") {
+		t.Fatalf("pump on for the company but not in the menu: %v", menuModules())
+	}
+	// A Petroleum master made now must come back after off, remove and reinstall.
+	w.must(201, "POST", w.base+"/pump/dispensers", map[string]any{"branchId": br, "code": "D1", "name": "Synthetic dispenser"})
+	if st, b := w.call("POST", w.base+"/pump/dispensers", map[string]any{"branchId": br2.String(), "code": "D9"}); st != 422 || !strings.Contains(string(b), "where you may set up the pump") {
+		t.Fatalf("dispenser at a branch the module is off at: %d %s", st, b)
+	}
 	if st, b := w.call("GET", w.base+"/pump/setup?branch="+br2.String(), nil); st != 403 || !strings.Contains(string(b), "not switched on at this branch") {
 		t.Fatalf("pump at the other branch: %d %s", st, b)
 	}
@@ -226,10 +254,20 @@ func TestBusinessModules(t *testing.T) {
 	}
 	w.must(204, "PUT", w.base+"/business-modules/pump/branches/"+br, map[string]any{"enabled": true})
 
-	// 6. Off and on again: every record is where it was. Off, the routes refuse.
+	// 6. Off and on again: every record is where it was. Off, the menu drops the module and every
+	// route refuses, masters, vouchers and reports alike, whatever the user's rights.
 	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}})
-	if st, _ := w.call("GET", w.base+"/pump/days?branch="+br, nil); st != 403 {
-		t.Fatalf("pump route while off for the company: %d", st)
+	if hasModule("pump") || !hasModule("yard") {
+		t.Fatalf("menu modules with pump off: %v", menuModules())
+	}
+	for _, path := range []string{"/pump/days?branch=" + br, "/pump/setup?branch=" + br, "/pump/report/dsr?branch=" + br + "&from=" + today + "&to=" + today,
+		"/pump/settlements?branch=" + br, "/pump/report/stock-check?branch=" + br, "/pump/days/" + day + "/vouchers"} {
+		if st, _ := w.call("GET", w.base+path, nil); st != 403 {
+			t.Fatalf("pump route %s while off for the company: %d", path, st)
+		}
+	}
+	if st, _ := w.call("POST", w.base+"/pump/dispensers", map[string]any{"branchId": br, "code": "D2"}); st != 403 {
+		t.Fatalf("pump master write while off: %d", st)
 	}
 	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}})
 	days := func() int {
@@ -314,6 +352,12 @@ func TestBusinessModules(t *testing.T) {
 	w.must(204, "PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}})
 	if n := days(); n != 1 {
 		t.Fatalf("days after reinstall: %d", n)
+	}
+	if b := w.must(200, "GET", w.base+"/pump/setup?branch="+br, nil); !strings.Contains(string(b), `"code":"D1"`) {
+		t.Fatalf("dispenser after reinstall: %s", b)
+	}
+	if !hasModule("pump") || !hasModule("yard") {
+		t.Fatalf("both modules on after reinstall: %v", menuModules())
 	}
 	if n := w.count(`SELECT count(*) FROM audit_log WHERE action IN ('module.install', 'module.remove', 'module.branch')`); n < 5 {
 		t.Fatalf("module audit: %d", n)

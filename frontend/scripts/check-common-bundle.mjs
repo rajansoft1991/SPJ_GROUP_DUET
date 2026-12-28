@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const root = ".next";
-const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Sample yard", "yard/notes"];
+const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Petroleum masters", "Shift and day closing", "Sample yard", "yard/notes"];
 const found = [];
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {

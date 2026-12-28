@@ -315,6 +315,7 @@
   "pump_tanks": "inventory",
   "pump_branches": "inventory",
   "pump_nozzles": "inventory",
+  "pump_dispensers": "inventory",
   "pump_nozzle_tanks": "inventory",
   "pump_rates": "inventory",
   "pump_days": "inventory",

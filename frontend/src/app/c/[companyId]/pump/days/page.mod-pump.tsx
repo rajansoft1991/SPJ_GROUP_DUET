@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { PumpDaysView } from "@/components/pump/pump";
 
-export const metadata: Metadata = { title: "Pump days" };
+export const metadata: Metadata = { title: "Pump days and shifts" };
 
 // Drawn from the user's permissions, which load in the browser; the server cannot pre-render it.
 export const instant = false;
