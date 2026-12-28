@@ -414,6 +414,107 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	}
 }
 
+// TestGeo01SourceIdentity keeps official rows that share a name when the source codes differ, keeps
+// a numeric police score, and still sends a repeated code, a repeated LGD code and a shared district
+// name to conflict. Coordinate post offices are listed with parent and PIN.
+func TestGeo01SourceIdentity(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID string `json:"id"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID})
+	create("blocks", map[string]any{"code": "BLK1", "name": "Chainpur", "parentId": pal.ID})
+
+	pkg := geoPackage(t, map[string]string{
+		"07-villages-panchayats.csv": "code,name,parent_code,state_code,lgd_code,record_type\n" +
+			"V-1,Rampur,BLK1,JH,11,VILLAGE\nV-2,Rampur,BLK1,JH,12,VILLAGE\nGP-1,Rampur,BLK1,JH,11,PANCHAYAT\nV-1,Rampur again,BLK1,JH,13,VILLAGE\n",
+		"06-towns-cities.csv": "code,name,parent_code,state_code,lgd_code\nT1,Medininagar,PALAMU,JH,21\nT2,Medininagar,PALAMU,JH,22\n",
+		"08-police-stations.csv": "code,name,parent_code,state_code,source,confidence\n" +
+			"PS1,Chainpur thana,PALAMU,JH,State police map,0.87\nPS2,Bad score,PALAMU,JH,State police map,HIGHISH\n",
+		"09-post-offices.csv": "code,name,parent_code,state_code,pin,link_basis\n" +
+			"PO1,Daltonganj,PALAMU,JH,822101,COORDINATE\nPO2,Daltonganj,PALAMU,JH,822102,OFFICIAL\n",
+		"03-districts.csv": "code,name,parent_code,state_code,short_code,lgd_code\nPALAMU2,Palamu,JH,JH,JH-PL2,348\nLATEHAR,Latehar,JH,JH,JH-LAT,349\nLATEHAR2,Latehar,JH,JH,JH-LT2,350\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Additions, Conflicts int
+			Notes                []struct{ Code, Reason, Confidence string }
+			CoordinateNotes      []struct{ Code, Name, Parent, Pin, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 9 || imp.Summary.Conflicts != 4 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	reasons := map[string]string{}
+	for _, n := range imp.Summary.Notes {
+		reasons[n.Code] = n.Reason
+		if n.Code == "PS1" && n.Confidence != "0.87" {
+			t.Fatalf("numeric confidence: %+v", n)
+		}
+	}
+	if !strings.Contains(reasons["V-1"], "never renames") || !strings.Contains(reasons["PS2"], "numeric") || !strings.Contains(reasons["LATEHAR2"], "same name") || !strings.Contains(reasons["PALAMU2"], "same name") {
+		t.Fatalf("conflict reasons: %+v", reasons)
+	}
+	if len(imp.Summary.CoordinateNotes) != 1 || imp.Summary.CoordinateNotes[0].Code != "PO1" || imp.Summary.CoordinateNotes[0].Parent != "PALAMU" || imp.Summary.CoordinateNotes[0].Pin != "822101" {
+		t.Fatalf("coordinate identity: %+v", imp.Summary.CoordinateNotes)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'village' AND lower(name) = 'rampur'`) != 3 {
+		t.Fatal("same-name village, second village and panchayat were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'town' AND lower(name) = 'medininagar'`) != 2 {
+		t.Fatal("same-name towns were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'post_office' AND lower(name) = 'daltonganj'`) != 2 {
+		t.Fatal("same-name post offices were not kept")
+	}
+	var score string
+	if err := w.pool.QueryRow(t.Context(), `SELECT confidence FROM reference_entries WHERE code = 'PS1'`).Scan(&score); err != nil || score != "0.87" {
+		t.Fatalf("stored score %q %v", score, err)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PS2', 'PALAMU2', 'LATEHAR2')`) != 0 {
+		t.Fatal("a conflict row was written")
+	}
+	n := w.count(`SELECT count(*) FROM reference_entries`)
+	st, b = w.upload(base, pkg)
+	var again struct {
+		ID      string                               `json:"id"`
+		SHA256  string                               `json:"sha256"`
+		Summary struct{ Additions, Enrichments int } `json:"summary"`
+	}
+	decode(b, &again)
+	if st != http.StatusCreated || again.Summary.Additions != 0 || again.Summary.Enrichments != 0 {
+		t.Fatalf("repeat preview: %d %+v", st, again.Summary)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", map[string]string{"sha256": again.SHA256})
+	if w.count(`SELECT count(*) FROM reference_entries`) != n {
+		t.Fatal("repeat apply changed the masters")
+	}
+}
+
 var geoClient *http.Client
 
 // geoLogin signs in again as the synthetic super admin, for multipart uploads.

@@ -12,6 +12,10 @@ package masters
 //   - parents resolve in order: country, states, districts, sub-districts, blocks, towns, villages
 //     and panchayats, police stations, post offices. The existing IN country and exact code matches
 //     are reused; a row is never matched by a similar name
+//   - a village, panchayat, town or post office keeps its own source code when another row under the
+//     same parent has the same official name. Other catalogues still treat that shared name as a
+//     conflict. The same code twice, or the same LGD code, stays a conflict
+//   - police confidence keeps HIGH, MEDIUM and LOW, and also keeps a numeric score from the source
 //   - an import fills only empty fields. A stored value that differs, a different parent, a
 //     different name, a missing or bad parent, or a short code or LGD code used twice is a conflict
 //     and is not written. Manual values, ids and the links that point at them stay as they are
@@ -52,9 +56,16 @@ const (
 var geoBatch = 2000
 
 var (
-	shortCodePat = regexp.MustCompile(`^[A-Z]{2}-[A-Z0-9]{1,10}$`)
-	lgdPat       = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	shortCodePat    = regexp.MustCompile(`^[A-Z]{2}-[A-Z0-9]{1,10}$`)
+	lgdPat          = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	confidenceScore = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
 )
+
+// sameOfficialName reports catalogues whose official rows may share a name under one parent when
+// the source codes differ. Identity stays the source code.
+func sameOfficialName(cat string) bool {
+	return cat == "village" || cat == "town" || cat == "post_office"
+}
 
 // geoOrder is the apply order of the geography catalogues.
 var geoOrder = []string{"country", "state", "district", "sub_district", "block", "town", "village", "police_station", "post_office"}
@@ -451,6 +462,8 @@ type GeoNote struct {
 	Source     string `json:"source,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 	LinkBasis  string `json:"linkBasis,omitempty"`
+	Parent     string `json:"parent,omitempty"`
+	Pin        string `json:"pin,omitempty"`
 }
 
 // GeoApplied is the result written by apply, counted from the staged rows after the last batch.
@@ -473,6 +486,7 @@ type GeoSummary struct {
 	Review          int            `json:"review"`
 	CoordinateLinks int            `json:"coordinateLinks"`
 	Notes           []GeoNote      `json:"notes"`
+	CoordinateNotes []GeoNote      `json:"coordinateNotes,omitempty"`
 	Applied         *GeoApplied    `json:"applied,omitempty"`
 }
 
@@ -660,11 +674,16 @@ func metaOf(r geoRow) (map[string]string, string) {
 	if v := m["lgd_code"]; v != "" && !lgdPat.MatchString(v) {
 		return nil, "lgd_code must be the official LGD code, digits only."
 	}
-	if v := strings.ToUpper(m["confidence"]); v != "" {
-		if v != "HIGH" && v != "MEDIUM" && v != "LOW" {
-			return nil, "confidence must be HIGH, MEDIUM or LOW."
+	if v := strings.TrimSpace(m["confidence"]); v != "" {
+		u := strings.ToUpper(v)
+		switch {
+		case u == "HIGH" || u == "MEDIUM" || u == "LOW":
+			m["confidence"] = u
+		case confidenceScore.MatchString(v):
+			m["confidence"] = v
+		default:
+			return nil, "confidence must be HIGH, MEDIUM, LOW or a numeric score."
 		}
-		m["confidence"] = v
 	}
 	if v := strings.ToUpper(m["link_basis"]); v != "" {
 		if v != "OFFICIAL" && v != "COORDINATE" {
@@ -736,7 +755,7 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 		}
 	}
 	if !live {
-		if other, ok := l.byName[r.Catalogue+"|"+r.Parent+"|"+strings.ToLower(r.Name)]; ok {
+		if other, ok := l.byName[r.Catalogue+"|"+r.Parent+"|"+strings.ToLower(r.Name)]; ok && !sameOfficialName(r.Catalogue) {
 			return "CONFLICT", "The same name is already saved under this parent as " + other + ". Match it by hand; an import never merges by name.", m
 		}
 		return "ADD", "", m
@@ -881,10 +900,14 @@ func planPackage(src *geoSource, live *geoLive, stage func(seq int, r geoRow, ac
 		}
 		if m["link_basis"] == "COORDINATE" {
 			sum.CoordinateLinks++
+			if len(sum.CoordinateNotes) < geoSample {
+				sum.CoordinateNotes = append(sum.CoordinateNotes, GeoNote{File: r.File, Line: r.Line, Catalogue: r.Catalogue, Code: r.Code, Name: r.Name, Action: action, Reason: reason,
+					Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"], Parent: r.Parent, Pin: m["ref"]})
+			}
 		}
 		if (action == "CONFLICT" || action == "REVIEW" || m["link_basis"] == "COORDINATE" || r.Catalogue == "police_station" && m["source"] != "") && len(sum.Notes) < geoSample {
 			sum.Notes = append(sum.Notes, GeoNote{File: r.File, Line: r.Line, Catalogue: r.Catalogue, Code: r.Code, Name: r.Name, Action: action, Reason: reason,
-				Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"]})
+				Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"], Parent: r.Parent, Pin: m["ref"]})
 		}
 		if stage != nil {
 			return stage(seq, r, action, reason, m)

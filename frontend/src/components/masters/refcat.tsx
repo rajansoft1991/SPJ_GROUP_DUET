@@ -244,7 +244,7 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                             {e.source && (
                               <div className="text-[0.75rem] text-muted-foreground">
                                 Source: {e.source}
-                                {e.confidence ? ` · confidence ${e.confidence.toLowerCase()}` : ""}
+                                {e.confidence ? ` · confidence ${/^[0-9]/.test(e.confidence) ? e.confidence : e.confidence.toLowerCase()}` : ""}
                               </div>
                             )}
                             {e.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Placed under its district by coordinates</div>}

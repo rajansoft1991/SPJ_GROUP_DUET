@@ -21,9 +21,14 @@ import { useMasterScope } from "./scope";
  * api -geography-preview command.
  */
 type Count = { state: string; catalogue: string; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number };
-type Note = { file: string; line: number; catalogue: string; code: string; name: string; action: string; reason: string; source?: string; confidence?: string; linkBasis?: string };
+type Note = { file: string; line: number; catalogue: string; code: string; name: string; action: string; reason: string; source?: string; confidence?: string; linkBasis?: string; parent?: string; pin?: string };
 type Applied = { added: number; existingEnriched: number; skippedConflict: number };
-type Summary = { files: Record<string, number>; reports?: Record<string, number>; counts: Count[]; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number; coordinateLinks: number; notes: Note[]; applied?: Applied };
+type Summary = { files: Record<string, number>; reports?: Record<string, number>; counts: Count[]; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number; coordinateLinks: number; notes: Note[]; coordinateNotes?: Note[]; applied?: Applied };
+
+function confidenceLabel(v?: string) {
+  if (!v) return "";
+  return /^[0-9]/.test(v) ? v : v.toLowerCase();
+}
 type GeoImport = { id: string; package: string; sha256: string; status: string; summary: Summary; rowsTotal: number; rowsDone: number; createdAt: string; createdBy: string | null; appliedAt: string | null; appliedBy: string | null };
 
 const STATUS: Record<string, string> = { PREVIEWED: "Previewed, not applied", APPLYING: "Apply interrupted; apply again to resume", APPLIED: "Applied", REFUSED: "Refused" };
@@ -90,7 +95,7 @@ function ImportBody() {
           <>
             {d.canApply ? (
               <Card className="space-y-3 p-4">
-                <Field label="Package ZIP" htmlFor="geo-package" hint="Up to 512 MB. For the full India package use the api -geography-preview command on the server.">
+                <Field label="Package ZIP" htmlFor="geo-package" hint="Up to 512 MB. The browser request stops after 60 seconds. For the full India package use api -geography-preview, then api -geography-apply, on the server.">
                   <Input id="geo-package" type="file" accept=".zip" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
                 </Field>
                 <Button disabled={!file} loading={preview.isPending} onClick={() => preview.mutate()}>
@@ -213,6 +218,42 @@ function PreviewCard({ imp, canApply, applying, onApply }: { imp: GeoImport; can
           </tbody>
         </Table>
       </div>
+      {(s.coordinateNotes?.length ?? 0) > 0 && (
+        <div className="overflow-x-auto">
+          <h3 className="text-sm font-semibold">Post offices linked by coordinates (first {s.coordinateNotes!.length})</h3>
+          <Table>
+            <THead>
+              <tr>
+                <TH>File and line</TH>
+                <TH>Entry</TH>
+                <TH>Parent and PIN</TH>
+                <TH>Result</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {s.coordinateNotes!.map((n) => (
+                <TR key={`coord|${n.file}|${n.line}`}>
+                  <TD className="whitespace-nowrap">
+                    {n.file}:{n.line}
+                  </TD>
+                  <TD>
+                    <span className="font-mono">{n.code}</span> {n.name}
+                  </TD>
+                  <TD>
+                    {n.parent || "—"}
+                    {n.pin ? ` · PIN ${n.pin}` : ""}
+                  </TD>
+                  <TD>
+                    {n.action === "REVIEW" ? "Review only" : n.action === "CONFLICT" ? "Conflict" : n.action === "ADD" ? "Add" : n.action === "ENRICH" ? "Fill empty" : "Existing"}
+                    {n.reason && <div className="text-[0.75rem] text-muted-foreground">{n.reason}</div>}
+                    <div className="text-[0.75rem] text-muted-foreground">Linked by coordinates</div>
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      )}
       {s.notes.length > 0 && (
         <div className="overflow-x-auto">
           <h3 className="text-sm font-semibold">Conflicts, review rows, police map entries and coordinate links (first {s.notes.length})</h3>
@@ -237,11 +278,11 @@ function PreviewCard({ imp, canApply, applying, onApply }: { imp: GeoImport; can
                   <TD>
                     {n.action === "REVIEW" ? "Review only" : n.action === "CONFLICT" ? "Conflict" : n.action === "ADD" ? "Add" : n.action === "ENRICH" ? "Fill empty" : "Existing"}
                     {n.reason && <div className="text-[0.75rem] text-muted-foreground">{n.reason}</div>}
-                    {n.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Linked by coordinates</div>}
+                    {n.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Linked by coordinates{n.parent ? ` · ${n.parent}` : ""}{n.pin ? ` · PIN ${n.pin}` : ""}</div>}
                   </TD>
                   <TD>
                     {n.source ?? "—"}
-                    {n.confidence ? ` · ${n.confidence.toLowerCase()}` : ""}
+                    {n.confidence ? ` · ${confidenceLabel(n.confidence)}` : ""}
                   </TD>
                 </TR>
               ))}

@@ -2,7 +2,9 @@
 
 The geography masters stay in `reference_entries` (migration 00098): one record per Group of
 Companies, the same in every company, branch and financial year. Migration `00109_india_geography.sql`
-adds fields and the import record. Nothing is seeded.
+adds fields and the import record. Migration `00110_geography_source_identity.sql` keeps two villages,
+panchayats, towns or post offices that share an official name when their source codes differ, and
+stores a numeric police confidence beside `HIGH`, `MEDIUM` and `LOW`. Nothing is seeded.
 
 ## Fields
 
@@ -10,7 +12,7 @@ adds fields and the import record. Nothing is seeded.
 |---|---|
 | States and union territories | State type `STATE` or `UNION_TERRITORY`; capital and capital role; optional additional capital with its own role; LGD code |
 | Districts | District short code such as `JH-PAL` or `BR-AUR`, fixed once saved and searchable; LGD code |
-| Other geography lists | LGD code; source and confidence (`HIGH`, `MEDIUM`, `LOW`) for entries from a mapped source such as a police map; link basis `OFFICIAL` or `COORDINATE` for the district a post office is filed under |
+| Other geography lists | LGD code; source and confidence (`HIGH`, `MEDIUM`, `LOW`, or the original numeric score) for entries from a mapped source such as a police map; link basis `OFFICIAL` or `COORDINATE` for the district a post office is filed under |
 
 Existing keys, GST state codes, PINs, ids, aliases, parents and the address links that point at
 them are unchanged. Search finds a district by code, short code, LGD code, name or other name. The
@@ -46,11 +48,14 @@ not use that limit.
 
 - Screen: Master Dashboard, **India geography import**. Upload the ZIP, read the preview, then Apply.
   Uploads are limited to 512 MB.
-- Full package, on the server with the API's environment:
+- Full package, on the server with the API's environment. The HTTP write timeout is 60 seconds, so a
+  browser preview of the full ZIP can stop while the server is still reading it. The command does not
+  use that timeout:
   `api -geography-preview SPJ-GEOGRAPHY-INDIA-2026.zip -group SPJG` prints the preview and writes
-  nothing to the masters.   `api -geography-apply SPJ-GEOGRAPHY-INDIA-2026.zip -group SPJG
+  nothing to the masters. `api -geography-apply SPJ-GEOGRAPHY-INDIA-2026.zip -group SPJG
   -geography-operator "Name"` applies the preview already made for that package and group. Apply
-  without that preview is refused. The screen sends the preview SHA-256 with Apply.
+  without that preview is refused. If apply is interrupted, run the same apply command again; it
+  resumes. The screen sends the preview SHA-256 with Apply.
 - Both need Create and Edit on Geography given at the group itself. Every preview, batch and apply is
   audited (`master.geography_import_*`, and `master.reference_created` or `master.reference_updated`
   per row).
@@ -60,13 +65,17 @@ Rules:
 - Parents resolve in order: country, states, districts, sub-districts, blocks, towns, villages and
   panchayats, police stations, post offices.
 - The existing `IN` country and exact code matches are reused. A row is never matched or merged by a
-  similar name; the same name under the same parent with another code is a conflict.
+  similar name. A village, panchayat, town or post office with its own source code is kept when
+  another row under the same parent has the same official name. Other catalogues still treat that
+  shared name as a conflict. The same code twice stays a conflict.
+- Police confidence keeps `HIGH`, `MEDIUM` and `LOW`, and also keeps a numeric score from the source.
 - An import fills only empty fields. A different saved name, parent, GST code, PIN, short code or
   other value is a conflict: the saved value, id and links stay.
 - A missing, inactive or wrong parent, a bad code, PIN or short code, or a short code or LGD code used
   twice is a conflict. Conflicts are not written.
 - The preview counts additions, existing rows, enrichments, conflicts and review rows per state and
-  list, shows police map entries with source and confidence, and counts links placed by coordinates.
+  list, shows police map entries with source and confidence, and lists post offices linked by
+  coordinates with their code, name, parent and PIN, even when the conflict sample is already full.
 - A parent or a row may be named by one saved alias. An alias that matches more than one saved row
   is a conflict. An exact code match keeps the saved id.
 - Apply runs in batches of 2,000 rows and records progress. An interrupted apply resumes with Apply
@@ -76,9 +85,11 @@ Rules:
 
 ## Migration order
 
-`#124` is on main `10c29a6` and ends at `00107`. This branch keeps `00109` and upgrades that main
-107→109. `00108` stays on the demo branch (`#126`) and is not required. A database still at 104
-applies `00105`–`00107` and then `00109`. A later lower migration is applied, not skipped.
+`#124` is on main `10c29a6` and ends at `00107`. This branch keeps `00109`, adds `00110`, and
+upgrades that main 107→110. `00108` stays on the demo branch (`#126`) and is not required. A database
+still at 104 applies `00105`–`00107`, then `00109` and `00110`. A later lower migration is applied,
+not skipped. Rolling `00110` back restores the old name index and confidence check, and fails if a
+shared official name or a numeric confidence is already saved.
 
 ## Operator steps for the later live import
 

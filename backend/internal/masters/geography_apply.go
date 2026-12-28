@@ -636,12 +636,15 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 		shortTaken := p.meta["short_code"] != "" && shorts[p.meta["short_code"]]
 		lgdKey := p.cat + "|" + p.meta["record_type"] + "|" + p.meta["lgd_code"]
 		lgdTaken := p.meta["lgd_code"] != "" && lgds[lgdKey]
-		if !parentOK || existing[key] || names[nameKey] || seen[key] || shortTaken || lgdTaken {
+		nameTaken := names[nameKey] && !sameOfficialName(p.cat)
+		if !parentOK || existing[key] || nameTaken || seen[key] || shortTaken || lgdTaken {
 			rest = append(rest, p)
 			continue
 		}
 		seen[key] = true
-		names[nameKey] = true
+		if !sameOfficialName(p.cat) {
+			names[nameKey] = true
+		}
 		if p.meta["short_code"] != "" {
 			shorts[p.meta["short_code"]] = true
 		}
