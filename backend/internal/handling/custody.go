@@ -117,13 +117,18 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		Party       string    `json:"party"`
 		VendorOrder *string   `json:"vendorOrder"`
 		Cancelled   *string   `json:"cancelReason"`
+		Value       *string   `json:"goodsValue"`
+		Eway        *string   `json:"ewayBillNo"`
+		Consignee   *string   `json:"consigneeGstin"`
+		VendorGSTIN string    `json:"vendorGstin"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
 		if !q.branchAllowed(ResJob, authz.View, branch) {
 			return errNoAccess
 		}
-		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason
+		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason,
+			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, '')
 			FROM handling_godown_issues g JOIN handling_sites s ON s.id = g.godown_id JOIN customers cu ON cu.id = g.customer_id
 			WHERE g.branch_id = $1 ORDER BY g.issue_date DESC, g.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -131,7 +136,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled)
+			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN)
 		})
 		return err
 	})
@@ -147,6 +152,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		BranchID, GodownID, CustomerID, Goods, IssueDate, Quantity, TruckNo, Party, VendorOrder string
+		GoodsValue, EwayBillNo, ConsigneeGstin                                                  string
 		Bags                                                                                    *int
 	}
 	if !httpx.Decode(w, r, &in) {
@@ -187,6 +193,12 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		f["bags"] = "Give the bags, or leave it empty."
 	}
 	order := optText(in.VendorOrder)
+	value := goodsValue(in.GoodsValue, f)
+	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
+	eway := optText(in.EwayBillNo)
+	if eway != nil && !ewayRe.MatchString(*eway) {
+		f["ewayBillNo"] = "An e-way bill number has 12 digits."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -206,6 +218,9 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		if err := storageLock(q, tx, branch, cust, day); err != nil {
 			return err
 		}
+		if err := checkEway(q, tx, value, eway, uuid.Nil); err != nil {
+			return err
+		}
 		// No more than is held that day, and nothing that later days still need.
 		balance, err := custodyAvailable(q, tx, branch, godown, cust, goods, day)
 		if err != nil {
@@ -214,9 +229,10 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		if qty > balance {
 			return fieldErrors{"quantity": "On " + day.Format("02/01/2006") + " the godown can give out only " + q3(max(balance, 0)) + " MT of this vendor's " + goods + "."}
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_godown_issues (company_id, branch_id, godown_id, customer_id, goods, issue_date, quantity, bags, truck_no, party, vendor_order, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12) RETURNING id`,
-			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_godown_issues (company_id, branch_id, godown_id, customer_id, goods, issue_date, quantity, bags, truck_no, party, vendor_order, created_by,
+			goods_value, eway_bill_no, consignee_gstin)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13::numeric / 100, $14, $15) RETURNING id`,
+			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID, value, eway, consignee).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "godown_issued", "handling_godown_issue", id.String(), map[string]any{"godown": godown, "vendor": cust, "goods": goods, "quantity": q3(qty), "truck": truck})

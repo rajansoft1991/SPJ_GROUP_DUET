@@ -46,14 +46,14 @@ type Setup = {
   settings: { labourItemId: string | null; hireItemId: string | null; demurrageItemId: string | null; wharfageItemId: string | null; railwaySupplierId: string | null; railwaySupplier: string | null } | null;
 };
 type Job = {
-  id: string; no: number; branchId: string; contractId: string; contract: string; customer: string; siteId: string; site: string; rrNo: string;
+  id: string; no: number; branchId: string; contractId: string; contract: string; customer: string; customerGstin?: string; siteId: string; site: string; rrNo: string;
   placedAt: string; releasedAt: string | null; freeHours: number; hoursAtSiding: string | null; lateHours: string | null; status: string; cancelReason: string | null;
   closedBy: string | null; invoiceId: string | null; invoiceNo: string | null; invoiceTotal: string | null; version: number;
   wagons: { id: string; wagonNo: string; goods: string; rrQty: string; rrBags: number | null; direct: string; indirect: string; balance: string }[];
   unloads: { id: string; date: string; wagonNo: string; goods: string; gang: string; operation: string; quantity: string; bags: number | null; damagedBags?: number; wages: string; wageRate: string | null; wageBasis: string | null; labourEntryNo: string | null }[];
   loads: { id: string; date: string; truckNo: string; goods: string; source: string; quantity: string; bags: number | null; toKind: string; to: string; transport: boolean; km: string | null; challanNo: string | null;
     hire: string | null; hiredFrom: string | null; hireEntryNo: string | null; hireBasis?: string | null; grossWt?: string | null; tareWt?: string | null; driver?: string | null;
-    ewayBillNo?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receiptNote?: string | null; transitShort?: string | null }[];
+    ewayBillNo?: string | null; goodsValue?: string | null; consigneeGstin?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receiptNote?: string | null; transitShort?: string | null }[];
   position: { goods: string; rrQty: string; direct: string; indirect: string; inWagons: string; fromWagon: string; fromPlatform: string; onPlatform: string; directOpen: string; toGodown: string; toParty: string }[];
   bill: { kind: string; service: string; basis: string; quantity: string; rate: string; amount: string; rcm: boolean }[];
   transportInvoiceId: string | null; transportInvoiceNo: string | null; transportInvoiceTotal: string | null; transportGst: string;
@@ -69,6 +69,7 @@ const KIND: Record<string, string> = { rake_point: "Rake point", warehouse: "War
 const OP: Record<string, string> = { direct: "Direct", indirect: "Indirect" };
 const BASIS: Record<string, string> = { MT: "a tonne", BAG: "a bag", MTKM: "a tonne-km", TRIP: "a trip", NOS: "a unit", MTDAY: "a tonne a day", MTMONTH: "a tonne a month" };
 const UNIT: Record<string, string> = { MT: "MT", BAG: "bags", MTKM: "MT-km", TRIP: "trips", NOS: "units", MTDAY: "tonne-days", MTMONTH: "tonne-months" };
+const addDays = (iso: string, n: number) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const dmy = (v: string | null | undefined) => (v ? v.split("-").reverse().join("/") : "—");
 const VKIND: Record<string, string> = { own: "Own", transporter: "Local transporter's", direct: "Direct (owner)", vendor: "Vendor's" };
 const RLY: Record<string, string> = { demurrage: "Demurrage", wharfage: "Wharfage" };
@@ -376,7 +377,7 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
           <Field label="Transport GST" htmlFor="hc-gst" error={fe.transportGst}>
             <Select id="hc-gst" value={f.transportGst} onChange={(e) => setF({ ...f, transportGst: e.target.value })}>
               <option value="forward">GST charged on the bill (service item rate)</option>
-              <option value="rcm">GTA under reverse charge (vendor pays 5%)</option>
+              <option value="rcm">GTA under reverse charge (vendor pays 5%; vendor must have a GSTIN)</option>
             </Select>
           </Field>
           {d.services.filter((s) => s.active).map((s) => {
@@ -407,12 +408,13 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
 // A vehicle's papers: the dates they are valid to, and any that ran out.
 function Papers({ v }: { v: Setup["vehicles"][number] }) {
   const now = today();
+  const soon = addDays(now, 15);
   const list: [string, string | null | undefined][] = [["Insurance", v.insuranceUpto], ["Fitness", v.fitnessUpto], ["Permit", v.permitUpto], ["PUC", v.pucUpto]];
   const given = list.filter(([, d]) => d);
   if (given.length === 0) return <div className="text-xs text-muted-foreground">Papers not entered.</div>;
   return (
     <div className="text-xs text-muted-foreground" data-papers={v.vehicleNo}>
-      {given.map(([k, d]) => <span key={k} className={`mr-2 ${d! < now ? "font-medium text-destructive" : ""}`}>{k} to {dmy(d)}{d! < now ? " (ran out)" : ""}</span>)}
+      {given.map(([k, d]) => <span key={k} className={`mr-2 ${d! < now ? "font-medium text-destructive" : d! <= soon ? "font-medium text-amber-600" : ""}`}>{k} to {dmy(d)}{d! < now ? " (ran out)" : d! <= soon ? " (renew soon)" : ""}</span>)}
     </div>
   );
 }
@@ -584,6 +586,7 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
               {j.invoiceNo && <span className="text-sm">Invoice {j.invoiceNo} · ₹{j.invoiceTotal}</span>}
               {j.transportInvoiceNo && <span className="text-sm">Transport bill (RCM) {j.transportInvoiceNo} · ₹{j.transportInvoiceTotal}</span>}
               <Link className="text-sm underline" href={href("handling/rakes")}>All rakes</Link>
+              <Link className="text-sm underline" href={href(`handling/rakes/${j.id}/statement`)}>Rake statement for the vendor</Link>
             </div>
             {open && j.problems.length > 0 && <Alert tone="info" title="Before the rake can close">{j.problems.map((p) => <div key={p}>{p}</div>)}</Alert>}
             <Card className="overflow-x-auto p-3">
@@ -710,7 +713,8 @@ function RailwayCharges({ jobId, job: j }: { jobId: string; job: Job }) {
       {j.status !== "cancelled" && can(perms, "handling.job", "APPROVE") && <QuickForm id="rk-rly" button="Add railway charge" submit={(b) => call(`jobs/${jobId}/railway-charges`, "POST", b)} onDone={refresh} fields={[
         { name: "kind", label: "Charge", type: "select", options: [{ value: "demurrage", label: "Demurrage" }, { value: "wharfage", label: "Wharfage" }] },
         { name: "chargeDate", label: "Date", type: "date", initial: today() },
-        { name: "units", label: "Wagons (demurrage) or tonnes (wharfage)" }, { name: "period", label: "Hours or days", initial: "1" },
+        { name: "units", label: "Wagons (demurrage) or tonnes (wharfage)", initial: j.railwayOverHours ? String(j.wagons.length) : "" },
+        { name: "period", label: "Hours or days", initial: j.railwayOverHours ?? "1" },
         { name: "rate", label: "Rate ₹ (circular)" }, { name: "circular", label: "Circular no" }, { name: "receiptNo", label: "Railway receipt no" },
       ]} />}
     </Card>
@@ -805,10 +809,10 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
   const setup = useHandling<Setup>(`setup?branch=${job.branchId}`);
   const d = setup.data;
   const [f, setF] = useState({ loadDate: today(), goods: "", source: "wagon", quantity: "", bags: "", toKind: "godown", godownId: "", party: "", vehicleId: "", truckNo: "", distanceId: "", transport: true, challanNo: "",
-    grossWt: "", tareWt: "", driver: "", ewayBillNo: "" });
+    grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "", consigneeGstin: "" });
   const save = useMutation({
     mutationFn: () => call(`jobs/${jobId}/loads`, "POST", { ...f, bags: f.bags ? Number(f.bags) : null }),
-    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "", grossWt: "", tareWt: "", driver: "", ewayBillNo: "" }); refresh(); },
+    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "", grossWt: "", tareWt: "", driver: "", ewayBillNo: "", goodsValue: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
@@ -866,6 +870,8 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
       <Field label="Tare weight (MT)" htmlFor="al-tare" error={fe.tareWt}><Input id="al-tare" value={f.tareWt} onChange={(e) => setF({ ...f, tareWt: e.target.value })} /></Field>
       <Field label="Driver" htmlFor="al-driver" error={fe.driver}><Input id="al-driver" value={f.driver} onChange={(e) => setF({ ...f, driver: e.target.value })} /></Field>
       <Field label="E-way bill no" htmlFor="al-eway" error={fe.ewayBillNo}><Input id="al-eway" value={f.ewayBillNo} onChange={(e) => setF({ ...f, ewayBillNo: e.target.value })} /></Field>
+      <Field label="Goods value ₹ (vendor's)" htmlFor="al-value" error={fe.goodsValue}><Input id="al-value" value={f.goodsValue} onChange={(e) => setF({ ...f, goodsValue: e.target.value })} /></Field>
+      {f.toKind === "party" && <Field label="Party's GSTIN" htmlFor="al-cgst" error={fe.consigneeGstin}><Input id="al-cgst" value={f.consigneeGstin} onChange={(e) => setF({ ...f, consigneeGstin: e.target.value.toUpperCase() })} /></Field>}
       <div className="flex items-end"><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save truck</Button></div>
     </div>
   );
@@ -877,7 +883,8 @@ type Custody = {
   platform: { jobId: string; jobNo: number; rrNo: string; vendor: string; goods: string; quantity: string }[];
   godowns: { godownId: string; godown: string; customerId: string; vendor: string; goods: string; received: string; delivered: string; balance: string; bags?: number | null }[];
 };
-type Issue = { id: string; date: string; godown: string; vendor: string; goods: string; quantity: string; bags: number | null; truckNo: string; party: string; vendorOrder: string | null; cancelReason?: string | null };
+type Issue = { id: string; date: string; godown: string; vendor: string; goods: string; quantity: string; bags: number | null; truckNo: string; party: string; vendorOrder: string | null; cancelReason?: string | null;
+  goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string };
 type Move = { id: string; date: string; kind: "transfer" | "shortage" | "excess"; vendor: string; goods: string; from: string | null; to: string | null; quantity: string; bags: number | null; truckNo: string | null; reason: string; cancelReason: string | null };
 const MOVE: Record<string, string> = { transfer: "Shifted", shortage: "Found short", excess: "Found in excess" };
 
@@ -920,6 +927,7 @@ export function HandlingCustodyView() {
                   { name: "goods", label: "Goods", type: "select", options: [...new Set(d.godowns.map((g) => g.goods))].map((g) => ({ value: g, label: g })) },
                   { name: "issueDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
                   { name: "truckNo", label: "Truck no", upper: true }, { name: "party", label: "To party" }, { name: "vendorOrder", label: "Vendor's order / DO no" },
+                  { name: "consigneeGstin", label: "Party's GSTIN", upper: true }, { name: "goodsValue", label: "Goods value ₹ (vendor's)" }, { name: "ewayBillNo", label: "E-way bill no" },
                 ]} />
               )}
             </Card>
@@ -998,7 +1006,8 @@ export function HandlingDeliveryChallanView({ issueId }: { issueId: string }) {
         const i = d.issues.find((x) => x.id === issueId);
         if (!i) return <Alert tone="error" title="Not found">This delivery is not at this branch.</Alert>;
         const rows: [string, string][] = [["Date", dmy(i.date)], ["From", i.godown], ["Vendor (owner of the goods)", i.vendor], ["Vendor's order / DO", i.vendorOrder ?? "—"],
-          ["Goods", i.goods], ["Quantity", `${i.quantity} MT${i.bags ? `, ${i.bags} bags` : ""}`], ["Truck", i.truckNo], ["To party", i.party]];
+          ["Goods", i.goods], ["Quantity", `${i.quantity} MT${i.bags ? `, ${i.bags} bags` : ""}`], ["Truck", i.truckNo], ["To party", `${i.party}${i.consigneeGstin ? `, GSTIN ${i.consigneeGstin}` : ""}`],
+          ["Vendor's GSTIN", i.vendorGstin || "—"], ["Goods value", i.goodsValue ? `₹${i.goodsValue}` : "—"], ["E-way bill no", i.ewayBillNo ?? "—"]];
         return (
           <div className="mx-auto max-w-2xl space-y-4 print:max-w-none" data-delivery={i.id}>
             <div className="text-center">
@@ -1196,6 +1205,57 @@ export function HandlingRakeRoute() {
   return <HandlingRakeView jobId={jobId} />;
 }
 
+// ---------- Rake statement for the vendor ----------
+
+/** A printable statement of a rake for the vendor: wagons against the RR, damaged bags, every truck
+ * with where it went and what arrived, and the bill. */
+export function HandlingRakeStatementView({ jobId }: { jobId: string }) {
+  const { company } = useCompany();
+  const allowed = useAllowed("handling.job");
+  const q = useHandling<Job>(`jobs/${jobId}`, allowed);
+  if (!allowed) return <NoAccess />;
+  return (
+    <Loaded query={q}>
+      {(j) => (
+        <div className="mx-auto max-w-4xl space-y-4 print:max-w-none" data-statement={j.no}>
+          <div className="text-center">
+            <h1 className="text-lg font-semibold">{company.name}</h1>
+            <p className="text-sm">Rake statement · rake {j.no}, RR {j.rrNo}</p>
+            <p className="text-xs text-muted-foreground">{j.customer}{j.customerGstin ? ` (GSTIN ${j.customerGstin})` : ""} · {j.site} · placed {showTime(j.placedAt)}, released {showTime(j.releasedAt)}</p>
+          </div>
+          <Table>
+            <THead><tr><TH>Wagon</TH><TH>Goods</TH><TH>RR MT</TH><TH>RR bags</TH><TH>Direct</TH><TH>Indirect</TH><TH>Short / excess</TH></tr></THead>
+            <tbody>{j.wagons.map((w) => <TR key={w.id}><TD>{w.wagonNo}</TD><TD>{w.goods}</TD><TD className="tabular-nums">{w.rrQty}</TD><TD className="tabular-nums">{w.rrBags ?? "—"}</TD>
+              <TD className="tabular-nums">{w.direct}</TD><TD className="tabular-nums">{w.indirect}</TD><TD className="tabular-nums">{w.balance}</TD></TR>)}</tbody>
+          </Table>
+          <p className="text-sm">Damaged bags found at unloading: {j.damagedBags ?? 0}. Short in transit: {j.transitShort ?? "0.000"} MT.</p>
+          <Table>
+            <THead><tr><TH>Challan</TH><TH>Date</TH><TH>Truck</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>To</TH><TH>E-way bill</TH><TH>Received</TH></tr></THead>
+            <tbody>{j.loads.map((l) => <TR key={l.id}><TD>{l.challanNo ?? "—"}</TD><TD>{dmy(l.date)}</TD><TD>{l.truckNo}</TD><TD>{l.goods}</TD><TD className="tabular-nums">{l.quantity}</TD>
+              <TD className="tabular-nums">{l.bags ?? "—"}</TD><TD>{l.to}</TD><TD>{l.ewayBillNo ?? "—"}</TD>
+              <TD className="tabular-nums">{l.receivedOn ? `${l.receivedQty} on ${dmy(l.receivedOn)}` : "awaited"}</TD></TR>)}</tbody>
+          </Table>
+          <Table>
+            <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
+            <tbody>
+              {j.bill.map((b) => <TR key={b.kind}><TD>{b.service}{b.rcm ? " (separate bill, RCM)" : ""}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD><TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>)}
+              <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
+            </tbody>
+          </Table>
+          {j.invoiceNo && <p className="text-sm">Invoice {j.invoiceNo}{j.transportInvoiceNo ? `, transport bill ${j.transportInvoiceNo}` : ""}.</p>}
+          <div className="print:hidden"><Button size="sm" onClick={() => window.print()}>Print statement</Button></div>
+        </div>
+      )}
+    </Loaded>
+  );
+}
+
+/** The rake statement page's route. */
+export function HandlingRakeStatementRoute() {
+  const { jobId } = useParams<{ jobId: string }>();
+  return <HandlingRakeStatementView jobId={jobId} />;
+}
+
 // ---------- Truck challan ----------
 
 /** A printable challan for one truck of a rake: what it carries, from where, to where. */
@@ -1214,7 +1274,11 @@ export function HandlingChallanView({ jobId, loadId }: { jobId: string; loadId: 
           ["Vendor (owner of the goods)", j.customer], ["Rake", `${j.no} · RR ${j.rrNo} at ${j.site}`],
           ["Loaded from", l.source === "wagon" ? "Wagon (Direct)" : "Railway platform (Indirect)"], ["Goods", l.goods],
           ["Quantity", `${l.quantity} MT${l.bags ? `, ${l.bags} bags` : ""}`], ["To", l.to], ["Distance", l.km ? `${l.km} km` : "—"],
+          ["Consignor (owner of the goods)", `${j.customer}${j.customerGstin ? `, GSTIN ${j.customerGstin}` : ""}`],
+          ["Consignee", `${l.to}${l.consigneeGstin ? `, GSTIN ${l.consigneeGstin}` : ""}`],
           ["Carriage", l.transport ? "Our transport" : "Vendor's own vehicle"],
+          ["GST on freight payable by", !l.transport ? "—" : j.transportGst === "rcm" ? "Consignor, under reverse charge (GTA, 5%)" : "Transporter (us), charged on our bill"],
+          ["Goods value", l.goodsValue ? `₹${l.goodsValue}` : "—"],
           ["Weighbridge", l.grossWt ? `Gross ${l.grossWt} MT, tare ${l.tareWt} MT, net ${l.quantity} MT` : "—"],
           ["Driver", l.driver ?? "—"], ["E-way bill no", l.ewayBillNo ?? "—"],
           ["Received", l.receivedOn ? `${l.receivedQty} MT on ${dmy(l.receivedOn)}${l.transitShort && Number(l.transitShort) > 0 ? `, short ${l.transitShort} MT` : ""}` : "—"],
@@ -1223,7 +1287,7 @@ export function HandlingChallanView({ jobId, loadId }: { jobId: string; loadId: 
           <div className="mx-auto max-w-2xl space-y-4 print:max-w-none" data-challan={l.challanNo ?? l.id}>
             <div className="text-center">
               <h1 className="text-lg font-semibold">{company.name}</h1>
-              <p className="text-sm">Truck challan · Handling &amp; Transporting</p>
+              <p className="text-sm">Consignment note / truck challan · Handling &amp; Transporting</p>
               <p className="text-xs text-muted-foreground">The goods belong to the vendor; we carry and hold them as custodian only.</p>
             </div>
             <Table>

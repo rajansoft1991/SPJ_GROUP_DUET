@@ -165,11 +165,11 @@ func htPlay(ctx context.Context, e env) error {
 		day, yday := today(), yesterday()
 		// Common masters: two vendors (customers) and the service items the bill uses.
 		addr := map[string]string{"line1": "Synthetic road", "city": "Synthetic town", "postalCode": "825001"}
-		vendor := func(code, name, state string) string {
-			return adm.id(201, "POST", base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": state, "address": addr, "creditDays": 15})
+		vendor := func(code, name, state, gstin string) string {
+			return adm.id(201, "POST", base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": state, "gstin": gstin, "address": addr, "creditDays": 15})
 		}
-		v1 := vendor("VFERT", "Synthetic fertiliser company", "20")
-		v2 := vendor("VCEM", "Synthetic cement company", "10")
+		v1 := vendor("VFERT", "Synthetic fertiliser company", "20", "20AAACF5678C1Z1")
+		v2 := vendor("VCEM", "Synthetic cement company", "10", "10AAACS1234B1ZF")
 		svcItem := func(code, name string) string {
 			return adm.id(201, "POST", base+"/inventory/items", map[string]any{"code": code, "name": name, "kind": "service", "hsn": "996719",
 				"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"})
@@ -277,7 +277,8 @@ func htPlay(ctx context.Context, e env) error {
 		un(j1, r1.Wagons[1].ID, g2, "indirect", "60", 1200, 0)
 		sup.must(201, "POST", hb+"/jobs/"+j1+"/loads", map[string]any{"loadDate": day, "vehicleId": t1, "goods": "Urea", "source": "wagon", "quantity": "30", "bags": 600,
 			"toKind": "godown", "godownId": wh1, "distanceId": r1wh, "grossWt": "39.800", "tareWt": "9.800", "driver": "Synthetic driver A", "ewayBillNo": "100000000001"}, nil)
-		ld(j1, "wagon", "Urea", "32", 640, t3, "party", "", "Synthetic dealer, market town", r1town)
+		sup.must(201, "POST", hb+"/jobs/"+j1+"/loads", map[string]any{"loadDate": day, "vehicleId": t3, "goods": "Urea", "source": "wagon", "quantity": "32", "bags": 640,
+			"toKind": "party", "party": "Synthetic dealer, market town", "distanceId": r1town, "goodsValue": "185000", "ewayBillNo": "100000000002", "consigneeGstin": "10AAAPD4321E1ZV"}, nil)
 		ld(j1, "platform", "DAP", "30", 600, t2, "godown", gd1, "", r1gd)
 		ld(j1, "platform", "DAP", "30", 600, t4, "godown", wh1, "", r1wh)
 		sup.must(204, "POST", hb+"/jobs/"+j1+"/release", map[string]any{"releasedAt": time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, nil)
@@ -326,7 +327,7 @@ func htPlay(ctx context.Context, e env) error {
 		}
 		sup.must(200, "GET", hb+"/expense-bills?branch="+br, nil, &eb)
 		sup.must(201, "POST", hb+"/godown-issues", map[string]any{"branchId": br, "godownId": wh1, "customerId": v1, "goods": "Urea", "issueDate": day,
-			"quantity": "10", "bags": 200, "truckNo": "JH01ZZ0001", "party": "Synthetic retailer", "vendorOrder": "DO-SYN-55"}, nil)
+			"quantity": "10", "bags": 200, "truckNo": "JH01ZZ0001", "party": "Synthetic retailer", "vendorOrder": "DO-SYN-55", "goodsValue": "58000", "ewayBillNo": "100000000003"}, nil)
 		_ = g3
 		fmt.Printf("H&T played for %s at %s:\n", htCompany, htBranch)
 		fmt.Printf("  Rake 1 (RR-SYN-1001, fertiliser, goods shed): closed and billed, invoice %s, ₹%s with GST.\n", bill1.InvoiceNo, bill1.Total)

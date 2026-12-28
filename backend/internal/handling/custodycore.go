@@ -2,10 +2,13 @@ package handling
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/tax"
 )
 
 // Custody of a vendor's goods is one ledger of movements by day: trucks received into a warehouse or
@@ -63,4 +66,50 @@ func jobVendor(q *req, tx pgx.Tx, job uuid.UUID) (uuid.UUID, uuid.UUID, error) {
 	var branch, customer uuid.UUID
 	err := tx.QueryRow(q.ctx, `SELECT j.branch_id, c.customer_id FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id WHERE j.id = $1`, job).Scan(&branch, &customer)
 	return branch, customer, err
+}
+
+// checkEway: goods worth more than the company's e-way bill limit (Common's e-way bill settings, else
+// Rs 50,000) need an e-way bill number, and one e-way bill covers one truck only.
+func checkEway(q *req, tx pgx.Tx, value *int64, eway *string, self uuid.UUID) error {
+	if value != nil && eway == nil {
+		var limit int64
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT (threshold * 100)::bigint FROM ewaybill_settings WHERE company_id = $1), 5000000)`, q.company).Scan(&limit); err != nil {
+			return err
+		}
+		if *value > limit {
+			return fieldErrors{"ewayBillNo": "Goods worth more than Rs " + tax.Money(limit) + " travel with an e-way bill: give its number."}
+		}
+	}
+	if eway != nil {
+		var used bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE j.company_id = $1 AND l.eway_bill_no = $2 AND l.id <> $3)
+			OR EXISTS (SELECT 1 FROM handling_godown_issues WHERE company_id = $1 AND eway_bill_no = $2 AND id <> $3 AND cancelled_at IS NULL)`, q.company, *eway, self).Scan(&used); err != nil {
+			return err
+		}
+		if used {
+			return fieldErrors{"ewayBillNo": "This e-way bill is already on another truck."}
+		}
+	}
+	return nil
+}
+
+// consigneeGSTIN reads an optional consignee GSTIN.
+func consigneeGSTIN(s string, f fieldErrors) *string {
+	g := strings.ToUpper(strings.TrimSpace(s))
+	if g == "" {
+		return nil
+	}
+	if p := tax.GSTINProblem(g); p != "" {
+		f["consigneeGstin"] = p
+	}
+	return &g
+}
+
+// goodsValue reads the optional value of the goods for the e-way bill.
+func goodsValue(s string, f fieldErrors) *int64 {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	v := parseMoney(s, f, "goodsValue", false)
+	return &v
 }

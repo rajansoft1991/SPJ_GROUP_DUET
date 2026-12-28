@@ -423,6 +423,8 @@ CREATE TABLE handling_loads (
   CHECK ((gross_wt IS NULL) = (tare_wt IS NULL) AND (gross_wt IS NULL OR (tare_wt > 0 AND gross_wt - tare_wt = quantity))),
   driver       text CHECK (driver IS NULL OR char_length(btrim(driver)) BETWEEN 1 AND 80),
   eway_bill_no text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
+  goods_value  numeric(16,2) CHECK (goods_value IS NULL OR goods_value > 0),  -- the vendor's value of the goods on the truck, for the e-way bill
+  consignee_gstin text CHECK (consignee_gstin IS NULL OR consignee_gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),
   -- Receipt at the destination (the signed challan): what arrived; the rest is short in transit.
   received_on  date,
   received_qty numeric(14,3) CHECK (received_qty IS NULL OR (received_qty >= 0 AND received_qty <= quantity)),
@@ -523,6 +525,9 @@ CREATE TABLE handling_godown_issues (
   truck_no     text NOT NULL CHECK (char_length(btrim(truck_no)) BETWEEN 1 AND 20),
   party        text NOT NULL CHECK (char_length(btrim(party)) BETWEEN 1 AND 80),
   vendor_order text CHECK (vendor_order IS NULL OR char_length(btrim(vendor_order)) BETWEEN 1 AND 40),
+  goods_value  numeric(16,2) CHECK (goods_value IS NULL OR goods_value > 0),
+  eway_bill_no text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
+  consignee_gstin text CHECK (consignee_gstin IS NULL OR consignee_gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   -- A wrong delivery is cancelled with a reason, never edited or deleted.

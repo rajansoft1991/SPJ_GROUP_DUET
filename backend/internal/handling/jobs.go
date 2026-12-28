@@ -87,6 +87,8 @@ type loadView struct {
 	RecvQty   *string    `json:"receivedQty"`
 	RecvBags  *int       `json:"receivedBags"`
 	RecvNote  *string    `json:"receiptNote"`
+	Value     *string    `json:"goodsValue"`
+	Consignee *string    `json:"consigneeGstin"`
 	Short     *string    `json:"transitShort"` // loaded less received, once received
 }
 
@@ -161,6 +163,7 @@ type jobView struct {
 	Contract     string          `json:"contract"`
 	CustomerID   uuid.UUID       `json:"customerId"`
 	Customer     string          `json:"customer"`
+	CustGSTIN    string          `json:"customerGstin"`
 	SiteID       uuid.UUID       `json:"siteId"`
 	Site         string          `json:"site"`
 	RRNo         string          `json:"rrNo"`
@@ -215,13 +218,13 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	err := tx.QueryRow(q.ctx, `
 		SELECT j.id, j.job_no, j.branch_id, j.contract_id, c.code || ' ' || c.name, c.customer_id, cu.name, j.site_id, s.code || ' ' || s.name,
 		       j.rr_no, j.placed_at, j.released_at, c.free_hours, j.status, j.cancel_reason, u.full_name, j.invoice_id, i.invoice_no, i.total::text, j.version,
-		       j.transport_invoice_id, ti.invoice_no, ti.total::text, c.transport_gst
+		       j.transport_invoice_id, ti.invoice_no, ti.total::text, c.transport_gst, COALESCE(cu.gstin, '')
 		  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
 		  JOIN handling_sites s ON s.id = j.site_id LEFT JOIN users u ON u.id = j.closed_by LEFT JOIN sales_invoices i ON i.id = j.invoice_id
 		  LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		 WHERE j.id = $1`, id).Scan(&v.ID, &v.No, &v.BranchID, &v.ContractID, &v.Contract, &v.CustomerID, &v.Customer, &v.SiteID, &v.Site,
 		&v.RRNo, &v.PlacedAt, &v.ReleasedAt, &v.FreeHours, &v.Status, &v.Reason, &v.ClosedBy, &v.InvoiceID, &v.InvoiceNo, &v.InvoiceTot, &v.Version,
-		&v.TInvoiceID, &v.TInvoiceNo, &v.TInvoiceTt, &v.TransportGST)
+		&v.TInvoiceID, &v.TInvoiceNo, &v.TInvoiceTt, &v.TransportGST, &v.CustGSTIN)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +332,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		       l.hire_amount::text, CASE v.kind WHEN 'transporter' THEN t.name WHEN 'direct' THEN COALESCE(v.owner, v.vehicle_no) END, hb.entry_no,
 		       l.hire_basis, trim_scale(l.gross_wt)::text, trim_scale(l.tare_wt)::text, l.driver, l.eway_bill_no,
 		       l.received_on::text, l.received_qty::text, l.received_bags, l.receipt_note, (COALESCE(l.quantity - l.received_qty, 0) * 1000)::bigint,
-		       (COALESCE(l.hire_amount, 0) * 100)::bigint, v.kind
+		       (COALESCE(l.hire_amount, 0) * 100)::bigint, v.kind, l.goods_value::text, l.consignee_gstin
 		  FROM handling_loads l LEFT JOIN handling_sites s ON s.id = l.godown_id LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id
 		  LEFT JOIN handling_transporters t ON t.id = v.transporter_id LEFT JOIN handling_hire_bills hb ON hb.id = l.hire_id
 		 WHERE l.job_id = $1 ORDER BY l.load_date, l.created_at`, id)
@@ -345,7 +348,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		var qty, km10, sh, hp int64
 		var vkind *string
 		if err := rows.Scan(&x.ID, &x.Date, &x.TruckNo, &x.Goods, &x.Source, &qty, &x.Bags, &x.ToKind, &x.GodownID, &x.To, &x.Transport, &x.VehicleID, &x.Km, &km10, &x.ChallanNo, &x.Hire, &x.HiredFrom, &x.HireNo,
-			&x.HireBasis, &x.Gross, &x.Tare, &x.Driver, &x.Eway, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvNote, &sh, &hp, &vkind); err != nil {
+			&x.HireBasis, &x.Gross, &x.Tare, &x.Driver, &x.Eway, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvNote, &sh, &hp, &vkind, &x.Value, &x.Consignee); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -953,7 +956,7 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		LoadDate, TruckNo, Goods, Source, Quantity, ToKind, GodownID, Party, ChallanNo, VehicleID, DistanceID string
-		GrossWt, TareWt, Driver, EwayBillNo                                                                   string
+		GrossWt, TareWt, Driver, EwayBillNo, GoodsValue, ConsigneeGstin                                       string
 		Bags                                                                                                  *int
 		Transport                                                                                             *bool
 	}
@@ -1033,6 +1036,8 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 	if eway != nil && !ewayRe.MatchString(*eway) {
 		f["ewayBillNo"] = "An e-way bill number has 12 digits."
 	}
+	value := goodsValue(in.GoodsValue, f)
+	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -1047,6 +1052,9 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 		day := checkDay(in.LoadDate, placed, f, "loadDate")
 		if len(f) > 0 {
 			return f
+		}
+		if err := checkEway(q, tx, value, eway, uuid.Nil); err != nil {
+			return err
 		}
 		if godown != nil {
 			var gb uuid.UUID
@@ -1195,10 +1203,10 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			challan = &c
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_loads (company_id, job_id, load_date, truck_no, vehicle_id, goods, source, quantity, bags, to_kind, godown_id, party,
-			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by, gross_wt, tare_wt, driver, eway_bill_no)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20, $21::numeric, $22::numeric, $23, $24) RETURNING id`,
+			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by, gross_wt, tare_wt, driver, eway_bill_no, goods_value, consignee_gstin)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20, $21::numeric, $22::numeric, $23, $24, $25::numeric / 100, $26) RETURNING id`,
 			q.company, id, day, truck, vehicle, goods, in.Source, q3(qty), in.Bags, in.ToKind, godown, party, transport, distance, km, challan, hire, hireBasis, hireRate, q.p.UserID,
-			gross, tare, driver, eway).Scan(&lid); err != nil {
+			gross, tare, driver, eway, value, consignee).Scan(&lid); err != nil {
 			return err
 		}
 		q.audit(tx, "truck_loaded", "handling_job", id.String(), map[string]any{"load": lid, "truck": truck, "goods": goods, "source": in.Source, "quantity": q3(qty), "to": in.ToKind})

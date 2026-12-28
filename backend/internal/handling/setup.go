@@ -574,8 +574,13 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM customers WHERE id = $1 AND company_id = $2`, cust, q.company).Scan(&active); err != nil || !active {
+		var gstin string
+		if err := tx.QueryRow(q.ctx, `SELECT is_active, COALESCE(gstin, '') FROM customers WHERE id = $1 AND company_id = $2`, cust, q.company).Scan(&active, &gstin); err != nil || !active {
 			return fieldErrors{"customerId": "Choose an active client of this company."}
+		}
+		// Reverse charge on a goods transport agency applies only to a GST-registered recipient.
+		if gstMode == "rcm" && gstin == "" {
+			return fieldErrors{"transportGst": "Reverse charge (RCM) applies only to a vendor registered under GST; this vendor has no GSTIN."}
 		}
 		id = uuid.New()
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by)

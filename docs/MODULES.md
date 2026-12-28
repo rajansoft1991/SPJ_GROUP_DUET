@@ -525,6 +525,7 @@ flowchart TD
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | sales | purchase | purchase_bills, suppliers | H&T (local demo): gang, truck and railway expense bills and their party ledgers |
+| sales | tax-compliance | ewaybill_settings | H&T (local demo): the company's e-way bill limit for trucks and deliveries |
 
 ### Existing cross-module writes (reviewed exceptions)
 

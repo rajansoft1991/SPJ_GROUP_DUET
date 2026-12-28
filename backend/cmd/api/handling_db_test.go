@@ -188,6 +188,21 @@ func TestHandlingRake(t *testing.T) {
 	if st, b := weighed("39.5", "9.5"); st != 201 {
 		t.Fatalf("weighed load: %d %s", st, b)
 	}
+	// Goods worth more than Rs 50,000 travel with an e-way bill, and one e-way bill covers one truck.
+	ewb := func(value, no string) (int, []byte) {
+		return w.call("POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v2, "goods": "Urea", "source": "wagon", "quantity": "30", "toKind": "party",
+			"party": "Synthetic dealer", "distanceId": toParty, "goodsValue": value, "ewayBillNo": no, "consigneeGstin": "20AAACF5678C1Z1"})
+	}
+	if st, b := ewb("60000", ""); st != 422 || !strings.Contains(string(b), "travel with an e-way bill") {
+		t.Fatalf("no e-way bill: %d %s", st, b)
+	}
+	if st, b := ewb("60000", "123456789012"); st != 422 || !strings.Contains(string(b), "already on another truck") {
+		t.Fatalf("e-way bill twice: %d %s", st, b)
+	}
+	if st, b := w.call("POST", jp+"/loads", map[string]any{"loadDate": today, "vehicleId": v2, "goods": "Urea", "source": "wagon", "quantity": "30", "toKind": "party",
+		"party": "Synthetic dealer", "distanceId": toParty, "consigneeGstin": "20AAACF5678C1Z2"}); st != 422 || !strings.Contains(string(b), "does not match the rest") {
+		t.Fatalf("bad consignee GSTIN: %d %s", st, b)
+	}
 	for _, l := range [][]string{{"wagon", "Urea", "30", v2, "party", "", "Synthetic dealer", toParty},
 		{"platform", "DAP", "29", v4, "godown", wh, "", toWH}} {
 		if st, b := load(l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]); st != 201 {
@@ -268,7 +283,12 @@ func TestHandlingRake(t *testing.T) {
 	}
 	refuse(409, "already billed", "POST", jp+"/bill", nil)
 	// A vendor in another state (Bihar) is billed IGST.
-	far := w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": "VBR", "name": "Synthetic vendor in Bihar", "stateCode": "10",
+	// Reverse charge on transport applies only to a GST-registered vendor.
+	unreg := w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": "VNG", "name": "Synthetic unregistered vendor", "stateCode": "10",
+		"address": map[string]string{"line1": "Synthetic road", "city": "Patna", "postalCode": "800001"}, "creditDays": 7}), "id")
+	refuse(422, "registered under GST", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": unreg, "code": "VNG1", "name": "Unregistered", "validFrom": yesterday,
+		"transportGst": "rcm", "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}}})
+	far := w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": "VBR", "name": "Synthetic vendor in Bihar", "stateCode": "10", "gstin": "10AAACS1234B1ZF",
 		"address": map[string]string{"line1": "Synthetic road", "city": "Patna", "postalCode": "800001"}, "creditDays": 7}), "id")
 	farC := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": far, "code": "VBR1", "name": "Bihar vendor", "validFrom": yesterday,
 		"transportGst": "rcm", "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "80"}}}), "id")

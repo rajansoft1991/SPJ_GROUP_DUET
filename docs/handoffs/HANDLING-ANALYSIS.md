@@ -80,7 +80,21 @@ Rajan asked once more ("check again for any missing gap ... review handling and 
 
 All of it is one custody ledger in the code (trucks received, deliveries, shifts, checks), so balances, delivery checks, storage tonne-days and the statement always agree.
 
-## 5. Out of this round (open points for Rajan)
+## 5. Fourth review (same day): statutory and paperwork gaps fixed
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| S1 | Goods moved by our trucks and out of custody had no value, so the e-way bill rule could not be checked. | Goods value on trucks and deliveries; above the company's e-way bill limit (Common's setting, else Rs 50,000) the e-way bill number is required. |
+| S2 | One e-way bill number could be typed on two trucks. | Refused across trucks and deliveries of the company. |
+| S3 | The party's GSTIN was not recorded for the e-way bill and the consignment note. | Consignee GSTIN on trucks to a party and on deliveries, checked like any GSTIN. |
+| S4 | The truck challan lacked what a GTA consignment note carries. | Challan shows consignor and consignee with GSTINs, goods value, e-way bill and who pays GST on the freight (vendor under RCM, or us). |
+| S5 | Reverse charge on transport could be chosen for a vendor with no GSTIN. | Refused: RCM on GTA applies only to a GST-registered recipient. |
+| S6 | Delivery challans lacked value, e-way bill and GSTINs. | Added. |
+| B1 | No rake statement to send the vendor. | Printable rake statement: wagons against the RR, damaged bags, every truck with e-way bill and receipt, the bill. |
+| B2 | Vehicle papers were flagged only after they ran out. | Papers due within 15 days are marked "renew soon". |
+| B3 | Demurrage entry had to be worked out by hand. | The railway charge form starts with the rake's wagons and its hours past the railway's free time. |
+
+## 6. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

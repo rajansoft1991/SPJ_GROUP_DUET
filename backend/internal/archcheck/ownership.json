@@ -1910,6 +1910,14 @@
     "purchase_bills",
     "suppliers"
    ]
+  },
+  {
+   "from": "sales",
+   "to": "tax-compliance",
+   "via": "H&T (local demo): the company's e-way bill limit for trucks and deliveries",
+   "tables": [
+    "ewaybill_settings"
+   ]
   }
  ],
  "write_exceptions": [
