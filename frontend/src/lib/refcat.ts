@@ -42,6 +42,17 @@ export type RefEntry = {
   updatedBy: string | null;
   available: boolean;
   blockedReason?: string;
+  /** GEO-01: geography fields, null on other lists and on entries not yet given them. */
+  stateKind?: string | null;
+  capital?: string | null;
+  capitalRole?: string | null;
+  additionalCapital?: string | null;
+  additionalCapitalRole?: string | null;
+  shortCode?: string | null;
+  lgdCode?: string | null;
+  source?: string | null;
+  confidence?: string | null;
+  linkBasis?: string | null;
 };
 
 export type RefStatus = "active" | "inactive" | "deleted" | "all";

@@ -1,0 +1,381 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"spjerp/internal/auth"
+	"spjerp/internal/masters"
+	"testing"
+)
+
+// geoPackage builds a synthetic India package ZIP. files maps a path to CSV text.
+func geoPackage(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// upload posts a package ZIP to the preview route of the given masters base.
+func (w *billingWorld) upload(base string, pkg []byte) (int, []byte) {
+	w.t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("package", "SPJ-GEOGRAPHY-SYNTHETIC.zip")
+	fw.Write(pkg)
+	mw.Close()
+	req, _ := http.NewRequest("POST", w.baseURL+"/api/v1"+base+"/geography/imports", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	res, err := geoClient.Do(req)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out bytes.Buffer
+	out.ReadFrom(res.Body)
+	return res.StatusCode, out.Bytes()
+}
+
+// TestGeo01IndiaGeography is the GEO-01 proof on synthetic data: state type, capital and additional
+// capital; district short codes fixed once saved and searchable with the LGD code; preview counts
+// per state and catalogue; existing IN and exact matches reused; empty fields filled and manual
+// values, GST codes, PINs, ids and parents kept; bad and missing parents, conflicts, review files
+// kept out of apply; police source and confidence and coordinate links shown; rights at the group;
+// another group refused; a repeated apply changes nothing.
+func TestGeo01IndiaGeography(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID                    string  `json:"id"`
+		Code                  string  `json:"code"`
+		Name                  string  `json:"name"`
+		Ref                   *string `json:"ref"`
+		StateKind             *string `json:"stateKind"`
+		Capital               *string `json:"capital"`
+		AdditionalCapital     *string `json:"additionalCapital"`
+		AdditionalCapitalRole *string `json:"additionalCapitalRole"`
+		ShortCode             *string `json:"shortCode"`
+		LGDCode               *string `json:"lgdCode"`
+		Version               int     `json:"version"`
+		Parent                *struct{ Code string }
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	fails := func(want int, method, path string, body any, field string) {
+		t.Helper()
+		st, b := w.call(method, path, body)
+		if st != want || (field != "" && !strings.Contains(string(b), field)) {
+			t.Fatalf("%s %s: want %d naming %q, got %d %s", method, path, want, field, st, b)
+		}
+	}
+
+	// Manual masters saved before the import: IN, Jharkhand with its GST code, Palamu, a post office.
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20", "stateKind": "state", "capital": "Ranchi", "capitalRole": "Capital"})
+	if jh.StateKind == nil || *jh.StateKind != "STATE" || jh.Capital == nil {
+		t.Fatalf("state fields not saved: %+v", jh)
+	}
+	fails(422, "POST", base+"/ref/states", map[string]any{"code": "BR", "name": "Bihar", "parentId": in.ID, "ref": "10", "stateKind": "PROVINCE"}, "stateKind")
+	fails(422, "POST", base+"/ref/states", map[string]any{"code": "BR", "name": "Bihar", "parentId": in.ID, "ref": "10", "additionalCapital": "Gaya"}, "additionalCapitalRole")
+	fails(422, "POST", base+"/ref/districts", map[string]any{"code": "X1", "name": "X", "parentId": jh.ID, "stateKind": "STATE"}, "stateKind")
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID, "shortCode": "jh-pal", "lgdCode": "347"})
+	if pal.ShortCode == nil || *pal.ShortCode != "JH-PAL" {
+		t.Fatalf("short code: %+v", pal)
+	}
+	fails(422, "POST", base+"/ref/districts", map[string]any{"code": "LATEHAR", "name": "Latehar", "parentId": jh.ID, "shortCode": "BR-LAT"}, "shortCode")
+	fails(422, "POST", base+"/ref/districts", map[string]any{"code": "GARHWA", "name": "Garhwa", "parentId": jh.ID, "shortCode": "JH-PAL"}, "shortCode")
+	create("post-offices", map[string]any{"code": "PO1", "name": "Daltonganj", "parentId": pal.ID, "ref": "822101"})
+
+	// The short code is fixed once saved; the LGD code can be filled while empty.
+	fails(422, "PUT", base+"/ref/districts/"+pal.ID, map[string]any{"version": pal.Version, "shortCode": "JH-PLM"}, "shortCode")
+	var saved struct {
+		Entry entry `json:"entry"`
+	}
+	decode(w.must(http.StatusOK, "PUT", base+"/ref/states/"+jh.ID, map[string]any{"version": jh.Version, "additionalCapital": "Dumka", "additionalCapitalRole": "Sub-capital"}), &saved)
+
+	// Search by short code and by LGD code; lists stay paginated.
+	var list struct {
+		Entries []entry `json:"entries"`
+		Total   int     `json:"total"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?q=JH-PAL&pageSize=1", nil), &list)
+	if list.Total != 1 || list.Entries[0].ID != pal.ID {
+		t.Fatalf("short code search: %+v", list)
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?q=347", nil), &list)
+	if list.Total != 1 {
+		t.Fatalf("LGD search: %+v", list)
+	}
+
+	pkg := geoPackage(t, map[string]string{
+		"countries.csv":               "code,name,lgd_code\nIN,India,\n",
+		"states.csv":                  "code,name,parent_code,gst_code,state_type,capital,capital_role,additional_capital,additional_capital_role,lgd_code\nJH,Jharkhand,IN,20,STATE,Ranchi,Capital,,,20\nBR,Bihar,IN,10,STATE,Patna,Capital,,,10\nJK,Jammu and Kashmir,IN,01,UNION_TERRITORY,Srinagar,Summer capital,Jammu,Winter capital,1\n",
+		"districts.csv":               "code,name,parent_code,state_code,short_code,lgd_code\nPALAMU,Palamu,JH,JH,JH-PAL,347\nLATEHAR,Latehar,JH,JH,JH-LAT,349\nPATNA,Patna,BR,BR,BR-PAT,230\nAURANGABAD,Aurangabad,BR,BR,BR-AUR,235\nNOWHERE,Nowhere,XX,XX,XX-NOW,999\nBADCODE,Bad,JH,JH,BR-BAD,998\n",
+		"sub_districts.csv":           "code,name,parent_code,state_code,lgd_code\nSD1,Lesliganj,LATEHAR,JH,1001\n",
+		"blocks.csv":                  "code,name,parent_code,state_code,lgd_code\nBLK1,Chainpur,PALAMU,JH,2001\nBLK2,Lost block,NOWHERE,XX,2002\n",
+		"towns.csv":                   "code,name,parent_code,state_code,lgd_code\nT1,Medininagar,PALAMU,JH,3001\n",
+		"villages.csv":                "code,name,parent_code,state_code,lgd_code\nV1,Rampur,BLK1,JH,4001\n",
+		"police_stations.csv":         "code,name,parent_code,state_code,source,confidence\nPS1,Chainpur thana,PALAMU,JH,State police map 2025,MEDIUM\n",
+		"post_offices.csv":            "code,name,parent_code,state_code,pin,link_basis\nPO1,Daltonganj,PALAMU,JH,822101,OFFICIAL\nPO2,Lesliganj,LATEHAR,JH,822118,COORDINATE\nPO3,Wrong pin,PALAMU,JH,022101,OFFICIAL\n",
+		"review/police_unmatched.csv": "code,name,parent_code,state_code,source,confidence\nPSX,Unknown thana,,JH,State police map 2025,LOW\n",
+	})
+
+	// Preview writes nothing to the masters.
+	before := w.count(`SELECT count(*) FROM reference_entries`)
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		Status  string `json:"status"`
+		Summary struct {
+			Rows, Additions, Existing, Enrichments, Conflicts, Review, CoordinateLinks int
+			Counts                                                                     []struct {
+				State, Catalogue string
+				Conflicts        int
+			}
+			Notes []struct{ Action, Source, Confidence, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	s := imp.Summary
+	// Rows: IN, JH, BR, JK, PALAMU, LATEHAR, PATNA, AURANGABAD, NOWHERE, BADCODE, SD1, BLK1, BLK2, T1, V1, PS1, PO1, PO2, PO3 = 19, plus 1 review.
+	if s.Rows != 20 || s.Review != 1 || s.Conflicts != 4 || s.CoordinateLinks != 1 {
+		t.Fatalf("preview totals: %+v", s)
+	}
+	// Existing unchanged: IN, PALAMU. Enrichments: JH gets its LGD code, PO1 its link basis.
+	if s.Existing != 2 || s.Enrichments != 2 || s.Additions != 11 {
+		t.Fatalf("preview split: %+v", s)
+	}
+	police := false
+	for _, n := range s.Notes {
+		if n.Source == "State police map 2025" && n.Confidence == "MEDIUM" {
+			police = true
+		}
+	}
+	if !police {
+		t.Fatalf("police source and confidence not shown: %+v", s.Notes)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries`) != before {
+		t.Fatal("preview wrote masters")
+	}
+
+	// Apply: additions written, review row not written, conflicts not written.
+	var applied struct {
+		Status   string `json:"status"`
+		RowsDone int    `json:"rowsDone"`
+	}
+	decode(w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", nil), &applied)
+	if applied.Status != "APPLIED" || applied.RowsDone != 20 {
+		t.Fatalf("apply: %+v", applied)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PSX', 'NOWHERE', 'BADCODE', 'BLK2', 'PO3')`) != 0 {
+		t.Fatal("a review, conflict or orphan row was written")
+	}
+	var jk entry
+	decode(w.must(http.StatusOK, "GET", base+"/ref/states?q=JK", nil), &list)
+	jk = list.Entries[0]
+	if jk.AdditionalCapital == nil || *jk.AdditionalCapital != "Jammu" || jk.AdditionalCapitalRole == nil || *jk.AdditionalCapitalRole != "Winter capital" {
+		t.Fatalf("additional capital: %+v", jk)
+	}
+	// Manual values and ids kept: Jharkhand keeps its id and the manual additional capital; PO1 keeps its PIN and id.
+	decode(w.must(http.StatusOK, "GET", base+"/ref/states?q=JH", nil), &list)
+	if list.Entries[0].ID != jh.ID || list.Entries[0].AdditionalCapital == nil || *list.Entries[0].AdditionalCapital != "Dumka" || *list.Entries[0].Ref != "20" {
+		t.Fatalf("manual state changed: %+v", list.Entries[0])
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/post-offices?q=PO1", nil), &list)
+	if *list.Entries[0].Ref != "822101" {
+		t.Fatalf("PIN changed: %+v", list.Entries[0])
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?q=BR-AUR", nil), &list)
+	if list.Total != 1 || list.Entries[0].Parent == nil || list.Entries[0].Parent.Code != "BR" {
+		t.Fatalf("BR-AUR: %+v", list)
+	}
+	if w.count(`SELECT count(*) FROM audit_log WHERE action = 'master.geography_import_applied'`) != 1 {
+		t.Fatal("apply not audited")
+	}
+
+	// A repeated preview and apply of the same package changes nothing.
+	n := w.count(`SELECT count(*) FROM reference_entries`)
+	st, b = w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("second preview: %d %s", st, b)
+	}
+	var again struct {
+		ID      string                               `json:"id"`
+		Summary struct{ Additions, Enrichments int } `json:"summary"`
+	}
+	decode(b, &again)
+	if again.Summary.Additions != 0 || again.Summary.Enrichments != 0 {
+		t.Fatalf("repeat preview: %+v", again.Summary)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", nil)
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", nil)
+	if w.count(`SELECT count(*) FROM reference_entries`) != n {
+		t.Fatal("repeat apply changed the masters")
+	}
+
+	// A package whose saved values differ is a conflict and the saved value stays.
+	st, b = w.upload(base, geoPackage(t, map[string]string{"states.csv": "code,name,parent_code,gst_code\nJH,Jharkhand,IN,21\n"}))
+	var clash struct {
+		Summary struct{ Conflicts int } `json:"summary"`
+	}
+	decode(b, &clash)
+	if st != http.StatusCreated || clash.Summary.Conflicts != 1 {
+		t.Fatalf("GST conflict: %d %s", st, b)
+	}
+
+	// The same record is read from the group route and from the company route.
+	var g struct {
+		Total int `json:"total"`
+	}
+	decode(w.must(http.StatusOK, "GET", "/g/"+w.g.String()+"/masters/ref/districts?q=JH-LAT", nil), &g)
+	if g.Total != 1 {
+		t.Fatalf("group route: %+v", g)
+	}
+
+	// Rights: a user without Create and Edit at the group cannot preview.
+	if w.count(`SELECT count(*) FROM geography_imports`) != 3 {
+		t.Fatalf("imports recorded: %d", w.count(`SELECT count(*) FROM geography_imports`))
+	}
+
+	// One shared record in a second company of the group, and the same in every financial year.
+	var typ uuid.UUID
+	if err := w.pool.QueryRow(t.Context(), `SELECT business_type_id FROM company_business_types WHERE company_id = $1 LIMIT 1`, w.co).Scan(&typ); err != nil {
+		t.Fatal(err)
+	}
+	other := uuid.New()
+	insertCompany(t, w.pool, other, w.g, "GEO2", "Second synthetic company", typ)
+	w.run(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code = 'admin' ON CONFLICT DO NOTHING`, other)
+	w.run(`INSERT INTO company_financial_years (id, company_id, fiscal_year, start_date, end_date) VALUES (gen_random_uuid(), $1, '2122', '2021-04-01', '2022-03-31') ON CONFLICT DO NOTHING`, w.co)
+	for _, path := range []string{"/c/" + other.String() + "/masters/ref/districts?q=BR-AUR", w.base + "/masters/ref/districts?q=BR-AUR"} {
+		if b := string(w.must(http.StatusOK, "GET", path, nil)); !strings.Contains(b, "AURANGABAD") {
+			t.Fatalf("%s does not show the shared district: %s", path, b)
+		}
+	}
+	// Paginated lists: page 2 of size 2 holds the next districts only.
+	var p1, p2 struct {
+		Entries []entry `json:"entries"`
+		Total   int     `json:"total"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?pageSize=2&page=1", nil), &p1)
+	decode(w.must(http.StatusOK, "GET", base+"/ref/districts?pageSize=2&page=2", nil), &p2)
+	if p1.Total != 4 || len(p1.Entries) != 2 || len(p2.Entries) != 2 || p1.Entries[0].ID == p2.Entries[0].ID {
+		t.Fatalf("pages: %+v %+v", p1, p2)
+	}
+
+	// Rights: View, Create and Edit given in the company, not at the group, cannot preview.
+	hash, err := auth.HashPassword("Synthetic-Geography-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, user := uuid.New(), uuid.New()
+	w.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'GEO_LOCAL', 'Synthetic local geography')`, role, w.g)
+	w.run(`INSERT INTO role_permissions (role_id, resource_id, action_id)
+		SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'master.geography' AND a.code = ANY('{VIEW,CREATE,EDIT}')`, role)
+	w.run(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, 'geo.local@example.invalid', 'Synthetic local', $2)`, user, hash)
+	w.run(`INSERT INTO role_assignments (id, user_id, role_id, company_id) VALUES ($1, $2, $3, $4)`, uuid.New(), user, role, w.co)
+	admin := geoClient
+	jar, _ := cookiejar.New(nil)
+	geoClient = &http.Client{Jar: jar}
+	if st, b := call(t, geoClient, w.baseURL, "POST", "/auth/login", map[string]string{"email": "geo.local@example.invalid", "password": "Synthetic-Geography-1"}, nil); st != 200 {
+		t.Fatalf("login: %d %s", st, b)
+	}
+	if st, b := w.upload(base, pkg); st != http.StatusForbidden {
+		t.Fatalf("local preview: %d %s", st, b)
+	}
+	if st, b := call(t, geoClient, w.baseURL, "POST", base+"/geography/imports/"+imp.ID+"/apply", nil, nil); st != http.StatusForbidden {
+		t.Fatalf("local apply: %d %s", st, b)
+	}
+	geoClient = admin
+
+	// Another group sees none of this group's imports or masters.
+	g2, co2 := uuid.New(), uuid.New()
+	w.run(`INSERT INTO company_groups (id, code, name) VALUES ($1, $2, 'Other synthetic group')`, g2, freeGroupCode(t, w.pool))
+	insertCompany(t, w.pool, co2, g2, "GEO3", "Other group company", uuid.Nil)
+	w.run(`INSERT INTO company_modules (company_id, module_id, enabled) SELECT $1, id, true FROM modules WHERE code = 'admin' ON CONFLICT DO NOTHING`, co2)
+	if st, b := w.call("GET", "/c/"+co2.String()+"/masters/geography/imports/"+imp.ID, nil); st != http.StatusNotFound {
+		t.Fatalf("other group read the import: %d %s", st, b)
+	}
+	if b := string(w.must(http.StatusOK, "GET", "/c/"+co2.String()+"/masters/ref/districts", nil)); strings.Contains(b, "AURANGABAD") {
+		t.Fatalf("other group sees the district: %s", b)
+	}
+	if st, b := w.upload("/c/"+co2.String()+"/masters", pkg); st != http.StatusCreated || strings.Contains(string(b), `"existing":2`) {
+		t.Fatalf("other group preview reused this group's rows: %d %s", st, b)
+	}
+
+	// An interrupted apply keeps its finished batches; the next apply resumes and writes each row once.
+	defer masters.SetGeoBatchForTest(masters.SetGeoBatchForTest(4))
+	st, b = w.upload(base, geoPackage(t, map[string]string{
+		"blocks.csv": "code,name,parent_code,state_code\nIB1,Block one,LATEHAR,JH\nIB2,Block two,LATEHAR,JH\nIB3,Block three,LATEHAR,JH\nIB4,Block four,LATEHAR,JH\nIB5,Block five,LATEHAR,JH\nIB6,Block six,LATEHAR,JH\n",
+	}))
+	var part struct {
+		ID string `json:"id"`
+	}
+	decode(b, &part)
+	if st != http.StatusCreated {
+		t.Fatalf("resume preview: %d %s", st, b)
+	}
+	pid := uuid.MustParse(part.ID)
+	if err := masters.ApplyGeoImportForTest(t.Context(), w.pool, []uuid.UUID{w.co}, w.g, pid, 1); !masters.GeoApplyStopped(err) {
+		t.Fatalf("interrupted apply: %v", err)
+	}
+	if n := w.count(`SELECT count(*) FROM reference_entries WHERE code LIKE 'IB%'`); n != 4 {
+		t.Fatalf("after one batch: %d", n)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+part.ID+"/apply", nil)
+	if n := w.count(`SELECT count(*) FROM reference_entries WHERE code LIKE 'IB%'`); n != 6 {
+		t.Fatalf("after resume: %d", n)
+	}
+	var status string
+	w.pool.QueryRow(t.Context(), `SELECT status FROM geography_imports WHERE id = $1`, pid).Scan(&status)
+	if status != "APPLIED" {
+		t.Fatalf("resumed status %s", status)
+	}
+}
+
+var geoClient *http.Client
+
+// geoLogin signs in again as the synthetic super admin, for multipart uploads.
+func geoLogin(t *testing.T, baseURL string) *http.Client {
+	t.Helper()
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar}
+	if st, b := call(t, cl, baseURL, "POST", "/auth/login", map[string]string{"email": "admin.docid@example.invalid", "password": "Synthetic-Doc-Identity-1"}, nil); st != 200 {
+		t.Fatalf("login: %d %s", st, b)
+	}
+	return cl
+}

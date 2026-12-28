@@ -115,7 +115,7 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
           <Input
             type="search"
             aria-label={`Search ${spec.title.toLowerCase()}`}
-            placeholder="Search code, name or other name"
+            placeholder={spec.key === "districts" ? "Search code, short code, LGD code or name" : "Search code, name or other name"}
             className="h-8 w-56"
             maxLength={60}
             value={q}
@@ -188,6 +188,8 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                         <TH className="w-32">Code</TH>
                         <TH>Name</TH>
                         {spec.refLabel && <TH>{spec.refLabel}</TH>}
+                        {spec.key === "states" && <TH>Type and capital</TH>}
+                        {spec.key === "districts" && <TH>Short code and LGD</TH>}
                         {spec.parent && <TH>Under</TH>}
                         <TH>Status</TH>
                         <TH>Entry by and at</TH>
@@ -230,8 +232,33 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                           <TD>
                             {e.name}
                             {e.aliases.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also: {e.aliases.join(", ")}</div>}
+                            {e.source && (
+                              <div className="text-[0.75rem] text-muted-foreground">
+                                Source: {e.source}
+                                {e.confidence ? ` · confidence ${e.confidence.toLowerCase()}` : ""}
+                              </div>
+                            )}
+                            {e.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Placed under its district by coordinates</div>}
                           </TD>
                           {spec.refLabel && <TD className="font-mono">{e.ref ?? "—"}</TD>}
+                          {spec.key === "states" && (
+                            <TD>
+                              {e.stateKind === "UNION_TERRITORY" ? "Union territory" : e.stateKind === "STATE" ? "State" : "—"}
+                              {e.capital && (
+                                <div className="text-[0.75rem] text-muted-foreground">
+                                  {e.capital}
+                                  {e.capitalRole ? ` (${e.capitalRole})` : ""}
+                                  {e.additionalCapital ? `; ${e.additionalCapital}${e.additionalCapitalRole ? ` (${e.additionalCapitalRole})` : ""}` : ""}
+                                </div>
+                              )}
+                            </TD>
+                          )}
+                          {spec.key === "districts" && (
+                            <TD className="font-mono">
+                              {e.shortCode ?? "—"}
+                              <div className="text-[0.75rem] text-muted-foreground">LGD {e.lgdCode ?? "—"}</div>
+                            </TD>
+                          )}
                           {spec.parent && (
                             <TD>
                               {e.parent ? `${e.parent.code} · ${e.parent.name}` : "—"}
@@ -298,13 +325,52 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
   );
 }
 
-type Form = { code: string; name: string; ref: string; parentId: string; aliases: string };
+type Form = {
+  code: string;
+  name: string;
+  ref: string;
+  parentId: string;
+  aliases: string;
+  stateKind: string;
+  capital: string;
+  capitalRole: string;
+  additionalCapital: string;
+  additionalCapitalRole: string;
+  shortCode: string;
+  lgdCode: string;
+};
+
+const geoKeys = ["states", "districts", "sub-districts", "blocks", "towns", "villages", "police-stations", "post-offices", "countries"];
+
+/** The geography fields an entry form sends (GEO-01). */
+function geoBody(spec: RefListResponse["catalogue"], f: Form) {
+  const body: Record<string, string> = {};
+  if (spec.key === "states") {
+    Object.assign(body, { stateKind: f.stateKind, capital: f.capital, capitalRole: f.capitalRole, additionalCapital: f.additionalCapital, additionalCapitalRole: f.additionalCapitalRole });
+  }
+  if (spec.key === "districts") body.shortCode = f.shortCode;
+  if (geoKeys.includes(spec.key)) body.lgdCode = f.lgdCode;
+  return body;
+}
 
 function RefDialog({ spec, entry, parents, onClose }: { spec: RefListResponse["catalogue"]; entry: RefEntry | null; parents: RefParent[]; onClose: () => void }) {
   const { call, refresh } = useMastersCall();
   const start: Form = entry
-    ? { code: entry.code, name: entry.name, ref: entry.ref ?? "", parentId: entry.parent?.id ?? "", aliases: entry.aliases.join(", ") }
-    : { code: "", name: "", ref: "", parentId: "", aliases: "" };
+    ? {
+        code: entry.code,
+        name: entry.name,
+        ref: entry.ref ?? "",
+        parentId: entry.parent?.id ?? "",
+        aliases: entry.aliases.join(", "),
+        stateKind: entry.stateKind ?? "",
+        capital: entry.capital ?? "",
+        capitalRole: entry.capitalRole ?? "",
+        additionalCapital: entry.additionalCapital ?? "",
+        additionalCapitalRole: entry.additionalCapitalRole ?? "",
+        shortCode: entry.shortCode ?? "",
+        lgdCode: entry.lgdCode ?? "",
+      }
+    : { code: "", name: "", ref: "", parentId: "", aliases: "", stateKind: "", capital: "", capitalRole: "", additionalCapital: "", additionalCapitalRole: "", shortCode: "", lgdCode: "" };
   const [f, setF] = useState<Form>(start);
   const [similar, setSimilar] = useState<RefEntry[] | null>(null);
   const [now, setNow] = useState<RefEntry | null>(null);
@@ -314,10 +380,10 @@ function RefDialog({ spec, entry, parents, onClose }: { spec: RefListResponse["c
     mutationFn: (confirm: boolean) => {
       const aliases = f.aliases.split(",").map((a) => a.trim()).filter(Boolean);
       if (entry) {
-        return call(`ref/${spec.key}/${entry.id}`, "PUT", { version: (now ?? entry).version, name: f.name, ref: spec.refLabel ? f.ref : undefined, aliases });
+        return call(`ref/${spec.key}/${entry.id}`, "PUT", { version: (now ?? entry).version, name: f.name, ref: spec.refLabel ? f.ref : undefined, aliases, ...geoBody(spec, f) });
       }
       return call(`ref/${spec.key}`, "POST", {
-        code: refCode(f.code), name: f.name, ref: spec.refLabel ? f.ref : undefined, parentId: f.parentId || undefined, aliases, confirmLookalike: confirm,
+        code: refCode(f.code), name: f.name, ref: spec.refLabel ? f.ref : undefined, parentId: f.parentId || undefined, aliases, confirmLookalike: confirm, ...geoBody(spec, f),
       });
     },
     onSuccess: () => {
@@ -331,14 +397,14 @@ function RefDialog({ spec, entry, parents, onClose }: { spec: RefListResponse["c
     },
   });
   const fe = fieldErrors(save.error);
-  const general = save.error instanceof ApiError && (save.error.code === "lookalike" || save.error.code === "changed_meanwhile") ? null : formError(save.error, ["code", "name", "ref", "parentId", "aliases"]);
+  const general = save.error instanceof ApiError && (save.error.code === "lookalike" || save.error.code === "changed_meanwhile") ? null : formError(save.error, ["code", "name", "ref", "parentId", "aliases", "stateKind", "capital", "capitalRole", "additionalCapital", "additionalCapitalRole", "shortCode", "lgdCode"]);
   const close = () => {
     if (dirty && !confirmLeave("Closing this form")) return;
     onClose();
   };
   const clear = () => {
     if (dirty && !window.confirm("Clear what you typed?")) return;
-    setF(entry ? { ...start } : { code: "", name: "", ref: "", parentId: "", aliases: "" });
+    setF(entry ? { ...start } : { code: "", name: "", ref: "", parentId: "", aliases: "", stateKind: "", capital: "", capitalRole: "", additionalCapital: "", additionalCapitalRole: "", shortCode: "", lgdCode: "" });
     setSimilar(null);
   };
   return (
@@ -400,6 +466,39 @@ function RefDialog({ spec, entry, parents, onClose }: { spec: RefListResponse["c
                 </option>
               ))}
             </Select>
+          </Field>
+        )}
+        {spec.key === "states" && (
+          <>
+            <Field label="State type" htmlFor="ref-state-kind" error={fe.stateKind}>
+              <Select id="ref-state-kind" value={f.stateKind} onChange={(e) => setF({ ...f, stateKind: e.target.value })}>
+                <option value="">Not set</option>
+                <option value="STATE">State</option>
+                <option value="UNION_TERRITORY">Union territory</option>
+              </Select>
+            </Field>
+            <Field label="Capital" htmlFor="ref-capital" error={fe.capital}>
+              <Input id="ref-capital" value={f.capital} maxLength={120} onChange={(e) => setF({ ...f, capital: e.target.value })} />
+            </Field>
+            <Field label="Capital role" htmlFor="ref-capital-role" error={fe.capitalRole} hint="For example Capital, or Summer capital.">
+              <Input id="ref-capital-role" value={f.capitalRole} maxLength={60} onChange={(e) => setF({ ...f, capitalRole: e.target.value })} />
+            </Field>
+            <Field label="Additional capital" htmlFor="ref-additional-capital" error={fe.additionalCapital} hint="Optional.">
+              <Input id="ref-additional-capital" value={f.additionalCapital} maxLength={120} onChange={(e) => setF({ ...f, additionalCapital: e.target.value })} />
+            </Field>
+            <Field label="Additional capital role" htmlFor="ref-additional-capital-role" error={fe.additionalCapitalRole} hint="Needed with an additional capital, for example Winter capital.">
+              <Input id="ref-additional-capital-role" value={f.additionalCapitalRole} maxLength={60} onChange={(e) => setF({ ...f, additionalCapitalRole: e.target.value })} />
+            </Field>
+          </>
+        )}
+        {spec.key === "districts" && (
+          <Field label="District short code" htmlFor="ref-short-code" error={fe.shortCode} hint={entry?.shortCode ? "The short code is fixed once saved." : "State code, a hyphen and the district, such as JH-PAL. Fixed once saved."}>
+            <Input id="ref-short-code" value={f.shortCode} disabled={!!entry?.shortCode} maxLength={13} className="font-mono uppercase" onChange={(e) => setF({ ...f, shortCode: e.target.value })} />
+          </Field>
+        )}
+        {geoKeys.includes(spec.key) && (
+          <Field label="LGD code" htmlFor="ref-lgd" error={fe.lgdCode} hint="The official Local Government Directory code. Optional.">
+            <Input id="ref-lgd" value={f.lgdCode} maxLength={10} inputMode="numeric" className="font-mono" onChange={(e) => setF({ ...f, lgdCode: e.target.value })} />
           </Field>
         )}
         <div className="sm:col-span-2">

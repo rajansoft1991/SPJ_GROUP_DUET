@@ -92,6 +92,11 @@ function ReferenceLists() {
   return (
     <div className="space-y-3" data-testid="reference-lists">
       <h2 className="text-sm font-semibold">Reference lists</h2>
+      {rows.some((r) => r.resource === "master.geography") && (
+        <Link href={href("masters/geography-import")} className="text-sm text-primary hover:underline" data-testid="geo-import-link">
+          India geography import: preview and apply the package
+        </Link>
+      )}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {sections.map((sec) => (
           <Card key={sec} data-section={sec}>

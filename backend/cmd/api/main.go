@@ -22,6 +22,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/dbroles"
 	"spjerp/internal/httpx"
+	"spjerp/internal/masters"
 	"spjerp/internal/release"
 	"spjerp/internal/seed"
 )
@@ -56,6 +57,9 @@ func run() error {
 	setup := flag.Bool("setup", false, "create the first group, company and super admin on an empty database, then exit")
 	var in seed.SetupInput
 	var types string
+	geoPreview := flag.String("geography-preview", "", "GEO-01: preview the India geography package (ZIP or folder) for -group, write nothing to the masters, print the summary, then exit")
+	geoApply := flag.String("geography-apply", "", "GEO-01: preview and apply the India geography package (ZIP or folder) for -group, then print the summary and live counts and exit; needs -operator")
+	geoOperator := flag.String("geography-operator", "", "geography-apply: the name of the operator running it, recorded in the audit log")
 	flag.StringVar(&in.GroupCode, "group-code", "", "setup: group code, exactly 4 characters starting with a letter (letters, digits or _)")
 	flag.StringVar(&in.GroupName, "group-name", "SPJ GROUP (Santan Parwati)", "setup: group name")
 	flag.StringVar(&in.CompanyCode, "company-code", "", "setup: company code, exactly 4 letters or digits")
@@ -110,6 +114,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *geoPreview != "" || *geoApply != "" {
+		return runGeographyImport(ctx, cfg.DatabaseURL, *voucherGroup, *geoPreview, *geoApply, *geoOperator)
+	}
 	if *codeCheck {
 		return runCodeCheck(ctx, cfg.DatabaseURL)
 	}
@@ -307,4 +314,28 @@ func askSetup(in *seed.SetupInput, types *string, headOffice *string) {
 	ask(types, "Business types, comma-separated, first is main")
 	ask(&in.AdminEmail, "Super admin email")
 	ask(&in.AdminName, "Super admin full name")
+}
+
+// runGeographyImport is the GEO-01 command for the full India package, which is too large for the
+// upload screen. The preview writes only the import record; the apply needs the operator's name.
+func runGeographyImport(ctx context.Context, url, group, preview, apply, operator string) error {
+	if group == "" {
+		return errors.New("geography-preview and geography-apply need -group with the group code")
+	}
+	if apply != "" && len(strings.TrimSpace(operator)) < 3 {
+		return errors.New("geography-apply needs -geography-operator with the name of the person running it")
+	}
+	if preview != "" && apply != "" {
+		return errors.New("use geography-preview or geography-apply, not both")
+	}
+	pool, err := db.Open(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	pkg := preview
+	if apply != "" {
+		pkg = apply
+	}
+	return masters.RunGeographyImport(ctx, pool, group, pkg, strings.TrimSpace(operator), apply != "", os.Stdout)
 }

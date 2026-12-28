@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-595 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+603 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -24,7 +24,7 @@ is a hint, not proof.
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
 | c/manufacturing | 16 | 0 | 16 |
-| c/masters | 98 | 0 | 81 |
+| c/masters | 102 | 0 | 84 |
 | c/me | 1 | 1 | 1 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
@@ -34,7 +34,7 @@ is a hint, not proof.
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
 | c/sales | 75 | 0 | 62 |
-| g | 71 | 0 | 9 |
+| g | 75 | 0 | 12 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
 
@@ -96,8 +96,8 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/group/locations/{locationID}` | mfa-ready | company | yes | not yet | components/admin/head-office.tsx, components/admin/group.tsx |
 | PUT | `/c/{companyID}/admin/group/locations/{locationID}/companies` | mfa-ready | company | yes | not yet | components/admin/group.tsx |
 | POST | `/c/{companyID}/admin/group/nodes` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/group-nodes.tsx |
-| DELETE | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}` | mfa-ready | company | yes | not yet | components/admin/group-nodes.tsx |
-| PUT | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}` | mfa-ready | company | yes | not yet | components/admin/group-nodes.tsx |
+| DELETE | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/admin/group-nodes.tsx |
+| PUT | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/admin/group-nodes.tsx |
 | PUT | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}/modules` | mfa-ready | company | yes | not yet | components/admin/group-nodes.tsx |
 | GET | `/c/{companyID}/admin/group/recycle-bin` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | POST | `/c/{companyID}/admin/group/recycle-bin/{level}/{id}/restore` | mfa-ready | company | yes | not yet | components/admin/recycle-bin.tsx |
@@ -262,6 +262,10 @@ is a hint, not proof.
 | POST | `/c/{companyID}/manufacturing/production/{orderID}/complete` | mfa-ready | company | yes | not yet | components/manufacturing/order-detail.tsx |
 | POST | `/c/{companyID}/manufacturing/production/{orderID}/print` | mfa-ready | company | yes | not yet | components/manufacturing/order-print.tsx |
 | GET | `/c/{companyID}/masters` | mfa-ready | company | yes | not yet | components/reports/shared.tsx |
+| GET | `/c/{companyID}/masters/geography/imports` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/masters/catalogue.tsx |
+| POST | `/c/{companyID}/masters/geography/imports` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/masters/catalogue.tsx |
+| GET | `/c/{companyID}/masters/geography/imports/{importID}` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/masters/geography/imports/{importID}/apply` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx |
 | GET | `/c/{companyID}/masters/ledgers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/ledgers.tsx |
 | POST | `/c/{companyID}/masters/ledgers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/ledgers.tsx |
 | GET | `/c/{companyID}/masters/ledgers/scope` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/ledgers.tsx |
@@ -350,8 +354,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/ref/{catalogue}/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/ref/{catalogue}/lookalikes` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/ref/{catalogue}/parents` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
-| DELETE | `/c/{companyID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
-| PUT | `/c/{companyID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/c/{companyID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/ref/{catalogue}/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/masters/ref/{catalogue}/{entryID}/restore` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | GET | `/c/{companyID}/masters/session` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
@@ -361,7 +365,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/units/{unitID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/me/permissions` | mfa-ready | company | in handler or none | company.me.permissions | lib/documents.ts, lib/hr.ts, lib/session.tsx |
 | GET | `/c/{companyID}/payroll/payslips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/payslips.tsx |
-| GET | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}` | mfa-ready | company | yes | not yet | components/payroll/payslip-print.tsx |
+| GET | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/payroll/payslip-print.tsx |
 | POST | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}/print` | mfa-ready | company | yes | not yet | components/payroll/payslip-print.tsx |
 | GET | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
 | POST | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
@@ -500,11 +504,11 @@ is a hint, not proof.
 | GET | `/c/{companyID}/sales/delivery-challans/{challanID}/billable` | mfa-ready | company | yes | not yet | components/stockpick/godown.tsx, components/sales/invoice-form.tsx |
 | POST | `/c/{companyID}/sales/delivery-challans/{challanID}/cancel` | mfa-ready | company | yes | not yet | components/stockpick/godown.tsx |
 | GET | `/c/{companyID}/sales/einvoices` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/einvoice/list.tsx |
-| GET | `/c/{companyID}/sales/einvoices/{kind}/{docID}` | mfa-ready | company | yes | not yet | components/einvoice/panel.tsx |
+| GET | `/c/{companyID}/sales/einvoices/{kind}/{docID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/einvoice/panel.tsx |
 | POST | `/c/{companyID}/sales/einvoices/{kind}/{docID}/cancel` | mfa-ready | company | yes | not yet | components/einvoice/panel.tsx |
 | POST | `/c/{companyID}/sales/einvoices/{kind}/{docID}/generate` | mfa-ready | company | yes | not yet | components/einvoice/panel.tsx |
 | GET | `/c/{companyID}/sales/ewaybills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/ewaybill/list.tsx |
-| GET | `/c/{companyID}/sales/ewaybills/{kind}/{docID}` | mfa-ready | company | yes | not yet | components/ewaybill/panel.tsx |
+| GET | `/c/{companyID}/sales/ewaybills/{kind}/{docID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/ewaybill/panel.tsx |
 | POST | `/c/{companyID}/sales/ewaybills/{kind}/{docID}/cancel` | mfa-ready | company | yes | not yet | components/ewaybill/panel.tsx |
 | POST | `/c/{companyID}/sales/ewaybills/{kind}/{docID}/generate` | mfa-ready | company | yes | not yet | components/ewaybill/panel.tsx |
 | POST | `/c/{companyID}/sales/ewaybills/{kind}/{docID}/vehicle` | mfa-ready | company | yes | not yet | components/ewaybill/panel.tsx |
@@ -552,6 +556,10 @@ is a hint, not proof.
 | POST | `/c/{companyID}/sales/quotations/{orderID}/convert` | mfa-ready | company | yes | not yet | components/orders/detail.tsx |
 | GET | `/c/{companyID}/sales/quotations/{orderID}/print` | mfa-ready | company | yes | not yet | none found |
 | GET | `/g/{groupID}/masters` | mfa-ready | group | yes | not yet | none found |
+| GET | `/g/{groupID}/masters/geography/imports` | mfa-ready | group | yes | not yet | components/masters/geography-import.tsx |
+| POST | `/g/{groupID}/masters/geography/imports` | mfa-ready | group | yes | not yet | components/masters/geography-import.tsx |
+| GET | `/g/{groupID}/masters/geography/imports/{importID}` | mfa-ready | group | yes | not yet | none found |
+| POST | `/g/{groupID}/masters/geography/imports/{importID}/apply` | mfa-ready | group | yes | not yet | components/masters/geography-import.tsx |
 | GET | `/g/{groupID}/masters/ledgers` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/ledgers` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/ledgers/scope` | mfa-ready | group | yes | not yet | none found |
@@ -611,8 +619,8 @@ is a hint, not proof.
 | GET | `/g/{groupID}/masters/ref/{catalogue}/export` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
 | GET | `/g/{groupID}/masters/ref/{catalogue}/lookalikes` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/ref/{catalogue}/parents` | mfa-ready | group | yes | not yet | none found |
-| DELETE | `/g/{groupID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
-| PUT | `/g/{groupID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | group | yes | not yet | components/masters/refcat.tsx |
+| DELETE | `/g/{groupID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | group | yes | not yet | components/masters/geography-import.tsx, components/masters/refcat.tsx |
+| PUT | `/g/{groupID}/masters/ref/{catalogue}/{entryID}` | mfa-ready | group | yes | not yet | components/masters/geography-import.tsx, components/masters/refcat.tsx |
 | GET | `/g/{groupID}/masters/ref/{catalogue}/{entryID}/history` | mfa-ready | group | yes | not yet | none found |
 | POST | `/g/{groupID}/masters/ref/{catalogue}/{entryID}/restore` | mfa-ready | group | yes | not yet | none found |
 | GET | `/g/{groupID}/masters/session` | mfa-ready | group | yes | not yet | app/g/[groupId]/layout.tsx |
