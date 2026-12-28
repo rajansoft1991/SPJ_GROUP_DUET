@@ -28,7 +28,7 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T18 | Hindi length | draft evidence | Fix on this branch: item name, attachment file name, e-invoice and e-way remarks, and intercompany reference count characters, not bytes. A 41-character Hindi item name saves; 121 characters are refused. `TestF56CommonGaps`. Not verified on main. | Cursor |
 | T19 | Group Masters Dashboard | verified | `TestF57GroupMasters` and `TestF58SharedIdentity`: group dashboard with no company chosen; one unit across two companies and years. | Cursor |
 | T20 | Universal identity | draft evidence | Proof only: `TestF58SharedIdentity` passed. Company facts stay local. MASTER-07 conversion stays T56 Keep and is not built. Not verified on main. | Cursor |
-| T21 | Duplicate and aliases | gap | `TestF59DuplicateAndLockedCode` and `TestPartyIdentity` passed: same PAN refused; names not merged. Reference catalogues keep aliases. Party alias review UI is still incomplete. A rename or alias must not merge parties. | Cursor |
+| T21 | Duplicate and aliases | draft evidence | `TestF59DuplicateAndLockedCode` and `TestPartyIdentity`: same PAN refused; names not merged. Party alias review is built on #124: `TestF56PartyAliasReview` covers roles, duplicates, audit and company scope. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
 | T22 | Used master protection | draft evidence | Fix on this branch: a used HSN, department or designation cannot go to the recycle bin, including an HSN used only in another company of the group, and a department renamed while employees still hold the old name. Unused entries recycle and restore. `TestUsedReferenceMastersStay`, `TestAvailabilityFollowsDependencies`. Not verified on main. | Cursor |
 | T23 | Recycle Bin | draft evidence | Fix on this branch: restoring a deleted draft invoice dated in a closed year is refused with 409. Unused reference restore stays. `TestF56CommonGaps`. Not verified on main. | Cursor |
 | T24 | A39 forms, lists and fields | blocked | Existing routes, screens and fields are mapped below from #128. The owner A39 crosswalk is still open. | Cursor |
@@ -47,7 +47,7 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T37 | Labels/names/Caps Lock | draft evidence | Proof only: customer name `Synthetic customer` is stored as entered. Codes stay upper case. `TestF56CommonGaps`. Not verified on main. | Cursor |
 | T38 | Code normalization | verified | CODE-LOCK-01: org codes locked after creation. Leading zeros kept on voucher preflight (`TestPreflightRewrite`). | Cursor |
 | T39 | Email/websites | verified | `TestPartyContactsAddressesFiles`: email local part kept, domain lowered; website host lowered, path kept. | Cursor |
-| T40 | Reference/tax lists | gap | `TestReferenceCatalogues` passed. Posted invoice keeps GST 18 after the item rate changes to 12 (`TestF56CommonGaps`). Dated GST and TDS lists are MASTER-03 and are not built. | Cursor |
+| T40 | Reference/tax lists | draft evidence | `TestReferenceCatalogues` and `TestF56CommonGaps`. Dated GST and TDS references (MASTER-03) are built on #124: `TestF56DatedTaxReferences` with synthetic rates. Opening rates and open tax policy need owner or accountant approval (`docs/F56_ALIAS_TAX_SNAPSHOT.md`). | Cursor |
 | T41 | Address tree | verified | `TestPartyContactsAddressesFiles`: country to village chain; district of another state refused. | Cursor |
 | T42 | Village/panchayat | verified | Group village editor; unique under the block; used village cannot be recycled. | Cursor |
 | T43 | Address/website fields | verified | Party address and website are distinct optional fields. | Cursor |
@@ -57,7 +57,7 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T47 | Verification status | verified | Format check is separate from an evidenced PAN check. Outside provider stays inactive until source and date are given. | Cursor |
 | T48 | Mobile/WhatsApp | verified | Indian mobile 10 digits starting 6–9. WhatsApp separate. Other country needs its country code. | Cursor |
 | T49 | Party identity and roles | draft evidence | Proof only: `TestPartyAccounts` and `TestPartyIdentity` passed. Same PAN is refused; names are not merged; a pending party takes no accounts. Party alias review stays T21. Not verified on main. | Cursor |
-| T50 | Multiple contacts/addresses | gap | `TestPartyContactsAddressesFiles` passed. Posted invoice keeps the saved customer address after a later customer edit (`TestF56CommonGaps`). Group-party contact snapshots on every document are not proved. | Cursor |
+| T50 | Multiple contacts/addresses | draft evidence | `TestPartyContactsAddressesFiles` and `TestF56CommonGaps`. `TestF56PartySnapshots` on #124: Common documents and conversions keep saved party contacts and addresses in detail, print and export. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
 | T51 | Extra contact toggle | verified | Hidden mobile2 survived an edit that did not send it. | Cursor |
 | T52 | Photo/doc each ≤100 KB | verified | Oversize refused. JPEG accepted. UI states 100 KB and no Aadhaar. | Cursor |
 | T53 | G7 separate locations | verified | `TestF47CompanyLocations` passed. Two companies at one address stay two records. | Cursor |
@@ -79,7 +79,9 @@ Before this gap batch: verified on main 37 · draft evidence 4 · gap 20 · bloc
 
 After this gap batch, #128 post-merge Infrastructure failed, so T33, T61, T62 and T64 stay draft evidence: verified on main 37 · draft evidence 19 · gap 5 · blocked 3 · not applicable 0.
 
-Draft evidence is T04, T09, T10, T18, T20, T22, T23, T26, T27, T28, T29, T37, T49, T55, T57 on this #124 branch, and T33, T61, T62, T64 from #128. Remaining gaps: T03, T12, T21, T40, T50. Blocked: T14, T24, T56.
+After T21, T40 and T50 were built on #124: verified on main 37 · draft evidence 22 · gap 2 · blocked 3 · not applicable 0.
+
+Draft evidence is T04, T09, T10, T18, T20, T21, T22, T23, T26, T27, T28, T29, T37, T40, T49, T50, T55, T57 on this #124 branch, and T33, T61, T62, T64 from #128. Remaining gaps: T03, T12. Blocked: T14, T24, T56.
 
 Draft evidence is not a main verdict.
 
@@ -99,7 +101,7 @@ Evidence checked on this #124 branch after the main merge. Draft evidence is not
 | T10 | Account and BOM no-op saves on this branch | Not verified on main. |
 | T18 | Hindi character limits on this branch | Not verified on main. |
 | T20 | `TestF58SharedIdentity` | Company facts stay local. MASTER-07 conversion is not built. |
-| T21 | `TestF59DuplicateAndLockedCode`, `TestPartyIdentity` | Party alias review UI is incomplete. |
+| T21 | `TestF59DuplicateAndLockedCode`, `TestPartyIdentity`, `TestF56PartyAliasReview` | Not verified on main. |
 | T22 | `TestUsedReferenceMastersStay` on this branch | Not verified on main. |
 | T23 | Closed-year restore refused on this branch | Not verified on main. |
 | T26 | Screen times labelled IST on this branch | Not verified on main. |
@@ -107,9 +109,9 @@ Evidence checked on this #124 branch after the main merge. Draft evidence is not
 | T28 | Employees Rows includes All and Custom | Not verified on main. |
 | T29 | Customer list keeps search, status and list dates | Not verified on main. |
 | T37 | Names are stored as entered | Not verified on main. |
-| T40 | Group reference lists exist; posted GST stays | Dated GST and TDS lists are MASTER-03 and are not built. |
+| T40 | Group reference lists exist; posted GST stays; `TestF56DatedTaxReferences` | Not verified on main. Opening rates need owner or accountant approval. |
 | T49 | `TestPartyAccounts` on this branch | Not verified on main. |
-| T50 | `TestPartyContactsAddressesFiles`; invoice keeps saved customer address | Group-party contact snapshots on every document are not proved. |
+| T50 | `TestPartyContactsAddressesFiles`; `TestF56PartySnapshots` | Not verified on main. |
 | T55 | Bank Owner UI and allocation tests on this branch | Not verified on main. |
 | T57 | Department and designation catalogues and employee suggestions | F19 assignment snapshots are not built. |
 
@@ -158,9 +160,26 @@ Recorded 28 December 2026 on this #124 branch after merging main `63d7e87`. Befo
 
 `TestF56CommonGaps`, `TestUsedReferenceMastersStay` and `TestMasterPrivateFieldsAndExport` cover the new fixes and role checks. Reused: `TestClientDeliveryStockAndNotes`, `TestT60ClientFlowsReconcile`, `TestF49G1Access`, `TestF23ScopeModes`, `TestF55ScopeRehearsal`, `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods`, `TestPartyAccounts`, `TestPartyIdentity`.
 
+## T21, T40 and T50 batch
+
+Recorded 28 December 2026 on this #124 branch from checkpoint `52f40a1`. Details are in `docs/F56_ALIAS_TAX_SNAPSHOT.md`. Exact final-head CI is recorded in the #124 description.
+
+| ID | Verdict | Evidence | Still open |
+|---|---|---|---|
+| T21 | draft evidence | `TestF56PartyAliasReview`; `f56-remaining.test.tsx`; browser: propose, approve, reject, history and alias search. | Verification on main. |
+| T40 | draft evidence | `TestF56DatedTaxReferences`; `taxref` unit tests; browser: dated HSN and TDS references, overlap refusal, form defaults. | Verification on main. Opening rates and open tax policy need owner or accountant approval. |
+| T50 | draft evidence | `TestF56PartySnapshots`; browser: saved contacts on invoice detail and print after a master change. | Verification on main. |
+| T03 | gap | `TestF49G1Access`, `TestF23ScopeModes`, `TestF55ScopeRehearsal`. | Approved rollout of `ACCESS_SCOPE` and `OPERATIONAL_SCOPE`. |
+| T12 | gap | `TestPartyAttachmentLimit`, `TestPartyContactsAddressesFiles`, `TestPartyAttachmentDownloadExpiry`. | Approved staging drill. |
+| T14 | blocked | Final evidence pack not assembled. | Approved staging, a real mailbox and physical devices. |
+| T24 | blocked | A39 routes, screens and fields mapped. | Owner A39 crosswalk. |
+| T56 | blocked | Owner decision: MASTER-07 Keep. | No conversion or migration. |
+
+Infrastructure: main `63d7e87` stays failed (https://github.com/rajansoft1991/SPJ_GROUP_DUET/actions/runs/52216688295) and was not rerun. The new migrations start the branch-only Infrastructure run on #124; its result is recorded separately in the #124 description.
+
 ## Remaining code or proof gaps
 
-T03, T12, T21, T40, T50.
+T03, T12. Both need approved rollout or staging.
 
 ## External UAT
 
