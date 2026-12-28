@@ -18,6 +18,7 @@ func init() {
 	ledger.RegisterSource(SourcePumpShift, "Fuel station shift")
 	ledger.RegisterSource(SourcePumpSettlement, "Fuel station settlement")
 	ledger.RegisterSource(SourcePumpClaim, "Fuel station shortage claim")
+	ledger.RegisterSource(SourcePumpCashDiff, "Fuel station cash difference")
 }
 
 // SourcePumpShift is a closed Fixed Pump shift's cash movements (Duet D3, demo branch only).
@@ -103,6 +104,10 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 	}
 	return ledger.PostJournal(ctx, tx, e, userID)
 }
+
+// SourcePumpCashDiff is the approved resolution of a difference between cash handed to the day
+// manager and their count (schema 2).
+const SourcePumpCashDiff = "pump.cashdiff"
 
 // SourcePumpSettlement is a card, UPI or fleet card settlement of a Fuel station (Duet D3, demo branch only).
 const SourcePumpSettlement = "pump.settlement"

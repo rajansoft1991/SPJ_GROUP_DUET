@@ -111,10 +111,12 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 			}
 			var same bool
 			err := tx.QueryRow(q.ctx, `SELECT id, branch_id = $3 AND mode = $4 AND gross = $5::numeric / 100 AND charges = $6::numeric / 100 AND lower(reference) = lower($7)
-				FROM pump_settlements WHERE company_id = $1 AND request_key = $2`, q.company, *key, branch, in.Mode, gross, charges, ref).Scan(&out.ID, &same)
+				AND day = $8 AND to_account_id = $9 AND ($10::uuid IS NULL OR from_account_id = $10) AND charge_account_id IS NOT DISTINCT FROM $11
+				FROM pump_settlements WHERE company_id = $1 AND request_key = $2`, q.company, *key, branch, in.Mode, gross, charges, ref,
+				day, to, nullUUID(from), chargeAcc).Scan(&out.ID, &same)
 			if err == nil {
 				if !same {
-					return problem(http.StatusConflict, "request_key_reused", "This request key was used for another settlement; send a new key.")
+					return problem(http.StatusConflict, "request_key_reused", "This request key was already used for a settlement with another day, account, amount or number; nothing was posted. Send a new key for a new settlement.")
 				}
 				replayed = true
 				return nil
@@ -171,14 +173,20 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
 			return err
 		}
-		// A settlement takes out of the clearing account no more than the branch's tenders left in it.
-		var held int64
-		if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(l.debit - l.credit), 0) * 100)::bigint FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
-			WHERE l.account_id = $1 AND l.branch_id = $2 AND j.status = 'posted' AND j.entry_date <= $3`, from, branch, day).Scan(&held); err != nil {
+		// A settlement takes no more than the mode's own unsettled money at the branch: its tenders of
+		// closed shifts up to that day, less its live settlements. The account's balance is no measure,
+		// because a bank account shared by modes, or by other money, holds more than these tenders.
+		var tendered, settled int64
+		if err := tx.QueryRow(q.ctx, `SELECT
+			(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
+			  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = $2 AND d.day <= $3), 0) * 100)::bigint,
+			(COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = $2 AND x.reversed_at IS NULL), 0) * 100)::bigint`,
+			branch, in.Mode, day).Scan(&tendered, &settled); err != nil {
 			return err
 		}
-		if gross > held {
-			return fieldErrors{"gross": "The clearing account holds ₹" + tax.Money(held) + " at this branch on that day; a settlement takes no more than that."}
+		if outstanding := tendered - settled; gross > outstanding {
+			return fieldErrors{"gross": "Unsettled " + strings.ToUpper(in.Mode) + " tenders at this branch up to that day come to ₹" + tax.Money(max(outstanding, 0)) +
+				"; a settlement takes no more than that, whatever else the account holds."}
 		}
 		out.ID = uuid.New()
 		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_settlements (id, company_id, branch_id, day, mode, from_account_id, to_account_id, gross, charges, charge_account_id, reference, request_key, created_by)
@@ -288,11 +296,13 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		EntryNo   *string   `json:"entryNo"`
 	}
 	type pending struct {
-		Mode     string `json:"mode"`
-		Account  string `json:"account"`
-		Tendered string `json:"tendered"` // the mode's tenders of closed shifts at the branch
-		Settled  string `json:"settled"`  // gross of its live settlements
-		Balance  string `json:"balance"`  // what the clearing account still holds at the branch
+		Mode        string `json:"mode"`
+		Account     string `json:"account"`
+		Tendered    string `json:"tendered"`    // the mode's tenders of closed shifts at the branch
+		Settled     string `json:"settled"`     // gross of its live settlements
+		Outstanding string `json:"outstanding"` // tendered less settled: what a settlement may still take
+		Reversed    string `json:"reversed"`    // gross of its settlements reversed (their money waits again)
+		Balance     string `json:"balance"`     // what the clearing account holds at the branch (a shared bank account holds other money too)
 	}
 	out := struct {
 		Rows    []row     `json:"rows"`
@@ -327,6 +337,10 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 			       COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
 			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0)::text,
+			       (COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
+			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)
+			        - COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0))::text,
+			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NOT NULL), 0)::text,
 			       COALESCE((SELECT sum(l.debit - l.credit) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
 			                  WHERE l.account_id = a.id AND l.branch_id = $1 AND j.status = 'posted'), 0)::text
 			  FROM m JOIN accounts a ON a.id = m.account_id ORDER BY m.mode`, branch)
@@ -335,7 +349,7 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Pending, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (pending, error) {
 			var x pending
-			return x, r.Scan(&x.Mode, &x.Account, &x.Tendered, &x.Settled, &x.Balance)
+			return x, r.Scan(&x.Mode, &x.Account, &x.Tendered, &x.Settled, &x.Outstanding, &x.Reversed, &x.Balance)
 		})
 		return err
 	})
@@ -344,4 +358,11 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+func nullUUID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }

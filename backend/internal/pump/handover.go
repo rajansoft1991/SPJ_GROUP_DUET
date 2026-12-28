@@ -2,6 +2,7 @@ package pump
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
 )
 
@@ -37,16 +39,27 @@ type handoverRow struct {
 	Counted    *string    `json:"counted"`
 	AcceptedAt *time.Time `json:"acceptedAt"`
 	Difference *string    `json:"difference"`
-	Note       *string    `json:"note"`
+	Note       *string    `json:"note"` // why the count differs
+	// A difference: who is responsible, and its approved resolution.
+	Responsible    *string    `json:"responsible"`
+	Resolution     *string    `json:"resolution"` // recover, write_off or excess_income
+	ResolutionNote *string    `json:"resolutionNote"`
+	ResolvedBy     *string    `json:"resolvedBy"`
+	ResolvedAt     *time.Time `json:"resolvedAt"`
+	EntryNo        *string    `json:"entryNo"` // the journal the resolution posted
 }
 
-const handoverSelect = `SELECT h.id, h.shift_id, s.shift_no, h.stage, h.from_name, u.full_name, h.to_user, h.amount::text, h.handed_at, h.counted::text, h.accepted_at, h.difference::text, h.note
-	FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN users u ON u.id = h.to_user`
+const handoverSelect = `SELECT h.id, h.shift_id, s.shift_no, h.stage, h.from_name, u.full_name, h.to_user, h.amount::text, h.handed_at, h.counted::text, h.accepted_at, h.difference::text, h.note,
+	COALESCE(em.code || ' ' || em.name, h.responsible_name), h.resolution, h.resolution_note, ru.full_name, h.resolved_at, j.entry_no
+	FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN users u ON u.id = h.to_user
+	LEFT JOIN employees em ON em.id = h.responsible_employee_id LEFT JOIN users ru ON ru.id = h.resolved_by
+	LEFT JOIN journal_entries j ON j.source = 'pump.cashdiff' AND j.source_id = h.id AND j.reversal_of IS NULL`
 
 func scanHandovers(rows pgx.Rows) ([]handoverRow, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (handoverRow, error) {
 		var x handoverRow
-		return x, r.Scan(&x.ID, &x.ShiftID, &x.ShiftNo, &x.Stage, &x.From, &x.To, &x.ToUserID, &x.Amount, &x.HandedAt, &x.Counted, &x.AcceptedAt, &x.Difference, &x.Note)
+		return x, r.Scan(&x.ID, &x.ShiftID, &x.ShiftNo, &x.Stage, &x.From, &x.To, &x.ToUserID, &x.Amount, &x.HandedAt, &x.Counted, &x.AcceptedAt, &x.Difference, &x.Note,
+			&x.Responsible, &x.Resolution, &x.ResolutionNote, &x.ResolvedBy, &x.ResolvedAt, &x.EntryNo)
 	})
 }
 
@@ -205,14 +218,28 @@ func (h *Handler) acceptHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Counted tax.Dec `json:"counted"`
-		Note    string  `json:"note"`
+		Counted     tax.Dec `json:"counted"`
+		Note        string  `json:"note"`
+		Responsible string  `json:"responsible"` // who answers for a difference: a person's name
+		EmployeeID  string  `json:"employeeId"`  // or the employee, when a shortage is to be recovered through payroll
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	f := fieldErrors{}
 	counted := money(in.Counted, f, "counted")
+	responsible := strings.TrimSpace(in.Responsible)
+	var employee *uuid.UUID
+	if in.EmployeeID != "" {
+		if e, err := uuid.Parse(in.EmployeeID); err != nil {
+			f["employeeId"] = "Choose the employee."
+		} else {
+			employee = &e
+		}
+	}
+	if len([]rune(responsible)) > 80 {
+		f["responsible"] = "Use up to 80 characters."
+	}
 	note := strings.TrimSpace(in.Note)
 	if len([]rune(note)) > 200 {
 		f["note"] = "Use up to 200 characters."
@@ -241,13 +268,34 @@ func (h *Handler) acceptHandover(w http.ResponseWriter, r *http.Request) {
 		if accepted {
 			return problem(http.StatusConflict, "already_accepted", "This cash is already accepted.")
 		}
-		if counted != amount && len([]rune(note)) < 3 {
-			return fieldErrors{"note": "Your count differs from what was handed over; say why."}
+		if counted != amount {
+			bad := fieldErrors{}
+			if len([]rune(note)) < 3 {
+				bad["note"] = "Your count differs from what was handed over; say why."
+			}
+			if responsible == "" && employee == nil {
+				bad["responsible"] = "Name who answers for the difference."
+			}
+			if len(bad) > 0 {
+				return bad
+			}
+			if employee != nil {
+				var ok bool
+				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND company_id = $2)`, *employee, q.company).Scan(&ok); err != nil {
+					return err
+				} else if !ok {
+					return fieldErrors{"employeeId": "Choose an employee of this company."}
+				}
+			}
+		} else {
+			responsible, employee = "", nil
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_handovers SET counted = $2::numeric / 100, accepted_at = now(), note = NULLIF($3, '') WHERE id = $1`, id, counted, note); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_handovers SET counted = $2::numeric / 100, accepted_at = now(), note = NULLIF($3, ''),
+			responsible_name = NULLIF($4, ''), responsible_employee_id = $5 WHERE id = $1`, id, counted, note, responsible, employee); err != nil {
 			return err
 		}
-		q.audit(tx, "cash_accepted", "pump_cash_handover", id.String(), map[string]any{"amount": tax.Money(amount), "counted": tax.Money(counted), "note": note})
+		q.audit(tx, "cash_accepted", "pump_cash_handover", id.String(), map[string]any{"amount": tax.Money(amount), "counted": tax.Money(counted), "note": note,
+			"responsible": responsible, "employee": employee})
 		return nil
 	})
 	if err != nil {
@@ -348,4 +396,171 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Totals.Tendered, out.Totals.Cash, out.Totals.Counted, out.Totals.Accepted = tax.Money(tendered), tax.Money(cash), tax.Money(counted), tax.Money(accepted)
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// resolveDifference settles a difference between the cash handed to the day manager and their count,
+// once someone other than that day manager approves how: a shortage is recovered from the employee
+// responsible (owed under Salary advances, for payroll to recover, as a salesman's shortage is) or
+// written off to an expense account; cash over is taken as income. It posts one journal through the
+// shared ledger on the pump day, against the branch's cash account. The day closes only once every
+// difference is resolved.
+func (h *Handler) resolveDifference(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "handoverID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		Resolution string `json:"resolution"`
+		AccountID  string `json:"accountId"`
+		Note       string `json:"note"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	note := strings.TrimSpace(in.Note)
+	if n := len([]rune(note)); n < 3 || n > 200 {
+		f["note"] = "Say what was decided, in 3 to 200 characters."
+	}
+	var account *uuid.UUID
+	if in.AccountID != "" {
+		if a, err := uuid.Parse(in.AccountID); err != nil {
+			f["accountId"] = "Choose the account."
+		} else {
+			account = &a
+		}
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		var x struct {
+			branch, to   uuid.UUID
+			stage        string
+			diff         *int64
+			resolved     bool
+			employee     *uuid.UUID
+			day          time.Time
+			dayOpen      bool
+			shiftNo      int
+			cash         *uuid.UUID
+			responsible  *string
+			employeeName *string
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, h.to_user, h.stage, (h.difference * 100)::bigint, h.resolved_at IS NOT NULL, h.responsible_employee_id,
+			d.day, d.status = 'open', s.shift_no, p.cash_account_id, h.responsible_name, em.code || ' ' || em.name
+			FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN pump_days d ON d.id = s.day_id
+			LEFT JOIN pump_branches p ON p.branch_id = s.branch_id LEFT JOIN employees em ON em.id = h.responsible_employee_id
+			WHERE h.id = $1 FOR UPDATE OF h`, id).Scan(&x.branch, &x.to, &x.stage, &x.diff, &x.resolved, &x.employee, &x.day, &x.dayOpen, &x.shiftNo, &x.cash, &x.responsible, &x.employeeName); err != nil {
+			return err
+		}
+		switch {
+		case !q.branchAllowed(ResDay, authz.Approve, x.branch) || x.stage != "day":
+			return errNoAccess
+		case x.diff == nil || *x.diff == 0:
+			return problem(http.StatusConflict, "no_difference", "This handover has no difference to resolve.")
+		case x.resolved:
+			return problem(http.StatusConflict, "already_resolved", "This difference is already resolved.")
+		case x.to == q.p.UserID:
+			return problem(http.StatusForbidden, "own_count", "Another manager approves how a difference you counted is settled.")
+		case x.cash == nil:
+			return problem(http.StatusConflict, "tender_account_missing", "Choose the cash account in Fuel station setup first.")
+		}
+		amount := *x.diff
+		e := ledger.Journal{Company: q.company, Branch: x.branch, Date: x.day, Source: SourcePumpCashDiff, SourceID: id}
+		var code string
+		if err := tx.QueryRow(q.ctx, `SELECT code FROM branches WHERE id = $1`, x.branch).Scan(&code); err != nil {
+			return err
+		}
+		e.Number = fmt.Sprintf("%s/PCD/%s/S%d", code, x.day.Format("20060102"), x.shiftNo)
+		who := deref(x.employeeName)
+		if who == "" {
+			who = deref(x.responsible)
+		}
+		switch in.Resolution {
+		case "recover", "write_off":
+			if amount > 0 {
+				return fieldErrors{"resolution": "The count is over what was handed over; take it as income."}
+			}
+			short := -amount
+			if in.Resolution == "recover" {
+				if x.employee == nil {
+					return fieldErrors{"resolution": "Name the employee responsible when accepting the cash, to recover it from them."}
+				}
+				e.Lines = append(e.Lines, ledger.JournalLine{Key: ledger.KeySalaryAdvances, Branch: x.branch, Debit: short, Narration: "Cash short at handover, to recover: " + who})
+			} else {
+				if account == nil {
+					return fieldErrors{"accountId": "Choose the expense account it is written off to."}
+				}
+				if msg, err := accountOfGroup(q, tx, *account, "direct_expenses", "indirect_expenses"); err != nil {
+					return err
+				} else if msg != "" {
+					return fieldErrors{"accountId": "Choose an active expense account."}
+				}
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: *account, Branch: x.branch, Debit: short, Narration: "Cash short at handover, written off: " + note})
+			}
+			e.Lines = append(e.Lines, ledger.JournalLine{Account: *x.cash, Branch: x.branch, Credit: short})
+			e.Narration = fmt.Sprintf("Fuel station shift %d: cash short at handover to the day manager", x.shiftNo)
+		case "excess_income":
+			if amount < 0 {
+				return fieldErrors{"resolution": "The count is short of what was handed over; recover it or write it off."}
+			}
+			if account == nil {
+				return fieldErrors{"accountId": "Choose the income account the cash over goes to."}
+			}
+			if msg, err := accountOfGroup(q, tx, *account, "other_income"); err != nil {
+				return err
+			} else if msg != "" {
+				return fieldErrors{"accountId": "Choose an active income account."}
+			}
+			e.Lines = append(e.Lines, ledger.JournalLine{Account: *x.cash, Branch: x.branch, Debit: amount},
+				ledger.JournalLine{Account: *account, Branch: x.branch, Credit: amount, Narration: "Cash over at handover: " + note})
+			e.Narration = fmt.Sprintf("Fuel station shift %d: cash over at handover to the day manager", x.shiftNo)
+		default:
+			return fieldErrors{"resolution": "Choose recover from the employee, write off, or take as income."}
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, x.day); err != nil {
+			return err
+		}
+		if err := ledger.PostJournal(q.ctx, tx, e, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_handovers SET resolution = $2, resolution_account_id = $3, resolution_note = $4, resolved_by = $5, resolved_at = now() WHERE id = $1`,
+			id, in.Resolution, account, note, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "cash_difference_resolved", "pump_cash_handover", id.String(), map[string]any{"difference": tax.Money(amount), "resolution": in.Resolution, "note": note, "responsible": who})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// accountOfGroup says why an account cannot be used ("" when it is an active account of the company
+// in one of the groups).
+func accountOfGroup(q *req, tx pgx.Tx, id uuid.UUID, groups ...string) (string, error) {
+	var group string
+	var active bool
+	err := tx.QueryRow(q.ctx, `SELECT group_code, is_active FROM accounts WHERE id = $1 AND company_id = $2`, id, q.company).Scan(&group, &active)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "not found", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !active {
+		return "inactive", nil
+	}
+	for _, g := range groups {
+		if g == group {
+			return "", nil
+		}
+	}
+	return "group", nil
 }

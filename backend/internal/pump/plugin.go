@@ -25,7 +25,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Fuel station package's version.
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 func init() {
 	sub, err := fs.Sub(migrationFiles, "migrations")

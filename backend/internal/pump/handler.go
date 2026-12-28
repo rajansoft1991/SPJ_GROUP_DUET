@@ -83,6 +83,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers", h.salesmanHandover)
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers/day", h.dayHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/accept", h.acceptHandover)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/resolve", h.resolveDifference)
 		r.With(authz.Require(ResShift, authz.View)).Get("/days/{dayID}/summary", h.daySummary)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
 		r.With(authz.Require(ResSetup, authz.Edit)).Post("/compliance", h.saveCompliance)
@@ -893,7 +894,7 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		// Every closed shift's cash is with the day manager: handed over and accepted with their count.
 		var unaccepted []string
-		rows, err = tx.Query(q.ctx, `SELECT s.shift_no::text FROM pump_shifts s WHERE s.day_id = $1 AND COALESCE(s.counted_cash, 0) > 0
+		rows, err = tx.Query(q.ctx, `SELECT s.shift_no::text FROM pump_shifts s WHERE s.day_id = $1 AND s.status = 'closed' AND COALESCE(s.counted_cash, 0) > 0
 			AND NOT EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL) ORDER BY s.shift_no`, id)
 		if err != nil {
 			return err
@@ -903,6 +904,20 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(unaccepted) > 0 {
 			return problem(http.StatusConflict, "cash_not_accepted", "The day manager has not accepted the cash of shift "+strings.Join(unaccepted, ", ")+"; hand it over and have it accepted, then close the day.")
+		}
+		// Every difference between cash handed to the day manager and their count is resolved.
+		rows, err = tx.Query(q.ctx, `SELECT s.shift_no::text || ' (' || h.difference::text || ')' FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id
+			WHERE s.day_id = $1 AND s.status = 'closed' AND h.stage = 'day' AND h.difference <> 0 AND h.resolved_at IS NULL ORDER BY s.shift_no`, id)
+		if err != nil {
+			return err
+		}
+		unresolved, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(unresolved) > 0 {
+			return problem(http.StatusConflict, "cash_difference_unresolved", "The cash difference at handover of shift "+strings.Join(unresolved, ", ")+
+				" is not resolved; another manager approves how it is settled, then close the day.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err

@@ -788,7 +788,11 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := other("POST", base+"/cash-handovers/"+h1+"/accept", map[string]any{"counted": "11450"}); st != 204 {
 		t.Fatalf("accept shift 1 cash: %d %s", st, b)
 	}
-	if st, b := other("POST", base+"/cash-handovers/"+h2+"/accept", map[string]any{"counted": "6800", "note": "₹100 note found torn, kept aside"}); st != 204 {
+	// A difference names who answers for it.
+	if st, b := other("POST", base+"/cash-handovers/"+h2+"/accept", map[string]any{"counted": "6800", "note": "₹100 short in the bundle"}); st != 422 || !strings.Contains(string(b), "who answers") {
+		t.Fatalf("short count without a responsible person: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/cash-handovers/"+h2+"/accept", map[string]any{"counted": "6800", "note": "₹100 short in the bundle", "employeeId": emp.String()}); st != 204 {
 		t.Fatalf("accept shift 2 cash: %d %s", st, b)
 	}
 	// The day manager's view: both shifts, their cash, and the handovers with the ₹100 difference.
@@ -815,6 +819,46 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	if !diff || len(sum.Handovers) != 5 {
 		t.Fatalf("day handovers: %+v", sum.Handovers)
+	}
+	// The ₹100 difference holds the day until another manager approves how it is settled: recovered
+	// from the employee responsible, owed under Salary advances for payroll to recover.
+	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "cash difference at handover of shift 2 (-100.00)") {
+		t.Fatalf("day close with an unresolved difference: %d %s", st, b)
+	}
+	if st, b := other("POST", base+"/cash-handovers/"+h2+"/resolve", map[string]any{"resolution": "recover", "note": "Recover from salary"}); st != 403 || !strings.Contains(string(b), "Another manager") {
+		t.Fatalf("resolved by the day manager who counted it: %d %s", st, b)
+	}
+	if st, b := w.call("POST", base+"/cash-handovers/"+h2+"/resolve", map[string]any{"resolution": "excess_income", "accountId": cashAcc, "note": "Wrong way"}); st != 422 || !strings.Contains(string(b), "recover it or write it off") {
+		t.Fatalf("shortage taken as income: %d %s", st, b)
+	}
+	if st, b := w.call("POST", base+"/cash-handovers/"+h1+"/resolve", map[string]any{"resolution": "recover", "note": "Nothing to settle"}); st != 409 || !strings.Contains(string(b), "no difference") {
+		t.Fatalf("resolve without a difference: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/cash-handovers/"+h2+"/resolve", map[string]any{"resolution": "recover", "note": "Recover ₹100 from E001's next salary"})
+	if st, b := w.call("POST", base+"/cash-handovers/"+h2+"/resolve", map[string]any{"resolution": "recover", "note": "Again"}); st != 409 {
+		t.Fatalf("resolve twice: %d %s", st, b)
+	}
+	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM journal_entries j WHERE j.source = 'pump.cashdiff' AND j.source_id = '%s' AND j.status = 'posted' AND j.total = 100
+		AND EXISTS (SELECT 1 FROM journal_lines l JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = j.id AND a.system_key = 'salary_advances' AND l.debit = 100)
+		AND EXISTS (SELECT 1 FROM journal_lines l WHERE l.entry_id = j.id AND l.account_id = '%s' AND l.credit = 100)`, h2, cashAcc)); n != 1 {
+		t.Fatalf("cash difference journal: %d", n)
+	}
+	var hv []struct {
+		ID                               string
+		Responsible, Resolution, EntryNo *string
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/days/"+day+"/summary", nil), &struct {
+		Handovers *[]struct {
+			ID                               string
+			Responsible, Resolution, EntryNo *string
+		}
+	}{&hv}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hv {
+		if h.ID == h2 && (h.Responsible == nil || !strings.Contains(*h.Responsible, "E001") || h.Resolution == nil || *h.Resolution != "recover" || h.EntryNo == nil) {
+			t.Fatalf("resolved handover view: %+v", h)
+		}
 	}
 	w.must(204, "POST", base+"/days/"+day+"/close", nil)
 	// The stock check sets the shared stock of each fuel against its tanks' books.
@@ -874,19 +918,31 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("dsr dates: %d", st)
 	}
 
-	// The bank settles the card and UPI tenders in the bank account: ₹985 arrives, ₹15 kept as its fee.
-	var feeAcc string
+	// The bank settles the UPI tenders, which wait in the bank account: ₹985 arrives, ₹15 kept as its fee.
+	var feeAcc, otherIncome string
 	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'indirect_expenses' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&feeAcc); err != nil {
 		t.Fatal(err)
 	}
-	set := map[string]any{"branchId": br, "day": today, "mode": "card", "requestKey": "6f1c2a8e-0d4b-4d1f-9a1e-1a2b3c4d5e6f", "fromAccountId": bankAcc, "toAccountId": cashAcc, "gross": "1000", "charges": "15", "chargeAccountId": cashAcc, "reference": "FLEET-SET-1"}
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM accounts WHERE company_id = $1 AND group_code = 'other_income' AND is_active ORDER BY code LIMIT 1`, w.co).Scan(&otherIncome); err != nil {
+		t.Fatal(err)
+	}
+	// Money that has nothing to do with the pump arrives in the same bank account: ₹50,000.
+	unrelated := w.field(w.must(201, "POST", w.base+"/finance/journals", map[string]any{"branchId": br, "date": today, "narration": "Synthetic unrelated receipt into the shared bank account",
+		"lines": []map[string]any{{"accountId": bankAcc, "debit": "50000.00"}, {"accountId": otherIncome, "credit": "50000.00"}}}), "id")
+	w.must(200, "POST", w.base+"/finance/journals/"+unrelated+"/approve", nil)
+	set := map[string]any{"branchId": br, "day": today, "mode": "upi", "requestKey": "6f1c2a8e-0d4b-4d1f-9a1e-1a2b3c4d5e6f", "fromAccountId": bankAcc, "toAccountId": cashAcc, "gross": "1000", "charges": "15", "chargeAccountId": cashAcc, "reference": "UPI-SET-1"}
 	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "expense account") {
 		t.Fatalf("settlement charges to a cash account: %d %s", st, b)
 	}
 	set["chargeAccountId"] = feeAcc
-	set["gross"] = "999999"
-	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "takes no more than that") {
-		t.Fatalf("settlement above the clearing balance: %d %s", st, b)
+	// The limit is the UPI tenders still unsettled (₹11,100), not the bank balance (₹61,100).
+	set["gross"] = "11100.01"
+	if st, b := w.call("POST", base+"/settlements", set); st != 422 || !strings.Contains(string(b), "₹11100.00; a settlement takes no more than that") {
+		t.Fatalf("settlement above the UPI tenders, under the bank balance: %d %s", st, b)
+	}
+	// Card tenders are none, so a card settlement may take nothing, though the bank holds UPI money.
+	if st, b := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "card", "toAccountId": cashAcc, "gross": "10", "reference": "CARD-0"}); st != 422 || !strings.Contains(string(b), "₹0.00") {
+		t.Fatalf("card settlement with no card tenders: %d %s", st, b)
 	}
 	set["gross"] = "1000"
 	if st, b := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "card", "toAccountId": cashAcc, "gross": "10", "reference": ""}); st != 422 || !strings.Contains(string(b), "settlement number") {
@@ -906,19 +962,23 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := w.call("POST", base+"/settlements", set2); st != 422 || !strings.Contains(string(b), "already posted") {
 		t.Fatalf("settlement re-submitted under the same number: %d %s", st, b)
 	}
-	set2["requestKey"], set2["gross"] = set["requestKey"], "900"
-	if st, b := w.call("POST", base+"/settlements", set2); st != 409 || !strings.Contains(string(b), "another settlement") {
-		t.Fatalf("settlement key reused: %d %s", st, b)
+	// The same key with another amount, day, destination account or number is a conflict.
+	for field, v := range map[string]any{"gross": "900", "day": yesterdayOf(today), "toAccountId": feeAcc, "reference": "UPI-SET-OTHER"} {
+		changed := map[string]any{}
+		for k, x := range set {
+			changed[k] = x
+		}
+		changed[field] = v
+		if st, b := w.call("POST", base+"/settlements", changed); st != 409 || !strings.Contains(string(b), "already used for a settlement with another") {
+			t.Fatalf("settlement key reused with another %s: %d %s", field, st, b)
+		}
 	}
 	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source = 'pump.settlement'`); n != 1 {
 		t.Fatalf("settlement journals after retries: %d", n)
 	}
-	// Two submits at once with different numbers cannot both take money the account does not hold.
-	var held float64
-	if err := w.pool.QueryRow(context.Background(), `SELECT COALESCE(sum(l.debit - l.credit), 0)::float8 FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
-		WHERE l.account_id = $1 AND l.branch_id = $2 AND j.status = 'posted'`, bankAcc, br).Scan(&held); err != nil {
-		t.Fatal(err)
-	}
+	// Two submits at once with different numbers cannot both take UPI money that is not left:
+	// ₹10,100 is unsettled, each asks for just over half.
+	held := 10100.0
 	half := fmt.Sprintf("%.2f", held/2+1)
 	codes := make(chan int, 2)
 	for _, ref := range []string{"RACE-A", "RACE-B"} {
@@ -928,7 +988,7 @@ func TestFixedPumpShift(t *testing.T) {
 		}(ref)
 	}
 	if a, b := <-codes, <-codes; a+b != 201+422 {
-		t.Fatalf("concurrent settlements over the balance: %d %d", a, b)
+		t.Fatalf("concurrent settlements over the unsettled UPI money: %d %d", a, b)
 	}
 	var raced string
 	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM pump_settlements WHERE reference LIKE 'RACE-%'`).Scan(&raced); err != nil {
@@ -954,15 +1014,17 @@ func TestFixedPumpShift(t *testing.T) {
 			Net, EntryNo, Mode string
 			Reversed           *string
 		}
-		Pending []struct{ Mode, Tendered, Settled, Balance string }
+		Pending []struct{ Mode, Tendered, Settled, Outstanding, Reversed, Balance string }
 	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/settlements?branch="+br+"&from="+today+"&to="+today, nil), &sets); err != nil || len(sets.Rows) != 2 ||
-		sets.Rows[0].Net != "985.00" || sets.Rows[0].EntryNo == "" || sets.Rows[0].Mode != "card" || sets.Rows[1].Reversed == nil || len(sets.Pending) < 2 {
+		sets.Rows[0].Net != "985.00" || sets.Rows[0].EntryNo == "" || sets.Rows[0].Mode != "upi" || sets.Rows[1].Reversed == nil || len(sets.Pending) < 2 {
 		t.Fatalf("settlements: %v %+v", err, sets)
 	}
+	// UPI: tendered 11,100, settled 1,000 (the reversed one does not count), outstanding 10,100,
+	// reversed shown apart; the bank balance carries the unrelated money too.
 	for _, p := range sets.Pending {
-		if p.Mode == "card" && p.Settled != "1000.00" {
-			t.Fatalf("card settled: %+v", sets.Pending)
+		if p.Mode == "upi" && (p.Tendered != "11100.00" || p.Settled != "1000.00" || p.Outstanding != "10100.00" || p.Reversed != "5051.00" || parseMoney(p.Balance) <= parseMoney(p.Outstanding)) {
+			t.Fatalf("upi pending: %+v", sets.Pending)
 		}
 	}
 
@@ -1561,4 +1623,9 @@ func parseMoney(s string) int64 {
 		return -(r*100 + p)
 	}
 	return r*100 + p
+}
+
+func yesterdayOf(day string) string {
+	d, _ := time.Parse("2006-01-02", day)
+	return d.AddDate(0, 0, -1).Format("2006-01-02")
 }
