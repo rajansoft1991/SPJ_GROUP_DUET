@@ -4,13 +4,15 @@ package release
 // where the plug-in registry was migration 00104) to this build, where Common's 00104 is supplier
 // IRN and E-Way Bill and the registry is 00105.
 //
-//   SPJ_DUET_OLD_API  the API binary built from e828fd6 (go build ./cmd/api at that commit)
-//
-// With it unset the test skips; it is run for the PR #126 handoff and its output is recorded there.
+//   SPJ_DUET_OLD_API  optional: the API binary built from e828fd6 (go build ./cmd/api at that
+//                     commit). With it, that build makes the demo database with its demo seed;
+//                     without it (CI), the same schema is laid down from that build's own files.
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"os"
 	"strings"
 	"testing"
@@ -19,20 +21,50 @@ import (
 	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+
+	"spjerp/internal/db"
 )
 
 func TestDuetDemoUpgrade(t *testing.T) {
 	old := os.Getenv("SPJ_DUET_OLD_API")
-	if old == "" {
-		t.Skip("SPJ_DUET_OLD_API is not set")
-	}
 	e := setupEnv(t)
 	ctx := context.Background()
 	url := e.createDB(t, "duet_upgrade")
 	dir := t.TempDir()
 
-	// 1. The reviewed build makes the demo database, with its synthetic demo seed.
-	e.mustRun(t, old, url, dir, true, "-release")
+	// 1. The demo database as the reviewed build left it. With SPJ_DUET_OLD_API, that build itself
+	// makes it with its synthetic demo seed. Without it (CI), the earlier release binary makes it
+	// with its demo seed, Common's migrations take it to 00102, and the reviewed build's registry
+	// is laid down as version 104 from that build's own file, with its checksum, exactly as that
+	// build recorded it.
+	seeded := true
+	if old != "" {
+		e.mustRun(t, old, url, dir, true, "-release")
+	} else {
+		e.mustRun(t, e.previous, url, dir, true, "-migrate-only")
+		if err := db.MigrateTo(url, 102); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile("testdata/duet_e828fd6_00104_plugin_registry.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		up := string(body)
+		up = up[strings.Index(up, "-- +goose Up"):strings.Index(up, "-- +goose Down")]
+		c, err := pgx.Connect(ctx, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		for _, q := range []string{up,
+			`INSERT INTO goose_db_version (version_id, is_applied) VALUES (104, true)`,
+			`INSERT INTO migration_checksums (version_id, filename, sha256) VALUES (104, '00104_plugin_registry.sql', '` + hex.EncodeToString(sum[:]) + `')`} {
+			if _, err := c.Exec(ctx, q); err != nil {
+				t.Fatalf("%v\n%.200s", err, q)
+			}
+		}
+		c.Close(ctx)
+	}
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +119,7 @@ func TestDuetDemoUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := tableCounts(t, conn)
-	if before["journal_entries"] == 0 {
+	if seeded && before["journal_entries"] == 0 {
 		t.Fatal("the demo seed posted no vouchers to compare")
 	}
 	goose := one(`SELECT string_agg(version_id::text, ',' ORDER BY version_id) FROM goose_db_version WHERE is_applied AND version_id > 0`)
