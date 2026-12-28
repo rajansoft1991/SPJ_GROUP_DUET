@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL } from "@/lib/menu";
-import { orderedGroups } from "@/lib/navigation";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
+import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -17,7 +17,7 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
   const current = useActiveItem(menu);
@@ -32,6 +32,22 @@ export function HorizontalMenu() {
           {DASHBOARD.title}
           {dashActive && <ActiveBar />}
         </Link>
+        {!menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0 && (
+          <Link href={href("masters")} className={cn(tab, isActive("masters") && tabActive, "relative")} aria-current={isActive("masters") ? "page" : undefined}>
+            Master Dashboard
+            {isActive("masters") && <ActiveBar />}
+          </Link>
+        )}
+        <Link href={href(OPERATIONS_HOME.path)} className={cn(tab, isActive(OPERATIONS_HOME.path) && tabActive, "relative")} aria-current={isActive(OPERATIONS_HOME.path) ? "page" : undefined}>
+          {OPERATIONS_HOME.title}
+          {isActive(OPERATIONS_HOME.path) && <ActiveBar />}
+        </Link>
+        {!menu.some((g) => g.items.some((i) => i.path === "admin")) && adminMenu(perms).length > 0 && (
+          <Link href={href(ADMIN_HOME.path)} className={cn(tab, isActive(ADMIN_HOME.path) && tabActive, "relative")} aria-current={isActive(ADMIN_HOME.path) ? "page" : undefined}>
+            {ADMIN_HOME.title}
+            {isActive(ADMIN_HOME.path) && <ActiveBar />}
+          </Link>
+        )}
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
           const Icon = g.icon;
@@ -46,11 +62,14 @@ export function HorizontalMenu() {
               </DropdownMenuTrigger>
               <NavMenuContent align="start" sideOffset={8} className="w-80 p-1.5">
                 {g.note && <p className="px-2.5 pb-1.5 pt-1 text-[0.75rem] leading-snug text-muted-foreground">{g.note}</p>}
-                {g.items.map((item) => {
+                {g.items.map((item, index) => {
                   const ItemIcon = item.icon;
                   const itemActive = active && current?.itemKey === item.key;
+                  const heading = menuHeading(g.items, index);
                   return (
-                    <DropdownMenuItem key={item.key} asChild className="items-start gap-3 px-2.5 py-2">
+                    <div key={item.key}>
+                    {heading && <p className="px-2.5 pb-1 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</p>}
+                    <DropdownMenuItem asChild className="items-start gap-3 px-2.5 py-2">
                       <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
                         <span
                           className={cn(
@@ -71,6 +90,7 @@ export function HorizontalMenu() {
                         </span>
                       </Link>
                     </DropdownMenuItem>
+                    </div>
                   );
                 })}
               </NavMenuContent>

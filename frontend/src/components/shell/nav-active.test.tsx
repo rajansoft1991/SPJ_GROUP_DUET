@@ -12,7 +12,7 @@ import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveContext } from "@/lib/operational-context";
 import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, visibleMenu, type MenuGroup } from "@/lib/menu";
-import { businessMenu } from "@/lib/navigation";
+import { businessMenu, menuFor } from "@/lib/navigation";
 import type { Action, MeResponse, PermissionsResponse } from "@/lib/types";
 import { TooltipProvider } from "@/components/ui/overlay";
 import { installServer } from "@/test/server";
@@ -127,9 +127,9 @@ describe("one current item: sidebar, expanded (point 2)", () => {
     renderShell();
     await screen.findByText("page");
     go(href("sales/invoices/new"));
-    await u.click(within(sidebar()).getByRole("button", { name: "Registers" })); // open Registers by hand too
-    expect(within(sidebar()).getByRole("button", { name: "Vouchers & transactions" }).getAttribute("aria-expanded")).toBe("true");
-    expect(within(sidebar()).getByRole("button", { name: "Registers" }).getAttribute("aria-expanded")).toBe("true");
+    await u.click(within(sidebar()).getByRole("button", { name: "Purchase" })); // open Purchase by hand too
+    expect(within(sidebar()).getByRole("button", { name: "Sales" }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(sidebar()).getByRole("button", { name: "Purchase" }).getAttribute("aria-expanded")).toBe("true");
     expect(current(sidebar())).toHaveLength(1);
     expect(within(sidebar()).getByRole("link", { name: "Sales invoice" })).toBe(current(sidebar())[0]);
     expect(current(sidebar())[0].getAttribute("href")).toBe(href("sales/invoices/new"));
@@ -164,7 +164,7 @@ describe("one current item: sidebar, expanded (point 2)", () => {
     const name = () => current(sidebar()).map((l) => l.getAttribute("href"));
     go(href("finance/payments/new?kind=payment"));
     expect(name()).toEqual([href("finance/payments/new?kind=payment")]);
-    expect(within(sidebar()).getByRole("button", { name: "Registers" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(sidebar()).getByRole("button", { name: "Finance" }).getAttribute("aria-expanded")).toBe("true");
     go(href("finance/payments/new?kind=receipt&party=p1")); // same path, kind switched, an extra value
     expect(name()).toEqual([href("finance/payments/new?kind=receipt")]);
     go(href("finance/payments/new?kind=payment")); // back
@@ -219,7 +219,7 @@ describe("one current item in the other menus (point 2)", () => {
     go(href("sales/invoices/new"));
     const active = sidebar().querySelectorAll("[data-active-group]");
     expect(active).toHaveLength(1);
-    expect(active[0].getAttribute("aria-label")).toBe("Vouchers & transactions");
+    expect(active[0].getAttribute("aria-label")).toBe("Sales");
     await u.click(active[0] as HTMLElement);
     const menu = await screen.findByRole("menu");
     expect(current(menu).map((l) => l.getAttribute("href"))).toEqual([href("sales/invoices/new")]);
@@ -241,7 +241,7 @@ describe("one current item in the other menus (point 2)", () => {
       go(href(url));
       const active = bar.querySelectorAll("[data-active-group]");
       expect(active, url).toHaveLength(1);
-      expect(active[0].textContent).toContain("Vouchers & transactions");
+      expect(active[0].textContent).toContain(url.startsWith("sales/") ? "Sales" : "Finance");
       await u.click(active[0] as HTMLElement);
       const menu = await screen.findByRole("menu");
       expect(current(menu).map((l) => l.getAttribute("href")), url).toEqual([href(item)]);
@@ -260,7 +260,7 @@ describe("one current item in the other menus (point 2)", () => {
     await u.click(screen.getByRole("button", { name: "Open menu" }));
     const drawer = await screen.findByRole("dialog");
     expect(current(drawer).map((l) => l.getAttribute("href"))).toEqual([href("finance/payments/new?kind=payment")]);
-    expect(within(drawer).getByRole("button", { name: "Vouchers & transactions" }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(drawer).getByRole("button", { name: "Finance" }).getAttribute("aria-expanded")).toBe("true");
     expect(within(drawer).getByTestId("entry-new.payment").textContent).toBe("Branch only");
   });
 });
@@ -268,7 +268,7 @@ describe("one current item in the other menus (point 2)", () => {
 describe("sections by stable id, rendered (point 3)", () => {
   const w = world({ wide: false });
   function renderTree(menu: MenuGroup[]) {
-    const company = { href: (p: string) => `/c/c-sdfa/${p}` } as unknown as React.ContextType<typeof CompanyContext>;
+    const company = { href: (p: string) => `/c/c-sdfa/${p}`, perms: full() } as unknown as React.ContextType<typeof CompanyContext>;
     const nav = { style: "modules", chosen: true, setStyle: () => {}, menu } as unknown as React.ContextType<typeof NavContext>;
     return render(
       <TooltipProvider>
@@ -295,7 +295,7 @@ describe("sections by stable id, rendered (point 3)", () => {
     const { container } = renderTree(menu);
     const links = linkKeys(container);
     expect(new Set(links).size).toBe(links.length);
-    expect(links.length).toBe(1 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard + every item
+    expect(links.length).toBe(2 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard, Business Operations + every item
     const ids = sectionIds(container);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));
@@ -376,16 +376,16 @@ describe("correction round 2, point 1: navigation dropdowns fit the screen and s
     renderShell();
     await screen.findByText("page");
     const bar = screen.getByRole("navigation", { name: "Main navigation" });
-    await u.click(within(bar).getByRole("button", { name: /Vouchers & transactions/ }));
+    await u.click(within(bar).getByRole("button", { name: /^Sales$/ }));
     const menu = await screen.findByRole("menu");
     expectScrollablePanel(menu);
-    const vouchers = businessMenu(h.perms, { branchId: "b-pl" }).find((g) => g.title === "Vouchers & transactions")!;
+    const sales = menuFor("business", h.perms, { branchId: "b-pl" }, "operations").find((g) => g.title === "Sales")!;
     const shown = within(menu).getAllByRole("menuitem").map((i) => i.getAttribute("href"));
-    expect(shown).toEqual(vouchers.items.map((i) => `/c/c-sdfa/${i.path}`)); // nothing hidden, same order
-    for (const label of ["Stock adjustment", "Credit note", "Debit note", "POS sale"]) expect(within(menu).getByText(label)).toBeTruthy();
+    expect(shown).toEqual(sales.items.map((i) => `/c/c-sdfa/${i.path}`)); // nothing hidden, same order
+    for (const label of ["Sales invoice", "Credit note", "New quotation"]) expect(within(menu).getByText(label)).toBeTruthy();
     const items = await keyboardWalk(u, menu);
     await u.keyboard("{End}");
-    expect(items.at(-1)!.textContent).toContain("POS sale");
+    expect(items.at(-1)!.textContent).toContain(sales.items.at(-1)!.title);
     await u.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull()); // Enter activates the link and closes the panel
   });
@@ -397,7 +397,7 @@ describe("correction round 2, point 1: navigation dropdowns fit the screen and s
     renderShell();
     await screen.findByText("page");
     const bar = screen.getByRole("navigation", { name: "Main navigation" });
-    const trigger = within(bar).getByRole("button", { name: /Vouchers & transactions/ });
+    const trigger = within(bar).getByRole("button", { name: /^Sales$/ });
     await u.click(trigger);
     const menu = await screen.findByRole("menu");
     await u.hover(within(menu).getAllByRole("menuitem")[3]);
@@ -413,7 +413,7 @@ describe("correction round 2, point 1: navigation dropdowns fit the screen and s
     const u = userEvent.setup();
     renderShell();
     await screen.findByText("page");
-    await u.click(within(sidebar()).getByRole("button", { name: "Vouchers & transactions" }));
+    await u.click(within(sidebar()).getByRole("button", { name: "Sales" }));
     const menu = await screen.findByRole("menu");
     expectScrollablePanel(menu);
     await keyboardWalk(u, menu);

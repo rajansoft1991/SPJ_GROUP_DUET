@@ -149,15 +149,16 @@ describe("what each menu shows", () => {
     renderShell(<div>page</div>);
     const nav = () => screen.getByRole("navigation", { name: /main/i });
     await screen.findByText("page");
-    expect(within(nav()).getByText("Sales")).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Sales" })).toBeTruthy();
     expect(within(nav()).queryByText("Vouchers & transactions")).toBeNull();
     expect(screen.queryByTestId("business-context")).toBeNull();
 
     await choose(u, "Business");
-    expect(within(nav()).getByText("Vouchers & transactions")).toBeTruthy();
-    expect(within(nav()).getByText("Registers")).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Sales" })).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Purchase" })).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Reports" })).toBeTruthy();
     expect(within(nav()).getByText("Reports")).toBeTruthy();
-    expect(within(nav()).getByText("Masters")).toBeTruthy();
+    expect(within(nav()).queryByRole("link", { name: /^Customers$/ })).toBeNull();
     expect(within(nav()).queryByText("Administration")).toBeNull(); // no admin right: not shown in either menu
     const link = within(nav()).getByRole("link", { name: /^Sales invoice$/ });
     expect(link.getAttribute("href")).toBe("/c/c-sdfa/sales/invoices/new");
@@ -187,7 +188,7 @@ describe("what each menu shows", () => {
     renderShell(<div>page</div>);
     const nav = await screen.findByRole("navigation", { name: /main/i });
     expect(within(nav).getByText("Reports")).toBeTruthy();
-    for (const t of ["Vouchers & transactions", "Registers", "Masters", "Administration"]) expect(within(nav).queryByText(t)).toBeNull();
+    for (const t of ["Sales", "Purchase", "Masters", "Administration"]) expect(within(nav).queryByRole("button", { name: t })).toBeNull();
     expect(within(nav).queryByRole("link", { name: /^Sales invoice$/ })).toBeNull();
   });
 
@@ -211,8 +212,7 @@ describe("what each menu shows", () => {
     await screen.findByText("page");
     expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
     await choose(u, "Business");
-    expect(screen.queryByRole("button", { name: /^Sales$/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Vouchers & transactions/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
     expect(screen.getByTestId("business-context").textContent).toContain("Palamu (OVPL)");
   });
 });

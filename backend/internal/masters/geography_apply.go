@@ -566,19 +566,23 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 	if err := rows.Err(); err != nil {
 		return 0, nil, err
 	}
-	nrows, err := tx.Query(ctx, `SELECT e.catalogue, COALESCE(upper(p.code), ''), lower(e.name) FROM reference_entries e
+	nrows, err := tx.Query(ctx, `SELECT e.catalogue, upper(e.code), COALESCE(upper(p.code), ''), lower(e.name), COALESCE(e.source_id, ''), COALESCE(e.lgd_code, ''), COALESCE(e.record_type, '')
+		FROM reference_entries e
 		LEFT JOIN reference_entries p ON p.id = e.parent_id
 		WHERE e.group_id = $1 AND e.deleted_at IS NULL AND e.catalogue = ANY($2) AND lower(e.name) = ANY($3)`, group, cats, rowNames)
 	if err != nil {
 		return 0, nil, err
 	}
+	nameIDs := map[string][]string{}
 	for nrows.Next() {
-		var cat, parent, name string
-		if err := nrows.Scan(&cat, &parent, &name); err != nil {
+		var cat, code, parent, name, sourceID, lgd, recordType string
+		if err := nrows.Scan(&cat, &code, &parent, &name, &sourceID, &lgd, &recordType); err != nil {
 			nrows.Close()
 			return 0, nil, err
 		}
-		names[cat+"|"+parent+"|"+name] = true
+		key := cat + "|" + parent + "|" + name
+		names[key] = true
+		nameIDs[key] = append(nameIDs[key], sourceIdentity(cat, code, sourceID, lgd, recordType))
 	}
 	nrows.Close()
 	shorts := map[string]bool{}
@@ -636,12 +640,25 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 		shortTaken := p.meta["short_code"] != "" && shorts[p.meta["short_code"]]
 		lgdKey := p.cat + "|" + p.meta["record_type"] + "|" + p.meta["lgd_code"]
 		lgdTaken := p.meta["lgd_code"] != "" && lgds[lgdKey]
-		if !parentOK || existing[key] || names[nameKey] || seen[key] || shortTaken || lgdTaken {
+		incoming := sourceIdentity(p.cat, p.code, p.meta["source_id"], p.meta["lgd_code"], p.meta["record_type"])
+		nameTaken := false
+		if names[nameKey] {
+			if !sameOfficialName(p.cat) || incoming == "" {
+				nameTaken = true
+			}
+			for _, savedID := range nameIDs[nameKey] {
+				if savedID == "" || savedID == incoming {
+					nameTaken = true
+				}
+			}
+		}
+		if !parentOK || existing[key] || nameTaken || seen[key] || shortTaken || lgdTaken {
 			rest = append(rest, p)
 			continue
 		}
 		seen[key] = true
 		names[nameKey] = true
+		nameIDs[nameKey] = append(nameIDs[nameKey], incoming)
 		if p.meta["short_code"] != "" {
 			shorts[p.meta["short_code"]] = true
 		}
@@ -690,11 +707,11 @@ func copyNewRows(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUI
 			return &v
 		}
 		batch.Queue(`INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by,
-				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type, source_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
 			id, group, p.cat, parentID, p.code, p.name, NameKey(p.name), ref, aliases, user,
 			g("state_type"), g("capital"), g("capital_role"), g("additional_capital"), g("additional_capital_role"),
-			g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"))
+			g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"), g("source_id"))
 	}
 	br := tx.SendBatch(ctx, batch)
 	for i := 0; i < batch.Len(); i++ {
@@ -761,10 +778,10 @@ func applyRow(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUID, 
 			aliases = []string{}
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by,
-				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+				state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code, source, confidence, link_basis, record_type, source_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
 			id, group, cat, parentID, code, name, NameKey(name), ref, aliases, user, g("state_type"), g("capital"), g("capital_role"), g("additional_capital"),
-			g("additional_capital_role"), g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"))
+			g("additional_capital_role"), g("short_code"), g("lgd_code"), g("source"), g("confidence"), g("link_basis"), g("record_type"), g("source_id"))
 		if err != nil {
 			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT geo_row`)
 			if geoUniqueProblem(err) != nil || uniqueProblem(err, c) != nil {
@@ -785,15 +802,16 @@ func applyRow(ctx context.Context, tx pgx.Tx, group uuid.UUID, user *uuid.UUID, 
 			additional_capital = CASE WHEN additional_capital IS NULL AND additional_capital_role IS NULL THEN $6 ELSE additional_capital END,
 			additional_capital_role = CASE WHEN additional_capital IS NULL AND additional_capital_role IS NULL THEN $7 ELSE additional_capital_role END,
 			short_code = COALESCE(short_code, $8), lgd_code = COALESCE(lgd_code, $9), source = COALESCE(source, $10), confidence = COALESCE(confidence, $11),
-			link_basis = COALESCE(link_basis, $12), record_type = COALESCE(record_type, $13),
-			aliases = CASE WHEN $14::text[] IS NULL THEN aliases ELSE (
-				SELECT ARRAY(SELECT DISTINCT a FROM unnest(aliases || $14::text[]) a)
+			link_basis = COALESCE(link_basis, $12), record_type = COALESCE(record_type, $13), source_id = COALESCE(source_id, $14),
+			aliases = CASE WHEN $15::text[] IS NULL THEN aliases ELSE (
+				SELECT ARRAY(SELECT DISTINCT a FROM unnest(aliases || $15::text[]) a)
 			) END,
-			updated_by = $15, updated_at = now(), version = version + 1
-		WHERE id = $1 AND name = $16 AND (ref IS NULL OR $2::text IS NULL OR ref = $2)
-		  AND (short_code IS NULL OR $8::text IS NULL OR short_code = $8) AND (lgd_code IS NULL OR $9::text IS NULL OR lgd_code = $9)`,
+			updated_by = $16, updated_at = now(), version = version + 1
+		WHERE id = $1 AND name = $17 AND (ref IS NULL OR $2::text IS NULL OR ref = $2)
+		  AND (short_code IS NULL OR $8::text IS NULL OR short_code = $8) AND (lgd_code IS NULL OR $9::text IS NULL OR lgd_code = $9)
+		  AND (source_id IS NULL OR $14::text IS NULL OR source_id = $14)`,
 		id, ref, g("state_type"), g("capital"), g("capital_role"), g("additional_capital"), g("additional_capital_role"), g("short_code"), g("lgd_code"),
-		g("source"), g("confidence"), g("link_basis"), g("record_type"), aliasArg(m["aliases"]), user, name)
+		g("source"), g("confidence"), g("link_basis"), g("record_type"), g("source_id"), aliasArg(m["aliases"]), user, name)
 	if err != nil {
 		if geoUniqueProblem(err) != nil {
 			return false, "Its short code or LGD code was taken after the preview.", nil

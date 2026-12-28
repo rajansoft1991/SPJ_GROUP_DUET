@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -411,6 +412,304 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	w.pool.QueryRow(t.Context(), `SELECT status FROM geography_imports WHERE id = $1`, pid).Scan(&status)
 	if status != "APPLIED" {
 		t.Fatalf("resumed status %s", status)
+	}
+}
+
+// TestGeo01SourceIdentity keeps official rows that share a name when the source codes differ, keeps
+// a numeric police score, and still sends a repeated code, a repeated LGD code and a shared district
+// name to conflict. Coordinate post offices are listed with parent and PIN.
+func TestGeo01SourceIdentity(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID string `json:"id"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID})
+	create("blocks", map[string]any{"code": "BLK1", "name": "Chainpur", "parentId": pal.ID})
+
+	pkg := geoPackage(t, map[string]string{
+		"07-villages-panchayats.csv": "code,name,parent_code,state_code,lgd_code,record_type\n" +
+			"V-1,Rampur,BLK1,JH,11,VILLAGE\nV-2,Rampur,BLK1,JH,12,VILLAGE\nGP-1,Rampur,BLK1,JH,11,PANCHAYAT\nV-1,Rampur again,BLK1,JH,13,VILLAGE\n",
+		"06-towns-cities.csv": "code,name,parent_code,state_code,lgd_code\nT1,Medininagar,PALAMU,JH,21\nT2,Medininagar,PALAMU,JH,22\n",
+		"08-police-stations.csv": "code,name,parent_code,state_code,source,confidence\n" +
+			"PS1,Chainpur thana,PALAMU,JH,State police map,0.87\nPS2,Bad score,PALAMU,JH,State police map,HIGHISH\n",
+		"09-post-offices.csv": "code,name,parent_code,state_code,pin,link_basis,source_id\n" +
+			"PO1,Daltonganj,PALAMU,JH,822101,COORDINATE,PO-SRC-1\nPO2,Daltonganj,PALAMU,JH,822102,OFFICIAL,PO-SRC-2\n",
+		"03-districts.csv": "code,name,parent_code,state_code,short_code,lgd_code\nPALAMU2,Palamu,JH,JH,JH-PL2,348\nLATEHAR,Latehar,JH,JH,JH-LAT,349\nLATEHAR2,Latehar,JH,JH,JH-LT2,350\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Additions, Conflicts int
+			Notes                []struct{ Code, Reason, Confidence string }
+			CoordinateNotes      []struct{ Code, Name, Parent, Pin, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 9 || imp.Summary.Conflicts != 4 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	reasons := map[string]string{}
+	for _, n := range imp.Summary.Notes {
+		reasons[n.Code] = n.Reason
+		if n.Code == "PS1" && n.Confidence != "0.87" {
+			t.Fatalf("numeric confidence: %+v", n)
+		}
+	}
+	if !strings.Contains(reasons["V-1"], "never renames") || !strings.Contains(reasons["PS2"], "numeric") || !strings.Contains(reasons["LATEHAR2"], "same name") || !strings.Contains(reasons["PALAMU2"], "same name") {
+		t.Fatalf("conflict reasons: %+v", reasons)
+	}
+	if len(imp.Summary.CoordinateNotes) != 1 || imp.Summary.CoordinateNotes[0].Code != "PO1" || imp.Summary.CoordinateNotes[0].Parent != "PALAMU" || imp.Summary.CoordinateNotes[0].Pin != "822101" {
+		t.Fatalf("coordinate identity: %+v", imp.Summary.CoordinateNotes)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'village' AND lower(name) = 'rampur'`) != 3 {
+		t.Fatal("same-name village, second village and panchayat were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'town' AND lower(name) = 'medininagar'`) != 2 {
+		t.Fatal("same-name towns were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'post_office' AND lower(name) = 'daltonganj'`) != 2 {
+		t.Fatal("same-name post offices were not kept")
+	}
+	var score string
+	if err := w.pool.QueryRow(t.Context(), `SELECT confidence FROM reference_entries WHERE code = 'PS1'`).Scan(&score); err != nil || score != "0.87" {
+		t.Fatalf("stored score %q %v", score, err)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PS2', 'PALAMU2', 'LATEHAR2')`) != 0 {
+		t.Fatal("a conflict row was written")
+	}
+	n := w.count(`SELECT count(*) FROM reference_entries`)
+	st, b = w.upload(base, pkg)
+	var again struct {
+		ID      string                               `json:"id"`
+		SHA256  string                               `json:"sha256"`
+		Summary struct{ Additions, Enrichments int } `json:"summary"`
+	}
+	decode(b, &again)
+	if st != http.StatusCreated || again.Summary.Additions != 0 || again.Summary.Enrichments != 0 {
+		t.Fatalf("repeat preview: %d %+v", st, again.Summary)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", map[string]string{"sha256": again.SHA256})
+	if w.count(`SELECT count(*) FROM reference_entries`) != n {
+		t.Fatal("repeat apply changed the masters")
+	}
+}
+
+// TestGeo01DistrictMatchAndDuplicates maps the real post-office district_match, keeps the raw
+// basis, district parent and PIN, and keeps manual duplicate protection beside official same names.
+func TestGeo01DistrictMatchAndDuplicates(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID      string `json:"id"`
+		Version int    `json:"version"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID})
+	blk := create("blocks", map[string]any{"code": "BLK1", "name": "Chainpur", "parentId": pal.ID})
+
+	pkg := geoPackage(t, map[string]string{
+		"09-post-offices.csv": "code,name,parent_code,state_code,pin,source_kind,source_id,source_url,metadata_source_url,district_match,link_basis\n" +
+			"PO9,Hussainabad,PALAMU,JH,822116,INDIA_POST,PO-SRC-9,https://example.invalid/po,https://example.invalid/meta,STATE_AND_COORDINATES,\n" +
+			"PO8,Hussainabad,PALAMU,JH,822117,INDIA_POST,PO-SRC-8,https://example.invalid/po,https://example.invalid/meta,OFFICIAL,OFFICIAL\n" +
+			"PO7,Unknown match,PALAMU,JH,822118,INDIA_POST,PO-SRC-7,https://example.invalid/po,https://example.invalid/meta,STATE_ONLY,\n" +
+			"PO6,Kept official,PALAMU,JH,822119,INDIA_POST,PO-SRC-6,https://example.invalid/po,https://example.invalid/meta,STATE_AND_COORDINATES,OFFICIAL\n",
+		"07-villages-panchayats.csv": "code,name,parent_code,state_code,lgd_code,record_type,source_id\n" +
+			"V-10,Rampur,BLK1,JH,101,VILLAGE,VLG-10\n" +
+			"V-11,Rampur,BLK1,JH,102,VILLAGE,VLG-11\n" +
+			"V-12,Rampur,BLK1,JH,103,VILLAGE,VLG-10\n" +
+			"V-13,No source,BLK1,JH,,VILLAGE,\n" +
+			"V-14,No source,BLK1,JH,,VILLAGE,\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Additions, Conflicts int
+			Notes                []struct{ Code, Reason string }
+			CoordinateNotes      []struct{ Code, Name, Parent, Pin, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 7 || imp.Summary.Conflicts != 2 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	reasons := map[string]string{}
+	for _, n := range imp.Summary.Notes {
+		reasons[n.Code] = n.Reason
+	}
+	if !strings.Contains(reasons["V-12"], "Source id VLG-10") || !strings.Contains(reasons["V-14"], "same name") {
+		t.Fatalf("conflict reasons: %+v", reasons)
+	}
+	if len(imp.Summary.CoordinateNotes) != 1 || imp.Summary.CoordinateNotes[0].Code != "PO9" || imp.Summary.CoordinateNotes[0].Parent != "PALAMU" || imp.Summary.CoordinateNotes[0].Pin != "822116" || imp.Summary.CoordinateNotes[0].LinkBasis != "COORDINATE" {
+		t.Fatalf("coordinate identity: %+v", imp.Summary.CoordinateNotes)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+
+	var basis, source, pin, parent, name, id string
+	if err := w.pool.QueryRow(t.Context(), `SELECT e.id::text, e.name, e.ref, p.code, e.link_basis, e.source
+		FROM reference_entries e JOIN reference_entries p ON p.id = e.parent_id WHERE e.code = 'PO9'`).Scan(&id, &name, &pin, &parent, &basis, &source); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Hussainabad" || pin != "822116" || parent != "PALAMU" || basis != "COORDINATE" || !strings.Contains(source, "district_match=STATE_AND_COORDINATES") {
+		t.Fatalf("post office PO9: %s %s %s %s %s", name, pin, parent, basis, source)
+	}
+	if err := w.pool.QueryRow(t.Context(), `SELECT COALESCE(link_basis, ''), source FROM reference_entries WHERE code = 'PO7'`).Scan(&basis, &source); err != nil || basis != "" || !strings.Contains(source, "district_match=STATE_ONLY") {
+		t.Fatalf("unknown basis promoted: %q %q %v", basis, source, err)
+	}
+	if err := w.pool.QueryRow(t.Context(), `SELECT link_basis FROM reference_entries WHERE code = 'PO6'`).Scan(&basis); err != nil || basis != "OFFICIAL" {
+		t.Fatalf("explicit link basis: %q %v", basis, err)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'village' AND lower(name) = 'rampur'`) != 2 {
+		t.Fatal("official same-name villages were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code = 'V-12'`) != 0 {
+		t.Fatal("a repeated source id was written")
+	}
+	kept := id
+
+	// Ordinary manual duplicates stay refused on create, edit and restore.
+	manual := create("villages", map[string]any{"code": "VM1", "name": "Manual village", "parentId": blk.ID})
+	if st, body := w.call("POST", base+"/ref/villages", map[string]any{"code": "VM2", "name": "Manual village", "parentId": blk.ID, "confirmLookalike": true}); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "already") {
+		t.Fatalf("manual create duplicate: %d %s", st, body)
+	}
+	other := create("villages", map[string]any{"code": "VM3", "name": "Other village", "parentId": blk.ID})
+	if st, body := w.call("PUT", base+"/ref/villages/"+other.ID, map[string]any{"version": other.Version, "name": "Manual village", "confirmLookalike": true}); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "already") {
+		t.Fatalf("manual edit duplicate: %d %s", st, body)
+	}
+	w.must(http.StatusNoContent, "DELETE", fmt.Sprintf("%s/ref/villages/%s?version=%d", base, manual.ID, manual.Version), nil)
+	create("villages", map[string]any{"code": "VM4", "name": "Manual village", "parentId": blk.ID})
+	if st, body := w.call("POST", base+"/ref/villages/"+manual.ID+"/restore", nil); st != http.StatusConflict || !strings.Contains(string(body), "name") {
+		t.Fatalf("manual restore duplicate: %d %s", st, body)
+	}
+	if st, body := w.call("POST", base+"/ref/villages", map[string]any{"code": "VM5", "name": "Rampur", "parentId": blk.ID, "confirmLookalike": true}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("manual name on an official village: %d %s", st, body)
+	}
+	var again string
+	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM reference_entries WHERE code = 'PO9'`).Scan(&again); err != nil || again != kept {
+		t.Fatalf("post office id changed: %s %v", again, err)
+	}
+}
+
+// TestGeo01PostalIdentity uses the real post-office header. Distinct PO- identities may share a
+// name in one district. A repeated postal identity and a generic code stay conflicts.
+func TestGeo01PostalIdentity(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID string `json:"id"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID})
+
+	const first = "PO-6668DB10A492623EB2F95D5B"
+	const second = "PO-AAAAAAAAAAAAAAAAAAAAAAAA"
+	pkg := geoPackage(t, map[string]string{
+		"09-post-offices.csv": "code,name,parent_code,ref,office_type,delivery,state_code,source_state,source_district,circle,region,division,district_match\n" +
+			first + ",Hussainabad,PALAMU,822116,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,STATE_AND_COORDINATES\n" +
+			second + ",Hussainabad,PALAMU,822117,B.O,Non Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			first + ",Hussainabad again,PALAMU,822118,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			"PO1,Generic office,PALAMU,822119,S.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n" +
+			"PO2,Generic office,PALAMU,822120,B.O,Delivery,JH,JH,PALAMU,BIHAR,RANCHI,PALAMU,OFFICIAL\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Additions, Conflicts int
+			Notes                []struct{ Code, Reason string }
+			CoordinateNotes      []struct{ Code, Parent, Pin, LinkBasis string }
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 3 || imp.Summary.Conflicts != 2 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	reasons := map[string]string{}
+	for _, n := range imp.Summary.Notes {
+		reasons[n.Code] = n.Reason
+	}
+	if reasons[first] == "" || !strings.Contains(reasons["PO2"], "same name") {
+		t.Fatalf("conflict reasons: %+v", reasons)
+	}
+	if len(imp.Summary.CoordinateNotes) != 1 || imp.Summary.CoordinateNotes[0].Code != first || imp.Summary.CoordinateNotes[0].Parent != "PALAMU" || imp.Summary.CoordinateNotes[0].Pin != "822116" || imp.Summary.CoordinateNotes[0].LinkBasis != "COORDINATE" {
+		t.Fatalf("coordinate identity: %+v", imp.Summary.CoordinateNotes)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+
+	var name, pin, parent, basis, source, sourceID string
+	if err := w.pool.QueryRow(t.Context(), `SELECT e.name, e.ref, p.code, e.link_basis, e.source, COALESCE(e.source_id, '')
+		FROM reference_entries e JOIN reference_entries p ON p.id = e.parent_id WHERE e.code = $1`, first).Scan(&name, &pin, &parent, &basis, &source, &sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Hussainabad" || pin != "822116" || parent != "PALAMU" || basis != "COORDINATE" || sourceID != first || !strings.Contains(source, "district_match=STATE_AND_COORDINATES") {
+		t.Fatalf("postal row: %s %s %s %s %s %s", name, pin, parent, basis, sourceID, source)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'post_office' AND lower(name) = 'hussainabad'`) != 2 {
+		t.Fatal("same-name postal rows were not kept")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE code IN ('PO2') OR name = 'Hussainabad again'`) != 0 {
+		t.Fatal("a repeated or generic conflict row was written")
+	}
+	if st, body := w.call("POST", base+"/ref/post-offices", map[string]any{"code": "POMAN", "name": "Hussainabad", "parentId": pal.ID, "ref": "822121", "confirmLookalike": true}); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "already") {
+		t.Fatalf("manual post office duplicate: %d %s", st, body)
 	}
 }
 

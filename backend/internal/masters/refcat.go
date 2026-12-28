@@ -708,6 +708,18 @@ func parentOK(q *req, tx pgx.Tx, c RefCatalogue, id uuid.UUID) (Ref, map[string]
 	return p, nil, nil
 }
 
+// nameTakenByOther reports a live entry under the same parent that already uses this name.
+// Official source rows may share a name with each other; a manual create, edit or restore may not.
+func nameTakenByOther(q *req, tx pgx.Tx, c RefCatalogue, parent *uuid.UUID, name string, except *uuid.UUID) (bool, error) {
+	var taken bool
+	err := tx.QueryRow(q.ctx, `SELECT EXISTS (
+		SELECT 1 FROM reference_entries
+		WHERE group_id = $1 AND catalogue = $2 AND deleted_at IS NULL AND lower(name) = lower($3)
+		  AND COALESCE(parent_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($4, '00000000-0000-0000-0000-000000000000'::uuid)
+		  AND ($5::uuid IS NULL OR id <> $5))`, q.group, c.Cat, name, parent, except).Scan(&taken)
+	return taken, err
+}
+
 // uniqueProblem turns a unique index failure into the field that clashes.
 func uniqueProblem(err error, c RefCatalogue) map[string]string {
 	var pg *pgconn.PgError
@@ -790,6 +802,11 @@ func (h *Handler) refCreate(c RefCatalogue) http.HandlerFunc {
 			}
 			if taken {
 				return fieldErrors{"code": "This code is already used in this list."}
+			}
+			if taken, err = nameTakenByOther(q, tx, c, in.ParentID, *in.Name, nil); err != nil {
+				return err
+			} else if taken {
+				return fieldErrors{"name": fmt.Sprintf("A %s with this name is already in this list under the same parent.", c.Noun)}
 			}
 			if !in.Confirmed {
 				if similar, err = lookalikes(q, tx, c, NameKey(*in.Name), nil); err != nil {
@@ -898,6 +915,17 @@ func (h *Handler) refUpdate(c RefCatalogue) http.HandlerFunc {
 			name, ref, aliases, active := old.Name, old.Ref, old.Aliases, old.Active
 			details := map[string]any{"code": old.Code}
 			if in.Name != nil && *in.Name != old.Name {
+				var parentID *uuid.UUID
+				if old.Parent != nil {
+					parentID = &old.Parent.ID
+				}
+				taken, err := nameTakenByOther(q, tx, c, parentID, *in.Name, &id)
+				if err != nil {
+					return err
+				}
+				if taken {
+					return fieldErrors{"name": fmt.Sprintf("A %s with this name is already in this list under the same parent.", c.Noun)}
+				}
 				details["name"] = map[string]any{"from": old.Name, "to": *in.Name}
 				name = *in.Name
 				// The old name stays findable as another name.
@@ -1118,6 +1146,15 @@ func (h *Handler) refRestore(c RefCatalogue) http.HandlerFunc {
 			if old.Parent != nil && !old.Parent.Active {
 				return &httpx.Problem{Status: http.StatusConflict, Code: "parent_inactive",
 					Message: fmt.Sprintf("Its parent %s is inactive or in the recycle bin. Restore or reactivate the parent first.", old.Parent.Code)}
+			}
+			var parentID *uuid.UUID
+			if old.Parent != nil {
+				parentID = &old.Parent.ID
+			}
+			if taken, err := nameTakenByOther(q, tx, c, parentID, old.Name, &id); err != nil {
+				return err
+			} else if taken {
+				return &httpx.Problem{Status: http.StatusConflict, Code: "collision", Message: "Another entry under the same parent now uses its name. It stays in the recycle bin."}
 			}
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT ref_restore`); err != nil {
 				return err

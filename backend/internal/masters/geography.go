@@ -12,6 +12,12 @@ package masters
 //   - parents resolve in order: country, states, districts, sub-districts, blocks, towns, villages
 //     and panchayats, police stations, post offices. The existing IN country and exact code matches
 //     are reused; a row is never matched by a similar name
+//   - a village, panchayat, town or post office keeps its own row when another verified source row
+//     under the same parent has the same official name and a different stable source id (source_id,
+//     or the LGD code when source_id is empty). A row with no source id, a repeated source id, and
+//     every other catalogue still treat that shared name as a conflict. The same code twice, or the
+//     same LGD code, stays a conflict
+//   - police confidence keeps HIGH, MEDIUM and LOW, and also keeps a numeric score from the source
 //   - an import fills only empty fields. A stored value that differs, a different parent, a
 //     different name, a missing or bad parent, or a short code or LGD code used twice is a conflict
 //     and is not written. Manual values, ids and the links that point at them stay as they are
@@ -52,9 +58,61 @@ const (
 var geoBatch = 2000
 
 var (
-	shortCodePat = regexp.MustCompile(`^[A-Z]{2}-[A-Z0-9]{1,10}$`)
-	lgdPat       = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	shortCodePat    = regexp.MustCompile(`^[A-Z]{2}-[A-Z0-9]{1,10}$`)
+	lgdPat          = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	confidenceScore = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+	// postalCode is the stable post-office identity assigned in the approved India archive
+	// SPJ-GEOGRAPHY-INDIA-2026.zip (SHA-256 347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074):
+	// PO- and 24 hexadecimal characters. Any other catalogue code is not that identity.
+	postalCode = regexp.MustCompile(`^PO-[0-9A-F]{24}$`)
 )
+
+// sameOfficialName reports catalogues whose verified source rows may share a name under one parent
+// when each row has a different stable source id.
+func sameOfficialName(cat string) bool {
+	return cat == "village" || cat == "town" || cat == "post_office"
+}
+
+// postalIdentity is the namespaced fallback for a verified post-office code. A generic code is empty.
+func postalIdentity(cat, code string) string {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if cat == "post_office" && postalCode.MatchString(code) {
+		return "postal:" + code
+	}
+	return ""
+}
+
+// sourceIdentity is the stable id of a verified source row. An explicit source_id wins. Otherwise
+// the LGD code, kept apart by record type, then the established postal code. A generic catalogue
+// code is not a source id.
+func sourceIdentity(cat, code, sourceID, lgd, recordType string) string {
+	postal := postalIdentity(cat, code)
+	if sourceID != "" && sourceID != strings.TrimPrefix(postal, "postal:") && sourceID != postal {
+		return "id:" + sourceID
+	}
+	if postal != "" {
+		return postal
+	}
+	if sourceID != "" {
+		return "id:" + sourceID
+	}
+	if lgd != "" {
+		return "lgd:" + recordType + ":" + lgd
+	}
+	return ""
+}
+
+// linkBasisOf maps a source district match or link basis to the stored OFFICIAL or COORDINATE
+// value. STATE_AND_COORDINATES is a coordinate link. Any other value is left unmapped.
+func linkBasisOf(v string) string {
+	switch strings.ToUpper(strings.TrimSpace(v)) {
+	case "OFFICIAL":
+		return "OFFICIAL"
+	case "COORDINATE", "STATE_AND_COORDINATES":
+		return "COORDINATE"
+	}
+	return ""
+}
 
 // geoOrder is the apply order of the geography catalogues.
 var geoOrder = []string{"country", "state", "district", "sub_district", "block", "town", "village", "police_station", "post_office"}
@@ -208,6 +266,8 @@ func geoUniqueProblem(err error) map[string]string {
 		return map[string]string{"shortCode": "This district short code is already used in this group."}
 	case "reference_entries_lgd_key":
 		return map[string]string{"lgdCode": "This LGD code is already used in this list."}
+	case "reference_entries_source_id_key":
+		return map[string]string{"sourceId": "This source id is already used in this list."}
 	}
 	return nil
 }
@@ -451,6 +511,8 @@ type GeoNote struct {
 	Source     string `json:"source,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 	LinkBasis  string `json:"linkBasis,omitempty"`
+	Parent     string `json:"parent,omitempty"`
+	Pin        string `json:"pin,omitempty"`
 }
 
 // GeoApplied is the result written by apply, counted from the staged rows after the last batch.
@@ -473,16 +535,18 @@ type GeoSummary struct {
 	Review          int            `json:"review"`
 	CoordinateLinks int            `json:"coordinateLinks"`
 	Notes           []GeoNote      `json:"notes"`
+	CoordinateNotes []GeoNote      `json:"coordinateNotes,omitempty"`
 	Applied         *GeoApplied    `json:"applied,omitempty"`
 }
 
 // geoLive is the stored geography of one group, read once per preview or apply.
 type geoLive struct {
-	byCode  map[string]liveEntry // catalogue|CODE
-	byName  map[string]string    // catalogue|parent code|lower name -> code
-	byAlias map[string][]string  // catalogue|ALIAS -> codes
-	short   map[string]string    // short code -> district code
-	lgd     map[string]string    // catalogue|record_type|lgd -> code
+	byCode   map[string]liveEntry // catalogue|CODE
+	byName   map[string][]string  // catalogue|parent code|lower name -> codes
+	byAlias  map[string][]string  // catalogue|ALIAS -> codes
+	bySource map[string]string    // catalogue|source identity -> code
+	short    map[string]string    // short code -> district code
+	lgd      map[string]string    // catalogue|record_type|lgd -> code
 }
 
 type liveEntry struct {
@@ -497,10 +561,11 @@ type liveEntry struct {
 }
 
 func loadGeoLive(ctx context.Context, tx pgx.Tx, group uuid.UUID) (*geoLive, error) {
-	l := &geoLive{byCode: map[string]liveEntry{}, byName: map[string]string{}, byAlias: map[string][]string{}, short: map[string]string{}, lgd: map[string]string{}}
+	l := &geoLive{byCode: map[string]liveEntry{}, byName: map[string][]string{}, byAlias: map[string][]string{}, bySource: map[string]string{}, short: map[string]string{}, lgd: map[string]string{}}
 	rows, err := tx.Query(ctx, `SELECT e.id, e.catalogue, e.code, e.name, COALESCE(p.code, ''), COALESCE(e.ref, ''), e.is_active, e.aliases,
 		COALESCE(e.state_kind, ''), COALESCE(e.capital, ''), COALESCE(e.capital_role, ''), COALESCE(e.additional_capital, ''), COALESCE(e.additional_capital_role, ''),
-		COALESCE(e.short_code, ''), COALESCE(e.lgd_code, ''), COALESCE(e.source, ''), COALESCE(e.confidence, ''), COALESCE(e.link_basis, ''), COALESCE(e.record_type, '')
+		COALESCE(e.short_code, ''), COALESCE(e.lgd_code, ''), COALESCE(e.source, ''), COALESCE(e.confidence, ''), COALESCE(e.link_basis, ''), COALESCE(e.record_type, ''),
+		COALESCE(e.source_id, '')
 		FROM reference_entries e LEFT JOIN reference_entries p ON p.group_id = e.group_id AND p.id = e.parent_id
 		WHERE e.group_id = $1 AND e.deleted_at IS NULL AND e.catalogue = ANY($2)`, group, geoOrder)
 	if err != nil {
@@ -511,13 +576,13 @@ func loadGeoLive(ctx context.Context, tx pgx.Tx, group uuid.UUID) (*geoLive, err
 		var e liveEntry
 		var cat string
 		var aliases []string
-		g := make([]string, 11)
-		if err := rows.Scan(&e.ID, &cat, &e.Code, &e.Name, &e.Parent, &e.Ref, &e.Active, &aliases, &g[0], &g[1], &g[2], &g[3], &g[4], &g[5], &g[6], &g[7], &g[8], &g[9], &g[10]); err != nil {
+		g := make([]string, 12)
+		if err := rows.Scan(&e.ID, &cat, &e.Code, &e.Name, &e.Parent, &e.Ref, &e.Active, &aliases, &g[0], &g[1], &g[2], &g[3], &g[4], &g[5], &g[6], &g[7], &g[8], &g[9], &g[10], &g[11]); err != nil {
 			return nil, err
 		}
 		e.Aliases = aliases
 		e.Geo = map[string]string{"state_type": g[0], "capital": g[1], "capital_role": g[2], "additional_capital": g[3], "additional_capital_role": g[4],
-			"short_code": g[5], "lgd_code": g[6], "source": g[7], "confidence": g[8], "link_basis": g[9], "record_type": g[10]}
+			"short_code": g[5], "lgd_code": g[6], "source": g[7], "confidence": g[8], "link_basis": g[9], "record_type": g[10], "source_id": g[11]}
 		l.add(cat, e)
 	}
 	return l, rows.Err()
@@ -526,7 +591,20 @@ func loadGeoLive(ctx context.Context, tx pgx.Tx, group uuid.UUID) (*geoLive, err
 func (l *geoLive) add(cat string, e liveEntry) {
 	code := strings.ToUpper(e.Code)
 	l.byCode[cat+"|"+code] = e
-	l.byName[cat+"|"+strings.ToUpper(e.Parent)+"|"+strings.ToLower(e.Name)] = code
+	nameKey := cat + "|" + strings.ToUpper(e.Parent) + "|" + strings.ToLower(e.Name)
+	seenName := false
+	for _, have := range l.byName[nameKey] {
+		if have == code {
+			seenName = true
+			break
+		}
+	}
+	if !seenName {
+		l.byName[nameKey] = append(l.byName[nameKey], code)
+	}
+	if id := sourceIdentity(cat, e.Code, e.Geo["source_id"], e.Geo["lgd_code"], e.Geo["record_type"]); id != "" {
+		l.bySource[cat+"|"+id] = code
+	}
 	if e.Geo["short_code"] != "" {
 		l.short[e.Geo["short_code"]] = code
 	}
@@ -579,10 +657,16 @@ func metaOf(r geoRow) (map[string]string, string) {
 	}
 	delete(m, "gst_code")
 	delete(m, "pin")
-	if v := strings.ToUpper(m["district_match"]); v == "OFFICIAL" || v == "COORDINATE" {
-		if m["link_basis"] == "" {
-			m["link_basis"] = v
+	if m["link_basis"] == "" {
+		if mapped := linkBasisOf(m["district_match"]); mapped != "" {
+			m["link_basis"] = mapped
 		}
+	} else if mapped := linkBasisOf(m["link_basis"]); mapped != "" && strings.EqualFold(strings.TrimSpace(m["link_basis"]), "STATE_AND_COORDINATES") {
+		// Keep the raw basis in the source text, and store the coordinate link.
+		if m["district_match"] == "" {
+			m["district_match"] = m["link_basis"]
+		}
+		m["link_basis"] = mapped
 	}
 	if r.Catalogue == "village" {
 		rt := strings.ToUpper(m["record_type"])
@@ -619,7 +703,16 @@ func metaOf(r geoRow) (map[string]string, string) {
 	if src != "" {
 		m["source"] = src
 	}
-	for _, k := range []string{"metadata_source_url", "source_url", "source_kind", "source_id", "district_match"} {
+	if v := strings.TrimSpace(m["source_id"]); v != "" {
+		if utf8.RuneCountInString(v) > 80 {
+			return nil, "source_id is longer than 80 characters."
+		}
+		m["source_id"] = v
+	} else if id := postalIdentity(r.Catalogue, r.Code); id != "" {
+		// The approved postal file has no source_id. Keep the established code as that identity.
+		m["source_id"] = strings.TrimPrefix(id, "postal:")
+	}
+	for _, k := range []string{"metadata_source_url", "source_url", "source_kind", "district_match"} {
 		delete(m, k)
 	}
 	c, _ := refByCat(r.Catalogue)
@@ -660,11 +753,16 @@ func metaOf(r geoRow) (map[string]string, string) {
 	if v := m["lgd_code"]; v != "" && !lgdPat.MatchString(v) {
 		return nil, "lgd_code must be the official LGD code, digits only."
 	}
-	if v := strings.ToUpper(m["confidence"]); v != "" {
-		if v != "HIGH" && v != "MEDIUM" && v != "LOW" {
-			return nil, "confidence must be HIGH, MEDIUM or LOW."
+	if v := strings.TrimSpace(m["confidence"]); v != "" {
+		u := strings.ToUpper(v)
+		switch {
+		case u == "HIGH" || u == "MEDIUM" || u == "LOW":
+			m["confidence"] = u
+		case confidenceScore.MatchString(v):
+			m["confidence"] = v
+		default:
+			return nil, "confidence must be HIGH, MEDIUM, LOW or a numeric score."
 		}
-		m["confidence"] = v
 	}
 	if v := strings.ToUpper(m["link_basis"]); v != "" {
 		if v != "OFFICIAL" && v != "COORDINATE" {
@@ -735,8 +833,29 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 			}
 		}
 	}
+	incoming := sourceIdentity(r.Catalogue, r.Code, m["source_id"], m["lgd_code"], m["record_type"])
+	if incoming != "" {
+		if other, ok := l.bySource[r.Catalogue+"|"+incoming]; ok && other != r.Code {
+			shown := m["source_id"]
+			if shown == "" {
+				shown = m["lgd_code"]
+			}
+			if shown == "" {
+				shown = r.Code
+			}
+			return "CONFLICT", "Source id " + shown + " is already used by " + other + ".", m
+		}
+	}
 	if !live {
-		if other, ok := l.byName[r.Catalogue+"|"+r.Parent+"|"+strings.ToLower(r.Name)]; ok {
+		for _, other := range l.byName[r.Catalogue+"|"+r.Parent+"|"+strings.ToLower(r.Name)] {
+			if other == r.Code {
+				continue
+			}
+			saved := l.byCode[r.Catalogue+"|"+other]
+			savedID := sourceIdentity(r.Catalogue, saved.Code, saved.Geo["source_id"], saved.Geo["lgd_code"], saved.Geo["record_type"])
+			if sameOfficialName(r.Catalogue) && incoming != "" && savedID != "" && incoming != savedID {
+				continue
+			}
 			return "CONFLICT", "The same name is already saved under this parent as " + other + ". Match it by hand; an import never merges by name.", m
 		}
 		return "ADD", "", m
@@ -767,7 +886,7 @@ func decide(l *geoLive, r geoRow, planned map[string]bool) (string, string, map[
 	if why := check(c.RefLabel, e.Ref, m["ref"]); why != "" {
 		return "CONFLICT", why, m
 	}
-	for _, k := range []string{"state_type", "capital", "capital_role", "additional_capital", "additional_capital_role", "short_code", "lgd_code", "source", "confidence", "link_basis", "record_type"} {
+	for _, k := range []string{"state_type", "capital", "capital_role", "additional_capital", "additional_capital_role", "short_code", "lgd_code", "source", "confidence", "link_basis", "record_type", "source_id"} {
 		if why := check(strings.ReplaceAll(k, "_", " "), e.Geo[k], m[k]); why != "" {
 			return "CONFLICT", why, m
 		}
@@ -881,10 +1000,14 @@ func planPackage(src *geoSource, live *geoLive, stage func(seq int, r geoRow, ac
 		}
 		if m["link_basis"] == "COORDINATE" {
 			sum.CoordinateLinks++
+			if len(sum.CoordinateNotes) < geoSample {
+				sum.CoordinateNotes = append(sum.CoordinateNotes, GeoNote{File: r.File, Line: r.Line, Catalogue: r.Catalogue, Code: r.Code, Name: r.Name, Action: action, Reason: reason,
+					Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"], Parent: r.Parent, Pin: m["ref"]})
+			}
 		}
 		if (action == "CONFLICT" || action == "REVIEW" || m["link_basis"] == "COORDINATE" || r.Catalogue == "police_station" && m["source"] != "") && len(sum.Notes) < geoSample {
 			sum.Notes = append(sum.Notes, GeoNote{File: r.File, Line: r.Line, Catalogue: r.Catalogue, Code: r.Code, Name: r.Name, Action: action, Reason: reason,
-				Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"]})
+				Source: m["source"], Confidence: m["confidence"], LinkBasis: m["link_basis"], Parent: r.Parent, Pin: m["ref"]})
 		}
 		if stage != nil {
 			return stage(seq, r, action, reason, m)
