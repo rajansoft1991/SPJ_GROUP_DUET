@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ChevronRight, List, Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
 import { adminMenu, masterMenu, navSections, resolveActive } from "@/lib/navigation";
@@ -64,10 +64,9 @@ export function EntryTag({ item, id, className }: { item: MenuItem; id: string; 
 }
 
 function CreateIcons({ item, href, onNavigate }: { item: MenuItem; href: (path: string) => string; onNavigate?: () => void }) {
-  if (!item.creates?.length) return null;
   return (
-    <>
-      {item.creates.map((c) => (
+    <span className="flex min-w-7 shrink-0 items-center justify-end">
+      {item.creates?.map((c) => (
         <Link
           key={c.key}
           href={href(c.path)}
@@ -80,7 +79,7 @@ function CreateIcons({ item, href, onNavigate }: { item: MenuItem; href: (path: 
           <Plus className="size-3.5" />
         </Link>
       ))}
-    </>
+    </span>
   );
 }
 
@@ -110,10 +109,9 @@ function MenuRow({
         onClick={onNavigate}
         tabIndex={open ? undefined : -1}
         aria-current={active ? "page" : undefined}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-2.5 hover:bg-hover hover:text-foreground"
+        className="flex min-w-0 flex-1 items-center rounded-md px-2.5 hover:bg-hover hover:text-foreground"
       >
         <span className="truncate">{item.title}</span>
-        <List className="ml-auto size-3.5 shrink-0 opacity-70" aria-hidden />
       </Link>
       <CreateIcons item={item} href={href} onNavigate={onNavigate} />
     </div>
@@ -403,7 +401,6 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
                 >
                   <ItemIcon />
                   <span className="truncate">{item.title}</span>
-                  <List className="ml-auto size-3.5 shrink-0 opacity-70" aria-hidden />
                 </Link>
                 <CreateIcons item={item} href={href} onNavigate={onNavigate} />
               </div>

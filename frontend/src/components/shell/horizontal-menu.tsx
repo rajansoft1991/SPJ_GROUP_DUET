@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ChevronDown, List, Plus } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
 import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -88,7 +88,6 @@ export function HorizontalMenu() {
                             <span className={cn("block font-medium", itemActive && "text-primary")}>{item.title}</span>
                             <span className="block text-[0.78125rem] leading-snug text-muted-foreground">{item.description}</span>
                           </span>
-                          <List className="mt-1 size-3.5 shrink-0 opacity-70" aria-hidden />
                         </Link>
                         {item.creates?.map((c) => (
                           <Link
