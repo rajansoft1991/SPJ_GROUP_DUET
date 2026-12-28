@@ -30,7 +30,7 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "Bank reconciliation and year-end closing cover the whole company." },
   { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice." },
   { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies." },
-  { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. The same lists open from Master Dashboard." },
+  { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. Parties and Group ledgers are the group's. The same lists open from Master Dashboard." },
   { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
   { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];

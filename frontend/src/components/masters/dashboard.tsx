@@ -68,7 +68,7 @@ function CompanyMasterDashboard() {
 }
 
 const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
-  { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers"], testId: "party-masters" },
+  { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers", "masters.ledgers"], testId: "party-masters" },
   { title: "Product masters", keys: ["inventory.items", "manufacturing.boms"], testId: "product-masters" },
   { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
 ];
