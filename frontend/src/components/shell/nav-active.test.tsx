@@ -295,7 +295,7 @@ describe("sections by stable id, rendered (point 3)", () => {
     const { container } = renderTree(menu);
     const links = linkKeys(container);
     expect(new Set(links).size).toBe(links.length);
-    expect(links.length).toBe(2 + menu.reduce((n, g) => n + g.items.length, 0)); // dashboard, Business Operations + every item
+    expect(links.length).toBe(2 + menu.reduce((n, g) => n + g.items.length, 0)); // Dashboard submenu homes + every item
     const ids = sectionIds(container);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));
@@ -430,5 +430,34 @@ describe("correction round 2, point 1: navigation dropdowns fit the screen and s
     const bar = screen.getByRole("navigation", { name: "Main navigation" });
     await u.click(within(bar).getAllByRole("button", { expanded: false })[0]);
     expectScrollablePanel(await screen.findByRole("menu"));
+  });
+});
+
+describe("Dashboard menu and company switch", () => {
+  it("keeps Dashboard as a menu with the four home pages under it", async () => {
+    setup();
+    renderShell();
+    await screen.findByText("page");
+    const menu = sidebar();
+    expect(within(menu).getByRole("button", { name: "Dashboard" }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(menu).getByRole("link", { name: "Dashboard" }).getAttribute("href")).toBe(href("dashboard"));
+    expect(within(menu).getByRole("link", { name: "Admin Dashboard" }).getAttribute("href")).toBe(href("admin"));
+    expect(within(menu).getByRole("link", { name: "Master Dashboard" }).getAttribute("href")).toBe(href("masters"));
+    expect(within(menu).getByRole("link", { name: "Business Dashboard" }).getAttribute("href")).toBe(href("operations"));
+  });
+
+  it("hides the company and financial-year switch on Admin Dashboard and Master Dashboard", async () => {
+    setup();
+    renderShell();
+    await screen.findByText("page");
+    expect(screen.getByRole("button", { name: "Choose company, branch and line of business" })).toBeTruthy();
+    go(href("masters"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose company, branch and line of business" })).toBeNull());
+    expect(screen.queryByLabelText("Working financial year")).toBeNull();
+    go(href("admin"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose company, branch and line of business" })).toBeNull());
+    expect(screen.queryByLabelText("Working financial year")).toBeNull();
+    go(href("operations"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose company, branch and line of business" })).toBeTruthy());
   });
 });

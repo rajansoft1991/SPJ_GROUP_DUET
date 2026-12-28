@@ -76,9 +76,9 @@ export function DashboardView() {
           </Card>
         )}
         <Card className="p-5">
-          <p className="font-medium">Business Operations</p>
+          <p className="font-medium">Business Dashboard</p>
           <p className="mt-1 text-sm text-muted-foreground">Vouchers, approvals and reports, grouped by module.</p>
-          <Link href={href("operations")} className={buttonClass("outline", "sm", "mt-3")}>Open Business Operations</Link>
+          <Link href={href("operations")} className={buttonClass("outline", "sm", "mt-3")}>Open Business Dashboard</Link>
         </Card>
         {adminMenu(perms).length > 0 && (
           <Card className="p-5">

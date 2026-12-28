@@ -60,7 +60,7 @@ function CompanyMasterDashboard() {
   }
   return (
     <>
-      <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Operations." crumbs={[{ label: "Master Dashboard" }]} />
+      <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Dashboard." crumbs={[{ label: "Master Dashboard" }]} />
       <CompanyMasterSections href={href} />
       {group ? <DashboardBody hide={["parties"]} /> : null}
     </>

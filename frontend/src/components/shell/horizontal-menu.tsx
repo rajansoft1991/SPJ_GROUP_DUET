@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ChevronDown } from "lucide-react";
-import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
 import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
@@ -22,32 +22,36 @@ export function HorizontalMenu() {
   const isActive = useIsActive();
   const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
-  const dashActive = isActive(DASHBOARD.path);
+  const showMasters = !menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0;
+  const showAdmin = !menu.some((g) => g.items.some((i) => i.path === "admin")) && adminMenu(perms).length > 0;
+  const homes = [DASHBOARD, ...(showAdmin ? [ADMIN_HOME] : []), ...(showMasters ? [MASTER_HOME] : []), OPERATIONS_HOME];
+  const dashActive = homes.some((h) => isActive(h.path));
 
   return (
     <nav className="sticky top-14 z-20 hidden border-b bg-card/95 backdrop-blur-md lg:block" aria-label="Main navigation">
       <div className="scrollbar-none mx-auto flex h-12 max-w-[1600px] items-center gap-0.5 overflow-x-auto px-4 lg:px-6">
-        <Link href={href(DASHBOARD.path)} className={cn(tab, dashActive && tabActive, "relative")} aria-current={dashActive ? "page" : undefined}>
-          <DashIcon />
-          {DASHBOARD.title}
-          {dashActive && <ActiveBar />}
-        </Link>
-        {!menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0 && (
-          <Link href={href("masters")} className={cn(tab, isActive("masters") && tabActive, "relative")} aria-current={isActive("masters") ? "page" : undefined}>
-            Master Dashboard
-            {isActive("masters") && <ActiveBar />}
-          </Link>
-        )}
-        <Link href={href(OPERATIONS_HOME.path)} className={cn(tab, isActive(OPERATIONS_HOME.path) && tabActive, "relative")} aria-current={isActive(OPERATIONS_HOME.path) ? "page" : undefined}>
-          {OPERATIONS_HOME.title}
-          {isActive(OPERATIONS_HOME.path) && <ActiveBar />}
-        </Link>
-        {!menu.some((g) => g.items.some((i) => i.path === "admin")) && adminMenu(perms).length > 0 && (
-          <Link href={href(ADMIN_HOME.path)} className={cn(tab, isActive(ADMIN_HOME.path) && tabActive, "relative")} aria-current={isActive(ADMIN_HOME.path) ? "page" : undefined}>
-            {ADMIN_HOME.title}
-            {isActive(ADMIN_HOME.path) && <ActiveBar />}
-          </Link>
-        )}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger className={cn(tab, dashActive && tabActive, "relative")} data-active-group={dashActive ? "" : undefined}>
+            <DashIcon />
+            {DASHBOARD.title}
+            <ChevronDown className="!size-3.5 opacity-60" />
+            {dashActive && <ActiveBar />}
+          </DropdownMenuTrigger>
+          <NavMenuContent align="start" sideOffset={8} className="w-64 p-1.5">
+            {homes.map((item) => {
+              const ItemIcon = item.icon;
+              const itemActive = isActive(item.path);
+              return (
+                <DropdownMenuItem key={item.path} asChild>
+                  <Link href={href(item.path)} aria-current={itemActive ? "page" : undefined}>
+                    <ItemIcon />
+                    {item.title}
+                  </Link>
+                </DropdownMenuItem>
+              );
+            })}
+          </NavMenuContent>
+        </DropdownMenu>
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
           const Icon = g.icon;

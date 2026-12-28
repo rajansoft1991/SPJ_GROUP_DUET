@@ -13,14 +13,14 @@ import { PageHeader } from "@/components/shell/page-header";
 export function OperationsView() {
   const { company, perms, href, branchId } = useCompany();
   const { style } = useNav();
-  useDocumentTitle(`Business Operations · ${company.name} · SPJ GROUP ERP`);
+  useDocumentTitle(`Business Dashboard · ${company.name} · SPJ GROUP ERP`);
   const groups = operationsMenu(style, perms, { branchId });
   return (
     <>
       <PageHeader
-        title="Business Operations"
+        title="Business Dashboard"
         description="Vouchers, approvals and reports of this company, grouped by module. Masters are on Master Dashboard. Administration is on Admin Dashboard."
-        crumbs={[{ label: "Business Operations" }]}
+        crumbs={[{ label: "Business Dashboard" }]}
       />
       {groups.length === 0 ? (
         <Card>

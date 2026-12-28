@@ -136,8 +136,9 @@ export type MenuGroup = {
 };
 
 export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
-export const OPERATIONS_HOME = { title: "Business Operations", path: "operations", icon: BriefcaseBusiness };
+export const OPERATIONS_HOME = { title: "Business Dashboard", path: "operations", icon: BriefcaseBusiness };
 export const ADMIN_HOME = { title: "Admin Dashboard", path: "admin", icon: Settings };
+export const MASTER_HOME = { title: "Master Dashboard", path: "masters", icon: Database };
 
 /** Where the page is listed: Master Dashboard, Business Operations, or Admin Dashboard. */
 export type MenuArea = "masters" | "operations" | "admin";
@@ -366,6 +367,12 @@ export function areaOfPath(path: string): MenuArea {
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";
+}
+
+/** Admin Dashboard and Master Dashboard do not use the company or financial-year switch. */
+export function hidesCompanyYearSwitch(path: string): boolean {
+  const area = areaOfPath(path);
+  return area === "masters" || area === "admin";
 }
 
 
