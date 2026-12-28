@@ -1,9 +1,12 @@
 // Command petrodemo prepares and plays the Petroleum (Fuel station) client walkthrough on an
-// isolated, synthetic demo database (Duet D3, demo branch). It never runs on a database whose name
-// does not end in _demo, nor outside APP_ENV=development, and it writes only synthetic records.
+// isolated, synthetic demo database (Duet D3, demo branch). Every command first checks the demo's
+// effective settings (preflight): only the spj_petro_demo database on this computer, an API that
+// listens on localhost, APP_ENV=development, and no environment variable that would override the
+// .env file. Anything else stops it before it writes. It writes only synthetic records.
 //
 // Steps, in order (docs/handoffs/PETROLEUM-DEMO.md):
 //
+//	petrodemo -env .env.petrodemo preflight  check the settings only (scripts/petro-demo.ps1 runs it before release, api and web)
 //	petrodemo -env .env.petrodemo reset   drop and create the demo database (asks you to type RESET, or -yes)
 //	api -env .env.petrodemo -release      Common schema and the Common demo seed (SEED_DEMO=true)
 //	petrodemo -env .env.petrodemo stage   the synthetic fuel company, its two branches, roles and users
@@ -76,7 +79,7 @@ func main() {
 	apiURL := flag.String("api", "", "the demo API's address (default http://localhost and HTTP_ADDR's port)")
 	yes := flag.Bool("yes", false, "reset: do not ask")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: petrodemo [-env file] [-api url] reset|stage|masters|play|check")
+		fmt.Fprintln(os.Stderr, "usage: petrodemo [-env file] [-api url] preflight|reset|stage|masters|play|check")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -98,6 +101,8 @@ func main() {
 			err = play(ctx, e)
 		case "check":
 			err = check(ctx, e)
+		case "preflight":
+			fmt.Printf("Demo settings checked: database %s on this computer, API %s, no environment override.\n", demoDB, e.api)
 		default:
 			flag.Usage()
 			os.Exit(2)
@@ -109,41 +114,154 @@ func main() {
 	}
 }
 
-func load(path, apiURL string) (env, error) {
+// demoDB is the one database the demo may use.
+const demoDB = "spj_petro_demo"
+
+// configKeys are the settings the API reads; an environment variable of the same name wins over
+// the .env file (internal/config), so a demo shell must not carry one that differs. The PG*
+// variables can send a database connection elsewhere.
+var configKeys = []string{"ACCESS_SCOPE", "APP_BASE_URL", "APP_ENV", "BACKUP_DIR", "COOKIE_SECURE", "DATABASE_URL", "HTTP_ADDR",
+	"JWT_SECRET", "MAIL_FROM", "MAINTENANCE_DATABASE_URL", "MFA_ENCRYPTION_KEY", "MFA_FOR_ADMINS", "MIGRATION_DATABASE_URL",
+	"OPERATIONAL_SCOPE", "PG_BIN", "REDIS_URL", "REQUIRE_SERVER_PROFILE", "SEED_DEMO", "SMTP_HOST", "SMTP_PASSWORD", "SMTP_PORT", "SMTP_USER"}
+var pgKeys = []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE"}
+
+func readEnvFile(path string) (map[string]string, error) {
 	vals := map[string]string{}
 	f, err := os.Open(path)
 	if err != nil {
-		return env{}, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), string(rune(0xFEFF))))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if k, v, ok := strings.Cut(line, "="); ok {
-			vals[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"`)
+			vals[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
 		}
+	}
+	return vals, sc.Err()
+}
+
+func isLoopback(host string) bool {
+	h := strings.Trim(strings.ToLower(host), "[]")
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// checkDBURL accepts only a postgres URL to the demo database on this computer, with no setting
+// that could send the connection to another host or database.
+func checkDBURL(key, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return fmt.Errorf("%s is not a postgres:// address", key)
+	}
+	if strings.Contains(u.Host, ",") || !isLoopback(u.Hostname()) {
+		return fmt.Errorf("%s points to another computer; the demo database must be on localhost", key)
+	}
+	if strings.TrimPrefix(u.Path, "/") != demoDB {
+		return fmt.Errorf("%s names another database; the demo uses only %s", key, demoDB)
+	}
+	for k := range u.Query() {
+		switch k {
+		case "sslmode", "connect_timeout", "application_name":
+		default:
+			return fmt.Errorf("%s carries the setting %q, which the demo does not accept", key, k)
+		}
+	}
+	return nil
+}
+
+// preflight checks the demo's effective settings: the .env.petrodemo file and anything the shell
+// would put over it. It answers every problem at once and changes nothing.
+func preflight(vals map[string]string, lookup func(string) (string, bool), apiURL string) []string {
+	var bad []string
+	add := func(err error) {
+		if err != nil {
+			bad = append(bad, err.Error())
+		}
+	}
+	for _, k := range configKeys {
+		if v, set := lookup(k); set && v != vals[k] {
+			bad = append(bad, fmt.Sprintf("the environment sets %s, which would override the demo's .env file; open a new window without it", k))
+		}
+	}
+	for _, k := range pgKeys {
+		if _, set := lookup(k); set {
+			bad = append(bad, fmt.Sprintf("the environment sets %s, which can send database connections elsewhere; open a new window without it", k))
+		}
+	}
+	if vals["APP_ENV"] != "development" {
+		bad = append(bad, "APP_ENV must be development in the demo's .env file")
+	}
+	if vals["SEED_DEMO"] != "true" {
+		bad = append(bad, "SEED_DEMO must be true in the demo's .env file (the Common demo seed)")
+	}
+	if strings.EqualFold(vals["REQUIRE_SERVER_PROFILE"], "true") {
+		bad = append(bad, "REQUIRE_SERVER_PROFILE must not be true for the demo")
+	}
+	add(checkDBURL("DATABASE_URL", vals["DATABASE_URL"]))
+	for _, k := range []string{"MIGRATION_DATABASE_URL", "MAINTENANCE_DATABASE_URL"} {
+		if vals[k] != "" {
+			add(checkDBURL(k, vals[k]))
+		}
+	}
+	host, port, err := splitAddr(vals["HTTP_ADDR"])
+	if err != nil || !isLoopback(host) {
+		bad = append(bad, "HTTP_ADDR must listen on this computer only, for example 127.0.0.1:8091")
+	} else if port == "8080" {
+		bad = append(bad, "HTTP_ADDR uses 8080, the daily API's port; the demo uses 8091")
+	}
+	if b := vals["APP_BASE_URL"]; b != "" {
+		if u, err := url.Parse(b); err != nil || !isLoopback(u.Hostname()) {
+			bad = append(bad, "APP_BASE_URL must be a localhost address")
+		}
+	}
+	if r := vals["REDIS_URL"]; r != "" {
+		if u, err := url.Parse(r); err != nil || !isLoopback(u.Hostname()) {
+			bad = append(bad, "REDIS_URL must be empty or a localhost address")
+		}
+	}
+	if vals["SMTP_HOST"] != "" {
+		bad = append(bad, "SMTP_HOST must be empty for the demo, so no mail leaves this computer")
+	}
+	if u, err := url.Parse(apiURL); err != nil || u.Scheme != "http" || !isLoopback(u.Hostname()) {
+		bad = append(bad, "the demo API address must be http on localhost")
+	}
+	return bad
+}
+
+func splitAddr(addr string) (string, string, error) {
+	i := strings.LastIndex(addr, ":")
+	if i < 0 {
+		return "", "", errors.New("no port")
+	}
+	host, port := addr[:i], addr[i+1:]
+	if host == "" || port == "" {
+		return "", "", errors.New("no host")
+	}
+	return host, port, nil
+}
+
+func load(path, apiURL string) (env, error) {
+	vals, err := readEnvFile(path)
+	if err != nil {
+		return env{}, err
 	}
 	e := env{db: vals["DATABASE_URL"], appEnv: vals["APP_ENV"], api: apiURL}
 	if e.api == "" {
-		addr := vals["HTTP_ADDR"]
-		if addr == "" {
-			addr = ":8080"
+		host, port, err := splitAddr(vals["HTTP_ADDR"])
+		if err != nil {
+			host, port = "127.0.0.1", "8091"
 		}
-		_, port, _ := strings.Cut(addr, ":")
-		e.api = "http://localhost:" + port
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			host = "[" + host + "]"
+		}
+		e.api = "http://" + host + ":" + port
 	}
-	if e.appEnv != "development" {
-		return e, errors.New("the demo runs only with APP_ENV=development in its .env file")
-	}
-	if seed := vals["SEED_DEMO"]; seed != "true" {
-		return e, errors.New("the demo needs SEED_DEMO=true in its .env file (the Common demo seed)")
-	}
-	u, err := url.Parse(e.db)
-	if err != nil || !strings.HasSuffix(strings.TrimPrefix(u.Path, "/"), "_demo") {
-		return e, errors.New("DATABASE_URL must name a database ending in _demo (for example spj_petro_demo); nothing else is touched")
+	if bad := preflight(vals, os.LookupEnv, e.api); len(bad) > 0 {
+		return e, fmt.Errorf("the demo settings were refused, so nothing was changed:\n  - %s", strings.Join(bad, "\n  - "))
 	}
 	return e, nil
 }
