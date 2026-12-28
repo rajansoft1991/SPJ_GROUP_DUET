@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import { EInvoicePrintBlock } from "@/components/einvoice/print-block";
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
@@ -108,6 +109,7 @@ function Paper({ k, d }: { k: NoteKind; d: NotePrint }) {
               </p>
             )}
             <p>{p.gstin ? <>GSTIN <span className="font-mono font-semibold">{p.gstin}</span></> : "Unregistered"}</p>
+            <PartySnapshot party={p} print />
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
             <dt className="text-neutral-500">Number</dt>

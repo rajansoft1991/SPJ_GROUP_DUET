@@ -89,7 +89,7 @@ func (h *Handler) listSuppliers(w http.ResponseWriter, r *http.Request) {
 	var total int
 	err := h.tx(q, resSupplier, authz.View, func(tx pgx.Tx) error {
 		where := `($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%'
-		          OR s.phone ILIKE '%' || $1 || '%')
+		          OR s.phone ILIKE '%' || $1 || '%' OR party_alias_matches(s.party_id, s.company_id, $1))
 		      AND ($2 = 'all' OR s.is_active = ($2 <> 'inactive'))
 		      AND ($3 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
 		      AND ($4 = '' OR (s.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
@@ -367,7 +367,7 @@ func (h *Handler) lookupSuppliers(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resBill, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT `+supplierCols+supplierFrom+`
-			 WHERE s.is_active AND ($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%')
+			 WHERE s.is_active AND ($1 = '' OR s.name ILIKE '%' || $1 || '%' OR s.code ILIKE $1 || '%' OR s.gstin ILIKE '%' || $1 || '%' OR party_alias_matches(s.party_id, s.company_id, $1))
 			 ORDER BY s.name LIMIT 20`, search)
 		if err != nil {
 			return err

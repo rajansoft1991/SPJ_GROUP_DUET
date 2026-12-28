@@ -1,5 +1,6 @@
 "use client";
 
+import { TaxRulesPanel } from "./tax-rules";
 import { useState } from "react";
 import { useParams } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
@@ -42,7 +43,14 @@ export function RefCatalogueView({ catalogueKey }: { catalogueKey: string }) {
       description={spec?.description}
       crumbs={[{ label: "Master Dashboard", href: href("masters") }, { label: spec?.title ?? "Reference list" }]}
     >
-      <Loaded query={head}>{(d) => <RefBody spec={d.catalogue} />}</Loaded>
+      <Loaded query={head}>
+        {(d) => (
+          <>
+            <RefBody spec={d.catalogue} />
+            {(d.catalogue.key === "hsn-sac" || d.catalogue.key === "tds-sections") && <TaxRulesPanel key={d.catalogue.key} catalogue={d.catalogue.key} />}
+          </>
+        )}
+      </Loaded>
     </MasterPage>
   );
 }

@@ -145,6 +145,8 @@
   "internal/notes": "trade-documents",
   "internal/navigation": "identity",
   "internal/places": "masters",
+  "internal/taxref": "masters",
+  "internal/partysnap": "shared-libraries",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
@@ -298,6 +300,8 @@
   "party_gstins": "masters",
   "party_addresses": "masters",
   "party_contacts": "masters",
+  "party_aliases": "masters",
+  "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",
   "godowns": "masters",
@@ -411,6 +415,7 @@
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
   "lib/refcat.ts": "masters",
+  "lib/tax-rules.ts": "client-shell",
   "lib/menu.ts": "client-shell",
   "lib/navigation.test.ts": "client-shell",
   "lib/navigation.ts": "client-shell",
@@ -444,6 +449,26 @@
   "test": "client-shell"
  },
  "calls": [
+  {
+   "from": "accounting",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "trade-documents",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "sales",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "purchase",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
   {
    "from": "accounting",
    "to": "identity",
@@ -821,6 +846,15 @@
   }
  ],
  "reads": [
+  {
+   "from": "masters",
+   "to": "accounting",
+   "via": "T40: a dated tax reference cannot change a closed year or a filed GST period",
+   "tables": [
+    "fiscal_closings",
+    "gst_filings"
+   ]
+  },
   {
    "from": "inventory",
    "to": "masters",

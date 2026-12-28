@@ -1,5 +1,7 @@
 "use client";
 
+import type { TaxRule } from "./tax-rules";
+
 import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import type { EInvoicePrint } from "./einvoice";
@@ -190,6 +192,7 @@ export type InvoiceOptions = {
   enforced: boolean;
   states: State[];
   gstRates: string[];
+  taxRules?: TaxRule[];
   today: string;
 };
 

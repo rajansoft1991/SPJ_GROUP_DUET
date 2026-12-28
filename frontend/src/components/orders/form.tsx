@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -544,7 +546,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                         path={(q) => `${k.path}/items?q=${encodeURIComponent(q)}`}
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
-                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate })
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, orderDate, it.gstRate) })
                         }
                         render={(it) => (
                           <>
@@ -627,12 +629,14 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
                         disabled={noGst}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
-                        {options.gstRates.map((r) => (
+                        {slabsOn(options.gstRates, options.taxRules, orderDate, l.gstRate).map((r) => (
                           <option key={r} value={r}>
                             {trimZeros(r)}%
                           </option>
                         ))}
                       </Select>
+                      <CellError text={lineError(i, "gstRate")} />
+                      {!noGst && <TaxHint rules={options.taxRules} hsn={l.hsn} date={orderDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />}
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>

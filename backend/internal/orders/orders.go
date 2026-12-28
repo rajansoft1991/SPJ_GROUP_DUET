@@ -19,6 +19,7 @@ import (
 	"spjerp/internal/ledger"
 	"spjerp/internal/opscope"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // ---- Input ----
@@ -317,6 +318,16 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, k *kind, p *parsedOrder, action aut
 		}
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
 	}
+	// T40: the group's dated GST references on the document's tax date.
+	tl := make([]taxref.Line, len(p.lines))
+	for i, l := range p.lines {
+		tl[i] = taxref.Line{HSN: l.hsn, Bps: l.gstBps}
+	}
+	if bad, err := taxref.CheckLines(q.ctx, tx, q.company, p.date, tl, k.purchase && c.GSTIN == "" && !p.in.ReverseCharge); err != nil {
+		return err
+	} else if bad != nil {
+		return invalid(bad)
+	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
 	return nil
 }
@@ -612,6 +623,18 @@ func (h *Handler) approve(k *kind) http.HandlerFunc {
 			}
 			if err := ledger.CheckOpen(q.ctx, tx, q.company, s.date); err != nil {
 				return err
+			}
+			noGST := false
+			if k.purchase {
+				if err := tx.QueryRow(q.ctx, `SELECT COALESCE(party->>'gstin', '') = '' AND NOT reverse_charge FROM orders WHERE id = $1`, id).Scan(&noGST); err != nil {
+					return err
+				}
+			}
+			if problem, err := taxref.SavedProblem(q.ctx, tx, q.company, s.date, noGST,
+				`SELECT COALESCE(hsn_code, ''), gst_rate::text FROM order_lines WHERE order_id = $1 ORDER BY line_no`, id); err != nil {
+				return err
+			} else if problem != "" {
+				return conflict("tax_reference", problem)
 			}
 			var startMonth int
 			var branchCode string

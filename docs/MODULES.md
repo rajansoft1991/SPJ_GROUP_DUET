@@ -152,6 +152,7 @@ flowchart TD
   end
   accounting --> identity
   accounting --> ledger_engine
+  accounting --> masters
   accounting --> platform
   accounting --> shared_libraries
   accounting --> tax_compliance
@@ -200,6 +201,7 @@ flowchart TD
   organisation --> tax_compliance
   purchase --> identity
   purchase --> ledger_engine
+  purchase --> masters
   purchase --> platform
   purchase --> shared_libraries
   purchase --> stock_engine
@@ -210,6 +212,7 @@ flowchart TD
   reports --> stock_engine
   sales --> identity
   sales --> ledger_engine
+  sales --> masters
   sales --> platform
   sales --> shared_libraries
   sales --> stock_engine
@@ -221,6 +224,7 @@ flowchart TD
   tax_compliance --> shared_libraries
   trade_documents --> identity
   trade_documents --> ledger_engine
+  trade_documents --> masters
   trade_documents --> platform
   trade_documents --> shared_libraries
   trade_documents --> stock_engine
@@ -233,7 +237,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/tax-rules.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
@@ -243,7 +247,7 @@ flowchart TD
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/partysnap`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -261,8 +265,8 @@ flowchart TD
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
-- Go packages: `internal/masters`, `internal/places`
-- Tables: `company_ledger_scopes`, `cost_centres`, `godown_bins`, `godowns`, `group_ledgers`, `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `units_of_measure`
+- Go packages: `internal/masters`, `internal/places`, `internal/taxref`
+- Tables: `company_ledger_scopes`, `cost_centres`, `godown_bins`, `godowns`, `group_ledgers`, `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_aliases`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `tax_reference_rules`, `units_of_measure`
 - Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/ledgers/page.tsx`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/masters.ts`, `lib/refcat.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
@@ -341,6 +345,10 @@ flowchart TD
 
 | From | To | For |
 |---|---|---|
+| accounting | masters | T40: dated GST and TDS references resolved on the document's date |
+| trade-documents | masters | T40: dated GST and TDS references resolved on the document's date |
+| sales | masters | T40: dated GST and TDS references resolved on the document's date |
+| purchase | masters | T40: dated GST and TDS references resolved on the document's date |
 | accounting | identity | sign-in, permission and operational scope checks |
 | accounting | ledger-engine | journal posting |
 | accounting | platform | database, HTTP, configuration and audit helpers |
@@ -421,6 +429,7 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| masters | accounting | fiscal_closings, gst_filings | T40: a dated tax reference cannot change a closed year or a filed GST period |
 | inventory | masters | godowns | Cursor #122: godown stock and godown transfer name the Duet godown masters |
 | stock-engine | masters | godowns | Cursor #122: a stock move placed in a godown checks the godown master |
 | masters | ledger-engine | accounts | Duet D2.6: the company account linked to a group ledger |

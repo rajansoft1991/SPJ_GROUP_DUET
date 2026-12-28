@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import { EInvoicePrintBlock } from "@/components/einvoice/print-block";
 import { EWayBillPrintBlock } from "@/components/ewaybill/print-block";
 import Link from "next/link";
@@ -124,6 +125,7 @@ function PaperInvoice({ d, copy }: { d: PrintResponse; copy: number }) {
               State: {c.state}, code {c.stateCode}
             </p>
             <p>{c.gstin ? <>GSTIN <span className="font-mono font-semibold">{c.gstin}</span></> : "Unregistered"}</p>
+            <PartySnapshot party={c} print />
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
             <dt className="text-neutral-500">Invoice no.</dt>

@@ -947,6 +947,14 @@ func refInUse(q *req, tx pgx.Tx, c RefCatalogue, e RefEntry) (string, error) {
 	if n > 0 {
 		return fmt.Sprintf("%d party addresses use it. Disable it instead.", n), nil
 	}
+	if c.Cat == "hsn_sac" || c.Cat == "tds_section" {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM tax_reference_rules WHERE group_id = $1 AND entry_id = $2 AND status = 'active'`, q.group, e.ID).Scan(&n); err != nil {
+			return "", err
+		}
+		if n > 0 {
+			return fmt.Sprintf("%d dated tax references use it. Withdraw them first.", n), nil
+		}
+	}
 	if c.Cat != "hsn_sac" && c.Cat != "department" && c.Cat != "designation" {
 		return "", nil
 	}

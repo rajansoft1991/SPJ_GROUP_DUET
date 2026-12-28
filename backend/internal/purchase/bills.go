@@ -21,6 +21,7 @@ import (
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // A purchase bill records an invoice a supplier sent us. It is a draft until approved; approval
@@ -421,6 +422,16 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedBill, action authz.Action,
 			return invalid(map[string]string{fmt.Sprintf("lines.%d.manufacturerId", i): problem})
 		}
 		p.amounts[i] = tax.ComputeLineOn(p.invDate, l.qty, l.rate, l.disc, l.gstBps, p.intra)
+	}
+	// T40: the group's dated GST references on the document's tax date.
+	tl := make([]taxref.Line, len(p.lines))
+	for i, l := range p.lines {
+		tl[i] = taxref.Line{HSN: l.hsn, Bps: l.gstBps}
+	}
+	if bad, err := taxref.CheckLines(q.ctx, tx, q.company, p.invDate, tl, s.GSTIN == "" && !p.in.ReverseCharge); err != nil {
+		return err
+	} else if bad != nil {
+		return invalid(bad)
 	}
 	p.totals = tax.ComputeTotalsRC(p.amounts, p.in.ReverseCharge)
 	if err := checkReceipt(q, tx, p, self); err != nil {
@@ -856,6 +867,17 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := opscope.CheckLimit(q.perms, resBill, s.branch, s.typeID, s.total); err != nil {
 			return err
+		}
+		var taxDate time.Time
+		var noGST bool
+		if err := tx.QueryRow(q.ctx, `SELECT supplier_invoice_date, COALESCE(supplier->>'gstin', '') = '' AND NOT reverse_charge FROM purchase_bills WHERE id = $1`, id).Scan(&taxDate, &noGST); err != nil {
+			return err
+		}
+		if problem, err := taxref.SavedProblem(q.ctx, tx, q.company, taxDate, noGST,
+			`SELECT COALESCE(hsn_code, ''), gst_rate::text FROM purchase_bill_lines WHERE bill_id = $1 ORDER BY line_no`, id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("tax_reference", problem)
 		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "A bill booked on a future date cannot be approved yet. Change its date or approve it on that day.")
