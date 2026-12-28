@@ -4,46 +4,55 @@ A short, repeatable demo of the Fuel station module on synthetic data, for Rajan
 PC as a separate demo instance. Nothing here touches the normal `spj_group_duet` database, live
 data or production.
 
-- **Code:** the app is exactly the reviewed `3d22ac8`. The commit that adds this handoff adds only
-  the demo tool (`backend/cmd/petrodemo`), `scripts/petro-demo.ps1`, `.gitignore` lines and this
-  file. No API, screen or migration changed.
-- **Isolation:** its own database `spj_petro_demo` on the dev cluster from `scripts\dev-db.ps1`
-  (port 5433), its own settings file `backend\.env.petrodemo`, API on port **8091**, web on
-  port **3091**. The tool refuses any database whose name does not end in `_demo`, and refuses to
-  run outside `APP_ENV=development`.
+- **Pinned commit:** `b457b7ba70c9d57bd9b2f786ea4be3c46c59663d` on `duet-d3` (draft PR #126).
+  The app in it is exactly the reviewed `3d22ac8`; the commits after that add only the demo tool
+  (`backend/cmd/petrodemo`), `scripts/petro-demo.ps1`, `.gitignore` lines and this file. No API,
+  screen or migration changed.
+- **This computer only:** its own database `spj_petro_demo` on the dev cluster from
+  `scripts\dev-db.ps1` (localhost:5433), its own settings file `backend\.env.petrodemo`, the API on
+  **127.0.0.1:8091** and the web on **127.0.0.1:3091**. Neither listens on any other address.
+- **Checked before anything is written:** `reset`, `release`, `api` and `web` first run
+  `petrodemo preflight` on the effective settings. It stops, writing nothing, if the database is
+  not `spj_petro_demo` on localhost, if the API would listen beyond 127.0.0.1 or on 8080, if
+  `APP_ENV` is not development, if a mail server is set, or if the window carries an environment
+  variable that would override the file (the API reads the environment first) or a `PG*` variable
+  that could send a connection elsewhere. It names every reason and shows no password.
 - **Data:** the Common demo seed, plus one synthetic company *SPJ Fuels (demo)* (code SPJP) with
   two branches: **PMP1** Demo fixed pump and **FOC1** Demo fuel on call. All names, GSTIN and
   vehicle numbers are made up.
 
 ## 1. One-time setup
 
-Use a separate folder, so the demo's web build and settings never mix with your daily work:
+Use a separate folder at the pinned commit, so the demo never mixes with your daily work. No copy
+of `backend\.env` is needed: `init` reads the dev cluster's own password file
+(`D:\SPJ_GROUP_DUET\.dev\pg-password.txt`, found through git).
 
 ```powershell
 cd D:\SPJ_GROUP_DUET
 git fetch origin duet-d3
-git worktree add D:\SPJ_PETRO_DEMO origin/duet-d3
-cd D:\SPJ_PETRO_DEMO
-copy D:\SPJ_GROUP_DUET\backend\.env backend\.env
-cd frontend; npm install; cd ..
+git worktree add D:\SPJ_PETRO_DEMO b457b7ba70c9d57bd9b2f786ea4be3c46c59663d
 .\scripts\dev-db.ps1 start
+cd D:\SPJ_PETRO_DEMO
+cd frontend; npm install; cd ..
 .\scripts\petro-demo.ps1 init
 .\scripts\petro-demo.ps1 reset
 ```
 
-`backend\.env` is copied only so `init` can read the dev cluster's address and `PG_BIN` from it.
-`init` writes `backend\.env.petrodemo`, which is used from then on. `reset` asks you to type RESET.
+`reset` asks you to type RESET. If your PostgreSQL 17 folder is not `D:\PostgreSQL-17\pgsql\bin`,
+add `-PgBin <folder>` to `init`, as with `dev-db.ps1`. If `petro-demo.ps1` reports an environment
+variable, open a new PowerShell window without it (for example one set by another project) and run
+the step again.
 
 ## 2. Start
 
 Open two PowerShell windows in `D:\SPJ_PETRO_DEMO`:
 
 ```powershell
-.\scripts\petro-demo.ps1 api    # window 1: http://localhost:8091
-.\scripts\petro-demo.ps1 web    # window 2: http://localhost:3091
+.\scripts\petro-demo.ps1 api    # window 1: API on http://127.0.0.1:8091
+.\scripts\petro-demo.ps1 web    # window 2: web on http://127.0.0.1:3091
 ```
 
-Open **http://localhost:3091** and choose the company **SPJ Fuels (demo)** after signing in.
+Open **http://127.0.0.1:3091** and choose the company **SPJ Fuels (demo)** after signing in.
 
 ## 3. Sign-in by role
 
@@ -166,10 +175,18 @@ Set each branch's own values before real use.
 
 ## 10. Evidence and limits
 
-- The whole walkthrough ran on a local demo instance built from this branch with PostgreSQL 16,
-  through the real API: `reset`, `api -release`, `stage`, flow 1 through the admin API calls the
-  screens use, `masters`, then `play`, where every expected result above matched; then the history
-  proof (off, backup, remove, day book, reinstall, history back), also through the API. Audit
-  shows the install, backup check, remove and branch switches.
-- No browser capture: the cloud browser here cannot open a local address. The screen steps above
-  follow the screens' own labels, and the API steps behind them are the ones checked.
+- Fresh synthetic run at the pinned commit (Linux, PostgreSQL 16), with the same Go commands
+  `petro-demo.ps1` runs: `preflight`, `reset`, `api -release`, `stage`, flow 1 through the admin
+  API calls the screens use (install, release, types, company, both branches), `masters`, `play`
+  (all 18 expected results matched) and `check`. The API answered on 127.0.0.1:8091 and refused the
+  machine's other address; the web (`next dev -H 127.0.0.1 -p 3091`) answered on 127.0.0.1 only,
+  passed sign-in through to the API and served the Pump days screen.
+- Refusals checked on the real command: a `DATABASE_URL` or `PGHOST` in the window, a remote
+  database host with the API on every interface, and the daily `spj_group_duet` database. Each
+  stopped before writing. `TestPreflight` covers 15 refusals.
+- Earlier on the same code: the history proof (off, backup, remove, day book, reinstall, history
+  back) through the API.
+- `petro-demo.ps1` itself was not run here (no PowerShell in this environment); the Go steps it
+  calls were.
+- **Browser walkthrough: pending.** The cloud browser here cannot open a local address. The screen
+  steps above follow the screens' own labels, and the API steps behind them are the ones checked.
