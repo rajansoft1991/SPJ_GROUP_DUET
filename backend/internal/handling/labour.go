@@ -125,7 +125,8 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 	rows, err = tx.Query(q.ctx, `
 		SELECT COALESCE(v.transporter_id, v.id), v.kind = 'transporter', COALESCE(t.supplier_id, v.supplier_id), COALESCE(t.code, v.vehicle_no),
 		       l.truck_no, COALESCE(l.challan_no, ''), l.hire_basis, (l.hire_rate * 100)::bigint,
-		       (CASE l.hire_basis WHEN 'MT' THEN l.quantity WHEN 'BAG' THEN l.bags ELSE 1 END * 1000)::bigint
+		       (CASE l.hire_basis WHEN 'MT' THEN COALESCE(l.received_qty, l.quantity) WHEN 'BAG' THEN COALESCE(l.received_bags, l.bags) ELSE 1 END * 1000)::bigint,
+		       CASE WHEN l.received_qty < l.quantity THEN ', short ' || trim_scale(l.quantity - l.received_qty) || ' MT in transit' ELSE '' END
 		  FROM handling_loads l JOIN handling_vehicles v ON v.id = l.vehicle_id LEFT JOIN handling_transporters t ON t.id = v.transporter_id
 		 WHERE l.job_id = $1 AND l.hire_amount IS NOT NULL AND l.hire_id IS NULL ORDER BY 4, l.load_date, l.created_at`, job)
 	if err != nil {
@@ -142,9 +143,9 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 	for rows.Next() {
 		var pid, sup uuid.UUID
 		var isT bool
-		var name, truck, challan, basis string
+		var name, truck, challan, basis, short string
 		var rate, qty int64
-		if err := rows.Scan(&pid, &isT, &sup, &name, &truck, &challan, &basis, &rate, &qty); err != nil {
+		if err := rows.Scan(&pid, &isT, &sup, &name, &truck, &challan, &basis, &rate, &qty, &short); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -152,7 +153,7 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 			hires[pid] = &hireBill{transporter: isT, supplier: sup, name: name}
 			order = append(order, pid)
 		}
-		hires[pid].lines = append(hires[pid].lines, expenseLine{desc: fmt.Sprintf("Truck hire %s, challan %s, rake %d", truck, challan, no), qty: qty, rate: rate, unitText: basis})
+		hires[pid].lines = append(hires[pid].lines, expenseLine{desc: fmt.Sprintf("Truck hire %s, challan %s, rake %d%s", truck, challan, no, short), qty: qty, rate: rate, unitText: basis})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -314,22 +315,34 @@ func (h *Handler) cancelEntry(kind string) http.HandlerFunc {
 			reply(w, r, fieldErrors{"reason": "Give the reason, 3 to 200 characters."})
 			return
 		}
-		lockSQL, cancelSQL, freeSQL := `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_labour_bills WHERE id = $1 FOR UPDATE`,
-			`UPDATE handling_labour_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`,
-			`UPDATE handling_unloads SET labour_id = NULL WHERE labour_id = $1`
-		if kind == "hire" {
-			lockSQL, cancelSQL, freeSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_hire_bills WHERE id = $1 FOR UPDATE`,
-				`UPDATE handling_hire_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`,
-				`UPDATE handling_loads SET hire_id = NULL WHERE hire_id = $1`
+		var table, lockSQL, cancelSQL, freeSQL string
+		res := ResLabour
+		switch kind {
+		case "labour":
+			table, freeSQL = "handling_labour_bills", `UPDATE handling_unloads SET labour_id = NULL WHERE labour_id = $1`
+			lockSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_labour_bills WHERE id = $1 FOR UPDATE`
+			cancelSQL = `UPDATE handling_labour_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`
+		case "hire":
+			table, freeSQL = "handling_hire_bills", `UPDATE handling_loads SET hire_id = NULL WHERE hire_id = $1`
+			lockSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_hire_bills WHERE id = $1 FOR UPDATE`
+			cancelSQL = `UPDATE handling_hire_bills SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`
+		case "railway":
+			table, res = "handling_railway_charges", ResJob
+			lockSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_railway_charges WHERE id = $1 FOR UPDATE`
+			cancelSQL = `UPDATE handling_railway_charges SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`
+		default:
+			table, res = "handling_job_expenses", ResJob
+			lockSQL = `SELECT branch_id, cancelled_at IS NOT NULL, purchase_bill_id FROM handling_job_expenses WHERE id = $1 FOR UPDATE`
+			cancelSQL = `UPDATE handling_job_expenses SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`
 		}
 		q := begin(r)
-		err = h.tx(q, ResLabour, authz.Approve, func(tx pgx.Tx) error {
+		err = h.tx(q, res, authz.Approve, func(tx pgx.Tx) error {
 			var branch, bill uuid.UUID
 			var done bool
 			if err := tx.QueryRow(q.ctx, lockSQL, id).Scan(&branch, &done, &bill); err != nil {
 				return err
 			}
-			if !q.branchAllowed(ResLabour, authz.Approve, branch) {
+			if !q.branchAllowed(res, authz.Approve, branch) {
 				return errNoAccess
 			}
 			if done {
@@ -341,10 +354,12 @@ func (h *Handler) cancelEntry(kind string) http.HandlerFunc {
 			if _, err := tx.Exec(q.ctx, cancelSQL, id, q.p.UserID, reason); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(q.ctx, freeSQL, id); err != nil {
-				return err
+			if freeSQL != "" {
+				if _, err := tx.Exec(q.ctx, freeSQL, id); err != nil {
+					return err
+				}
 			}
-			q.audit(tx, kind+"_bill_cancelled", "handling_"+kind+"_bill", id.String(), map[string]any{"reason": reason})
+			q.audit(tx, kind+"_bill_cancelled", table, id.String(), map[string]any{"reason": reason})
 			return nil
 		})
 		if err != nil {

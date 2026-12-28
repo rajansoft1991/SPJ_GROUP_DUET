@@ -209,19 +209,14 @@ func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string,
 		qty, rate, gst  int64
 		l               tax.Line
 	}
-	rates, err := contractRates(q, tx, j.contract)
-	if err != nil {
-		return uuid.Nil, "", "", err
-	}
 	var lines []line
 	for _, b := range j.bill {
-		r, ok := rates[b.Kind]
-		if !ok {
+		if b.svc == uuid.Nil {
 			continue
 		}
 		var x line
 		if err := tx.QueryRow(q.ctx, `SELECT i.id, COALESCE(i.hsn_code, ''), i.unit, (i.gst_rate * 100)::bigint FROM handling_services s JOIN items i ON i.id = s.item_id WHERE s.id = $1`,
-			r.service).Scan(&x.item, &x.hsn, &x.unit, &x.gst); err != nil {
+			b.svc).Scan(&x.item, &x.hsn, &x.unit, &x.gst); err != nil {
 			return uuid.Nil, "", "", err
 		}
 		x.desc = b.Service
@@ -229,7 +224,7 @@ func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string,
 			x.gst = 0
 		}
 		x.qty, _ = tax.ParseFixed(b.Quantity, tax.ScaleQty)
-		x.rate = r.client
+		x.rate = b.rate
 		lines = append(lines, x)
 	}
 	if len(lines) == 0 {
@@ -238,7 +233,11 @@ func postJobInvoice(q *req, tx pgx.Tx, j jobInvoice) (uuid.UUID, string, string,
 	var items []uuid.UUID
 	var tl []tax.Line
 	for i := range lines {
-		lines[i].desc = fmt.Sprintf("%s, rake %d (%s)", lines[i].desc, j.no, j.reference)
+		if j.no > 0 {
+			lines[i].desc = fmt.Sprintf("%s, rake %d (%s)", lines[i].desc, j.no, j.reference)
+		} else {
+			lines[i].desc = fmt.Sprintf("%s, %s", lines[i].desc, j.reference)
+		}
 		if len([]rune(lines[i].desc)) > 200 {
 			lines[i].desc = string([]rune(lines[i].desc)[:200])
 		}

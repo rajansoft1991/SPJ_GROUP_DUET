@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-720 routes are registered under /api/v1; 21 are in the contract. 50 frontend call sites name a path whose module could not be worked out and are not checked.
+733 routes are registered under /api/v1; 21 are in the contract. 56 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 41 | 0 | 21 |
+| c/handling | 54 | 0 | 25 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -199,19 +199,28 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/jobs/{jobID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/close` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/expenses` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/jobs/{jobID}/extras` | mfa-ready | company | yes | not yet | none found |
+| DELETE | `/c/{companyID}/handling/jobs/{jobID}/extras/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/loads` | mfa-ready | company | yes | not yet | none found |
 | DELETE | `/c/{companyID}/handling/jobs/{jobID}/loads/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/handling/jobs/{jobID}/loads/{loadID}/receipt` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/jobs/{jobID}/other-expenses` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/railway-charges` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/release` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/jobs/{jobID}/reopen` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/unloads` | mfa-ready | company | yes | not yet | none found |
 | DELETE | `/c/{companyID}/handling/jobs/{jobID}/unloads/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/wagons` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/labour-rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/labour/bills/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/handling/masters/{kind}/{id}/active` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/other-expenses/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/railway-charges/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/clients` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/handling/reports/custody` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/gangs` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/jobs` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/handling/reports/profit` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/railway` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/turnaround` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/vehicles` | mfa-ready | company | yes | not yet | none found |
@@ -219,9 +228,13 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/services` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/setup` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/sites` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| GET | `/c/{companyID}/handling/storage` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| GET | `/c/{companyID}/handling/storage-bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| POST | `/c/{companyID}/handling/storage-bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/transporters` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/truck-rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/vehicles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| PUT | `/c/{companyID}/handling/vehicles/{vehicleID}/papers` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/hr/attendance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/attendance.tsx |
 | PUT | `/c/{companyID}/hr/attendance` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/hr/attendance.tsx |
 | POST | `/c/{companyID}/hr/attendance/import` | mfa-ready | company | yes | not yet | none found |

@@ -16,10 +16,10 @@ export type HandlingWork = "rakes" | "custody" | "billing" | "wages" | "reports"
 
 export const HANDLING_WORK_GROUPS: { work: HandlingWork; key: string; title: string; icon: typeof Truck; sectionId: SectionId; note: string }[] = [
   { work: "rakes", key: "handling.rakes", title: "Rake Handling", icon: TrainFront, sectionId: "operations", note: "Vendor rakes, wagons, Direct and Indirect unloading by gang, and truck loading." },
-  { work: "custody", key: "handling.custody", title: "Custody & Delivery", icon: Warehouse, sectionId: "operations", note: "The vendor's goods we hold on the platform and in warehouses and godowns, and what we deliver." },
+  { work: "custody", key: "handling.custody", title: "Custody & Delivery", icon: Warehouse, sectionId: "operations", note: "The vendor's goods we hold on the platform and in warehouses and godowns, what we deliver, and storage charges." },
   { work: "billing", key: "handling.billing", title: "H&T Billing", icon: Receipt, sectionId: "operations", note: "Closed rakes billed to the vendor at the contract's rates, with GST." },
   { work: "wages", key: "handling.wages", title: "Gang & Truck Bills", icon: HandCoins, sectionId: "operations", note: "Gang wage and truck hire bills made when a rake closes, posted to each party's ledger and paid in Finance." },
-  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, railway charges and vouchers." },
+  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, rake profit, custody statement, railway charges and vouchers." },
 ];
 
 type Page = Omit<MenuItem, "scope" | "create">;
@@ -35,6 +35,8 @@ export const HANDLING_DESTINATIONS: [BusinessSection, HandlingWork | null, Page]
   ["reports", "reports", { key: "handling.gang-report", title: "Gang report", path: "handling/gang-report", resource: "handling.labour", icon: BookOpenCheck, description: "Each gang's tonnes and wages earned, billed and not billed." }],
   ["reports", "reports", { key: "handling.turnaround", title: "Rake turnaround", path: "handling/turnaround", resource: "handling.job", icon: BookOpenCheck, description: "Hours at the siding against the contract's free hours." }],
   ["reports", "reports", { key: "handling.vehicle-trips", title: "Vehicle trips", path: "handling/vehicle-trips", resource: "handling.job", icon: Truck, description: "Trips, tonnes and tonne-km by truck." }],
+  ["reports", "reports", { key: "handling.profit", title: "Rake profit", path: "handling/profit", resource: "handling.bill", icon: BookOpenCheck, description: "Each rake's billing less gang, truck, railway and other costs." }],
+  ["reports", "reports", { key: "handling.custody-statement", title: "Custody statement", path: "handling/custody-statement", resource: "handling.job", icon: Warehouse, description: "Each vendor's goods held: opening, received, delivered, closing." }],
   ["reports", "reports", { key: "handling.railway", title: "Railway charges", path: "handling/railway", resource: "handling.job", icon: TrainFront, description: "Demurrage and wharfage paid to the railway by rake." }],
   ["reports", "reports", { key: "handling.vouchers", title: "H&T vouchers", path: "handling/vouchers", resource: "handling.bill", icon: BookOpenCheck, description: "Invoices the rakes posted and the gang, truck and railway bills." }],
   ["masters", null, { key: "handling.setup", title: "H&T masters", path: "handling/setup", resource: "handling.setup", icon: TrainFront, description: "Rake points, warehouses, godowns, gangs, labour charges, transporters, vehicles, distances, truck rates, services and vendor rates." }],

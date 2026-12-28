@@ -28,7 +28,8 @@ const job = {
   bill: [{ kind: "indirect", service: "Indirect unloading", basis: "BAG", quantity: "1280.000", rate: "4.50", amount: "5760.00", rcm: false }],
   transportInvoiceId: null, transportInvoiceNo: null, transportInvoiceTotal: null, transportGst: "rcm",
   railwayCharges: [{ id: "rc1", kind: "demurrage", date: "2026-12-28", units: "2", period: "3.5", rate: "150", amount: "1050.00", circular: "Synthetic circular 1/2026", receiptNo: "MR-1", purchaseBillNo: "HTR1PI2627000005", entryNo: "HTR1/HRC/R7-1" }],
-  railwayAmount: "1050.00",
+  railwayAmount: "1050.00", hire: "0.00", otherExpensesAmount: "950.00", damagedBags: 0, transitShort: "0.000", extras: [],
+  otherExpenses: [{ id: "x1", date: "2026-12-28", party: "SJCB Synthetic loader owner", item: "Loader hire", description: "JCB loader", quantity: "1", rate: "950.00", amount: "950.00", purchaseBillNo: "HTR1PI2627000006", entryNo: "HTR1/HOX/R7-1", cancelReason: null }],
   amount: "5760.00", wages: "1920.00", problems: ["Cement: 64.000 MT is still on the platform.", "Enter when the rake was released."],
 };
 const setup = {
@@ -68,6 +69,9 @@ describe("H&T rake", () => {
     expect(screen.getByText("₹1.50 a bag")).toBeTruthy();
     expect(screen.getByText("Synthetic circular 1/2026")).toBeTruthy();
     expect(screen.getByText("HTR1PI2627000005")).toBeTruthy();
+    expect(screen.getAllByText("Other costs of the rake").length).toBe(2);
+    expect(screen.getByText("JCB loader")).toBeTruthy();
+    expect(document.querySelector("[data-profit]")?.textContent).toContain("1840.00");
     expect(screen.getByRole("button", { name: "Close rake" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Bill the vendor" })).toBeNull();
     await userEvent.selectOptions(byId("al-goods"), "Cement");

@@ -374,7 +374,10 @@
   "handling_hire_bills": "sales",
   "handling_railway_charges": "sales",
   "handling_transporters": "sales",
-  "handling_truck_rates": "sales"
+  "handling_truck_rates": "sales",
+  "handling_job_expenses": "sales",
+  "handling_job_extras": "sales",
+  "handling_storage_bills": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

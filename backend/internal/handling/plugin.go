@@ -79,6 +79,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/gangs", h.createGang)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/labour-rates", h.createLabourRate)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/vehicles", h.createVehicle)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/vehicles/{vehicleID}/papers", h.setVehiclePapers)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/transporters", h.createTransporter)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/truck-rates", h.createTruckRate)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/distances", h.createDistance)
@@ -95,9 +96,16 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/unloads/{entryID}", h.deleteEntry("unloads"))
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/loads", h.addLoad)
 		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/loads/{entryID}", h.deleteEntry("loads"))
+		r.With(authz.Require(ResJob, authz.Edit)).Put("/jobs/{jobID}/loads/{loadID}/receipt", h.receiveLoad)
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/extras", h.addExtra)
+		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/extras/{entryID}", h.deleteExtra)
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/release", h.releaseJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/close", h.closeJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/railway-charges", h.addRailwayCharge)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/railway-charges/{billID}/cancel", h.cancelEntry("railway"))
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/other-expenses", h.addJobExpense)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/other-expenses/{billID}/cancel", h.cancelEntry("other"))
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/reopen", h.reopenJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/cancel", h.cancelJob)
 		// Vendor goods in custody: platform and godowns, and deliveries out of a godown
 		r.With(authz.Require(ResJob, authz.View)).Get("/custody", h.custody)
@@ -105,6 +113,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
 		// Billing
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
+		r.With(authz.Require(ResBill, authz.View)).Get("/storage", h.storagePreview)
+		r.With(authz.Require(ResBill, authz.View)).Get("/storage-bills", h.storageBills)
+		r.With(authz.Require(ResBill, authz.Approve)).Post("/storage-bills", h.billStorage)
 		// Gang wages and truck hire: purchase bills made when a rake closes
 		r.With(authz.Require(ResLabour, authz.View)).Get("/expense-bills", h.expenseBills)
 		r.With(authz.Require(ResLabour, authz.Approve)).Post("/jobs/{jobID}/expenses", h.rakeExpenses)
@@ -118,6 +129,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vehicles", h.vehicleReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/railway", h.railwayReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vouchers", h.vouchers)
+		r.With(authz.Require(ResBill, authz.View)).Get("/reports/profit", h.profitReport)
+		r.With(authz.Require(ResJob, authz.View)).Get("/reports/custody", h.custodyStatement)
 	})
 }
 
@@ -340,7 +353,11 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 	var no int
 	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1 OR transport_invoice_id = $1`, id).Scan(&no)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		var storage bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM handling_storage_bills WHERE invoice_id = $1)`, id).Scan(&storage); err != nil || !storage {
+			return "", err
+		}
+		return "This invoice bills storage of goods held by H&T, so it cannot be cancelled here. Correct it with a credit note.", nil
 	}
 	if err != nil {
 		return "", err

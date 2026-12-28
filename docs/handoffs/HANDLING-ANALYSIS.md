@@ -1,0 +1,70 @@
+# H&T (Handling & Transporting): business analysis and demo gap review
+
+Local only (branch `duet-handling`). Written 28 Dec 2026 on Rajan's ask: "pahle is business ka pura analysis krein uske bad apne bnaye gye project ka deep analysis kijiye aur bache huye gaps fir se gap fix kijiye". What Rajan said is marked as his; everything else is Duet's reading of how a rake handling and transport business runs in India, to be confirmed by him.
+
+## 1. The business, step by step
+
+| # | Step | What happens | Records and money |
+| --- | --- | --- | --- |
+| 1 | Rake advice | The vendor (fertiliser, cement, food grain company) tells us a rake is coming: RR number, rake point, wagons, goods, quantity. | Vendor's DO/advice; contract rates for that vendor and place. |
+| 2 | Placement | The railway places the rake at the rake point (goods shed or siding). The free time for unloading starts. | Placement time; wagon list; RR copy. |
+| 3 | Wagon check | Seals, wagon condition, wet, torn or burst bags are noted before unloading. | Damage remarks per wagon, signed by the vendor's representative. |
+| 4 | Unloading | Gangs unload each wagon Direct (wagon to truck) or Indirect (dump on the platform, then load). Indirect pays more (Rajan). Rates differ by place, by bag or by MT (Rajan). | Gang work by date, MT and bags; damaged bags. |
+| 5 | Release | Rake released to the railway. Hours over the free time are demurrage per wagon per hour; goods left on the platform over its free time are wharfage per tonne per day, both at the railway's circular rates (Rajan). | Release time; railway's money receipt. |
+| 6 | Truck loading | Trucks are our own, a local transporter's, or hired direct from an owner; we work as the transporter (Rajan). Vendor's own trucks also load. Each truck is weighed (gross, tare, net), gets a challan / consignment note (LR), and an e-way bill where the vendor's goods need one. | Vehicle, driver, weights, LR, e-way bill no, route. |
+| 7 | Transit and receipt | The truck reaches our warehouse/godown (custody) or the vendor's party. The receiver signs the challan (POD) with the quantity received; a shortage in transit is noted. | Received date, MT and bags, shortage. |
+| 8 | Truck hire | A hired truck is paid at the truck rate for the route (Distance Master; MT, bag or trip) (Rajan). Advances (diesel, cash) to the driver are paid before and adjusted in the hire bill; transit shortage is deducted. | Hire bill to the transporter/owner ledger; advances on account; TDS 194C at payment. |
+| 9 | Gang wages | Gangs are paid at the Labour Charges rates (Rajan). Sardars often take advances. | Wage bill to the gang's ledger; advances on account. |
+| 10 | Other rake costs | Loader/JCB hire, tarpaulins, sweeping, watch and ward, stitching thread. | Bills to those parties. |
+| 11 | Railway charges | Demurrage and wharfage paid to the railway; no bill to the vendor (Rajan). | Bill to the railway ledger with circular and receipt no. |
+| 12 | Custody | Goods in our warehouse/godown are the vendor's; we only hold them (Rajan). Deliveries go out only on the vendor's DO. Stock statements go to the vendor; damage or loss in our custody is our liability. | Stock by vendor, goods, godown; DO-wise deliveries; storage days. |
+| 13 | Vendor billing | Handling (Direct/Indirect), transport and extra services (bag stitching, re-bagging, tarpaulin, sweeping, weighment) at contract rates; storage for goods held in custody. GST 18% on handling; transport either GST charged or GTA under RCM at 5% (Rajan). The vendor deducts TDS 194C when paying us. | Sales invoices; receipts with TDS in Finance. |
+| 14 | Payments | Every bill posts to the party's ledger; paying it settles the ledger (Rajan: "jab payment krte hai tab uska payment se ledger adjust hota hai"). | Finance > Payments (Common), TDS 194C there. |
+| 15 | MIS | Rake profit (billed less gang, truck, railway and other costs), vendor-wise and place-wise; gang output; truck trips; custody statement; turnaround. | Reports. |
+
+## 2. The demo against the business (after commit 338a24b)
+
+| Step | Built | Gap |
+| --- | --- | --- |
+| 1-2 Rake, placement | Rake with RR (one per branch), contract, rake point, wagons, placed time. | None for the demo. |
+| 3 Wagon check | No. | G1: damaged or torn bags per unloading, shown on the rake and register. |
+| 4 Unloading | Direct/Indirect by gang; Labour Charges by gang type, place, MT or bag, dated. | None. |
+| 5 Release, railway | Release time, turnaround, railway charges as bills to the railway. | None. |
+| 6 Truck loading | Own / transporter / direct / vendor trucks, capacity, route, challan no, printable challan. | G2: weighbridge gross and tare, driver, e-way bill no on the truck and the challan. G3: vehicle documents (insurance, fitness, permit, PUC) and their expiry. |
+| 7 Transit and receipt | No. Custody counts what was loaded. | G4: receipt at the destination (date, MT, bags), transit shortage, custody on the received quantity, a transit shortage report. |
+| 8 Truck hire | Truck Rate Master, hire bill at close. Advances: Finance payment on account to the party, adjusted by Common (no H&T screen needed). TDS 194C: Common payments. | G5: hire on the received quantity where the truck is paid a tonne or a bag (shortage not paid). |
+| 9 Gang wages | Wage bill per gang per rake at close; advances by Finance payment on account. | None. |
+| 10 Other rake costs | No. | G6: other rake expenses (loader, tarpaulin, sweeping and the like) as bills to any party. |
+| 11 Railway | Built. | None. |
+| 12 Custody | Platform and godown balances, deliveries on the vendor's DO, over-delivery refused. | G7: storage charges for goods held (a tonne a day or a month, per contract), billed to the vendor for a period. |
+| 13 Vendor billing | Handling and transport by contract basis, IGST/CGST+SGST, RCM transport bill. | G8: extra services (kind "other") entered on the rake and billed. |
+| Mistakes | Rake can be cancelled only while empty. | G9: reopen a closed rake not yet billed: its unpaid gang, truck and other bills are reversed and remade at the next close. |
+| 15 MIS | Register, vendor billing, gangs, turnaround, vehicles, railway, vouchers. | G10: rake profit report. G11: custody statement for a vendor (opening, in, out, closing by goods and godown). |
+
+Common covers (not H&T work): payments and advances on account, TDS 194C on payments and receipts, credit notes on a vendor invoice, debit notes on a party bill.
+
+## 3. What was fixed (same day, local)
+
+All eleven gaps G1 to G11 are built, tested in `TestHandlingRake` and played in `petrodemo htplay`:
+
+- G1 damaged bags on each unloading; totals on the rake and in the register.
+- G2 weighbridge gross and tare (gross less tare must equal the quantity), driver and 12-digit e-way bill no on the truck and its challan.
+- G3 vehicle papers (insurance, fitness, permit, PUC) with renewal; a truck whose paper ran out before the load date is not loaded.
+- G4 receipt of each truck at its destination (date, MT, bags, note) from the signed challan; custody, storage and the custody statement count what was received; a rake cannot close until every truck into custody and every hired truck has its receipt; shortage in transit on the rake and register.
+- G5 a hired truck paid a tonne or a bag is paid on what arrived (the bill line notes the shortage).
+- G6 other costs of a rake (loader, tarpaulin and the like) as purchase bills to any party; railway charges and other costs can be cancelled (reversed on the cancel date).
+- G7 storage bills: tonne-days held in the branch's warehouses and godowns for a period at the contract's storage rate (a tonne a day, or a tonne a month of 30 days), a GST sales invoice; one vendor's periods never overlap; Common cannot cancel that invoice.
+- G8 other services (kind "other", billed a unit, tonne, bag or trip) entered on the rake and billed with it.
+- G9 reopen a closed, unbilled rake: its gang and truck bills are reversed and made again at the next close; a paid bill stops it.
+- G10 Rake profit report (billed before GST less gangs, truck hire, railway, other costs).
+- G11 Custody statement (opening, received, delivered, closing by vendor, godown and goods).
+
+Duet defaults here (change on Rajan's word): a storage month is 30 days; storage has no free days; transit shortage is not billed or claimed; vendor transport is billed on the loaded quantity.
+
+## 4. Out of this round (open points for Rajan)
+
+- Own truck running costs (diesel, driver, toll, repairs) per trip.
+- Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.
+- Godown handling-out (loading at our warehouse) and the second transport leg from warehouse to party as billed services.
+- Demurrage recovery from a vendor when the delay is the vendor's fault (Rajan: no bill now).
+- Weekly gang payment instead of per rake.

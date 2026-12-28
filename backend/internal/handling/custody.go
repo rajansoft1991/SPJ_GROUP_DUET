@@ -38,7 +38,7 @@ type godownRow struct {
 
 const godownCustodySQL = `
 WITH inward AS (
-  SELECT l.godown_id, c.customer_id, l.goods, sum(l.quantity) AS q
+  SELECT l.godown_id, c.customer_id, l.goods, sum(COALESCE(l.received_qty, l.quantity)) AS q
     FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
    WHERE l.to_kind = 'godown' AND j.branch_id = $1 AND j.status <> 'cancelled' GROUP BY 1, 2, 3),
 outward AS (
@@ -199,7 +199,7 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		}
 		var balance int64
 		if err := tx.QueryRow(q.ctx, `SELECT
-			COALESCE((SELECT (sum(l.quantity) * 1000)::bigint FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
+			COALESCE((SELECT (sum(COALESCE(l.received_qty, l.quantity)) * 1000)::bigint FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
 			           WHERE l.godown_id = $1 AND c.customer_id = $2 AND l.goods = $3 AND j.status <> 'cancelled'), 0)
 			- COALESCE((SELECT (sum(quantity) * 1000)::bigint FROM handling_godown_issues WHERE godown_id = $1 AND customer_id = $2 AND goods = $3), 0)`,
 			godown, cust, goods).Scan(&balance); err != nil {

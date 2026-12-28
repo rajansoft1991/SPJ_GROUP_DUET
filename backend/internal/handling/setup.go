@@ -91,6 +91,10 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Transporter *string    `json:"transporter"`
 		TransportID *uuid.UUID `json:"transporterId"`
 		Party       *string    `json:"party"`
+		Insurance   *string    `json:"insuranceUpto"`
+		Fitness     *string    `json:"fitnessUpto"`
+		Permit      *string    `json:"permitUpto"`
+		PUC         *string    `json:"pucUpto"`
 	}
 	type transporter struct {
 		ID     uuid.UUID `json:"id"`
@@ -205,7 +209,8 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT v.id, v.vehicle_no, v.kind, v.owner, trim_scale(v.capacity)::text, v.is_active, t.name, v.transporter_id, sp.code || ' ' || sp.name
+		rows, err = tx.Query(q.ctx, `SELECT v.id, v.vehicle_no, v.kind, v.owner, trim_scale(v.capacity)::text, v.is_active, t.name, v.transporter_id, sp.code || ' ' || sp.name,
+			v.insurance_upto::text, v.fitness_upto::text, v.permit_upto::text, v.puc_upto::text
 			FROM handling_vehicles v LEFT JOIN handling_transporters t ON t.id = v.transporter_id LEFT JOIN suppliers sp ON sp.id = COALESCE(t.supplier_id, v.supplier_id)
 			WHERE v.branch_id = $1 ORDER BY v.vehicle_no`, branch)
 		if err != nil {
@@ -213,7 +218,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		}
 		vehicles, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (vehicle, error) {
 			var x vehicle
-			return x, r.Scan(&x.ID, &x.No, &x.Kind, &x.Owner, &x.Capacity, &x.Active, &x.Transporter, &x.TransportID, &x.Party)
+			return x, r.Scan(&x.ID, &x.No, &x.Kind, &x.Owner, &x.Capacity, &x.Active, &x.Transporter, &x.TransportID, &x.Party, &x.Insurance, &x.Fitness, &x.Permit, &x.PUC)
 		})
 		if err != nil {
 			return err
@@ -348,9 +353,9 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 		f["name"] = "Give the service a name of up to 80 characters."
 	}
 	switch in.Kind {
-	case "direct", "indirect", "transport", "other":
+	case "direct", "indirect", "transport", "storage", "other":
 	default:
-		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport or other."
+		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport, storage in custody or another service."
 	}
 	item, err := uuid.Parse(in.ItemID)
 	if err != nil {
@@ -605,9 +610,9 @@ func parseRates(in []rateIn) ([]rate, fieldErrors) {
 		seen[s] = true
 		b := strings.ToUpper(strings.TrimSpace(x.Basis))
 		switch b {
-		case "MT", "BAG", "MTKM", "TRIP":
+		case "MT", "BAG", "MTKM", "TRIP", "NOS", "MTDAY", "MTMONTH":
 		default:
-			f["rates"] = "Say what each rate is for: a tonne (MT), a bag, a tonne-km (MTKM) or a trip."
+			f["rates"] = "Say what each rate is for: a tonne (MT), a bag, a tonne-km (MTKM), a trip, a unit (NOS), or a tonne a day or a month for storage."
 		}
 		c := parseMoney(x.ClientRate, f, "rates", false)
 		out = append(out, rate{service: s, basis: b, client: c, clientText: tax.Money(c)})
@@ -622,8 +627,15 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 		if err := tx.QueryRow(q.ctx, `SELECT is_active, kind FROM handling_services WHERE id = $1 AND company_id = $2`, x.service, q.company).Scan(&ok, &kind); err != nil || !ok {
 			return fieldErrors{"rates": "Choose active services of this company."}
 		}
-		if (kind == "direct" || kind == "indirect") && x.basis != "MT" && x.basis != "BAG" {
+		switch {
+		case (kind == "direct" || kind == "indirect") && x.basis != "MT" && x.basis != "BAG":
 			return fieldErrors{"rates": "Unloading is billed a tonne (MT) or a bag."}
+		case kind == "transport" && x.basis != "MT" && x.basis != "MTKM" && x.basis != "BAG" && x.basis != "TRIP":
+			return fieldErrors{"rates": "Transport is billed a tonne (MT), a tonne-km, a bag or a trip."}
+		case kind == "storage" && x.basis != "MTDAY" && x.basis != "MTMONTH":
+			return fieldErrors{"rates": "Storage is billed a tonne a day or a tonne a month."}
+		case kind == "other" && x.basis != "MT" && x.basis != "BAG" && x.basis != "TRIP" && x.basis != "NOS":
+			return fieldErrors{"rates": "Another service is billed a tonne (MT), a bag, a trip or a unit (NOS)."}
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contract_rates (contract_id, service_id, company_id, basis, client_rate) VALUES ($1, $2, $3, $4, $5::numeric)
 			ON CONFLICT (contract_id, service_id) DO UPDATE SET basis = EXCLUDED.basis, client_rate = EXCLUDED.client_rate`,
@@ -631,7 +643,7 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 			return err
 		}
 	}
-	// Direct and Indirect unloading and transport are billed on the rake's own quantities, so the
+	// Direct and Indirect unloading, transport and storage are billed on measured quantities, so the
 	// contract holds at most one service of each.
 	var dup string
 	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(string_agg(DISTINCT s.kind, ', '), '') FROM handling_contract_rates r JOIN handling_services s ON s.id = r.service_id
@@ -639,7 +651,7 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 		return err
 	}
 	if dup != "" {
-		return fieldErrors{"rates": "A contract has one rate each for direct unloading, indirect unloading and transport; " + dup + " is given twice."}
+		return fieldErrors{"rates": "A contract has one rate each for direct unloading, indirect unloading, transport and storage; " + dup + " is given twice."}
 	}
 	return nil
 }

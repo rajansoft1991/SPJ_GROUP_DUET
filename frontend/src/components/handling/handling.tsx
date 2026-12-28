@@ -34,7 +34,8 @@ type Setup = {
   gangTypes: { id: string; code: string; name: string; active: boolean }[];
   gangs: { id: string; code: string; name: string; gangTypeId: string; gangType: string; party: string; leader: string | null; headcount: number; active: boolean }[];
   labourRates: { id: string; gangTypeId: string; gangType: string; operation: string; siteId: string | null; site: string; basis: string; rate: string; validFrom: string }[];
-  vehicles: { id: string; vehicleNo: string; kind: string; owner: string | null; capacity: string | null; active: boolean; transporter: string | null; transporterId: string | null; party: string | null }[];
+  vehicles: { id: string; vehicleNo: string; kind: string; owner: string | null; capacity: string | null; active: boolean; transporter: string | null; transporterId: string | null; party: string | null;
+    insuranceUpto?: string | null; fitnessUpto?: string | null; permitUpto?: string | null; pucUpto?: string | null }[];
   transporters: { id: string; code: string; name: string; phone: string | null; party: string; active: boolean }[];
   truckRates: { id: string; distanceId: string; route: string; transporterId: string | null; transporter: string; basis: string; rate: string; validFrom: string }[];
   suppliers: Opt[];
@@ -49,20 +50,26 @@ type Job = {
   placedAt: string; releasedAt: string | null; freeHours: number; hoursAtSiding: string | null; lateHours: string | null; status: string; cancelReason: string | null;
   closedBy: string | null; invoiceId: string | null; invoiceNo: string | null; invoiceTotal: string | null; version: number;
   wagons: { id: string; wagonNo: string; goods: string; rrQty: string; rrBags: number | null; direct: string; indirect: string; balance: string }[];
-  unloads: { id: string; date: string; wagonNo: string; goods: string; gang: string; operation: string; quantity: string; bags: number | null; wages: string; wageRate: string | null; wageBasis: string | null; labourEntryNo: string | null }[];
+  unloads: { id: string; date: string; wagonNo: string; goods: string; gang: string; operation: string; quantity: string; bags: number | null; damagedBags?: number; wages: string; wageRate: string | null; wageBasis: string | null; labourEntryNo: string | null }[];
   loads: { id: string; date: string; truckNo: string; goods: string; source: string; quantity: string; bags: number | null; toKind: string; to: string; transport: boolean; km: string | null; challanNo: string | null;
-    hire: string | null; hiredFrom: string | null; hireEntryNo: string | null }[];
+    hire: string | null; hiredFrom: string | null; hireEntryNo: string | null; hireBasis?: string | null; grossWt?: string | null; tareWt?: string | null; driver?: string | null;
+    ewayBillNo?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receiptNote?: string | null; transitShort?: string | null }[];
   position: { goods: string; rrQty: string; direct: string; indirect: string; inWagons: string; fromWagon: string; fromPlatform: string; onPlatform: string; directOpen: string; toGodown: string; toParty: string }[];
   bill: { kind: string; service: string; basis: string; quantity: string; rate: string; amount: string; rcm: boolean }[];
   transportInvoiceId: string | null; transportInvoiceNo: string | null; transportInvoiceTotal: string | null; transportGst: string;
-  railwayCharges: { id: string; kind: string; date: string; units: string; period: string; rate: string; amount: string; circular: string | null; receiptNo: string | null; purchaseBillNo: string | null; entryNo: string }[];
+  railwayCharges: { id: string; kind: string; date: string; units: string; period: string; rate: string; amount: string; circular: string | null; receiptNo: string | null; purchaseBillNo: string | null; entryNo: string; cancelReason?: string | null }[];
   railwayAmount: string;
+  extras?: { id: string; service: string; quantity: string; note: string | null }[];
+  otherExpenses?: { id: string; date: string; party: string; item: string; description: string; quantity: string; rate: string; amount: string; purchaseBillNo: string | null; entryNo: string; cancelReason: string | null }[];
+  otherExpensesAmount?: string; hire?: string; damagedBags?: number; transitShort?: string;
   amount: string; wages: string; problems: string[];
 };
 
 const KIND: Record<string, string> = { rake_point: "Rake point", warehouse: "Warehouse", godown: "Godown" };
 const OP: Record<string, string> = { direct: "Direct", indirect: "Indirect" };
-const BASIS: Record<string, string> = { MT: "a tonne", BAG: "a bag", MTKM: "a tonne-km", TRIP: "a trip" };
+const BASIS: Record<string, string> = { MT: "a tonne", BAG: "a bag", MTKM: "a tonne-km", TRIP: "a trip", NOS: "a unit", MTDAY: "a tonne a day", MTMONTH: "a tonne a month" };
+const UNIT: Record<string, string> = { MT: "MT", BAG: "bags", MTKM: "MT-km", TRIP: "trips", NOS: "units", MTDAY: "tonne-days", MTMONTH: "tonne-months" };
+const dmy = (v: string | null | undefined) => (v ? v.split("-").reverse().join("/") : "—");
 const VKIND: Record<string, string> = { own: "Own", transporter: "Local transporter's", direct: "Direct (owner)", vendor: "Vendor's" };
 const RLY: Record<string, string> = { demurrage: "Demurrage", wharfage: "Wharfage" };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
@@ -250,7 +257,8 @@ export function HandlingSetupView() {
               <Card className="p-3" id="vehicles" data-master="vehicles">
                 <h2 className="mb-2 font-medium">Vehicles</h2>
                 {d.vehicles.length === 0 ? <p className="text-sm text-muted-foreground">No vehicle yet.</p> : d.vehicles.map((x) => (
-                  <div key={x.id} className="text-sm" data-vehicle={x.vehicleNo}><code>{x.vehicleNo}</code> · {VKIND[x.kind] ?? x.kind}{x.transporter ? ` · ${x.transporter}` : ""}{x.owner ? ` · ${x.owner}` : ""}{x.capacity ? ` · ${x.capacity} MT` : ""}<ActiveToggle kind="vehicles" id={x.id} active={x.active} edit={change} /></div>
+                  <div key={x.id} className="text-sm" data-vehicle={x.vehicleNo}><code>{x.vehicleNo}</code> · {VKIND[x.kind] ?? x.kind}{x.transporter ? ` · ${x.transporter}` : ""}{x.owner ? ` · ${x.owner}` : ""}{x.capacity ? ` · ${x.capacity} MT` : ""}<ActiveToggle kind="vehicles" id={x.id} active={x.active} edit={change} />
+                    {x.kind !== "vendor" && <Papers v={x} />}</div>
                 ))}
                 {edit && <QuickForm id="hs-veh" button="Add vehicle" extra={{ branchId: branch }} submit={post("vehicles")} onDone={refresh} fields={[
                   { name: "vehicleNo", label: "Vehicle no", upper: true },
@@ -258,6 +266,13 @@ export function HandlingSetupView() {
                   { name: "transporterId", label: "Transporter (local transporter's truck)", type: "select", options: d.transporters.filter((t) => t.active).map((t) => ({ value: t.id, label: `${t.code} · ${t.name}` })) },
                   { name: "supplierId", label: "Owner's party ledger (Direct truck)", type: "select", options: d.suppliers.map((x) => ({ value: x.id, label: x.name })) },
                   { name: "owner", label: "Owner name" }, { name: "capacity", label: "Capacity (MT)" },
+                  { name: "insuranceUpto", label: "Insurance valid to", type: "date" }, { name: "fitnessUpto", label: "Fitness valid to", type: "date" },
+                  { name: "permitUpto", label: "Permit valid to", type: "date" }, { name: "pucUpto", label: "PUC valid to", type: "date" },
+                ]} />}
+                {change && d.vehicles.length > 0 && <QuickForm id="hs-papers" button="Save renewed papers" submit={({ vehicleId, ...b }) => call(`vehicles/${String(vehicleId)}/papers`, "PUT", b)} onDone={refresh} fields={[
+                  { name: "vehicleId", label: "Vehicle", type: "select", options: d.vehicles.filter((x) => x.kind !== "vendor").map((x) => ({ value: x.id, label: x.vehicleNo })) },
+                  { name: "insuranceUpto", label: "Insurance valid to", type: "date" }, { name: "fitnessUpto", label: "Fitness valid to", type: "date" },
+                  { name: "permitUpto", label: "Permit valid to", type: "date" }, { name: "pucUpto", label: "PUC valid to", type: "date" },
                 ]} />}
               </Card>
               <Card className="p-3" id="distances" data-master="distances">
@@ -313,7 +328,8 @@ function Services({ setup: d, edit, change }: { setup: Setup; edit: boolean; cha
       ))}
       {edit && <QuickForm id="hs-svc" button="Add service" submit={(b) => call("services", "POST", b)} onDone={refresh} fields={[
         { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
-        { name: "kind", label: "Work", type: "select", options: [{ value: "direct", label: "Direct unloading" }, { value: "indirect", label: "Indirect unloading" }, { value: "transport", label: "Transport" }, { value: "other", label: "Other" }] },
+        { name: "kind", label: "Work", type: "select", options: [{ value: "direct", label: "Direct unloading" }, { value: "indirect", label: "Indirect unloading" }, { value: "transport", label: "Transport" },
+          { value: "storage", label: "Storage in custody" }, { value: "other", label: "Other (stitching, tarpaulin, weighment)" }] },
         { name: "itemId", label: "Service item", type: "select", options: (items.data?.items ?? []).filter((i) => i.kind === "service").map((i) => ({ value: i.id, label: `${i.code} · ${i.name}` })) },
       ]} />}
     </Card>
@@ -336,7 +352,7 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
   return (
     <Card className="p-3 lg:col-span-2" id="contracts" data-master="contracts">
       <h2 className="mb-2 font-medium">Vendor contracts and rates</h2>
-      <p className="mb-2 text-xs text-muted-foreground">Each place bills its own way: a tonne or a bag for unloading; a tonne, a tonne-km, a bag or a trip for transport. Rates are before GST.</p>
+      <p className="mb-2 text-xs text-muted-foreground">Each place bills its own way: a tonne or a bag for unloading; a tonne, a tonne-km, a bag or a trip for transport; a tonne a day or a month for storage; a unit, tonne, bag or trip for other services. Rates are before GST.</p>
       {d.contracts.length === 0 ? <p className="text-sm text-muted-foreground">No contract yet.</p> : d.contracts.map((c) => (
         <div key={c.id} className="mb-2 text-sm" data-contract={c.code}>
           <div><code>{c.code}</code> · {c.name} · {c.customer} · from {c.validFrom.split("-").reverse().join("/")}{c.validTo ? ` to ${c.validTo.split("-").reverse().join("/")}` : ""} · {c.freeHours} free hours · transport {c.transportGst === "rcm" ? "GTA under RCM (separate bill, no tax)" : "GST charged"}<ActiveToggle kind="contracts" id={c.id} active={c.active} edit={change} /></div>
@@ -363,8 +379,8 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
             </Select>
           </Field>
           {d.services.filter((s) => s.active).map((s) => {
-            const r = rates[s.id] ?? { basis: s.kind === "transport" ? "MTKM" : "MT", clientRate: "" };
-            const bases = s.kind === "direct" || s.kind === "indirect" ? ["MT", "BAG"] : ["MT", "MTKM", "BAG", "TRIP"];
+            const r = rates[s.id] ?? { basis: s.kind === "transport" ? "MTKM" : s.kind === "storage" ? "MTDAY" : s.kind === "other" ? "NOS" : "MT", clientRate: "" };
+            const bases = s.kind === "direct" || s.kind === "indirect" ? ["MT", "BAG"] : s.kind === "storage" ? ["MTDAY", "MTMONTH"] : s.kind === "other" ? ["NOS", "MT", "BAG", "TRIP"] : ["MT", "MTKM", "BAG", "TRIP"];
             return (
               <div key={s.id} className="flex items-end gap-2 sm:col-span-3" data-rate={s.code}>
                 <span className="w-48 pb-2 text-sm">{s.name}</span>
@@ -384,6 +400,19 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
         </div>
       )}
     </Card>
+  );
+}
+
+// A vehicle's papers: the dates they are valid to, and any that ran out.
+function Papers({ v }: { v: Setup["vehicles"][number] }) {
+  const now = today();
+  const list: [string, string | null | undefined][] = [["Insurance", v.insuranceUpto], ["Fitness", v.fitnessUpto], ["Permit", v.permitUpto], ["PUC", v.pucUpto]];
+  const given = list.filter(([, d]) => d);
+  if (given.length === 0) return <div className="text-xs text-muted-foreground">Papers not entered.</div>;
+  return (
+    <div className="text-xs text-muted-foreground" data-papers={v.vehicleNo}>
+      {given.map(([k, d]) => <span key={k} className={`mr-2 ${d! < now ? "font-medium text-destructive" : ""}`}>{k} to {dmy(d)}{d! < now ? " (ran out)" : ""}</span>)}
+    </div>
   );
 }
 
@@ -583,7 +612,7 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                 <THead><tr><TH>Date</TH><TH>Wagon</TH><TH>Gang</TH><TH>Work</TH><TH>MT</TH><TH>Bags</TH><TH>Rate</TH><TH>Wages</TH><TH>Wage entry</TH><TH /></tr></THead>
                 <tbody>{j.unloads.length === 0 ? <TR><TD colSpan={10} className="text-muted-foreground">Nothing unloaded yet.</TD></TR> : j.unloads.map((u) => (
                   <TR key={u.id}><TD>{u.date.split("-").reverse().join("/")}</TD><TD>{u.wagonNo} · {u.goods}</TD><TD>{u.gang}</TD><TD>{OP[u.operation]}</TD><TD className="tabular-nums">{u.quantity}</TD>
-                    <TD className="tabular-nums">{u.bags ?? "—"}</TD><TD>{u.wageRate ? `₹${u.wageRate} ${BASIS[u.wageBasis ?? "MT"]}` : "No rate"}</TD><TD className="tabular-nums">{u.wages}</TD><TD>{u.labourEntryNo ?? "—"}</TD>
+                    <TD className="tabular-nums">{u.bags ?? "—"}{u.damagedBags ? ` (${u.damagedBags} damaged)` : ""}</TD><TD>{u.wageRate ? `₹${u.wageRate} ${BASIS[u.wageBasis ?? "MT"]}` : "No rate"}</TD><TD className="tabular-nums">{u.wages}</TD><TD>{u.labourEntryNo ?? "—"}</TD>
                     <TD>{edit && !u.labourEntryNo && <Button size="sm" variant="ghost" onClick={() => act.mutate({ path: `unloads/${u.id}`, method: "DELETE" })}>Remove</Button>}</TD></TR>
                 ))}</tbody>
               </Table>
@@ -592,34 +621,50 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">Truck loading</h2>
               <Table>
-                <THead><tr><TH>Date</TH><TH>Truck</TH><TH>Goods</TH><TH>From</TH><TH>MT</TH><TH>Bags</TH><TH>To</TH><TH>Km</TH><TH>Hire ₹</TH><TH>Challan</TH><TH /></tr></THead>
-                <tbody>{j.loads.length === 0 ? <TR><TD colSpan={11} className="text-muted-foreground">No truck loaded yet.</TD></TR> : j.loads.map((l) => (
+                <THead><tr><TH>Date</TH><TH>Truck</TH><TH>Goods</TH><TH>From</TH><TH>MT</TH><TH>Bags</TH><TH>To</TH><TH>Km</TH><TH>Received</TH><TH>Hire ₹</TH><TH>Challan</TH><TH /></tr></THead>
+                <tbody>{j.loads.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">No truck loaded yet.</TD></TR> : j.loads.map((l) => (
                   <TR key={l.id} data-load={l.truckNo}><TD>{l.date.split("-").reverse().join("/")}</TD><TD>{l.truckNo}</TD><TD>{l.goods}</TD><TD>{l.source === "wagon" ? "Wagon (Direct)" : "Platform"}</TD>
                     <TD className="tabular-nums">{l.quantity}</TD><TD className="tabular-nums">{l.bags ?? "—"}</TD><TD>{l.to}{!l.transport && " (vendor's truck)"}</TD><TD className="tabular-nums">{l.km ?? "—"}</TD>
+                    <TD className="tabular-nums" data-received={l.truckNo}>{l.receivedOn ? `${l.receivedQty} on ${dmy(l.receivedOn)}${l.transitShort && Number(l.transitShort) > 0 ? ` (short ${l.transitShort})` : ""}` : "—"}</TD>
                     <TD className="tabular-nums" data-hire={l.truckNo}>{l.hire ? `${l.hire} · ${l.hiredFrom ?? ""}${l.hireEntryNo ? ` (${l.hireEntryNo})` : ""}` : "—"}</TD>
                     <TD><Link className="underline" href={href(`handling/rakes/${jobId}/challan/${l.id}`)}>{l.challanNo ?? "Challan"}</Link></TD>
                     <TD>{edit && !l.hireEntryNo && <Button size="sm" variant="ghost" onClick={() => act.mutate({ path: `loads/${l.id}`, method: "DELETE" })}>Remove</Button>}</TD></TR>
                 ))}</tbody>
               </Table>
               {edit && <AddLoad jobId={jobId} job={j} />}
+              {j.status !== "cancelled" && can(perms, "handling.job", "EDIT") && j.loads.some((l) => !l.hireEntryNo) && (
+                <div className="mt-3 border-t pt-3">
+                  <h3 className="text-sm font-medium">Receipt at the destination (signed challan)</h3>
+                  <QuickForm id="rk-rcv" button="Save receipt" submit={({ loadId, ...b }) => call(`jobs/${jobId}/loads/${String(loadId)}/receipt`, "PUT", b)} onDone={refresh} fields={[
+                    { name: "loadId", label: "Truck", type: "select", options: j.loads.filter((l) => !l.hireEntryNo).map((l) => ({ value: l.id, label: `${l.challanNo ?? ""} · ${l.truckNo} · ${l.quantity} MT to ${l.to}${l.receivedOn ? " (received)" : ""}` })) },
+                    { name: "receivedOn", label: "Reached on", type: "date", initial: today() }, { name: "receivedQty", label: "MT received" },
+                    { name: "receivedBags", label: "Bags received", type: "number", int: true }, { name: "note", label: "Note (shortage, damage)" },
+                  ]} />
+                </div>
+              )}
             </Card>
+            <ExtraServices jobId={jobId} job={j} edit={edit} />
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">The vendor&apos;s bill (before GST) and gang wages</h2>
               <Table>
                 <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
                 <tbody>
                   {j.bill.map((b) => (
-                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}</TD><TD className="tabular-nums">{b.quantity} {b.basis === "MTKM" ? "MT-km" : b.basis === "TRIP" ? "trips" : b.basis === "BAG" ? "bags" : "MT"}</TD>
+                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD>
                       <TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>
                   ))}
                   <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
                   <TR><TD colSpan={3}>Gang wages (Labour Charges Master)</TD><TD className="tabular-nums">{j.wages}</TD></TR>
+                  <TR><TD colSpan={3}>Truck hire to transporters and owners</TD><TD className="tabular-nums">{j.hire ?? "0.00"}</TD></TR>
                   <TR><TD colSpan={3}>Railway demurrage and wharfage paid (not billed to the vendor)</TD><TD className="tabular-nums">{j.railwayAmount}</TD></TR>
+                  <TR><TD colSpan={3}>Other costs of the rake</TD><TD className="tabular-nums">{j.otherExpensesAmount ?? "0.00"}</TD></TR>
+                  <TR data-profit><TD colSpan={3} className="font-medium">Margin before tax</TD><TD className="tabular-nums font-medium">{(Number(j.amount) - Number(j.wages) - Number(j.hire ?? 0) - Number(j.railwayAmount) - Number(j.otherExpensesAmount ?? 0)).toFixed(2)}</TD></TR>
                 </tbody>
               </Table>
               {j.transportGst === "rcm" && <p className="mt-2 text-xs text-muted-foreground">Transport goes on its own bill with no tax: GTA under reverse charge, the vendor pays GST at 5%.</p>}
             </Card>
             <RailwayCharges jobId={jobId} job={j} />
+            <OtherExpenses jobId={jobId} job={j} />
             <div className="flex flex-wrap items-end gap-3">
               {edit && (<>
                 <Field label="Released at" htmlFor="rk-rel"><Input id="rk-rel" type="datetime-local" value={released} onChange={(e) => setReleased(e.target.value)} /></Field>
@@ -627,6 +672,10 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
               </>)}
               {open && can(perms, "handling.job", "APPROVE") && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: "close" })}>Close rake</Button>}
               {j.status === "closed" && can(perms, "handling.bill", "APPROVE") && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: "bill" })}>Bill the vendor</Button>}
+              {j.status === "closed" && can(perms, "handling.job", "APPROVE") && can(perms, "handling.labour", "APPROVE") && (<>
+                <Field label="Reopen reason" htmlFor="rk-reopen"><Input id="rk-reopen" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+                <Button size="sm" variant="outline" loading={act.isPending} onClick={() => act.mutate({ path: "reopen", body: { reason } })}>Reopen rake</Button>
+              </>)}
               {(j.status === "closed" || j.status === "billed") && can(perms, "handling.labour", "APPROVE") && <Button size="sm" variant="outline" loading={act.isPending} onClick={() => act.mutate({ path: "expenses" })}>Make gang and truck bills</Button>}
               {edit && j.unloads.length === 0 && j.loads.length === 0 && (<>
                 <Field label="Cancel reason" htmlFor="rk-cancel"><Input id="rk-cancel" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
@@ -649,10 +698,11 @@ function RailwayCharges({ jobId, job: j }: { jobId: string; job: Job }) {
       <h2 className="mb-2 font-medium">Railway charges paid</h2>
       <p className="mb-2 text-xs text-muted-foreground">Demurrage and wharfage as the railway&apos;s circular sets them. Each entry is a bill to the railway&apos;s ledger; it is not billed to the vendor.</p>
       <Table>
-        <THead><tr><TH>Date</TH><TH>Charge</TH><TH>Wagons/units</TH><TH>Period</TH><TH>Rate ₹</TH><TH>Amount ₹</TH><TH>Circular</TH><TH>Railway receipt</TH><TH>Bill</TH></tr></THead>
-        <tbody>{j.railwayCharges.length === 0 ? <TR><TD colSpan={9} className="text-muted-foreground">No railway charge entered.</TD></TR> : j.railwayCharges.map((r) => (
+        <THead><tr><TH>Date</TH><TH>Charge</TH><TH>Wagons/units</TH><TH>Period</TH><TH>Rate ₹</TH><TH>Amount ₹</TH><TH>Circular</TH><TH>Railway receipt</TH><TH>Bill</TH><TH /></tr></THead>
+        <tbody>{j.railwayCharges.length === 0 ? <TR><TD colSpan={10} className="text-muted-foreground">No railway charge entered.</TD></TR> : j.railwayCharges.map((r) => (
           <TR key={r.id} data-railway={r.kind}><TD>{r.date.split("-").reverse().join("/")}</TD><TD>{RLY[r.kind]}</TD><TD className="tabular-nums">{r.units}</TD><TD className="tabular-nums">{r.period}</TD>
-            <TD className="tabular-nums">{r.rate}</TD><TD className="tabular-nums">{r.amount}</TD><TD>{r.circular ?? "—"}</TD><TD>{r.receiptNo ?? "—"}</TD><TD>{r.purchaseBillNo ?? r.entryNo}</TD></TR>
+            <TD className="tabular-nums">{r.rate}</TD><TD className="tabular-nums">{r.amount}</TD><TD>{r.circular ?? "—"}</TD><TD>{r.receiptNo ?? "—"}</TD><TD>{r.purchaseBillNo ?? r.entryNo}{r.cancelReason ? " (cancelled)" : ""}</TD>
+            <TD>{!r.cancelReason && can(perms, "handling.job", "APPROVE") && <CancelBill path={`railway-charges/${r.id}/cancel`} />}</TD></TR>
         ))}</tbody>
       </Table>
       {j.status !== "cancelled" && can(perms, "handling.job", "APPROVE") && <QuickForm id="rk-rly" button="Add railway charge" submit={(b) => call(`jobs/${jobId}/railway-charges`, "POST", b)} onDone={refresh} fields={[
@@ -660,6 +710,70 @@ function RailwayCharges({ jobId, job: j }: { jobId: string; job: Job }) {
         { name: "chargeDate", label: "Date", type: "date", initial: today() },
         { name: "units", label: "Wagons (demurrage) or tonnes (wharfage)" }, { name: "period", label: "Hours or days", initial: "1" },
         { name: "rate", label: "Rate ₹ (circular)" }, { name: "circular", label: "Circular no" }, { name: "receiptNo", label: "Railway receipt no" },
+      ]} />}
+    </Card>
+  );
+}
+
+// Cancels one expense bill (reversed on today's date), with a reason asked in a prompt.
+function CancelBill({ path }: { path: string }) {
+  const { call, refresh } = useHandlingCall();
+  const cancel = useMutation({
+    mutationFn: (reason: string) => call(path, "POST", { reason }),
+    onSuccess: () => { toast.success("Bill cancelled and reversed."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return <Button size="sm" variant="ghost" loading={cancel.isPending} onClick={() => { const r = window.prompt("Why cancel this bill?"); if (r) cancel.mutate(r); }}>Cancel</Button>;
+}
+
+// Other services done for the vendor on the rake (stitching, tarpaulin, weighment), billed with it.
+function ExtraServices({ jobId, job: j, edit }: { jobId: string; job: Job; edit: boolean }) {
+  const { call, refresh } = useHandlingCall();
+  const setup = useHandling<Setup>(`setup?branch=${j.branchId}`, edit);
+  const extras = j.extras ?? [];
+  if (!edit && extras.length === 0) return null;
+  return (
+    <Card className="overflow-x-auto p-3" id="extra-services">
+      <h2 className="mb-2 font-medium">Other services for the vendor</h2>
+      <Table>
+        <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Note</TH><TH /></tr></THead>
+        <tbody>{extras.length === 0 ? <TR><TD colSpan={4} className="text-muted-foreground">None.</TD></TR> : extras.map((x) => (
+          <TR key={x.id} data-extra={x.service}><TD>{x.service}</TD><TD className="tabular-nums">{x.quantity}</TD><TD>{x.note ?? "—"}</TD>
+            <TD>{edit && <Button size="sm" variant="ghost" onClick={() => call(`jobs/${jobId}/extras/${x.id}`, "DELETE").then(refresh, (e) => toast.error(errorMessage(e)))}>Remove</Button>}</TD></TR>
+        ))}</tbody>
+      </Table>
+      {edit && <QuickForm id="rk-extra" button="Add service" submit={(b) => call(`jobs/${jobId}/extras`, "POST", b)} onDone={refresh} fields={[
+        { name: "serviceId", label: "Service", type: "select", options: (setup.data?.services ?? []).filter((s) => s.active && s.kind === "other").map((s) => ({ value: s.id, label: s.name })) },
+        { name: "quantity", label: "Quantity (as the contract bills it)" }, { name: "note", label: "Note" },
+      ]} />}
+    </Card>
+  );
+}
+
+// Other costs of the rake (loader hire, tarpaulins, sweeping): each a bill to its party's ledger.
+function OtherExpenses({ jobId, job: j }: { jobId: string; job: Job }) {
+  const { perms } = useCompany();
+  const { call, refresh } = useHandlingCall();
+  const approve = j.status !== "cancelled" && can(perms, "handling.job", "APPROVE");
+  const setup = useHandling<Setup>(`setup?branch=${j.branchId}`, approve);
+  const list = j.otherExpenses ?? [];
+  return (
+    <Card className="overflow-x-auto p-3" id="other-expenses">
+      <h2 className="mb-2 font-medium">Other costs of the rake</h2>
+      <p className="mb-2 text-xs text-muted-foreground">Loader or JCB hire, tarpaulins, sweeping, watch and ward. Each is a bill to the party&apos;s ledger, paid in Finance.</p>
+      <Table>
+        <THead><tr><TH>Date</TH><TH>Party</TH><TH>For</TH><TH>Qty</TH><TH>Rate ₹</TH><TH>Amount ₹</TH><TH>Bill</TH><TH /></tr></THead>
+        <tbody>{list.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">None.</TD></TR> : list.map((x) => (
+          <TR key={x.id} data-expense={x.entryNo}><TD>{dmy(x.date)}</TD><TD>{x.party}</TD><TD>{x.description}</TD><TD className="tabular-nums">{x.quantity}</TD><TD className="tabular-nums">{x.rate}</TD>
+            <TD className="tabular-nums">{x.amount}</TD><TD>{x.purchaseBillNo ?? x.entryNo}{x.cancelReason ? " (cancelled)" : ""}</TD>
+            <TD>{!x.cancelReason && approve && <CancelBill path={`other-expenses/${x.id}/cancel`} />}</TD></TR>
+        ))}</tbody>
+      </Table>
+      {approve && <QuickForm id="rk-oth" button="Add cost" submit={(b) => call(`jobs/${jobId}/other-expenses`, "POST", b)} onDone={refresh} fields={[
+        { name: "supplierId", label: "Party", type: "select", options: (setup.data?.suppliers ?? []).map((x) => ({ value: x.id, label: x.name })) },
+        { name: "itemId", label: "Expense item", type: "select", options: (setup.data?.serviceItems ?? []).map((x) => ({ value: x.id, label: x.name })) },
+        { name: "expenseDate", label: "Date", type: "date", initial: today() }, { name: "description", label: "For" },
+        { name: "quantity", label: "Quantity" }, { name: "rate", label: "Rate ₹" }, { name: "partyRef", label: "Party's bill no" },
       ]} />}
     </Card>
   );
@@ -680,6 +794,7 @@ function AddUnload({ jobId, job }: { jobId: string; job: Job }) {
     { name: "gangId", label: "Gang", type: "select", options: (setup.data?.gangs ?? []).filter((g) => g.active).map((g) => ({ value: g.id, label: `${g.code} · ${g.name} (${g.gangType})` })) },
     { name: "operation", label: "Work", type: "select", options: [{ value: "direct", label: "Direct: wagon to truck" }, { value: "indirect", label: "Indirect: dump on platform" }] },
     { name: "workDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
+    { name: "damagedBags", label: "Torn, wet or burst bags", type: "number", int: true },
   ]} />;
 }
 
@@ -687,10 +802,11 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
   const { call, refresh } = useHandlingCall();
   const setup = useHandling<Setup>(`setup?branch=${job.branchId}`);
   const d = setup.data;
-  const [f, setF] = useState({ loadDate: today(), goods: "", source: "wagon", quantity: "", bags: "", toKind: "godown", godownId: "", party: "", vehicleId: "", truckNo: "", distanceId: "", transport: true, challanNo: "" });
+  const [f, setF] = useState({ loadDate: today(), goods: "", source: "wagon", quantity: "", bags: "", toKind: "godown", godownId: "", party: "", vehicleId: "", truckNo: "", distanceId: "", transport: true, challanNo: "",
+    grossWt: "", tareWt: "", driver: "", ewayBillNo: "" });
   const save = useMutation({
     mutationFn: () => call(`jobs/${jobId}/loads`, "POST", { ...f, bags: f.bags ? Number(f.bags) : null }),
-    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "" }); refresh(); },
+    onSuccess: () => { setF({ ...f, quantity: "", bags: "", challanNo: "", grossWt: "", tareWt: "", driver: "", ewayBillNo: "" }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
@@ -743,7 +859,11 @@ function AddLoad({ jobId, job }: { jobId: string; job: Job }) {
       </>) : (
         <Field label="Truck no" htmlFor="al-truck" error={fe.truckNo}><Input id="al-truck" value={f.truckNo} onChange={(e) => setF({ ...f, truckNo: e.target.value.toUpperCase() })} /></Field>
       )}
-      <Field label="Challan no" htmlFor="al-ch" error={fe.challanNo}><Input id="al-ch" value={f.challanNo} onChange={(e) => setF({ ...f, challanNo: e.target.value })} /></Field>
+      <Field label="Challan no (blank: next)" htmlFor="al-ch" error={fe.challanNo}><Input id="al-ch" value={f.challanNo} onChange={(e) => setF({ ...f, challanNo: e.target.value })} /></Field>
+      <Field label="Gross weight (MT)" htmlFor="al-gross" error={fe.grossWt}><Input id="al-gross" value={f.grossWt} onChange={(e) => setF({ ...f, grossWt: e.target.value })} /></Field>
+      <Field label="Tare weight (MT)" htmlFor="al-tare" error={fe.tareWt}><Input id="al-tare" value={f.tareWt} onChange={(e) => setF({ ...f, tareWt: e.target.value })} /></Field>
+      <Field label="Driver" htmlFor="al-driver" error={fe.driver}><Input id="al-driver" value={f.driver} onChange={(e) => setF({ ...f, driver: e.target.value })} /></Field>
+      <Field label="E-way bill no" htmlFor="al-eway" error={fe.ewayBillNo}><Input id="al-eway" value={f.ewayBillNo} onChange={(e) => setF({ ...f, ewayBillNo: e.target.value })} /></Field>
       <div className="flex items-end"><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save truck</Button></div>
     </div>
   );
@@ -802,6 +922,7 @@ export function HandlingCustodyView() {
           </div>
         )}
       </Loaded>
+      {q.data && <StorageBills branch={branch} vendors={[...new Map(q.data.godowns.map((g) => [g.customerId, g.vendor])).entries()]} />}
       <Loaded query={issues}>
         {(d) => (
           <Card className="overflow-x-auto p-3">
@@ -816,6 +937,59 @@ export function HandlingCustodyView() {
         )}
       </Loaded>
     </div>
+  );
+}
+
+type StorageRow = { id: string; vendor: string; from: string; to: string; mtDays: string; amount: string; invoiceId: string; invoiceNo: string | null; total: string };
+
+// Storage charges for goods held in custody: tonne-days in the period at the contract's storage rate.
+function StorageBills({ branch, vendors }: { branch: string; vendors: [string, string][] }) {
+  const { perms, href } = useCompany();
+  const canView = can(perms, "handling.bill", "VIEW");
+  const canBill = can(perms, "handling.bill", "APPROVE");
+  const list = useHandling<{ bills: StorageRow[] }>(`storage-bills?branch=${branch}`, canView && !!branch);
+  const { call, refresh } = useHandlingCall();
+  const first = today().slice(0, 8) + "01";
+  const [f, setF] = useState({ customerId: "", from: first, to: today() });
+  const preview = useHandling<{ mtDays: string; quantity: string; basis: string; rate: string; amount: string }>(
+    `storage?branch=${branch}&customer=${f.customerId}&from=${f.from}&to=${f.to}`, canView && !!f.customerId && !!f.from && !!f.to);
+  const bill = useMutation({
+    mutationFn: () => call<{ invoiceNo: string; total: string }>("storage-bills", "POST", { branchId: branch, ...f }),
+    onSuccess: (r) => { toast.success(`Storage invoice ${r.invoiceNo} posted, ₹${r.total}.`); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!canView) return null;
+  return (
+    <Card className="overflow-x-auto p-3" id="storage-bills">
+      <h2 className="mb-2 font-medium">Storage charges</h2>
+      <p className="mb-2 text-xs text-muted-foreground">Tonnes held at the end of each day in our warehouses and godowns, added up for the period (tonne-days), at the vendor&apos;s contract storage rate. One period per vendor is billed once.</p>
+      {canBill && (
+        <div className="mb-3 grid gap-2 sm:grid-cols-4">
+          <Field label="Vendor" htmlFor="st-vendor">
+            <Select id="st-vendor" value={f.customerId} onChange={(e) => setF({ ...f, customerId: e.target.value })}>
+              <option value="">Choose</option>{vendors.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </Select>
+          </Field>
+          <Field label="From" htmlFor="st-from"><Input id="st-from" type="date" value={f.from} max={f.to} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
+          <Field label="To" htmlFor="st-to"><Input id="st-to" type="date" value={f.to} min={f.from} max={today()} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>
+          <div className="flex items-end"><Button size="sm" loading={bill.isPending} disabled={!preview.data} onClick={() => bill.mutate()}>Bill storage</Button></div>
+          {f.customerId && (preview.data
+            ? <p className="text-sm sm:col-span-4" data-storage-preview>{preview.data.mtDays} tonne-days · {preview.data.quantity} {UNIT[preview.data.basis]} at ₹{preview.data.rate} {BASIS[preview.data.basis]} = ₹{preview.data.amount} before GST</p>
+            : preview.error ? <p className="text-sm text-destructive sm:col-span-4">{errorMessage(preview.error)}</p> : null)}
+        </div>
+      )}
+      <Loaded query={list}>
+        {(d) => (
+          <Table>
+            <THead><tr><TH>Vendor</TH><TH>Period</TH><TH>Tonne-days</TH><TH>Before GST ₹</TH><TH>Invoice</TH></tr></THead>
+            <tbody>{d.bills.length === 0 ? <TR><TD colSpan={5} className="text-muted-foreground">No storage billed yet.</TD></TR> : d.bills.map((b) => (
+              <TR key={b.id}><TD>{b.vendor}</TD><TD>{dmy(b.from)} to {dmy(b.to)}</TD><TD className="tabular-nums">{b.mtDays}</TD><TD className="tabular-nums">{b.amount}</TD>
+                <TD><Link className="underline" href={href(`sales/invoices/${b.invoiceId}`)}>{b.invoiceNo ?? "Invoice"}</Link> · ₹{b.total}</TD></TR>
+            ))}</tbody>
+          </Table>
+        )}
+      </Loaded>
+    </Card>
   );
 }
 
@@ -868,10 +1042,10 @@ export function HandlingWagesView() {
 
 // ---------- Reports ----------
 
-type ReportPart = "register" | "vendors" | "gangs" | "turnaround" | "vehicles" | "vouchers" | "railway";
+type ReportPart = "register" | "vendors" | "gangs" | "turnaround" | "vehicles" | "vouchers" | "railway" | "profit" | "custody";
 const REPORTS: Record<ReportPart, { title: string; description: string; path: string; resource: string; cols: [string, string][] }> = {
   register: { title: "Rake register", path: "reports/jobs", resource: "handling.job", description: "Each rake by placed date: RR and unloaded quantity, Direct and Indirect, shortage, transport and where the goods went, with its bill.",
-    cols: [["no", "Rake"], ["rrNo", "RR no"], ["placed", "Placed"], ["vendor", "Vendor"], ["goods", "Goods"], ["wagons", "Wagons"], ["rrQty", "RR MT"], ["direct", "Direct"], ["indirect", "Indirect"], ["shortage", "Short"], ["transport", "Transport MT"], ["toGodown", "To custody"], ["toParty", "To party"], ["status", "Status"], ["invoiceNo", "Invoice"], ["billed", "Billed ₹"]] },
+    cols: [["no", "Rake"], ["rrNo", "RR no"], ["placed", "Placed"], ["vendor", "Vendor"], ["goods", "Goods"], ["wagons", "Wagons"], ["rrQty", "RR MT"], ["direct", "Direct"], ["indirect", "Indirect"], ["shortage", "Short"], ["transport", "Transport MT"], ["toGodown", "To custody"], ["toParty", "To party"], ["damagedBags", "Damaged bags"], ["transitShort", "Short in transit"], ["status", "Status"], ["invoiceNo", "Invoice"], ["billed", "Billed ₹"]] },
   vendors: { title: "Vendor billing", path: "reports/clients", resource: "handling.bill", description: "Each vendor's rakes, tonnes unloaded and billed (GST included), and rakes not billed yet.",
     cols: [["vendor", "Vendor"], ["rakes", "Rakes"], ["unloaded", "Unloaded MT"], ["billed", "Billed ₹"], ["unbilled", "Not billed"]] },
   gangs: { title: "Gang report", path: "reports/gangs", resource: "handling.labour", description: "Each gang's Direct and Indirect tonnes, wages earned, billed and not yet billed.",
@@ -882,6 +1056,10 @@ const REPORTS: Record<ReportPart, { title: string; description: string; path: st
     cols: [["vehicleNo", "Vehicle"], ["kind", "Kind"], ["trips", "Trips"], ["quantity", "MT"], ["bags", "Bags"], ["mtKm", "MT-km"]] },
   vouchers: { title: "H&T vouchers", path: "reports/vouchers", resource: "handling.bill", description: "The sales invoices rakes posted and the gang, truck and railway expense bills; each opens its rake.",
     cols: [["kind", "Kind"], ["no", "Number"], ["date", "Date"], ["from", "From"], ["amount", "Amount ₹"]] },
+  profit: { title: "Rake profit", path: "reports/profit", resource: "handling.bill", description: "Each rake: billed before GST less gang wages, truck hire, railway charges and other costs.",
+    cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["status", "Status"], ["billed", "Billed ₹"], ["labour", "Gangs ₹"], ["hire", "Truck hire ₹"], ["railway", "Railway ₹"], ["other", "Other ₹"], ["profit", "Margin ₹"]] },
+  custody: { title: "Custody statement", path: "reports/custody", resource: "handling.job", description: "Each vendor's goods by warehouse or godown: opening, received, delivered and closing in MT.",
+    cols: [["vendor", "Vendor"], ["godown", "Warehouse / godown"], ["goods", "Goods"], ["opening", "Opening"], ["in", "Received"], ["out", "Delivered"], ["closing", "Closing"]] },
   railway: { title: "Railway charges", path: "reports/railway", resource: "handling.job", description: "Demurrage and wharfage paid to the railway by rake (not billed to vendors).",
     cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["demurrage", "Demurrage ₹"], ["wharfage", "Wharfage ₹"], ["total", "Total ₹"]] },
 };
@@ -952,6 +1130,9 @@ export function HandlingChallanView({ jobId, loadId }: { jobId: string; loadId: 
           ["Loaded from", l.source === "wagon" ? "Wagon (Direct)" : "Railway platform (Indirect)"], ["Goods", l.goods],
           ["Quantity", `${l.quantity} MT${l.bags ? `, ${l.bags} bags` : ""}`], ["To", l.to], ["Distance", l.km ? `${l.km} km` : "—"],
           ["Carriage", l.transport ? "Our transport" : "Vendor's own vehicle"],
+          ["Weighbridge", l.grossWt ? `Gross ${l.grossWt} MT, tare ${l.tareWt} MT, net ${l.quantity} MT` : "—"],
+          ["Driver", l.driver ?? "—"], ["E-way bill no", l.ewayBillNo ?? "—"],
+          ["Received", l.receivedOn ? `${l.receivedQty} MT on ${dmy(l.receivedOn)}${l.transitShort && Number(l.transitShort) > 0 ? `, short ${l.transitShort} MT` : ""}` : "—"],
         ];
         return (
           <div className="mx-auto max-w-2xl space-y-4 print:max-w-none" data-challan={l.challanNo ?? l.id}>

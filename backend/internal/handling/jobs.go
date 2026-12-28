@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ import (
 // from a wagon or from the platform and go to a godown (custody stays) or to the vendor's party.
 
 var ist = time.FixedZone("IST", 5*3600+1800)
+
+var ewayRe = regexp.MustCompile(`^[0-9]{12}$`)
 
 func istDate(t time.Time) time.Time {
 	d := t.In(ist)
@@ -50,6 +53,7 @@ type unloadView struct {
 	Operation string    `json:"operation"`
 	Quantity  string    `json:"quantity"`
 	Bags      *int      `json:"bags"`
+	Damaged   int       `json:"damagedBags"`
 	Wages     string    `json:"wages"`
 	WageRate  *string   `json:"wageRate"`
 	WageBasis *string   `json:"wageBasis"`
@@ -74,6 +78,37 @@ type loadView struct {
 	Hire      *string    `json:"hire"`      // owed to the transporter or truck owner
 	HiredFrom *string    `json:"hiredFrom"` // the local transporter, or the owner of a truck hired direct
 	HireNo    *string    `json:"hireEntryNo"`
+	HireBasis *string    `json:"hireBasis"`
+	Gross     *string    `json:"grossWt"`
+	Tare      *string    `json:"tareWt"`
+	Driver    *string    `json:"driver"`
+	Eway      *string    `json:"ewayBillNo"`
+	RecvOn    *string    `json:"receivedOn"`
+	RecvQty   *string    `json:"receivedQty"`
+	RecvBags  *int       `json:"receivedBags"`
+	RecvNote  *string    `json:"receiptNote"`
+	Short     *string    `json:"transitShort"` // loaded less received, once received
+}
+
+type extraView struct {
+	ID       uuid.UUID `json:"id"`
+	Service  string    `json:"service"`
+	Quantity string    `json:"quantity"`
+	Note     *string   `json:"note"`
+}
+
+type expenseView struct {
+	ID          uuid.UUID `json:"id"`
+	Date        string    `json:"date"`
+	Party       string    `json:"party"`
+	Item        string    `json:"item"`
+	Description string    `json:"description"`
+	Quantity    string    `json:"quantity"`
+	Rate        string    `json:"rate"`
+	Amount      string    `json:"amount"`
+	BillNo      *string   `json:"purchaseBillNo"`
+	EntryNo     string    `json:"entryNo"`
+	Cancelled   *string   `json:"cancelReason"`
 }
 
 // goodsPosition is where one kind of goods of the rake stands (MT).
@@ -99,20 +134,23 @@ type billLine struct {
 	Rate     string `json:"rate"`
 	Amount   string `json:"amount"` // before GST
 	RCM      bool   `json:"rcm"`    // transport under reverse charge: its own bill, no tax charged
+	svc      uuid.UUID
+	rate     int64
 }
 
 type railwayView struct {
-	ID       uuid.UUID `json:"id"`
-	Kind     string    `json:"kind"`
-	Date     string    `json:"date"`
-	Units    string    `json:"units"`
-	Period   string    `json:"period"`
-	Rate     string    `json:"rate"`
-	Amount   string    `json:"amount"`
-	Circular *string   `json:"circular"`
-	Receipt  *string   `json:"receiptNo"`
-	BillNo   *string   `json:"purchaseBillNo"`
-	EntryNo  string    `json:"entryNo"`
+	ID        uuid.UUID `json:"id"`
+	Kind      string    `json:"kind"`
+	Date      string    `json:"date"`
+	Units     string    `json:"units"`
+	Period    string    `json:"period"`
+	Rate      string    `json:"rate"`
+	Amount    string    `json:"amount"`
+	Circular  *string   `json:"circular"`
+	Receipt   *string   `json:"receiptNo"`
+	BillNo    *string   `json:"purchaseBillNo"`
+	EntryNo   string    `json:"entryNo"`
+	Cancelled *string   `json:"cancelReason"`
 }
 
 type jobView struct {
@@ -143,6 +181,12 @@ type jobView struct {
 	TransportGST string          `json:"transportGst"`
 	Railway      []railwayView   `json:"railwayCharges"`
 	RailwayAmt   string          `json:"railwayAmount"`
+	Extras       []extraView     `json:"extras"`
+	Expenses     []expenseView   `json:"otherExpenses"`
+	ExpensesAmt  string          `json:"otherExpensesAmount"`
+	HireAmt      string          `json:"hire"` // truck hire owed for the rake's trucks
+	Damaged      int             `json:"damagedBags"`
+	TransitShort string          `json:"transitShort"`
 	Wagons       []wagonView     `json:"wagons"`
 	Unloads      []unloadView    `json:"unloads"`
 	Loads        []loadView      `json:"loads"`
@@ -156,8 +200,16 @@ type jobView struct {
 
 func q3(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
-	v := &jobView{Wagons: []wagonView{}, Unloads: []unloadView{}, Loads: []loadView{}, Position: []goodsPosition{}, Bill: []billLine{}, Problems: []string{}, Railway: []railwayView{}}
+	v := &jobView{Wagons: []wagonView{}, Unloads: []unloadView{}, Loads: []loadView{}, Position: []goodsPosition{}, Bill: []billLine{}, Problems: []string{}, Railway: []railwayView{},
+		Extras: []extraView{}, Expenses: []expenseView{}}
 	err := tx.QueryRow(q.ctx, `
 		SELECT j.id, j.job_no, j.branch_id, j.contract_id, c.code || ' ' || c.name, c.customer_id, cu.name, j.site_id, s.code || ' ' || s.name,
 		       j.rr_no, j.placed_at, j.released_at, c.free_hours, j.status, j.cancel_reason, u.full_name, j.invoice_id, i.invoice_no, i.total::text, j.version,
@@ -219,7 +271,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	}
 	rows, err = tx.Query(q.ctx, `
 		SELECT u.id, u.work_date::text, u.wagon_id, w.wagon_no, w.goods, u.gang_id, g.code || ' ' || g.name, u.operation, (u.quantity * 1000)::bigint, u.bags,
-		       lr.rate::text, lr.basis, (`+wageExpr+` * 100)::bigint, lb.entry_no
+		       lr.rate::text, lr.basis, (`+wageExpr+` * 100)::bigint, lb.entry_no, u.damaged_bags
 		  FROM handling_unloads u JOIN handling_wagons w ON w.id = u.wagon_id JOIN handling_gangs g ON g.id = u.gang_id JOIN handling_jobs j ON j.id = u.job_id
 		  `+wageRateJoin+`
 		  LEFT JOIN handling_labour_bills lb ON lb.id = u.labour_id
@@ -235,11 +287,12 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		var x unloadView
 		var qty int64
 		var wg *int64
-		if err := rows.Scan(&x.ID, &x.Date, &x.WagonID, &x.WagonNo, &x.Goods, &x.GangID, &x.Gang, &x.Operation, &qty, &x.Bags, &x.WageRate, &x.WageBasis, &wg, &x.LabourNo); err != nil {
+		if err := rows.Scan(&x.ID, &x.Date, &x.WagonID, &x.WagonNo, &x.Goods, &x.GangID, &x.Gang, &x.Operation, &qty, &x.Bags, &x.WageRate, &x.WageBasis, &wg, &x.LabourNo, &x.Damaged); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		x.Quantity = q3(qty)
+		v.Damaged += x.Damaged
 		if wg == nil {
 			unrated++
 			x.Wages = "0.00"
@@ -260,7 +313,10 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	rows, err = tx.Query(q.ctx, `
 		SELECT l.id, l.load_date::text, l.truck_no, l.goods, l.source, (l.quantity * 1000)::bigint, l.bags, l.to_kind, l.godown_id,
 		       COALESCE(s.code || ' ' || s.name, l.party), l.transport, l.vehicle_id, trim_scale(l.km)::text, (COALESCE(l.km, 0) * 10)::bigint, l.challan_no,
-		       l.hire_amount::text, CASE v.kind WHEN 'transporter' THEN t.name WHEN 'direct' THEN COALESCE(v.owner, v.vehicle_no) END, hb.entry_no
+		       l.hire_amount::text, CASE v.kind WHEN 'transporter' THEN t.name WHEN 'direct' THEN COALESCE(v.owner, v.vehicle_no) END, hb.entry_no,
+		       l.hire_basis, trim_scale(l.gross_wt)::text, trim_scale(l.tare_wt)::text, l.driver, l.eway_bill_no,
+		       l.received_on::text, l.received_qty::text, l.received_bags, l.receipt_note, (COALESCE(l.quantity - l.received_qty, 0) * 1000)::bigint,
+		       (COALESCE(l.hire_amount, 0) * 100)::bigint, v.kind
 		  FROM handling_loads l LEFT JOIN handling_sites s ON s.id = l.godown_id LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id
 		  LEFT JOIN handling_transporters t ON t.id = v.transporter_id LEFT JOIN handling_hire_bills hb ON hb.id = l.hire_id
 		 WHERE l.job_id = $1 ORDER BY l.load_date, l.created_at`, id)
@@ -268,16 +324,27 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		return nil, err
 	}
 	// Transport measured every way a contract may bill it: tonnes, tonne-km, bags and trips (x1000).
-	var tMT, tMTKM, tBags, tTrips int64
+	var tMT, tMTKM, tBags, tTrips, short, hireTotal int64
 	tBagsMissing := false
+	var unreceived []string
 	for rows.Next() {
 		var x loadView
-		var qty, km10 int64
-		if err := rows.Scan(&x.ID, &x.Date, &x.TruckNo, &x.Goods, &x.Source, &qty, &x.Bags, &x.ToKind, &x.GodownID, &x.To, &x.Transport, &x.VehicleID, &x.Km, &km10, &x.ChallanNo, &x.Hire, &x.HiredFrom, &x.HireNo); err != nil {
+		var qty, km10, sh, hp int64
+		var vkind *string
+		if err := rows.Scan(&x.ID, &x.Date, &x.TruckNo, &x.Goods, &x.Source, &qty, &x.Bags, &x.ToKind, &x.GodownID, &x.To, &x.Transport, &x.VehicleID, &x.Km, &km10, &x.ChallanNo, &x.Hire, &x.HiredFrom, &x.HireNo,
+			&x.HireBasis, &x.Gross, &x.Tare, &x.Driver, &x.Eway, &x.RecvOn, &x.RecvQty, &x.RecvBags, &x.RecvNote, &sh, &hp, &vkind); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		x.Quantity = q3(qty)
+		hireTotal += hp
+		if x.RecvOn != nil {
+			s := q3(sh)
+			x.Short, short = &s, short+sh
+		} else if x.ToKind == "godown" || x.Hire != nil {
+			// Goods into our custody, and a hired truck's hire, wait on the signed challan.
+			unreceived = append(unreceived, x.TruckNo+" ("+deref(x.ChallanNo)+")")
+		}
 		p := get(x.Goods)
 		if x.Source == "wagon" {
 			p.fromWagon += qty
@@ -304,6 +371,10 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	v.TransitShort, v.HireAmt = q3(short), tax.Money(hireTotal)
+	if v.Status == "open" && len(unreceived) > 0 {
+		v.Problems = append(v.Problems, "Enter the receipt (signed challan) of: "+strings.Join(unreceived, ", ")+".")
 	}
 	goods := make([]string, 0, len(byGoods))
 	for g := range byGoods {
@@ -352,15 +423,89 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 		a := tax.MulDiv(n, r.client, 1, 1000)
 		amt += a
 		v.Bill = append(v.Bill, billLine{Kind: kind, Service: r.name, Basis: r.basis, Quantity: q3(n), Rate: tax.Money(r.client), Amount: tax.Money(a),
-			RCM: kind == "transport" && v.TransportGST == "rcm"})
+			RCM: kind == "transport" && v.TransportGST == "rcm", svc: r.service, rate: r.client})
 	}
+	// Other services done on the rake, at the contract's rate for each.
+	rows, err = tx.Query(q.ctx, `SELECT x.id, s.id, s.name, (x.quantity * 1000)::bigint, x.note, r.basis, (r.client_rate * 100)::bigint
+		FROM handling_job_extras x JOIN handling_services s ON s.id = x.service_id JOIN handling_jobs j ON j.id = x.job_id
+		LEFT JOIN handling_contract_rates r ON r.contract_id = j.contract_id AND r.service_id = s.id
+		WHERE x.job_id = $1 ORDER BY x.created_at`, id)
+	if err != nil {
+		return nil, err
+	}
+	type extraSum struct {
+		name  string
+		basis string
+		rate  int64
+		qty   int64
+	}
+	extras := map[uuid.UUID]*extraSum{}
+	var extraOrder []uuid.UUID
+	for rows.Next() {
+		var x extraView
+		var sid uuid.UUID
+		var qty int64
+		var basis *string
+		var rate *int64
+		if err := rows.Scan(&x.ID, &sid, &x.Service, &qty, &x.Note, &basis, &rate); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		x.Quantity = q3(qty)
+		v.Extras = append(v.Extras, x)
+		if basis == nil || rate == nil {
+			if v.Status == "open" {
+				v.Problems = append(v.Problems, "The contract has no rate for "+x.Service+".")
+			}
+			continue
+		}
+		if extras[sid] == nil {
+			extras[sid] = &extraSum{name: x.Service, basis: *basis, rate: *rate}
+			extraOrder = append(extraOrder, sid)
+		}
+		extras[sid].qty += qty
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, sid := range extraOrder {
+		e := extras[sid]
+		a := tax.MulDiv(e.qty, e.rate, 1, 1000)
+		amt += a
+		v.Bill = append(v.Bill, billLine{Kind: "other:" + sid.String(), Service: e.name, Basis: e.basis, Quantity: q3(e.qty), Rate: tax.Money(e.rate), Amount: tax.Money(a), svc: sid, rate: e.rate})
+	}
+	// Other costs of the rake, each a bill to its party.
+	rows, err = tx.Query(q.ctx, `SELECT e.id, e.expense_date::text, sp.code || ' ' || sp.name, i.name, e.description, trim_scale(e.quantity)::text, e.rate::text, e.amount::text,
+		p.bill_no, e.entry_no, e.cancel_reason, CASE WHEN e.cancelled_at IS NULL THEN (e.amount * 100)::bigint ELSE 0 END
+		FROM handling_job_expenses e JOIN suppliers sp ON sp.id = e.supplier_id JOIN items i ON i.id = e.item_id JOIN purchase_bills p ON p.id = e.purchase_bill_id
+		WHERE e.job_id = $1 ORDER BY e.expense_date, e.created_at`, id)
+	if err != nil {
+		return nil, err
+	}
+	var other int64
+	for rows.Next() {
+		var x expenseView
+		var p int64
+		if err := rows.Scan(&x.ID, &x.Date, &x.Party, &x.Item, &x.Description, &x.Quantity, &x.Rate, &x.Amount, &x.BillNo, &x.EntryNo, &x.Cancelled, &p); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		other += p
+		v.Expenses = append(v.Expenses, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	v.ExpensesAmt = tax.Money(other)
 	if unrated > 0 && v.Status == "open" {
 		v.Problems = append(v.Problems, "The Labour Charges Master has no rate for some unloading here (gang type, operation and date).")
 	}
 	v.Amount, v.Wages = tax.Money(amt), tax.Money(wages)
 	// Railway charges paid for the rake (not billed to the vendor).
 	rows, err = tx.Query(q.ctx, `SELECT r.id, r.kind, r.charge_date::text, trim_scale(r.units)::text, trim_scale(r.period)::text, r.rate::text, r.amount::text,
-		r.circular, r.receipt_no, p.bill_no, r.entry_no, (r.amount * 100)::bigint
+		r.circular, r.receipt_no, p.bill_no, r.entry_no, CASE WHEN r.cancelled_at IS NULL THEN (r.amount * 100)::bigint ELSE 0 END, r.cancel_reason
 		FROM handling_railway_charges r JOIN purchase_bills p ON p.id = r.purchase_bill_id WHERE r.job_id = $1 ORDER BY r.charge_date, r.created_at`, id)
 	if err != nil {
 		return nil, err
@@ -369,7 +514,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	for rows.Next() {
 		var x railwayView
 		var p int64
-		if err := rows.Scan(&x.ID, &x.Kind, &x.Date, &x.Units, &x.Period, &x.Rate, &x.Amount, &x.Circular, &x.Receipt, &x.BillNo, &x.EntryNo, &p); err != nil {
+		if err := rows.Scan(&x.ID, &x.Kind, &x.Date, &x.Units, &x.Period, &x.Rate, &x.Amount, &x.Circular, &x.Receipt, &x.BillNo, &x.EntryNo, &p, &x.Cancelled); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -704,7 +849,7 @@ func (h *Handler) addUnload(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		WagonID, GangID, Operation, WorkDate, Quantity string
-		Bags                                           *int
+		Bags, DamagedBags                              *int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -724,6 +869,13 @@ func (h *Handler) addUnload(w http.ResponseWriter, r *http.Request) {
 	qty := parseQty(in.Quantity, f, "quantity")
 	if in.Bags != nil && *in.Bags <= 0 {
 		f["bags"] = "Give the bags counted, or leave it empty."
+	}
+	damaged := 0
+	if in.DamagedBags != nil {
+		damaged = *in.DamagedBags
+	}
+	if damaged < 0 || (damaged > 0 && in.Bags == nil) || (in.Bags != nil && damaged > *in.Bags) {
+		f["damagedBags"] = "Give the torn, wet or burst bags found, no more than the bags counted (and give the bags)."
 	}
 	if len(f) > 0 {
 		reply(w, r, f)
@@ -766,8 +918,8 @@ func (h *Handler) addUnload(w http.ResponseWriter, r *http.Request) {
 		if in.Bags == nil && (*labourBasis == "BAG" || (clientBasis != nil && *clientBasis == "BAG")) {
 			return fieldErrors{"bags": "Give the bags: this work is paid by the bag here."}
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_unloads (company_id, job_id, wagon_id, work_date, gang_id, operation, quantity, bags, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9) RETURNING id`, q.company, id, wagon, day, gang, in.Operation, q3(qty), in.Bags, q.p.UserID).Scan(&uid); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_unloads (company_id, job_id, wagon_id, work_date, gang_id, operation, quantity, bags, damaged_bags, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10) RETURNING id`, q.company, id, wagon, day, gang, in.Operation, q3(qty), in.Bags, damaged, q.p.UserID).Scan(&uid); err != nil {
 			return err
 		}
 		q.audit(tx, "wagon_unloaded", "handling_job", id.String(), map[string]any{"unload": uid, "operation": in.Operation, "gang": gang, "quantity": q3(qty)})
@@ -788,6 +940,7 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		LoadDate, TruckNo, Goods, Source, Quantity, ToKind, GodownID, Party, ChallanNo, VehicleID, DistanceID string
+		GrossWt, TareWt, Driver, EwayBillNo                                                                   string
 		Bags                                                                                                  *int
 		Transport                                                                                             *bool
 	}
@@ -849,6 +1002,24 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 		f["toKind"] = "Choose where the truck goes: a warehouse or godown, or the vendor's party."
 	}
 	challan := optText(in.ChallanNo)
+	// Weighbridge: gross less tare is the quantity loaded.
+	var gross, tare *string
+	if strings.TrimSpace(in.GrossWt) != "" || strings.TrimSpace(in.TareWt) != "" {
+		g, t := parseQty(in.GrossWt, f, "grossWt"), parseQty(in.TareWt, f, "tareWt")
+		if _, bad := f["grossWt"]; !bad && f["tareWt"] == "" && f["quantity"] == "" && g-t != qty {
+			f["grossWt"] = "Gross less tare is " + q3(g-t) + " MT; the quantity loaded is " + q3(qty) + " MT."
+		}
+		gs, ts := q3(g), q3(t)
+		gross, tare = &gs, &ts
+	}
+	driver := optText(in.Driver)
+	if driver != nil && len([]rune(*driver)) > 80 {
+		f["driver"] = "Give the driver's name, up to 80 characters."
+	}
+	eway := optText(in.EwayBillNo)
+	if eway != nil && !ewayRe.MatchString(*eway) {
+		f["ewayBillNo"] = "An e-way bill number has 12 digits."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -880,10 +1051,18 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			var active bool
 			var kind string
 			var capacity *int64
-			if err := tx.QueryRow(q.ctx, `SELECT v.branch_id, v.vehicle_no, v.is_active, v.kind, (v.capacity * 1000)::bigint, v.transporter_id
-				FROM handling_vehicles v WHERE v.id = $1`, *vehicle).
-				Scan(&vb, &no, &active, &kind, &capacity, &vehicleTransporter); err != nil || vb != branch || !active {
+			var lapsed *string
+			if err := tx.QueryRow(q.ctx, `SELECT v.branch_id, v.vehicle_no, v.is_active, v.kind, (v.capacity * 1000)::bigint, v.transporter_id,
+				CASE WHEN v.insurance_upto < $2 THEN 'insurance ran out on ' || to_char(v.insurance_upto, 'DD/MM/YYYY')
+				     WHEN v.fitness_upto < $2 THEN 'fitness ran out on ' || to_char(v.fitness_upto, 'DD/MM/YYYY')
+				     WHEN v.permit_upto < $2 THEN 'permit ran out on ' || to_char(v.permit_upto, 'DD/MM/YYYY')
+				     WHEN v.puc_upto < $2 THEN 'PUC ran out on ' || to_char(v.puc_upto, 'DD/MM/YYYY') END
+				FROM handling_vehicles v WHERE v.id = $1`, *vehicle, day).
+				Scan(&vb, &no, &active, &kind, &capacity, &vehicleTransporter, &lapsed); err != nil || vb != branch || !active {
 				return fieldErrors{"vehicleId": "Choose an active vehicle of the same branch."}
+			}
+			if lapsed != nil && kind != "vendor" {
+				return fieldErrors{"vehicleId": "Vehicle " + no + "'s " + *lapsed + "; renew it in the Vehicle Master before loading."}
 			}
 			if kind == "vendor" && transport {
 				return fieldErrors{"transport": "This is the vendor's own vehicle: its carriage is not billed as our transport."}
@@ -996,9 +1175,10 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			challan = &c
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_loads (company_id, job_id, load_date, truck_no, vehicle_id, goods, source, quantity, bags, to_kind, godown_id, party,
-			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20) RETURNING id`,
-			q.company, id, day, truck, vehicle, goods, in.Source, q3(qty), in.Bags, in.ToKind, godown, party, transport, distance, km, challan, hire, hireBasis, hireRate, q.p.UserID).Scan(&lid); err != nil {
+			transport, distance_id, km, challan_no, hire_amount, hire_basis, hire_rate, created_by, gross_wt, tare_wt, driver, eway_bill_no)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $14, $15::numeric, $16, $17::numeric, $18, $19::numeric, $20, $21::numeric, $22::numeric, $23, $24) RETURNING id`,
+			q.company, id, day, truck, vehicle, goods, in.Source, q3(qty), in.Bags, in.ToKind, godown, party, transport, distance, km, challan, hire, hireBasis, hireRate, q.p.UserID,
+			gross, tare, driver, eway).Scan(&lid); err != nil {
 			return err
 		}
 		q.audit(tx, "truck_loaded", "handling_job", id.String(), map[string]any{"load": lid, "truck": truck, "goods": goods, "source": in.Source, "quantity": q3(qty), "to": in.ToKind})

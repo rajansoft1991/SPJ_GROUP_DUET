@@ -192,6 +192,8 @@ func htPlay(ctx context.Context, e env) error {
 			return adm.id(201, "POST", hb+"/services", map[string]any{"code": code, "name": name, "kind": kind, "itemId": item})
 		}
 		sD, sI, sT := svc("UNL-D", "Direct unloading", "direct", unlItem), svc("UNL-I", "Indirect unloading", "indirect", unlItem), svc("TRN", "Transport", "transport", trnItem)
+		storItem := svcItem("HSTO", "Warehousing of goods")
+		sStitch, sStor := svc("STITCH", "Bag stitching", "other", unlItem), svc("STOR", "Storage in custody", "storage", storItem)
 		site := func(code, name, kind string) string {
 			return adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind})
 		}
@@ -219,7 +221,8 @@ func htPlay(ctx context.Context, e env) error {
 		// Trucks: two of our own; one of the local transporter's at the rake point; one loaded direct from its owner.
 		lt := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "phone": "9000000001", "supplierId": pTr})
 		veh := func(no, kind, owner, transporter, party, cap string) string {
-			return adm.id(201, "POST", hb+"/vehicles", map[string]any{"branchId": br, "vehicleNo": no, "kind": kind, "owner": owner, "transporterId": transporter, "supplierId": party, "capacity": cap})
+			return adm.id(201, "POST", hb+"/vehicles", map[string]any{"branchId": br, "vehicleNo": no, "kind": kind, "owner": owner, "transporterId": transporter, "supplierId": party, "capacity": cap,
+				"insuranceUpto": "2027-03-31", "fitnessUpto": "2027-06-30", "permitUpto": "2027-12-31", "pucUpto": "2027-02-28"})
 		}
 		t1, t2 := veh("JH02AB1001", "own", "", "", "", "30"), veh("JH02AB1002", "own", "", "", "", "30")
 		t3, t4 := veh("BR26GA7777", "transporter", "", lt, "", "32"), veh("JH03DR0001", "direct", "Synthetic truck owner", "", pOwn, "32")
@@ -239,7 +242,8 @@ func htPlay(ctx context.Context, e env) error {
 		// Two vendors, two ways of billing: the fertiliser company pays a tonne and a tonne-km; the
 		// cement company pays a bag for unloading and a trip for transport.
 		c1 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v1, "code": "VFERT-26", "name": "Fertiliser handling 2026-27", "validFrom": yday, "freeHours": 9,
-			"rates": []map[string]any{{"serviceId": sD, "basis": "MT", "clientRate": "120"}, {"serviceId": sI, "basis": "MT", "clientRate": "175"}, {"serviceId": sT, "basis": "MTKM", "clientRate": "3.50"}}})
+			"rates": []map[string]any{{"serviceId": sD, "basis": "MT", "clientRate": "120"}, {"serviceId": sI, "basis": "MT", "clientRate": "175"}, {"serviceId": sT, "basis": "MTKM", "clientRate": "3.50"},
+				{"serviceId": sStitch, "basis": "NOS", "clientRate": "2"}, {"serviceId": sStor, "basis": "MTDAY", "clientRate": "2.50"}}})
 		c2 := adm.id(201, "POST", hb+"/contracts", map[string]any{"branchId": br, "customerId": v2, "code": "VCEM-26", "name": "Cement handling 2026-27", "validFrom": yday, "freeHours": 7, "transportGst": "rcm",
 			"rates": []map[string]any{{"serviceId": sD, "basis": "BAG", "clientRate": "3"}, {"serviceId": sI, "basis": "BAG", "clientRate": "4.50"}, {"serviceId": sT, "basis": "TRIP", "clientRate": "1800"}}})
 		adm.must(204, "PUT", hb+"/branches/"+br, map[string]any{"labourItemId": labItem, "hireItemId": hireItem, "demurrageItemId": demItem, "wharfageItemId": whfItem, "railwaySupplierId": pRly}, nil)
@@ -258,20 +262,34 @@ func htPlay(ctx context.Context, e env) error {
 			return id, r
 		}
 		j1, r1 := openRake(c1, rp1, "RR-SYN-1001", []map[string]any{{"wagonNo": "BCN-101", "goods": "Urea", "rrQty": "62", "rrBags": 1240}, {"wagonNo": "BCN-102", "goods": "DAP", "rrQty": "60", "rrBags": 1200}})
-		un := func(job, wagon, g, op, qty string, bags int) {
-			sup.must(201, "POST", hb+"/jobs/"+job+"/unloads", map[string]any{"wagonId": wagon, "gangId": g, "operation": op, "workDate": day, "quantity": qty, "bags": bags}, nil)
+		un := func(job, wagon, g, op, qty string, bags, damaged int) {
+			sup.must(201, "POST", hb+"/jobs/"+job+"/unloads", map[string]any{"wagonId": wagon, "gangId": g, "operation": op, "workDate": day, "quantity": qty, "bags": bags, "damagedBags": damaged}, nil)
 		}
 		ld := func(job, src, goods, qty string, bags int, veh, toKind, godown, party, route string) {
 			sup.must(201, "POST", hb+"/jobs/"+job+"/loads", map[string]any{"loadDate": day, "vehicleId": veh, "goods": goods, "source": src, "quantity": qty, "bags": bags,
 				"toKind": toKind, "godownId": godown, "party": party, "distanceId": route}, nil)
 		}
-		un(j1, r1.Wagons[0].ID, g1, "direct", "62", 1240)
-		un(j1, r1.Wagons[1].ID, g2, "indirect", "60", 1200)
-		ld(j1, "wagon", "Urea", "30", 600, t1, "godown", wh1, "", r1wh)
+		un(j1, r1.Wagons[0].ID, g1, "direct", "62", 1240, 4)
+		un(j1, r1.Wagons[1].ID, g2, "indirect", "60", 1200, 0)
+		sup.must(201, "POST", hb+"/jobs/"+j1+"/loads", map[string]any{"loadDate": day, "vehicleId": t1, "goods": "Urea", "source": "wagon", "quantity": "30", "bags": 600,
+			"toKind": "godown", "godownId": wh1, "distanceId": r1wh, "grossWt": "39.800", "tareWt": "9.800", "driver": "Synthetic driver A", "ewayBillNo": "100000000001"}, nil)
 		ld(j1, "wagon", "Urea", "32", 640, t3, "party", "", "Synthetic dealer, market town", r1town)
 		ld(j1, "platform", "DAP", "30", 600, t2, "godown", gd1, "", r1gd)
 		ld(j1, "platform", "DAP", "30", 600, t4, "godown", wh1, "", r1wh)
 		sup.must(204, "POST", hb+"/jobs/"+j1+"/release", map[string]any{"releasedAt": time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, nil)
+		sup.must(201, "POST", hb+"/jobs/"+j1+"/extras", map[string]any{"serviceId": sStitch, "quantity": "40", "note": "Torn bags restitched"}, nil)
+		// Signed challans: the direct truck's DAP arrived 0.4 MT short; the rest arrived in full.
+		var loads1 struct {
+			Loads []struct{ ID, TruckNo, Quantity string }
+		}
+		sup.must(200, "GET", hb+"/jobs/"+j1, nil, &loads1)
+		for _, l := range loads1.Loads {
+			got := l.Quantity
+			if l.TruckNo == "JH03DR0001" {
+				got = "29.600"
+			}
+			sup.must(204, "PUT", hb+"/jobs/"+j1+"/loads/"+l.ID+"/receipt", map[string]any{"receivedOn": day, "receivedQty": got, "note": "Signed challan"}, nil)
+		}
 		sup.must(200, "POST", hb+"/jobs/"+j1+"/close", nil, nil)
 		var bill1 struct{ InvoiceNo, Total string }
 		sup.must(200, "POST", hb+"/jobs/"+j1+"/bill", nil, &bill1)
@@ -282,12 +300,17 @@ func htPlay(ctx context.Context, e env) error {
 		}
 		rly("demurrage", "2", "1", "150", "Synthetic rates circular 1/2026", "MR-SYN-1")
 		rly("wharfage", "60", "1", "15", "Synthetic rates circular 1/2026", "MR-SYN-2")
+		// A loader hired for the platform: a bill to its owner.
+		pJCB := party("SJCB", "Synthetic loader owner")
+		jcbItem := expItem("XJCB", "Loader hire", "997319")
+		sup.must(201, "POST", hb+"/jobs/"+j1+"/other-expenses", map[string]any{"supplierId": pJCB, "itemId": jcbItem, "expenseDate": day, "description": "JCB loader for the platform",
+			"quantity": "4", "rate": "1100"}, nil)
 
 		// Rake 2: cement at the private siding, inter-state vendor: one wagon Direct, one Indirect;
 		// the platform is still being cleared, so it stays open for the walkthrough.
 		j2, r2 := openRake(c2, rp2, "RR-SYN-2001", []map[string]any{{"wagonNo": "BCN-201", "goods": "Cement", "rrQty": "64", "rrBags": 1280}, {"wagonNo": "BCN-202", "goods": "Cement", "rrQty": "64", "rrBags": 1280}})
-		un(j2, r2.Wagons[0].ID, g1, "direct", "64", 1280)
-		un(j2, r2.Wagons[1].ID, g2, "indirect", "64", 1280)
+		un(j2, r2.Wagons[0].ID, g1, "direct", "64", 1280, 0)
+		un(j2, r2.Wagons[1].ID, g2, "indirect", "64", 1280, 12)
 		ld(j2, "wagon", "Cement", "32", 640, t3, "godown", wh1, "", r2wh)
 		ld(j2, "wagon", "Cement", "32", 640, t4, "godown", wh1, "", r2wh)
 		ld(j2, "platform", "Cement", "25", 500, t1, "godown", wh1, "", r2wh)
@@ -308,5 +331,8 @@ func htPlay(ctx context.Context, e env) error {
 			fmt.Printf("  Expense bill %s (%s) to %s: ₹%s, unpaid (pay it in Finance > Payments).\n", b.PurchaseBillNo, b.Kind, b.Party, b.Amount)
 		}
 		fmt.Println("  Warehouse WH1 delivered 10 MT Urea for the fertiliser company (DO-SYN-55).")
+		var stor struct{ InvoiceNo, MTDays, Amount string }
+		sup.must(201, "POST", hb+"/storage-bills", map[string]any{"branchId": br, "customerId": v1, "from": day, "to": day}, &stor)
+		fmt.Printf("  Storage for today billed to the fertiliser company: %s tonne-days, invoice %s, ₹%s before GST.\n", stor.MTDays, stor.InvoiceNo, stor.Amount)
 	})
 }

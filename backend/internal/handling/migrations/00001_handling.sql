@@ -25,7 +25,7 @@ CREATE TABLE handling_services (
   company_id  uuid NOT NULL REFERENCES companies(id),
   code        text NOT NULL CHECK (code ~ '^[A-Z0-9][A-Z0-9_-]{0,19}$'),
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
-  kind        text NOT NULL CHECK (kind IN ('direct', 'indirect', 'transport', 'other')),
+  kind        text NOT NULL CHECK (kind IN ('direct', 'indirect', 'transport', 'storage', 'other')),
   item_id     uuid NOT NULL REFERENCES items(id),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
@@ -141,6 +141,11 @@ CREATE TABLE handling_vehicles (
   CHECK ((kind = 'direct') = (supplier_id IS NOT NULL)),
   FOREIGN KEY (transporter_id, branch_id) REFERENCES handling_transporters (id, branch_id),
   capacity     numeric(8,3) CHECK (capacity IS NULL OR capacity > 0),  -- MT
+  -- Papers a truck must carry: no truck is loaded on a day after one of them ran out.
+  insurance_upto date,
+  fitness_upto   date,
+  permit_upto    date,
+  puc_upto       date,
   is_active    boolean NOT NULL DEFAULT true,
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -215,12 +220,13 @@ CREATE UNIQUE INDEX handling_contracts_code_key ON handling_contracts (branch_id
 
 -- The contract's rate for a service: what the vendor pays a unit before GST, and what a unit is.
 -- Unloading is billed a tonne or a bag; transport a tonne, a tonne-km (Distance Master), a bag or a
--- trip (one truck).
+-- trip (one truck); storage in custody a tonne a day or a tonne a month (30 days); another service a
+-- tonne, a bag, a trip or a unit (NOS).
 CREATE TABLE handling_contract_rates (
   contract_id  uuid NOT NULL REFERENCES handling_contracts(id) ON DELETE CASCADE,
   service_id   uuid NOT NULL REFERENCES handling_services(id),
   company_id   uuid NOT NULL,
-  basis        text NOT NULL CHECK (basis IN ('MT', 'BAG', 'MTKM', 'TRIP')),
+  basis        text NOT NULL CHECK (basis IN ('MT', 'BAG', 'MTKM', 'TRIP', 'NOS', 'MTDAY', 'MTMONTH')),
   client_rate  numeric(12,2) NOT NULL CHECK (client_rate > 0),
   PRIMARY KEY (contract_id, service_id)
 );
@@ -349,6 +355,10 @@ CREATE TABLE handling_railway_charges (
   receipt_no    text CHECK (receipt_no IS NULL OR char_length(btrim(receipt_no)) BETWEEN 1 AND 40),
   entry_no      text NOT NULL,
   purchase_bill_id uuid NOT NULL REFERENCES purchase_bills(id),
+  cancelled_at  timestamptz,
+  cancelled_by  uuid REFERENCES users(id),
+  cancel_reason text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
   created_by    uuid REFERENCES users(id),
   created_at    timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
@@ -366,6 +376,7 @@ CREATE TABLE handling_unloads (
   operation    text NOT NULL CHECK (operation IN ('direct', 'indirect')),
   quantity     numeric(14,3) NOT NULL CHECK (quantity > 0),  -- MT
   bags         int CHECK (bags IS NULL OR bags > 0),
+  damaged_bags int NOT NULL DEFAULT 0 CHECK (damaged_bags >= 0 AND (bags IS NULL OR damaged_bags <= bags)),  -- torn, wet or burst, noted at unloading
   labour_id    uuid REFERENCES handling_labour_bills(id),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
@@ -402,12 +413,96 @@ CREATE TABLE handling_loads (
   CHECK ((hire_amount IS NULL) = (hire_rate IS NULL) AND (hire_rate IS NULL) = (hire_basis IS NULL)),
   hire_id      uuid REFERENCES handling_hire_bills(id),
   challan_no   text CHECK (challan_no IS NULL OR char_length(btrim(challan_no)) BETWEEN 1 AND 30),
+  -- Weighbridge: gross and tare, both or neither; the net is the quantity.
+  gross_wt     numeric(14,3),
+  tare_wt      numeric(14,3),
+  CHECK ((gross_wt IS NULL) = (tare_wt IS NULL) AND (gross_wt IS NULL OR (tare_wt > 0 AND gross_wt - tare_wt = quantity))),
+  driver       text CHECK (driver IS NULL OR char_length(btrim(driver)) BETWEEN 1 AND 80),
+  eway_bill_no text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
+  -- Receipt at the destination (the signed challan): what arrived; the rest is short in transit.
+  received_on  date,
+  received_qty numeric(14,3) CHECK (received_qty IS NULL OR (received_qty >= 0 AND received_qty <= quantity)),
+  received_bags int CHECK (received_bags IS NULL OR received_bags >= 0),
+  receipt_note text CHECK (receipt_note IS NULL OR char_length(btrim(receipt_note)) BETWEEN 1 AND 200),
+  CHECK ((received_on IS NULL) = (received_qty IS NULL)),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   CHECK ((to_kind = 'godown') = (godown_id IS NOT NULL) AND (to_kind = 'party') = (party IS NOT NULL)),
   FOREIGN KEY (company_id, job_id) REFERENCES handling_jobs (company_id, id) ON DELETE CASCADE
 );
 CREATE INDEX handling_loads_job_idx ON handling_loads (job_id);
+
+-- Another cost of a rake (loader or JCB hire, tarpaulins, sweeping, watch and ward): a posted
+-- purchase bill to the party's ledger, at once.
+CREATE TABLE handling_job_expenses (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL REFERENCES companies(id),
+  branch_id    uuid NOT NULL,
+  job_id       uuid NOT NULL REFERENCES handling_jobs(id),
+  supplier_id  uuid NOT NULL REFERENCES suppliers(id),
+  item_id      uuid NOT NULL REFERENCES items(id),
+  expense_date date NOT NULL,
+  description  text NOT NULL CHECK (char_length(btrim(description)) BETWEEN 1 AND 120),
+  quantity     numeric(14,3) NOT NULL CHECK (quantity > 0),
+  rate         numeric(12,2) NOT NULL CHECK (rate > 0),
+  amount       numeric(14,2) NOT NULL CHECK (amount > 0),
+  entry_no     text NOT NULL,
+  purchase_bill_id uuid NOT NULL REFERENCES purchase_bills(id),
+  cancelled_at timestamptz,
+  cancelled_by uuid REFERENCES users(id),
+  cancel_reason text CHECK (cancel_reason IS NULL OR char_length(btrim(cancel_reason)) BETWEEN 3 AND 200),
+  CHECK ((cancelled_at IS NULL) = (cancel_reason IS NULL)),
+  created_by   uuid REFERENCES users(id),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+CREATE INDEX handling_job_expenses_job ON handling_job_expenses (job_id);
+
+-- Another service done for the vendor on a rake (bag stitching, re-bagging, tarpaulin cover,
+-- weighment): billed with the rake at the contract's rate for that service.
+CREATE TABLE handling_job_extras (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL,
+  job_id       uuid NOT NULL,
+  service_id   uuid NOT NULL REFERENCES handling_services(id),
+  quantity     numeric(14,3) NOT NULL CHECK (quantity > 0),
+  note         text CHECK (note IS NULL OR char_length(btrim(note)) BETWEEN 1 AND 120),
+  created_by   uuid REFERENCES users(id),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (company_id, job_id) REFERENCES handling_jobs (company_id, id) ON DELETE CASCADE
+);
+CREATE INDEX handling_job_extras_job ON handling_job_extras (job_id);
+
+-- Storage of a vendor's goods in custody for a period: tonne-days held in the branch's warehouses and
+-- godowns, billed at the contract's storage rate on a GST sales invoice. Periods of one vendor at a
+-- branch do not overlap.
+CREATE TABLE handling_storage_bills (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   uuid NOT NULL REFERENCES companies(id),
+  branch_id    uuid NOT NULL,
+  customer_id  uuid NOT NULL REFERENCES customers(id),
+  contract_id  uuid NOT NULL REFERENCES handling_contracts(id),
+  period_from  date NOT NULL,
+  period_to    date NOT NULL,
+  mt_days      numeric(16,3) NOT NULL CHECK (mt_days > 0),
+  amount       numeric(14,2) NOT NULL CHECK (amount > 0),
+  invoice_id   uuid NOT NULL UNIQUE REFERENCES sales_invoices(id),
+  created_by   uuid REFERENCES users(id),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  CHECK (period_to >= period_from),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
+);
+-- +goose StatementBegin
+CREATE FUNCTION handling_storage_no_overlap() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM handling_storage_bills b WHERE b.id <> NEW.id AND b.branch_id = NEW.branch_id AND b.customer_id = NEW.customer_id
+             AND b.period_from <= NEW.period_to AND NEW.period_from <= b.period_to) THEN
+    RAISE EXCEPTION 'storage period overlaps an earlier storage bill' USING ERRCODE = '23P01', CONSTRAINT = 'handling_storage_overlap';
+  END IF;
+  RETURN NEW;
+END $$;
+-- +goose StatementEnd
+CREATE TRIGGER handling_storage_no_overlap BEFORE INSERT OR UPDATE ON handling_storage_bills FOR EACH ROW EXECUTE FUNCTION handling_storage_no_overlap();
 
 -- Goods of a vendor delivered out of a godown to the vendor's party (custody goes out).
 CREATE TABLE handling_godown_issues (
@@ -434,7 +529,8 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['handling_services', 'handling_sites', 'handling_gang_types', 'handling_gangs', 'handling_labour_rates', 'handling_transporters', 'handling_truck_rates', 'handling_hire_bills', 'handling_vehicles', 'handling_distances', 'handling_railway_charges', 'handling_contracts', 'handling_contract_rates', 'handling_branches',
-                           'handling_jobs', 'handling_wagons', 'handling_labour_bills', 'handling_unloads', 'handling_loads', 'handling_godown_issues'] LOOP
+                           'handling_jobs', 'handling_wagons', 'handling_labour_bills', 'handling_unloads', 'handling_loads', 'handling_godown_issues',
+                           'handling_job_expenses', 'handling_job_extras', 'handling_storage_bills'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -450,7 +546,8 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
-DROP TABLE handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
+DROP FUNCTION IF EXISTS handling_storage_no_overlap() CASCADE;
+DROP TABLE handling_storage_bills, handling_job_extras, handling_job_expenses, handling_godown_issues, handling_loads, handling_railway_charges, handling_unloads, handling_labour_bills, handling_wagons, handling_jobs, handling_branches, handling_contract_rates, handling_contracts, handling_truck_rates, handling_distances, handling_hire_bills, handling_vehicles, handling_transporters, handling_labour_rates, handling_gangs, handling_gang_types, handling_sites, handling_services;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'handling.%');

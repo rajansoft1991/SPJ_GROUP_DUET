@@ -132,7 +132,10 @@ func (h *Handler) createLabourRate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, VehicleNo, Kind, Owner, Capacity, TransporterID, SupplierID string }
+	var in struct {
+		BranchID, VehicleNo, Kind, Owner, Capacity, TransporterID, SupplierID string
+		InsuranceUpto, FitnessUpto, PermitUpto, PucUpto                       string
+	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -173,6 +176,7 @@ func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
 		c := q3(parseQty(in.Capacity, f, "capacity"))
 		capacity = &c
 	}
+	papers := vehiclePapers(in.InsuranceUpto, in.FitnessUpto, in.PermitUpto, in.PucUpto, f)
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -191,9 +195,10 @@ func (h *Handler) createVehicle(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_vehicles (company_id, branch_id, vehicle_no, kind, owner, capacity, transporter_id, supplier_id, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9) RETURNING id`,
-			q.company, branch, no, in.Kind, owner, capacity, transporter, supplier, q.p.UserID).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_vehicles (company_id, branch_id, vehicle_no, kind, owner, capacity, transporter_id, supplier_id, created_by,
+			insurance_upto, fitness_upto, permit_upto, puc_upto)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10::date, $11::date, $12::date, $13::date) RETURNING id`,
+			q.company, branch, no, in.Kind, owner, capacity, transporter, supplier, q.p.UserID, papers[0], papers[1], papers[2], papers[3]).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "vehicle_created", "handling_vehicle", id.String(), map[string]any{"vehicleNo": no, "kind": in.Kind})
@@ -470,4 +475,61 @@ func (h *Handler) createTruckRate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// vehiclePapers reads the four paper dates (insurance, fitness, permit, PUC); a blank one is not kept.
+func vehiclePapers(ins, fit, per, puc string, f fieldErrors) [4]*string {
+	var out [4]*string
+	for i, x := range []struct{ v, field string }{{ins, "insuranceUpto"}, {fit, "fitnessUpto"}, {per, "permitUpto"}, {puc, "pucUpto"}} {
+		v := strings.TrimSpace(x.v)
+		if v == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", v); err != nil {
+			f[x.field] = "Give the date the paper is valid up to."
+			continue
+		}
+		out[i] = &v
+	}
+	return out
+}
+
+// setVehiclePapers records renewed papers of a vehicle.
+func (h *Handler) setVehiclePapers(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "vehicleID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ InsuranceUpto, FitnessUpto, PermitUpto, PucUpto string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	papers := vehiclePapers(in.InsuranceUpto, in.FitnessUpto, in.PermitUpto, in.PucUpto, f)
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id FROM handling_vehicles WHERE id = $1 FOR UPDATE`, id).Scan(&branch); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResSetup, authz.Edit, branch) {
+			return errNoAccess
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_vehicles SET insurance_upto = $2::date, fitness_upto = $3::date, permit_upto = $4::date, puc_upto = $5::date WHERE id = $1`,
+			id, papers[0], papers[1], papers[2], papers[3]); err != nil {
+			return err
+		}
+		q.audit(tx, "vehicle_papers_set", "handling_vehicle", id.String(), map[string]any{"insurance": papers[0], "fitness": papers[1], "permit": papers[2], "puc": papers[3]})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

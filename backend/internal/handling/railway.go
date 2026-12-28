@@ -129,7 +129,7 @@ func (h *Handler) railwayReport(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(sum(rc.amount) FILTER (WHERE rc.kind = 'demurrage'), 0)::text,
 		       COALESCE(sum(rc.amount) FILTER (WHERE rc.kind = 'wharfage'), 0)::text, sum(rc.amount)::text
 		  FROM handling_railway_charges rc JOIN handling_jobs j ON j.id = rc.job_id JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
-		 WHERE rc.branch_id = $1 AND rc.charge_date BETWEEN $2 AND $3
+		 WHERE rc.branch_id = $1 AND rc.charge_date BETWEEN $2 AND $3 AND rc.cancelled_at IS NULL
 		 GROUP BY j.id, j.job_no, j.rr_no, cu.name ORDER BY j.job_no`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
