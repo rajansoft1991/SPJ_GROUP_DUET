@@ -42,6 +42,17 @@ export type RefEntry = {
   updatedBy: string | null;
   available: boolean;
   blockedReason?: string;
+  /** GEO-01: geography fields, null on other lists and on entries not yet given them. */
+  stateKind?: string | null;
+  capital?: string | null;
+  capitalRole?: string | null;
+  additionalCapital?: string | null;
+  additionalCapitalRole?: string | null;
+  shortCode?: string | null;
+  lgdCode?: string | null;
+  source?: string | null;
+  confidence?: string | null;
+  linkBasis?: string | null;
 };
 
 export type RefStatus = "active" | "inactive" | "deleted" | "all";
@@ -64,5 +75,13 @@ export const REF_RESOURCES = ["master.geography", "master.reference", "master.br
 /** Upper case, no spaces, as the server stores a code; leading zeros stay. */
 export function refCode(raw: string) {
   return raw.trim().toUpperCase();
+}
+
+/** IST date and time as DD/MM/YYYY HH:mm:ss, or empty. */
+export function istDateTime(iso: string | null | undefined) {
+  if (!iso) return "";
+  const d = new Date(new Date(iso).getTime() + 330 * 60_000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
 

@@ -82,10 +82,11 @@ var RefCatalogues = []RefCatalogue{
 	{Key: "countries", Cat: "country", Res: ResGeography, Section: "Geography", Title: "Countries", Noun: "country",
 		Description: "Countries, by their two-letter code (IN for India).", CodeHint: "Two letters, such as IN.", code: regexp.MustCompile(`^[A-Z]{2}$`)},
 	{Key: "states", Cat: "state", Res: ResGeography, Section: "Geography", Title: "States and union territories", Noun: "state",
-		Description: "Each state under its country, with its two-digit GST state code.", Parent: "country", ParentRequired: true,
-		CodeHint: "Short code, such as JH or BR.", RefLabel: "GST state code", RefHint: "Two digits, such as 20 for Jharkhand.", RefRequired: true, ref: stateCode},
+		Parent: "country", ParentRequired: true,
+		CodeHint: "Short code, such as JH or BR.", RefLabel: "GST state code", RefHint: "Two digits, such as 20 for Jharkhand.", RefRequired: true, ref: stateCode,
+		Description: "Each state or union territory under its country, with its two-digit GST state code, its capital and capital role, and an optional additional capital."},
 	{Key: "districts", Cat: "district", Res: ResGeography, Section: "Geography", Title: "Districts", Noun: "district",
-		Description: "Each district under its state.", Parent: "state", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
+		Description: "Each district under its state, with its short code (such as JH-PAL), fixed once saved, and its official LGD code.", Parent: "state", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "sub-districts", Cat: "sub_district", Res: ResGeography, Section: "Geography", Title: "Sub-districts", Noun: "sub-district",
 		Description: "Sub-divisions or tehsils, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "blocks", Cat: "block", Res: ResGeography, Section: "Geography", Title: "Blocks", Noun: "block",
@@ -175,6 +176,17 @@ type RefEntry struct {
 	CreatedBy *string    `json:"createdBy"`
 	UpdatedAt *time.Time `json:"updatedAt"`
 	UpdatedBy *string    `json:"updatedBy"`
+	// GEO-01 geography fields; null on other catalogues and on rows not yet given them.
+	StateKind             *string `json:"stateKind"`
+	Capital               *string `json:"capital"`
+	CapitalRole           *string `json:"capitalRole"`
+	AdditionalCapital     *string `json:"additionalCapital"`
+	AdditionalCapitalRole *string `json:"additionalCapitalRole"`
+	ShortCode             *string `json:"shortCode"`
+	LGDCode               *string `json:"lgdCode"`
+	Source                *string `json:"source"`
+	Confidence            *string `json:"confidence"`
+	LinkBasis             *string `json:"linkBasis"`
 	// Available: active, not deleted, and its parent (if any) active too.
 	Available bool   `json:"available"`
 	Blocked   string `json:"blockedReason,omitempty"`
@@ -216,6 +228,7 @@ func (q *req) auditRef(tx pgx.Tx, c RefCatalogue, action, id string, details map
 
 func (h *Handler) refRoutes(r chi.Router) {
 	r.Get("/ref", h.refCatalogueList)
+	h.geographyRoutes(r)
 	// One parameter route for every catalogue, so the route list (and the export budget a sweep of
 	// plain routes spends) does not grow with the number of catalogues.
 	on := func(f func(RefCatalogue) http.HandlerFunc) http.HandlerFunc {
@@ -288,6 +301,7 @@ func (h *Handler) refCatalogueList(w http.ResponseWriter, r *http.Request) {
 }
 
 const refSelect = `e.id, e.code, e.name, e.ref, e.aliases, e.is_active, e.deleted_at IS NOT NULL, e.version, e.created_at, cu.full_name, e.updated_at, uu.full_name,
+	e.state_kind, e.capital, e.capital_role, e.additional_capital, e.additional_capital_role, e.short_code, e.lgd_code, e.source, e.confidence, e.link_basis,
 	p.id, p.code, p.name, p.is_active AND p.deleted_at IS NULL,
 	(SELECT count(*) FROM reference_entries k WHERE k.group_id = e.group_id AND k.parent_id = e.id AND k.deleted_at IS NULL)`
 
@@ -302,6 +316,7 @@ func scanRef(r pgx.Row) (RefEntry, error) {
 	var pcode, pname *string
 	var pactive *bool
 	err := r.Scan(&e.ID, &e.Code, &e.Name, &e.Ref, &e.Aliases, &e.Active, &e.Deleted, &e.Version, &e.CreatedAt, &e.CreatedBy, &e.UpdatedAt, &e.UpdatedBy,
+		&e.StateKind, &e.Capital, &e.CapitalRole, &e.AdditionalCapital, &e.AdditionalCapitalRole, &e.ShortCode, &e.LGDCode, &e.Source, &e.Confidence, &e.LinkBasis,
 		&pid, &pcode, &pname, &pactive, &e.Children)
 	if err != nil {
 		return e, err
@@ -352,7 +367,8 @@ func readRefQuery(r *http.Request) (refQuery, error) {
 const refWhere = ` WHERE e.group_id = $1 AND e.catalogue = $2
 	AND (($3 = 'active' AND e.deleted_at IS NULL AND e.is_active) OR ($3 = 'inactive' AND e.deleted_at IS NULL AND NOT e.is_active)
 	     OR ($3 = 'deleted' AND e.deleted_at IS NOT NULL) OR ($3 = 'all' AND e.deleted_at IS NULL))
-	AND ($4 = '' OR e.code ILIKE $4 || '%' OR e.name ILIKE '%' || $4 || '%' OR EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE a ILIKE '%' || $4 || '%'))
+	AND ($4 = '' OR e.code ILIKE $4 || '%' OR e.name ILIKE '%' || $4 || '%' OR e.short_code ILIKE $4 || '%' OR e.lgd_code = $4
+	     OR EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE a ILIKE '%' || $4 || '%'))
 	AND ($5::uuid IS NULL OR e.parent_id = $5)
 	AND ($6 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $6::date)
 	AND ($7 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $7::date)`
@@ -456,6 +472,7 @@ func (h *Handler) refExport(c RefCatalogue) http.HandlerFunc {
 		if c.RefLabel != "" {
 			head = append(head, c.RefLabel)
 		}
+		head = append(head, geoCSVHead(c)...)
 		if c.Parent != "" {
 			head = append(head, "Parent code", "Parent name")
 		}
@@ -467,6 +484,7 @@ func (h *Handler) refExport(c RefCatalogue) http.HandlerFunc {
 			if c.RefLabel != "" {
 				rec = append(rec, InertCell(deref(e.Ref)))
 			}
+			rec = append(rec, geoCSVRow(c, e)...)
 			if c.Parent != "" {
 				if e.Parent != nil {
 					rec = append(rec, InertCell(e.Parent.Code), InertCell(e.Parent.Name))
@@ -578,6 +596,15 @@ type refInput struct {
 	Version  int        `json:"version"`
 	// Confirmed: the user saw the look-alike entries and still wants to save.
 	Confirmed bool `json:"confirmLookalike"`
+	// GEO-01. A field left out is not changed; "" clears a field that may be cleared.
+	StateKind             *string `json:"stateKind"`
+	Capital               *string `json:"capital"`
+	CapitalRole           *string `json:"capitalRole"`
+	AdditionalCapital     *string `json:"additionalCapital"`
+	AdditionalCapitalRole *string `json:"additionalCapitalRole"`
+	ShortCode             *string `json:"shortCode"`
+	LGDCode               *string `json:"lgdCode"`
+	cleared               map[string]bool
 }
 
 // clean checks and normalises the fields: code upper case, name trimmed with case kept, value per the
@@ -638,6 +665,7 @@ func (in *refInput) clean(c RefCatalogue, creating bool) map[string]string {
 	if creating && c.RefRequired && in.Ref == nil {
 		f["ref"] = "Enter the " + c.RefLabel + ". " + c.RefHint
 	}
+	in.cleanGeo(c, f)
 	if in.Aliases != nil {
 		seen := map[string]bool{}
 		out := []string{}
@@ -750,6 +778,9 @@ func (h *Handler) refCreate(c RefCatalogue) http.HandlerFunc {
 					return fieldErrors(f)
 				}
 				details["parent"] = map[string]any{"id": p.ID, "code": p.Code, "name": p.Name}
+				if in.ShortCode != nil && !strings.HasPrefix(*in.ShortCode, p.Code+"-") {
+					return fieldErrors{"shortCode": "The short code starts with the state code, such as " + p.Code + "-PAL."}
+				}
 			}
 			// A taken code is reported before any look-alike name; the unique index still settles a race.
 			var taken bool
@@ -778,8 +809,13 @@ func (h *Handler) refCreate(c RefCatalogue) http.HandlerFunc {
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT ref_insert`); err != nil {
 				return err
 			}
-			_, err = tx.Exec(q.ctx, `INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, id, q.group, c.Cat, in.ParentID, *in.Code, *in.Name, NameKey(*in.Name), in.Ref, aliases, q.p.UserID)
+			_, err = tx.Exec(q.ctx, `INSERT INTO reference_entries (id, group_id, catalogue, parent_id, code, name, name_key, ref, aliases, created_by,
+					state_kind, capital, capital_role, additional_capital, additional_capital_role, short_code, lgd_code)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`, id, q.group, c.Cat, in.ParentID, *in.Code, *in.Name, NameKey(*in.Name), in.Ref, aliases, q.p.UserID,
+				in.StateKind, in.Capital, in.CapitalRole, in.AdditionalCapital, in.AdditionalCapitalRole, in.ShortCode, in.LGDCode)
+			if f := geoUniqueProblem(err); f != nil {
+				return fieldErrors(f)
+			}
 			if f := uniqueProblem(err, c); f != nil {
 				return fieldErrors(f)
 			}
@@ -882,6 +918,10 @@ func (h *Handler) refUpdate(c RefCatalogue) http.HandlerFunc {
 				details["aliases"] = map[string]any{"from": aliases, "to": in.Aliases}
 				aliases = in.Aliases
 			}
+			geo, err := geoUpdate(c, old, &in, details)
+			if err != nil {
+				return err
+			}
 			if in.Active != nil && *in.Active != old.Active {
 				if *in.Active && old.Parent != nil && !old.Parent.Active {
 					return fieldErrors{"active": fmt.Sprintf("Its parent %s is inactive. Make the parent active first.", old.Parent.Code)}
@@ -898,7 +938,13 @@ func (h *Handler) refUpdate(c RefCatalogue) http.HandlerFunc {
 				return err
 			}
 			_, err = tx.Exec(q.ctx, `UPDATE reference_entries SET name = $2, name_key = $3, ref = $4, aliases = $5, is_active = $6,
-				updated_by = $7, updated_at = now(), version = version + 1 WHERE id = $1`, id, name, NameKey(name), ref, aliases, active, q.p.UserID)
+				updated_by = $7, updated_at = now(), version = version + 1,
+				state_kind = $8, capital = $9, capital_role = $10, additional_capital = $11, additional_capital_role = $12, short_code = $13, lgd_code = $14
+				WHERE id = $1`, id, name, NameKey(name), ref, aliases, active, q.p.UserID,
+				geo.StateKind, geo.Capital, geo.CapitalRole, geo.AdditionalCapital, geo.AdditionalCapitalRole, geo.ShortCode, geo.LGDCode)
+			if f := geoUniqueProblem(err); f != nil {
+				return fieldErrors(f)
+			}
 			if f := uniqueProblem(err, c); f != nil {
 				return fieldErrors(f)
 			}
@@ -1077,6 +1123,9 @@ func (h *Handler) refRestore(c RefCatalogue) http.HandlerFunc {
 				return err
 			}
 			_, err = tx.Exec(q.ctx, `UPDATE reference_entries SET deleted_at = NULL, deleted_by = NULL, updated_by = $2, updated_at = now(), version = version + 1 WHERE id = $1`, id, q.p.UserID)
+			if f := geoUniqueProblem(err); f != nil {
+				return &httpx.Problem{Status: http.StatusConflict, Code: "collision", Message: "Another entry now uses its district short code or LGD code. It stays in the recycle bin."}
+			}
 			if f := uniqueProblem(err, c); f != nil {
 				// Another live entry took its code or name meanwhile: it stays in the bin.
 				msg := "Another entry now uses its code. It stays in the recycle bin."

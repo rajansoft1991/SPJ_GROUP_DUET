@@ -61,8 +61,12 @@ func TestF37MigrationGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Close()
-	if schema != latest || versions != int(latest) || checksums != int(latest) {
-		t.Fatalf("two runners: schema %d versions %d checksums %d, want %d", schema, versions, checksums, latest)
+	files, err := MigrationVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema != latest || versions != len(files) || checksums != len(files) {
+		t.Fatalf("two runners: schema %d versions %d checksums %d, want schema %d and %d files", schema, versions, checksums, latest, len(files))
 	}
 
 	resume := openBaselineDB(t, ctx, admin, "f37resume")
@@ -75,7 +79,7 @@ func TestF37MigrationGuard(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.UpTo(sqlDB, "migrations", latest-1); err != nil {
+	if err := goose.UpTo(sqlDB, "migrations", previousMigration(t)); err != nil {
 		sqlDB.Close()
 		t.Fatal(err)
 	}
