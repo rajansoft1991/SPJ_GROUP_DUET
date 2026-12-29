@@ -212,6 +212,7 @@ type jobView struct {
 	Wages        string          `json:"wages"`
 	Problems     []string        `json:"problems"`
 	Version      int             `json:"version"`
+	Rack         *rackView       `json:"rack"`
 }
 
 func q3(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
@@ -567,6 +568,9 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 			v.Problems = append(v.Problems, "Enter when the rake was released.")
 		}
 	}
+	if err := loadRack(q, tx, v); err != nil {
+		return nil, err
+	}
 	return v, nil
 }
 
@@ -697,9 +701,9 @@ func checkWagon(x wagonIn, f fieldErrors, field string) (string, string, int64) 
 
 func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, ContractID, SiteID, RRNo string
-		PlacedAt                           time.Time
-		Wagons                             []wagonIn
+		BranchID, ContractID, CustomerID, SiteID, RRNo string
+		PlacedAt                                       time.Time
+		Wagons                                         []wagonIn
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -710,9 +714,11 @@ func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 	if err != nil || !q.branchAllowed(ResJob, authz.Create, branch) {
 		f["branchId"] = "Choose a branch where you may enter rakes."
 	}
+	// Rajan's Rack Receive picks the vendor company; the contract in force that day follows from it.
 	contract, err := uuid.Parse(in.ContractID)
-	if err != nil {
-		f["contractId"] = "Choose the vendor's rate contract."
+	customer, cerr := uuid.Parse(in.CustomerID)
+	if err != nil && cerr != nil {
+		f["customerId"] = "Choose the company whose goods the rake carries."
 	}
 	site, err := uuid.Parse(in.SiteID)
 	if err != nil {
@@ -751,6 +757,11 @@ func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 		var from time.Time
 		var to *time.Time
 		var active bool
+		if in.ContractID == "" {
+			if contract, err = contractFor(q, tx, branch, customer, istDate(in.PlacedAt)); err != nil {
+				return err
+			}
+		}
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, valid_from, valid_to, is_active FROM handling_contracts WHERE id = $1`, contract).Scan(&cb, &from, &to, &active); err != nil || cb != branch || !active {
 			return fieldErrors{"contractId": "Choose an active contract of the same branch."}
 		}
@@ -767,8 +778,12 @@ func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_jobs (id, company_id, branch_id, job_no, contract_id, site_id, rr_no, placed_at, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, id, q.company, branch, no, contract, site, rr, in.PlacedAt, q.p.UserID); err != nil {
+		ref, err := nextRefNo(q, tx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_jobs (id, company_id, branch_id, job_no, contract_id, site_id, rr_no, placed_at, created_by, ref_no, rake_date)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, id, q.company, branch, no, contract, site, rr, in.PlacedAt, q.p.UserID, ref, d); err != nil {
 			return err
 		}
 		for _, x := range wagons {

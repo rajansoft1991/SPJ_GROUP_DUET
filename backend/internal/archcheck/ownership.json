@@ -377,7 +377,10 @@
   "handling_job_expenses": "sales",
   "handling_job_extras": "sales",
   "handling_job_rates": "sales",
-  "handling_claims": "sales"
+  "handling_claims": "sales",
+  "handling_job_files": "sales",
+  "handling_rake_lookups": "sales",
+  "handling_rake_products": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1926,6 +1929,16 @@
    "tables": [
     "payment_allocations",
     "payments"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "masters",
+   "via": "Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit",
+   "tables": [
+    "manufacturers",
+    "packing_sizes",
+    "units_of_measure"
    ]
   }
  ],

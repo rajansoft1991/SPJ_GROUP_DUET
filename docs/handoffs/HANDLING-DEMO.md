@@ -49,6 +49,16 @@ Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `intern
 - Transport is billed per load; a trip is one truck load.
 - The demo rates (₹120/MT Direct, ₹175/MT or ₹4.50/bag Indirect, ₹3.50/MT-km or ₹1,800/trip transport; gangs ₹40/MT Direct, ₹65/MT or ₹1.50/bag Indirect) are invented.
 
+### 3a. Rack Receive (Rajan's screens, 29 Dec)
+
+The rake page now follows Rajan's Rack Receive screens in the project's style (migration 00005):
+
+- **Rack Details:** Rack Receive Reference No (system), rack point, Rack Date, Rack Sequence No (`branch/rake no/FY`, e.g. `HTR1/2/26-27`), D.A. No and date, R.R. No and date, C.R.R. No and date, arrival and departure date and time, Handling Hour (departure minus arrival), No. of Wagon, Rack Type, Demurrage Type, demurrage and wharfage hours and amounts (as the CRR shows them), Company Name with its address, and the CRR copy (PDF, 100 KB at most). Update Rack saves them; a new departure goes through Release.
+- **Rack Received Products:** product (Common item), manufacturer and pack (the item master's approved ones), batch date, Quantity (Unit) in packs, Quantity (A. Unit) in MT from the pack's weight (29642 bags of 45 kg = 1333.890 MT), No. of Wagon (all lines together at most the rake's wagons). Add, edit and delete while the rake is open; Grand Total under the table.
+- **Four tiles, each a popup:** Admin Charge (railway charges and the rake's other costs), Wagon Entry (wagons and gang unloading), Distribution (truck loading and the signed receipt), Delivery Challan (one per truck). These are interim screens until Rajan shares his own.
+- **Header:** Rack Status and Close Rack. Receiving a rake picks the company; the rake bills at that company's contract in force on the arrival day.
+- Rack types and demurrage types are a setup list (H&T setup). Demo defaults, pending Rajan's approval: the reference format `RR` + 8 digits, and demurrage/wharfage on the Rack Details being the CRR's record only (the payment still posts under Admin Charge).
+
 ## 4. Synthetic walkthrough
 
 On the Petroleum demo database (`spj_petro_demo`, docs/handoffs/PETROLEUM-DEMO.md steps 1 to 4 first):
@@ -105,7 +115,8 @@ Screen checks for the remaining flows (29 Dec, synthetic):
 
 - `TestHandlingFlows` (cmd/api, 29 Dec): own-truck trip costs (hired truck and unknown kind refused, load with a cost not deleted); transit claim (no evidence, over the shortage and a full truck refused; one live claim a truck; nothing posted in draft; approval posts ₹10,000 payable, ₹6,000 recoverable, ₹4,000 loss; receipt change and load removal refused; cancelled with one reversal entry and made again); recovery recorded once, then no cancel; Rake Profit billed ₹9,000 less gangs ₹2,400, hire ₹1,475, own trucks ₹3,900, railway ₹1,050 (demurrage), claims ₹4,000; toll cancelled and Own trucks follows; two rakes' gang bills (₹2,800) paid in one Common payment, then the paid bill cannot be cancelled.
 - `TestHandlingRake` (cmd/api): masters with party ledgers, transporters, truck rates and expense items; a two-wagon rake, Direct and Indirect; duplicate RR, wrong route, missing vehicle, over capacity, vendor's truck and duplicate vehicle refused; master switched off and on; truck challans R1/1 to R1/4; close checks; bill by MT, bag and MT-km (₹23,936 + GST = ₹28,244); closing made purchase bills G1 ₹2,400 (and ₹400 from the second rake), G2 ₹1,740, transporter ₹6,000, owner ₹1,450, five postings; a gang bill cancelled and made again; demurrage ₹1,050 as a bill to the railway; back-dated labour and truck rates refused; inter-state vendor billed IGST with transport on a separate RCM bill (₹800, no tax); custody and over-delivery refused; vehicle and railway reports; module off refused with an open rake, then off and on again.
-- Frontend: menu test (lib/menu-handling.test.ts) and rake screen test (components/handling/handling.test.tsx).
+- Frontend: menu test (lib/menu-handling.test.ts) and rake screen test (components/handling/handling.test.tsx), including Rack Details and a product line.
+- TestHandlingRackReceive: numbers, Rack Details, CRR copy rules, MT from the pack, wagon limit, edit, delete and a cancelled rake.
 - cmd/api suite (TestFoundationContract's login rate-limit step also fails on the Petroleum base 713471c here, so it is not H&T), release suite with the three binaries, archcheck, route inventory, petrodemo tests, typecheck, eslint, vitest, Common-only build and bundle check.
 
 ## 6. Open points for Rajan

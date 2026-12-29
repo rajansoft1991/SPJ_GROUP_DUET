@@ -31,10 +31,19 @@ const job = {
   railwayAmount: "1050.00", hire: "0.00", otherExpensesAmount: "950.00", damagedBags: 0, transitShort: "0.000", extras: [],
   otherExpenses: [{ id: "x1", date: "2026-12-28", party: "SJCB Synthetic loader owner", item: "Loader hire", description: "JCB loader", quantity: "1", rate: "950.00", amount: "950.00", purchaseBillNo: "HTR1PI2627000006", entryNo: "HTR1/HOX/R7-1", cancelReason: null }],
   amount: "5760.00", wages: "1920.00", problems: ["Cement: 64.000 MT is still on the platform.", "Enter when the rake was released."],
+  rack: { refNo: "RR00000007", seqNo: "HTR1/7/26-27", rakeDate: "2026-12-28", daNo: "26JD0042", daDate: "2026-12-27", rrDate: "2026-12-28", crrNo: null, crrDate: null, wagonCount: 21,
+    rakeTypeId: "rt1", rakeType: "01-21 Wagon", demurrageTypeId: null, demurrageType: null, demurrageHours: "5.00", wharfageHours: "0.00", demurrageAmount: "16538.00", wharfageAmount: "0.00",
+    customerAddress: "1 Synthetic Road, Ranchi", crrFile: null,
+    products: [{ id: "p1", itemId: "i1", item: "SUREA Synthetic Neem Urea (45 Kg)", manufacturerId: null, manufacturer: null, packingSizeId: null, pack: null, unit: "KGS", batchDate: "2026-12-28",
+      quantity: "29642.000", altQuantity: "1333.890", wagons: 20, version: 1 }],
+    productTotal: { quantity: "29642.000", altQuantity: "1333.890", wagons: 20 } },
 };
 const setup = {
   services: [], sites: [{ id: "rp2", code: "RP2", name: "Synthetic siding", kind: "rake_point", active: true }, { id: "wh1", code: "WH1", name: "Synthetic warehouse", kind: "warehouse", active: true }],
-  gangTypes: [], gangs: [], labourRates: [], contracts: [], settings: null, transporters: [], truckRates: [], suppliers: [], serviceItems: [],
+  gangTypes: [], gangs: [], labourRates: [], settings: null,
+  contracts: [{ id: "c1", code: "VCEM", name: "Cement", customerId: "v1", customer: "Synthetic cement company", validFrom: "2026-04-01", validTo: null, freeHours: 7, transportGst: "rcm", active: true, rates: [] }],
+  rakeLookups: [{ id: "rt1", kind: "rake_type", name: "01-21 Wagon", active: true }, { id: "dt1", kind: "demurrage_type", name: "Round O Clock DC", active: true }],
+  goodsItems: [{ id: "i1", name: "SUREA Synthetic Neem Urea (45 Kg)" }], transporters: [], truckRates: [], suppliers: [], serviceItems: [],
   vehicles: [{ id: "t1", vehicleNo: "JH02AB1001", kind: "own", owner: null, capacity: "30", active: true, transporter: null, transporterId: null, party: null }],
   distances: [{ id: "d1", fromSiteId: "rp2", from: "RP2 Synthetic siding", toSiteId: "wh1", to: "WH1 Synthetic warehouse", km: "18", active: true }],
 };
@@ -66,14 +75,23 @@ describe("H&T rake", () => {
     show({ "handling.job": ["VIEW", "EDIT", "APPROVE"] });
     expect(await screen.findByText("Cement: 64.000 MT is still on the platform.")).toBeTruthy();
     expect(screen.getByText("1280.000 bags")).toBeTruthy();
-    expect(screen.getByText("₹1.50 a bag")).toBeTruthy();
-    expect(screen.getByText("Synthetic circular 1/2026")).toBeTruthy();
+    expect(document.querySelector("[data-profit]")?.textContent).toContain("1840.00");
+    expect(screen.getByRole("button", { name: "Close Rack" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Bill the vendor" })).toBeNull();
+    // Wagon Entry: the gang's wage by the bag.
+    await userEvent.click(document.querySelector("[data-tile=wagon]") as HTMLElement);
+    expect(await screen.findByText("₹1.50 a bag")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    // Admin Charge: railway charges and the rake's other costs.
+    await userEvent.click(document.querySelector("[data-tile=admin]") as HTMLElement);
+    expect(await screen.findByText("Synthetic circular 1/2026")).toBeTruthy();
     expect(screen.getByText("HTR1PI2627000005")).toBeTruthy();
     expect(screen.getAllByText("Other costs of the rake").length).toBe(2);
     expect(screen.getByText("JCB loader")).toBeTruthy();
-    expect(document.querySelector("[data-profit]")?.textContent).toContain("1840.00");
-    expect(screen.getByRole("button", { name: "Close rake" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Bill the vendor" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    // Distribution: a truck on a route.
+    await userEvent.click(document.querySelector("[data-tile=distribution]") as HTMLElement);
+    await waitFor(() => expect(byId("al-goods")).toBeTruthy());
     await userEvent.selectOptions(byId("al-goods"), "Cement");
     await userEvent.selectOptions(byId("al-src"), "platform");
     await userEvent.type(byId("al-qty"), "25");
@@ -87,11 +105,37 @@ describe("H&T rake", () => {
     expect(body).toMatchObject({ goods: "Cement", source: "platform", quantity: "25", toKind: "godown", godownId: "wh1", vehicleId: "t1", distanceId: "d1", transport: true });
   });
 
+  it("shows Rack Details and saves them with the product line", async () => {
+    server.on("GET", /\/handling\/jobs\/j1$/, job);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, setup);
+    server.on("PUT", /\/handling\/jobs\/j1\/rack$/, null, 204);
+    server.on("POST", /\/handling\/jobs\/j1\/products$/, { id: "p2" }, 201);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    expect(await screen.findByText("Rack Details")).toBeTruthy();
+    expect(document.querySelector("[data-rack-bar]")?.textContent).toContain("HTR1/7/26-27");
+    expect((byId("rd-ref") as HTMLInputElement).value).toBe("RR00000007");
+    expect(document.querySelector("[data-product-total]")?.textContent).toContain("1333.890");
+    await waitFor(() => expect(screen.getByRole("option", { name: "Round O Clock DC" })).toBeTruthy());
+    await userEvent.selectOptions(byId("rd-demurrageTypeId"), "dt1");
+    await userEvent.clear(byId("rd-crrNo"));
+    await userEvent.type(byId("rd-crrNo"), "CJRN20000325");
+    await userEvent.click(screen.getByRole("button", { name: "Update Rack" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ customerId: "v1", siteId: "rp2", crrNo: "CJRN20000325", demurrageTypeId: "dt1", wagonCount: 21, version: 3, placedAt: "2026-12-28T09:30:00+05:30" });
+    await userEvent.selectOptions(byId("rp-item"), "i1");
+    await userEvent.type(byId("rp-qty"), "100");
+    await userEvent.type(byId("rp-wag"), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(server.mutations().length).toBe(2));
+    expect(server.mutations()[1].body).toMatchObject({ itemId: "i1", quantity: "100", wagons: 1 });
+  });
+
   it("a viewer sees the rake but no work buttons", async () => {
     server.on("GET", /\/handling\/jobs\/j1$/, job);
     show({ "handling.job": ["VIEW"] });
-    expect(await screen.findByText("Rake 7 · RR RR-SYN-2001")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Close rake" })).toBeNull();
+    expect(await screen.findByText("Rack Status: Open")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Close Rack" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update Rack" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save truck" })).toBeNull();
   });
 });

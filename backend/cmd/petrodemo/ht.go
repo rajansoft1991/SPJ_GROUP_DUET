@@ -358,6 +358,39 @@ func htPlay(ctx context.Context, e env) error {
 		ld(j2, "platform", "Cement", "25", 500, t1, "godown", wh1, "", r2wh)
 		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &r2)
 
+		// Rack Receive (Rajan's screens): rack and demurrage types, a cement product packed in 50 kg bags of
+		// one maker, and rake 2's Rack Details and Rack Received Products (2560 bags = 128 MT, 2 wagons).
+		rtype := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "01-21 Wagon"})
+		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "22-42 Wagon"})
+		dtype := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "demurrage_type", "name": "Round O Clock DC"})
+		exec := func(q string, args ...any) {
+			if _, err := conn.Exec(ctx, q, args...); err != nil {
+				fail(fmt.Errorf("%w\n%s", err, q))
+			}
+		}
+		var grp uuid.UUID
+		if err := conn.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, co).Scan(&grp); err != nil {
+			fail(err)
+		}
+		pgrp, mk, bag50 := uuid.New(), uuid.New(), uuid.New()
+		exec(`INSERT INTO product_groups (id, group_id, code, name) VALUES ($1, $2, 'HTCEM', 'Cement (H&T demo)') ON CONFLICT DO NOTHING`, pgrp, grp)
+		exec(`INSERT INTO manufacturers (id, group_id, code, name) VALUES ($1, $2, 'HTSCW', 'Synthetic Cement Works')`, mk, grp)
+		exec(`INSERT INTO packing_sizes (id, group_id, code, name, pack_kind, quantity, unit_code) VALUES ($1, $2, 'HTBAG50', 'Bag 50 kg', 'Bag', 50, 'KGS')`, bag50, grp)
+		prod := adm.id(201, "POST", base+"/masters/products", map[string]any{"code": "HTOPC", "name": "Synthetic OPC Cement", "kind": "goods", "hsn": "2523",
+			"gstRate": "28", "productGroupId": pgrp.String()})
+		exec(`UPDATE products SET approval_status = 'approved', unit_code = 'KGS' WHERE id = $1`, prod)
+		adm.must(200, "PUT", base+"/masters/products/"+prod+"/manufacturers", map[string]any{"manufacturers": []map[string]any{
+			{"manufacturerId": mk.String(), "packingSizeIds": []string{bag50.String()}}}}, nil)
+		cement := adm.id(201, "POST", base+"/inventory/items", map[string]any{"productId": prod, "code": "HTOPC50", "name": "Synthetic OPC Cement (50 Kg)"})
+		var cust2 struct{ CustomerID, SiteID, PlacedAt string }
+		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &cust2)
+		sup.must(204, "PUT", hb+"/jobs/"+j2+"/rack", map[string]any{"siteId": cust2.SiteID, "customerId": cust2.CustomerID, "rrNo": "RR-SYN-2001", "rrDate": yday, "rakeDate": day,
+			"daNo": "26JD0042", "daDate": yday, "crrNo": "CJRN20000325", "crrDate": day, "placedAt": cust2.PlacedAt, "wagonCount": 2, "rakeTypeId": rtype, "demurrageTypeId": dtype,
+			"demurrageHours": "5", "wharfageHours": "0", "demurrageAmount": "16538", "wharfageAmount": "0"}, nil)
+		sup.must(201, "POST", hb+"/jobs/"+j2+"/products", map[string]any{"itemId": cement, "manufacturerId": mk.String(), "packingSizeId": bag50.String(), "batchDate": yday,
+			"quantity": "2560", "wagons": 2}, nil)
+		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &r2)
+
 		var eb struct {
 			Bills []struct{ PurchaseBillNo, Kind, Party, Amount string }
 		}

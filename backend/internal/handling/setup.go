@@ -291,7 +291,35 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// The vendor's goods a rake carries (Rack Received Products).
+		rows, err = tx.Query(q.ctx, `SELECT id, code || ' ' || name FROM items WHERE company_id = $1 AND is_active AND kind = 'goods' ORDER BY name`, q.company)
+		if err != nil {
+			return err
+		}
+		goodsItems, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pick])
+		if err != nil {
+			return err
+		}
+		out["goodsItems"] = goodsItems
 		out["gangTypes"], out["labourRates"], out["vehicles"], out["distances"], out["transporters"] = types, labour, vehicles, distances, transporters
+		type rakeLookup struct {
+			ID     uuid.UUID `json:"id"`
+			Kind   string    `json:"kind"`
+			Name   string    `json:"name"`
+			Active bool      `json:"active"`
+		}
+		rows, err = tx.Query(q.ctx, `SELECT id, kind, name, is_active FROM handling_rake_lookups WHERE company_id = $1 ORDER BY kind, name`, q.company)
+		if err != nil {
+			return err
+		}
+		lookups, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (rakeLookup, error) {
+			var x rakeLookup
+			return x, r.Scan(&x.ID, &x.Kind, &x.Name, &x.Active)
+		})
+		if err != nil {
+			return err
+		}
+		out["rakeLookups"] = lookups
 		out["truckRates"], out["suppliers"], out["serviceItems"] = truckRates, suppliers, serviceItems
 		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active, c.transport_exempt, c.handling_exempt, c.work_order_no
 			FROM handling_contracts c JOIN customers cu ON cu.id = c.customer_id WHERE c.branch_id = $1 ORDER BY c.code`, branch)

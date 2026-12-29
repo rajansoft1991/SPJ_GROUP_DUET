@@ -310,6 +310,8 @@ func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
 		updateSQL = `UPDATE handling_gang_types SET is_active = $2 WHERE id = $1 AND company_id = $3`
 	case "services":
 		updateSQL = `UPDATE handling_services SET is_active = $2 WHERE id = $1 AND company_id = $3`
+	case "rake-lookups":
+		updateSQL = `UPDATE handling_rake_lookups SET is_active = $2 WHERE id = $1 AND company_id = $3`
 	default:
 		reply(w, r, pgx.ErrNoRows)
 		return

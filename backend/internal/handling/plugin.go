@@ -37,7 +37,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Handling & Transporting (H&T) package's version.
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // Code is the module's code in the modules table.
 const Code = "handling"
@@ -77,6 +77,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/services", h.createService)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/sites", h.createSite)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/gang-types", h.createGangType)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/rake-lookups", h.createRakeLookup)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/gangs", h.createGang)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/labour-rates", h.createLabourRate)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/vehicles", h.createVehicle)
@@ -102,6 +103,12 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/extras", h.addExtra)
 		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/extras/{entryID}", h.deleteExtra)
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/release", h.releaseJob)
+		r.With(authz.Require(ResJob, authz.Edit)).Put("/jobs/{jobID}/rack", h.setRack)
+		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/products", h.addRakeProduct)
+		r.With(authz.Require(ResJob, authz.Edit)).Put("/jobs/{jobID}/products/{lineID}", h.editRakeProduct)
+		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/products/{lineID}", h.deleteRakeProduct)
+		r.With(authz.Require(ResJob, authz.Edit)).Put("/jobs/{jobID}/crr", h.uploadCRR)
+		r.With(authz.Require(ResJob, authz.View), authz.ProtectDownload).Get("/jobs/{jobID}/crr", h.downloadCRR)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/close", h.closeJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/railway-charges", h.addRailwayCharge)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/railway-charges/{billID}/cancel", h.cancelEntry("railway"))

@@ -316,7 +316,7 @@ flowchart TD
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
 - Go packages: `internal/handling`, `internal/pos`, `internal/sales`
-- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_branches`, `handling_claims`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_gang_types`, `handling_gangs`, `handling_hire_bills`, `handling_job_expenses`, `handling_job_extras`, `handling_job_rates`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_railway_charges`, `handling_services`, `handling_sites`, `handling_transporters`, `handling_truck_rates`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_branches`, `handling_claims`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_gang_types`, `handling_gangs`, `handling_hire_bills`, `handling_job_expenses`, `handling_job_extras`, `handling_job_files`, `handling_job_rates`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_railway_charges`, `handling_rake_lookups`, `handling_rake_products`, `handling_services`, `handling_sites`, `handling_transporters`, `handling_truck_rates`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
 - Frontend: `app/c/[companyId]/handling`, `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/handling`, `components/pos`, `components/sales`, `lib/menu-handling.test.ts`, `lib/menu-handling.ts`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
@@ -527,6 +527,7 @@ flowchart TD
 | sales | purchase | purchase_bills, suppliers | H&T (local demo): gang, truck and railway expense bills and their party ledgers |
 | sales | tax-compliance | ewaybill_settings | H&T (local demo): the company's e-way bill limit for trucks and deliveries |
 | sales | accounting | payment_allocations, payments | H&T (local demo): gang weekly settlement lists the Common payments allocated to each gang wage bill |
+| sales | masters | manufacturers, packing_sizes, units_of_measure | Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit |
 
 ### Existing cross-module writes (reviewed exceptions)
 

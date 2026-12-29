@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-734 routes are registered under /api/v1; 21 are in the contract. 57 frontend call sites name a path whose module could not be worked out and are not checked.
+741 routes are registered under /api/v1; 21 are in the contract. 61 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 55 | 0 | 22 |
+| c/handling | 62 | 0 | 27 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -202,6 +202,8 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/jobs/{jobID}/bill` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/close` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/handling/jobs/{jobID}/crr` | mfa-ready | company | yes | not yet | components/handling/handling.tsx |
+| PUT | `/c/{companyID}/handling/jobs/{jobID}/crr` | mfa-ready | company | yes | not yet | components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/expenses` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/extras` | mfa-ready | company | yes | not yet | none found |
 | DELETE | `/c/{companyID}/handling/jobs/{jobID}/extras/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
@@ -209,6 +211,10 @@ is a hint, not proof.
 | DELETE | `/c/{companyID}/handling/jobs/{jobID}/loads/{entryID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | PUT | `/c/{companyID}/handling/jobs/{jobID}/loads/{loadID}/receipt` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/other-expenses` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/jobs/{jobID}/products` | mfa-ready | company | yes | not yet | none found |
+| DELETE | `/c/{companyID}/handling/jobs/{jobID}/products/{lineID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/handling/jobs/{jobID}/products/{lineID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| PUT | `/c/{companyID}/handling/jobs/{jobID}/rack` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/railway-charges` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/release` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/reopen` | mfa-ready | company | yes | not yet | none found |
@@ -220,6 +226,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/handling/masters/{kind}/{id}/active` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/other-expenses/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/railway-charges/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/handling/rake-lookups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/reports/clients` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/gangs` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/jobs` | mfa-ready | company | yes | not yet | none found |
@@ -438,7 +445,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/payroll/runs/{runID}/export` | mfa-ready | company | yes | not yet | components/payroll/run-detail.tsx |
 | GET | `/c/{companyID}/payroll/settings` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/settings.tsx |
 | PUT | `/c/{companyID}/payroll/settings` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/settings.tsx |
-| GET | `/c/{companyID}/pick-options/{itemID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, lib/documents.ts, lib/hr.ts, components/stockpick/stock-picker.tsx |
+| GET | `/c/{companyID}/pick-options/{itemID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, lib/documents.ts, lib/hr.ts, components/handling/handling.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | POST | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | PUT | `/c/{companyID}/places/cost-centres/{centreID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |

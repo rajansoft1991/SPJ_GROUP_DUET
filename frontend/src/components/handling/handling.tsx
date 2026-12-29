@@ -4,9 +4,10 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Lock, TrainFront } from "lucide-react";
+import { FileText, Lock, Pencil, ReceiptIndianRupee, TrainFront, Trash2, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { downloadFile } from "@/lib/documents";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
@@ -15,6 +16,8 @@ import { PageHeader } from "@/components/shell/page-header";
 import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
+import { Dialog, DialogContent } from "@/components/ui/overlay";
+import { MakerSelect, convertQuantity, packQuantity, type PickOptions } from "@/components/stockpick/stock-picker";
 
 /*
  * Handling & Transporting, H&T (local demo, plug-in module "handling"). A vendor's material comes by rake;
@@ -44,6 +47,8 @@ type Setup = {
   distances: { id: string; fromSiteId: string; from: string; toSiteId: string | null; to: string; km: string; active: boolean }[];
   contracts: { id: string; code: string; name: string; customerId: string; customer: string; validFrom: string; validTo: string | null; freeHours: number; transportGst: string; active: boolean; transportExempt?: boolean; handlingExempt?: boolean; workOrderNo?: string | null;
     rates: { serviceId: string; service: string; kind: string; basis: string; clientRate: string }[] }[];
+  rakeLookups?: { id: string; kind: "rake_type" | "demurrage_type"; name: string; active: boolean }[];
+  goodsItems?: Opt[];
   settings: { labourItemId: string | null; hireItemId: string | null; demurrageItemId: string | null; wharfageItemId: string | null; railwaySupplierId: string | null; railwaySupplier: string | null } | null;
 };
 type Job = {
@@ -66,7 +71,17 @@ type Job = {
     loadId?: string | null; costKind?: string | null }[];
   otherExpensesAmount?: string; hire?: string; damagedBags?: number; transitShort?: string; railwayFreeHours?: number | null; railwayOverHours?: string | null;
   amount: string; wages: string; problems: string[];
+  customerId?: string; rack?: Rack | null;
 };
+type RackLine = { id: string; itemId: string; item: string; manufacturerId: string | null; manufacturer: string | null; packingSizeId: string | null; pack: string | null; unit: string;
+  batchDate: string; quantity: string; altQuantity: string | null; wagons: number; version: number };
+type Rack = {
+  refNo: string | null; seqNo: string; rakeDate: string | null; daNo: string | null; daDate: string | null; rrDate: string | null; crrNo: string | null; crrDate: string | null;
+  wagonCount: number | null; rakeTypeId: string | null; rakeType: string | null; demurrageTypeId: string | null; demurrageType: string | null;
+  demurrageHours: string; wharfageHours: string; demurrageAmount: string; wharfageAmount: string; customerAddress: string; crrFile: string | null;
+  products: RackLine[]; productTotal: { quantity: string; altQuantity: string; wagons: number };
+};
+type Tile = "admin" | "wagon" | "distribution" | "challan";
 
 const KIND: Record<string, string> = { rake_point: "Rake point", warehouse: "Warehouse", godown: "Godown" };
 const OP: Record<string, string> = { direct: "Direct", indirect: "Indirect" };
@@ -233,6 +248,14 @@ export function HandlingSetupView() {
                   <div key={t.id} className="text-sm"><code>{t.code}</code> · {t.name}<ActiveToggle kind="gang-types" id={t.id} active={t.active} edit={change} /></div>
                 ))}
                 {edit && <QuickForm id="hs-gt" button="Add group type" submit={post("gang-types")} onDone={refresh} fields={[{ name: "code", label: "Code", upper: true }, { name: "name", label: "Name" }]} />}
+              </Card>
+              <Card className="p-3" id="rake-lookups" data-master="rake-lookups">
+                <h2 className="mb-2 font-medium">Rack types and demurrage types</h2>
+                {(d.rakeLookups ?? []).length === 0 ? <p className="text-sm text-muted-foreground">None yet.</p> : (d.rakeLookups ?? []).map((t) => (
+                  <div key={t.id} className="text-sm">{t.kind === "rake_type" ? "Rack type" : "Demurrage type"} · {t.name}<ActiveToggle kind="rake-lookups" id={t.id} active={t.active} edit={change} /></div>
+                ))}
+                {edit && <QuickForm id="hs-rl" button="Add" submit={post("rake-lookups")} onDone={refresh} fields={[
+                  { name: "kind", label: "List", type: "select", options: [{ value: "rake_type", label: "Rack type" }, { value: "demurrage_type", label: "Demurrage type" }] }, { name: "name", label: "Name" }]} />}
               </Card>
               <Card className="p-3" id="gangs" data-master="gangs">
                 <h2 className="mb-2 font-medium">Labour gangs</h2>
@@ -552,22 +575,22 @@ export function HandlingRakesView({ mode = "work" }: { mode?: "work" | "bill" })
 
 function OpenRake({ setup: d, branch }: { setup: Setup; branch: string }) {
   const { call, refresh } = useHandlingCall();
-  const [f, setF] = useState({ contractId: "", siteId: "", rrNo: "", placedAt: "" });
+  const [f, setF] = useState({ customerId: "", siteId: "", rrNo: "", placedAt: "" });
   const [wagons, setWagons] = useState([{ wagonNo: "", goods: "", rrQty: "", rrBags: "" }]);
   const save = useMutation({
     mutationFn: () => call<{ id: string; no: number }>("jobs", "POST", { ...f, branchId: branch, placedAt: istInput(f.placedAt),
       wagons: wagons.filter((w) => w.wagonNo).map((w) => ({ ...w, rrBags: w.rrBags ? Number(w.rrBags) : null })) }),
-    onSuccess: (r) => { toast.success(`Rake ${r.no} opened.`); setF({ contractId: "", siteId: "", rrNo: "", placedAt: "" }); setWagons([{ wagonNo: "", goods: "", rrQty: "", rrBags: "" }]); refresh(); },
+    onSuccess: (r) => { toast.success(`Rake ${r.no} opened.`); setF({ customerId: "", siteId: "", rrNo: "", placedAt: "" }); setWagons([{ wagonNo: "", goods: "", rrQty: "", rrBags: "" }]); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(save.error);
   return (
     <Card className="p-3">
-      <h2 className="mb-2 font-medium">Open a rake</h2>
+      <h2 className="mb-2 font-medium">Rack Receive</h2>
       <div className="grid gap-2 sm:grid-cols-4">
-        <Field label="Vendor contract" htmlFor="or-con" error={fe.contractId}>
-          <Select id="or-con" value={f.contractId} onChange={(e) => setF({ ...f, contractId: e.target.value })}>
-            <option value="">Choose</option>{d.contracts.filter((c) => c.active).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.customer}</option>)}
+        <Field label="Company Name" htmlFor="or-con" error={fe.customerId ?? fe.contractId}>
+          <Select id="or-con" value={f.customerId} onChange={(e) => setF({ ...f, customerId: e.target.value })}>
+            <option value="">Choose</option>{[...new Map(d.contracts.filter((c) => c.active).map((c) => [c.customerId, c.customer])).entries()].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </Select>
         </Field>
         <Field label="Rake point" htmlFor="or-site" error={fe.siteId}>
@@ -576,9 +599,10 @@ function OpenRake({ setup: d, branch }: { setup: Setup; branch: string }) {
           </Select>
         </Field>
         <Field label="RR no" htmlFor="or-rr" error={fe.rrNo}><Input id="or-rr" value={f.rrNo} onChange={(e) => setF({ ...f, rrNo: e.target.value.toUpperCase() })} /></Field>
-        <Field label="Placed at" htmlFor="or-placed" error={fe.placedAt}><Input id="or-placed" type="datetime-local" value={f.placedAt} onChange={(e) => setF({ ...f, placedAt: e.target.value })} /></Field>
+        <Field label="Rack arrival" htmlFor="or-placed" error={fe.placedAt}><Input id="or-placed" type="datetime-local" value={f.placedAt} onChange={(e) => setF({ ...f, placedAt: e.target.value })} /></Field>
       </div>
-      <h3 className="mt-3 text-sm font-medium">Wagons</h3>
+      <p className="mt-1 text-xs text-muted-foreground">The rake bills at this company&apos;s H&amp;T contract in force on the arrival day.</p>
+      <h3 className="mt-3 text-sm font-medium">Wagons (optional here; also under Wagon Entry)</h3>
       {wagons.map((w, i) => (
         <div key={i} className="grid gap-2 sm:grid-cols-4" data-wagon-row={i}>
           {(["wagonNo", "goods", "rrQty", "rrBags"] as const).map((k) => (
@@ -590,7 +614,7 @@ function OpenRake({ setup: d, branch }: { setup: Setup; branch: string }) {
       ))}
       <div className="mt-2 flex gap-2">
         <Button size="sm" variant="outline" onClick={() => setWagons([...wagons, { wagonNo: "", goods: wagons[wagons.length - 1]?.goods ?? "", rrQty: "", rrBags: "" }])}>Add wagon row</Button>
-        <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Open rake</Button>
+        <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Receive rack</Button>
         {fe.wagons && <span className="text-sm text-destructive">{fe.wagons}</span>}
       </div>
     </Card>
@@ -612,8 +636,9 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const [released, setReleased] = useState("");
   const [reason, setReason] = useState("");
+  const [tile, setTile] = useState<Tile | null>(null);
+  const setup = useHandling<Setup>(`setup?branch=${q.data?.branchId ?? ""}`, allowed && !!q.data?.branchId);
   if (!allowed) return <NoAccess />;
   return (
     <Loaded query={q}>
@@ -622,15 +647,50 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
         const edit = open && can(perms, "handling.job", "EDIT");
         return (
           <div className="space-y-4">
-            <PageHeader title={`Rake ${j.no} · RR ${j.rrNo}`} description={`${j.customer} at ${j.site}. Placed ${showTime(j.placedAt)}, released ${showTime(j.releasedAt)}${j.hoursAtSiding ? `, ${j.hoursAtSiding} hours at the siding` : ""}${j.lateHours ? ` (${j.lateHours} over ${j.freeHours} free hours)` : ""}.`} />
+            <RackHeader job={j} setup={setup.data} edit={edit} onTile={setTile} />
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={STATUS_TONE[j.status]}>{j.status}</Badge>
               {j.invoiceNo && <span className="text-sm">Invoice {j.invoiceNo} · ₹{j.invoiceTotal}</span>}
               {j.transportInvoiceNo && <span className="text-sm">Transport bill (RCM) {j.transportInvoiceNo} · ₹{j.transportInvoiceTotal}</span>}
               <Link className="text-sm underline" href={href("handling/rakes")}>All rakes</Link>
               <Link className="text-sm underline" href={href(`handling/rakes/${j.id}/statement`)}>Rake statement for the vendor</Link>
             </div>
             {open && j.problems.length > 0 && <Alert tone="info" title="Before the rake can close">{j.problems.map((p) => <div key={p}>{p}</div>)}</Alert>}
+            <RackDetails job={j} setup={setup.data} edit={edit} />
+            <RackProducts job={j} setup={setup.data} edit={edit} />
+            <Card className="overflow-x-auto p-3">
+              <h2 className="mb-2 font-medium">Where the goods stand (MT)</h2>
+              <Table>
+                <THead><tr><TH>Goods</TH><TH>RR</TH><TH>Direct</TH><TH>Indirect</TH><TH>In wagons</TH><TH>Direct not on truck</TH><TH>On platform</TH><TH>To warehouse/godown</TH><TH>To party</TH></tr></THead>
+                <tbody>{j.position.map((p) => (
+                  <TR key={p.goods} data-position={p.goods}><TD>{p.goods}</TD><TD className="tabular-nums">{p.rrQty}</TD><TD className="tabular-nums">{p.direct}</TD><TD className="tabular-nums">{p.indirect}</TD>
+                    <TD className="tabular-nums">{p.inWagons}</TD><TD className="tabular-nums">{p.directOpen}</TD><TD className="tabular-nums">{p.onPlatform}</TD><TD className="tabular-nums">{p.toGodown}</TD><TD className="tabular-nums">{p.toParty}</TD></TR>
+                ))}</tbody>
+              </Table>
+            </Card>
+            <ExtraServices jobId={jobId} job={j} edit={edit} />
+            <Card className="overflow-x-auto p-3">
+              <h2 className="mb-2 font-medium">The vendor&apos;s bill (before GST) and gang wages</h2>
+              <DemoDefaults />
+              <Table>
+                <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
+                <tbody>
+                  {j.bill.map((b) => (
+                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}{b.exempt && <Badge tone="outline" className="ml-2">Exempt</Badge>}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD>
+                      <TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>
+                  ))}
+                  <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
+                  <TR><TD colSpan={3}>Gang wages (Labour Charges Master)</TD><TD className="tabular-nums">{j.wages}</TD></TR>
+                  <TR><TD colSpan={3}>Truck hire to transporters and owners</TD><TD className="tabular-nums">{j.hire ?? "0.00"}</TD></TR>
+                  <TR><TD colSpan={3}>Railway demurrage and wharfage paid (not billed to the vendor)</TD><TD className="tabular-nums">{j.railwayAmount}</TD></TR>
+                  <TR><TD colSpan={3}>Other costs of the rake</TD><TD className="tabular-nums">{j.otherExpensesAmount ?? "0.00"}</TD></TR>
+                  <TR data-profit><TD colSpan={3} className="font-medium">Margin before tax</TD><TD className="tabular-nums font-medium">{(Number(j.amount) - Number(j.wages) - Number(j.hire ?? 0) - Number(j.railwayAmount) - Number(j.otherExpensesAmount ?? 0)).toFixed(2)}</TD></TR>
+                </tbody>
+              </Table>
+              {j.transportGst === "rcm" && <p className="mt-2 text-xs text-muted-foreground">Transport goes on its own bill with no tax: GTA under reverse charge, the vendor pays GST at 5%.</p>}
+              {j.ratesFrozen && <p className="mt-1 text-xs text-muted-foreground">Billed at the contract&apos;s rates as they stood when the rake closed.</p>}
+              {j.workOrderNo && <p className="mt-1 text-xs text-muted-foreground">Vendor&apos;s work order {j.workOrderNo} goes on the bill.</p>}
+            </Card>
+            <TilePopup open={tile === "wagon"} onClose={() => setTile(null)} title="Wagon Entry" description="The rake's wagons with what each carried by the RR, and Direct and Indirect unloading by gang.">
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">Wagons</h2>
               <Table>
@@ -641,16 +701,6 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                 ))}</tbody>
               </Table>
               {edit && <AddWagon jobId={jobId} />}
-            </Card>
-            <Card className="overflow-x-auto p-3">
-              <h2 className="mb-2 font-medium">Where the goods stand (MT)</h2>
-              <Table>
-                <THead><tr><TH>Goods</TH><TH>RR</TH><TH>Direct</TH><TH>Indirect</TH><TH>In wagons</TH><TH>Direct not on truck</TH><TH>On platform</TH><TH>To warehouse/godown</TH><TH>To party</TH></tr></THead>
-                <tbody>{j.position.map((p) => (
-                  <TR key={p.goods} data-position={p.goods}><TD>{p.goods}</TD><TD className="tabular-nums">{p.rrQty}</TD><TD className="tabular-nums">{p.direct}</TD><TD className="tabular-nums">{p.indirect}</TD>
-                    <TD className="tabular-nums">{p.inWagons}</TD><TD className="tabular-nums">{p.directOpen}</TD><TD className="tabular-nums">{p.onPlatform}</TD><TD className="tabular-nums">{p.toGodown}</TD><TD className="tabular-nums">{p.toParty}</TD></TR>
-                ))}</tbody>
-              </Table>
             </Card>
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">Unloading by gang</h2>
@@ -664,6 +714,8 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
               </Table>
               {edit && <AddUnload jobId={jobId} job={j} />}
             </Card>
+            </TilePopup>
+            <TilePopup open={tile === "distribution"} onClose={() => setTile(null)} title="Distribution" description="Trucks loaded from the wagons (Direct) or the platform (Indirect), where each went, and the signed receipt at the warehouse or godown.">
             <Card className="overflow-x-auto p-3">
               <h2 className="mb-2 font-medium">Truck loading</h2>
               <Table>
@@ -690,37 +742,15 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
                 </div>
               )}
             </Card>
-            <ExtraServices jobId={jobId} job={j} edit={edit} />
-            <Card className="overflow-x-auto p-3">
-              <h2 className="mb-2 font-medium">The vendor&apos;s bill (before GST) and gang wages</h2>
-              <DemoDefaults />
-              <Table>
-                <THead><tr><TH>Service</TH><TH>Quantity</TH><TH>Rate</TH><TH>Amount ₹</TH></tr></THead>
-                <tbody>
-                  {j.bill.map((b) => (
-                    <TR key={b.kind} data-bill={b.kind}><TD>{b.service}{b.rcm && <Badge tone="outline" className="ml-2">RCM, separate bill</Badge>}{b.exempt && <Badge tone="outline" className="ml-2">Exempt</Badge>}</TD><TD className="tabular-nums">{b.quantity} {UNIT[b.basis] ?? b.basis}</TD>
-                      <TD className="tabular-nums">₹{b.rate} {BASIS[b.basis]}</TD><TD className="tabular-nums">{b.amount}</TD></TR>
-                  ))}
-                  <TR><TD colSpan={3} className="font-medium">Total before GST</TD><TD className="tabular-nums font-medium">{j.amount}</TD></TR>
-                  <TR><TD colSpan={3}>Gang wages (Labour Charges Master)</TD><TD className="tabular-nums">{j.wages}</TD></TR>
-                  <TR><TD colSpan={3}>Truck hire to transporters and owners</TD><TD className="tabular-nums">{j.hire ?? "0.00"}</TD></TR>
-                  <TR><TD colSpan={3}>Railway demurrage and wharfage paid (not billed to the vendor)</TD><TD className="tabular-nums">{j.railwayAmount}</TD></TR>
-                  <TR><TD colSpan={3}>Other costs of the rake</TD><TD className="tabular-nums">{j.otherExpensesAmount ?? "0.00"}</TD></TR>
-                  <TR data-profit><TD colSpan={3} className="font-medium">Margin before tax</TD><TD className="tabular-nums font-medium">{(Number(j.amount) - Number(j.wages) - Number(j.hire ?? 0) - Number(j.railwayAmount) - Number(j.otherExpensesAmount ?? 0)).toFixed(2)}</TD></TR>
-                </tbody>
-              </Table>
-              {j.transportGst === "rcm" && <p className="mt-2 text-xs text-muted-foreground">Transport goes on its own bill with no tax: GTA under reverse charge, the vendor pays GST at 5%.</p>}
-              {j.ratesFrozen && <p className="mt-1 text-xs text-muted-foreground">Billed at the contract&apos;s rates as they stood when the rake closed.</p>}
-              {j.workOrderNo && <p className="mt-1 text-xs text-muted-foreground">Vendor&apos;s work order {j.workOrderNo} goes on the bill.</p>}
-            </Card>
+            </TilePopup>
+            <TilePopup open={tile === "admin"} onClose={() => setTile(null)} title="Admin Charge" description="Demurrage and wharfage paid to the railway, and the rake's other costs, each posted as a purchase bill.">
             <RailwayCharges jobId={jobId} job={j} />
             <OtherExpenses jobId={jobId} job={j} />
+            </TilePopup>
+            <TilePopup open={tile === "challan"} onClose={() => setTile(null)} title="Delivery Challan" description="A delivery challan for each truck loaded from the rake.">
+              <ChallanList job={j} />
+            </TilePopup>
             <div className="flex flex-wrap items-end gap-3">
-              {edit && (<>
-                <Field label="Released at" htmlFor="rk-rel"><Input id="rk-rel" type="datetime-local" value={released} onChange={(e) => setReleased(e.target.value)} /></Field>
-                <Button size="sm" variant="outline" loading={act.isPending} onClick={() => act.mutate({ path: "release", body: { releasedAt: istInput(released) } })}>Save release</Button>
-              </>)}
-              {open && can(perms, "handling.job", "APPROVE") && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: "close" })}>Close rake</Button>}
               {j.status === "closed" && can(perms, "handling.bill", "APPROVE") && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ path: "bill" })}>Bill the vendor</Button>}
               {j.status === "closed" && can(perms, "handling.job", "APPROVE") && can(perms, "handling.labour", "APPROVE") && (<>
                 <Field label="Reopen reason" htmlFor="rk-reopen"><Input id="rk-reopen" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
@@ -736,6 +766,280 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
         );
       }}
     </Loaded>
+  );
+}
+
+// Rajan's Rack Receive screens (29 Dec 2026), in our style: the rake's header with its status and
+// the four child entries (Admin Charge, Wagon Entry, Distribution, Delivery Challan) as popups, the
+// Rack Update bar, Rack Details and Rack Received Products.
+const TILES: { key: Tile; label: string; icon: React.ReactNode }[] = [
+  { key: "admin", label: "Admin Charge", icon: <ReceiptIndianRupee className="size-5" /> },
+  { key: "wagon", label: "Wagon Entry", icon: <TrainFront className="size-5" /> },
+  { key: "distribution", label: "Distribution", icon: <Truck className="size-5" /> },
+  { key: "challan", label: "Delivery Challan", icon: <FileText className="size-5" /> },
+];
+const RACK_STATUS: Record<string, string> = { open: "Open", closed: "Closed", billed: "Billed", cancelled: "Cancelled" };
+
+function RackHeader({ job: j, edit, onTile }: { job: Job; setup?: Setup; edit: boolean; onTile: (t: Tile) => void }) {
+  const { perms } = useCompany();
+  const { call, refresh } = useHandlingCall();
+  const close = useMutation({
+    mutationFn: () => call(`jobs/${j.id}/close`, "POST"),
+    onSuccess: () => { toast.success("Rack closed."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const k = j.rack;
+  return (
+    <div className="space-y-3">
+      <PageHeader title="Rack Details" description={`${j.customer} at ${j.site}. ${edit ? "Open for entries." : "View only."}`} actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone={STATUS_TONE[j.status]} data-rack-status>Rack Status: {RACK_STATUS[j.status] ?? j.status}</Badge>
+          {j.status === "open" && can(perms, "handling.job", "APPROVE") && <Button size="sm" loading={close.isPending} onClick={() => close.mutate()}>Close Rack</Button>}
+        </div>
+      } />
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {TILES.map((t) => (
+          <button key={t.key} type="button" data-tile={t.key} onClick={() => onTile(t.key)}
+            className="flex items-center gap-3 rounded-lg border bg-card p-3 text-left text-sm font-medium shadow-xs transition-colors hover:bg-hover">
+            <span className="rounded-md bg-primary/10 p-2 text-primary">{t.icon}</span>{t.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-lg bg-primary px-4 py-2 text-sm text-primary-foreground" data-rack-bar>
+        <span className="font-medium">Rack Update</span>
+        <span>Rack Point: {j.site}</span>
+        <span>Rack Seq No: {k?.seqNo ?? "—"}</span>
+        <span>Date: {dmy(k?.rakeDate)}</span>
+        <span>Wagon Qty: {k?.wagonCount ?? j.wagons.length}</span>
+      </div>
+    </div>
+  );
+}
+
+function TilePopup({ open, onClose, title, description, children }: { open: boolean; onClose: () => void; title: string; description: string; children: React.ReactNode }) {
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent title={title} description={description} className="top-[6vh] max-w-6xl">
+        <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
+          <div><h2 className="font-medium">{title}</h2><p className="text-sm text-muted-foreground">{description}</p></div>
+          <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
+        </div>
+        <div className="max-h-[78vh] space-y-3 overflow-y-auto p-3">
+          <p className="text-xs text-muted-foreground">Interim entry screen: its fields follow Rajan&apos;s own screen once he shares it.</p>
+          {children}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChallanList({ job: j }: { job: Job }) {
+  const { href } = useCompany();
+  if (j.loads.length === 0) return <p className="text-sm text-muted-foreground">No truck loaded yet; each truck in Distribution gets its delivery challan.</p>;
+  return (
+    <Table>
+      <THead><tr><TH>Challan</TH><TH>Date</TH><TH>Truck</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>To</TH><TH>Received</TH></tr></THead>
+      <tbody>{j.loads.map((l) => (
+        <TR key={l.id} data-challan={l.truckNo}>
+          <TD><Link className="underline" href={href(`handling/rakes/${j.id}/challan/${l.id}`)}>{l.challanNo ?? "Challan"}</Link></TD><TD>{dmy(l.date)}</TD><TD>{l.truckNo}</TD><TD>{l.goods}</TD>
+          <TD className="tabular-nums">{l.quantity}</TD><TD className="tabular-nums">{l.bags ?? "—"}</TD><TD>{l.to}</TD><TD>{l.receivedOn ? dmy(l.receivedOn) : "—"}</TD>
+        </TR>
+      ))}</tbody>
+    </Table>
+  );
+}
+
+const istParts = (v: string | null) => {
+  if (!v) return { d: "", t: "" };
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(v));
+  const g = (k: string) => p.find((x) => x.type === k)?.value ?? "";
+  return { d: `${g("year")}-${g("month")}-${g("day")}`, t: `${g("hour")}:${g("minute")}` };
+};
+
+function rackForm(j: Job) {
+  const k = j.rack;
+  const a = istParts(j.placedAt), r = istParts(j.releasedAt);
+  return {
+    siteId: j.siteId, customerId: j.customerId ?? "", rrNo: j.rrNo, rakeDate: k?.rakeDate ?? "", daNo: k?.daNo ?? "", daDate: k?.daDate ?? "", rrDate: k?.rrDate ?? "",
+    crrNo: k?.crrNo ?? "", crrDate: k?.crrDate ?? "", arrDate: a.d, arrTime: a.t, depDate: r.d, depTime: r.t, wagonCount: k?.wagonCount ? String(k.wagonCount) : "",
+    rakeTypeId: k?.rakeTypeId ?? "", demurrageTypeId: k?.demurrageTypeId ?? "", demurrageHours: k?.demurrageHours ?? "0.00", wharfageHours: k?.wharfageHours ?? "0.00",
+    demurrageAmount: k?.demurrageAmount ?? "0.00", wharfageAmount: k?.wharfageAmount ?? "0.00",
+  };
+}
+
+function RackDetails({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
+  const { companyId } = useCompany();
+  const { call, refresh } = useHandlingCall();
+  const [f, setF] = useState(() => rackForm(j));
+  const [file, setFile] = useState<File | null>(null);
+  const set = (k: keyof ReturnType<typeof rackForm>) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value });
+  const save = useMutation({
+    mutationFn: async () => {
+      await call(`jobs/${j.id}/rack`, "PUT", { ...f, version: j.version, placedAt: f.arrDate && f.arrTime ? `${f.arrDate}T${f.arrTime}:00+05:30` : "",
+        wagonCount: f.wagonCount ? Number(f.wagonCount) : null });
+      const dep = f.depDate && f.depTime ? `${f.depDate}T${f.depTime}:00+05:30` : "";
+      const was = istParts(j.releasedAt);
+      if (dep && (f.depDate !== was.d || f.depTime !== was.t)) await call(`jobs/${j.id}/release`, "POST", { releasedAt: dep });
+      if (file) await api(`/c/${companyId}/handling/jobs/${j.id}/crr?filename=${encodeURIComponent(file.name)}`, { method: "PUT", rawBody: file });
+    },
+    onSuccess: () => { toast.success("Rack updated."); setFile(null); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  const lookups = (kind: "rake_type" | "demurrage_type") => (d?.rakeLookups ?? []).filter((x) => x.kind === kind && (x.active || x.id === (kind === "rake_type" ? f.rakeTypeId : f.demurrageTypeId)));
+  const companies = [...new Map((d?.contracts ?? []).filter((c) => c.active || c.customerId === f.customerId).map((c) => [c.customerId, c.customer])).entries()];
+  const ro = !edit;
+  const k = j.rack;
+  const text = (key: keyof ReturnType<typeof rackForm>, label: string, type = "text") => (
+    <Field label={label} htmlFor={`rd-${key}`} error={fe[key === "arrDate" || key === "arrTime" ? "placedAt" : key === "depDate" || key === "depTime" ? "releasedAt" : key]}>
+      <Input id={`rd-${key}`} type={type} value={f[key]} disabled={ro} onChange={set(key)} />
+    </Field>
+  );
+  return (
+    <Card className="p-3" data-rack-details>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Field label="Rack Receive Reference No" htmlFor="rd-ref"><Input id="rd-ref" value={k?.refNo ?? ""} disabled readOnly /></Field>
+        <Field label="Rack Received On Rack Point Name" htmlFor="rd-siteId" error={fe.siteId}>
+          <Select id="rd-siteId" value={f.siteId} disabled={ro} onChange={set("siteId")}>
+            {(d?.sites ?? []).filter((s) => s.kind === "rake_point" && (s.active || s.id === f.siteId)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            {!d && <option value={j.siteId}>{j.site}</option>}
+          </Select>
+        </Field>
+        {text("rakeDate", "Rack Date", "date")}
+        <Field label="Rack Sequence No" htmlFor="rd-seq"><Input id="rd-seq" value={k?.seqNo ?? ""} disabled readOnly /></Field>
+        {text("daNo", "D.A. No")}
+        {text("daDate", "D.A. Date", "date")}
+        {text("rrNo", "R.R. No")}
+        {text("rrDate", "R.R. Date", "date")}
+        {text("crrNo", "C.R.R. No")}
+        {text("crrDate", "C.R.R. Date", "date")}
+        {text("arrDate", "Rack Arrival Date", "date")}
+        {text("arrTime", "Arrival Time", "time")}
+        {text("depDate", "Rack Departure Date", "date")}
+        {text("depTime", "Departure Time", "time")}
+        <Field label="Handling Hour" htmlFor="rd-hh"><Input id="rd-hh" value={j.hoursAtSiding ?? ""} disabled readOnly placeholder="Departure minus arrival" /></Field>
+        {text("wagonCount", "No. Of Wagon", "number")}
+        <Field label="Rack Type" htmlFor="rd-rakeTypeId" error={fe.rakeTypeId}>
+          <Select id="rd-rakeTypeId" value={f.rakeTypeId} disabled={ro} onChange={set("rakeTypeId")}>
+            <option value="">Choose</option>{lookups("rake_type").map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Demurrage Type" htmlFor="rd-demurrageTypeId" error={fe.demurrageTypeId}>
+          <Select id="rd-demurrageTypeId" value={f.demurrageTypeId} disabled={ro} onChange={set("demurrageTypeId")}>
+            <option value="">Choose</option>{lookups("demurrage_type").map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </Select>
+        </Field>
+        {text("demurrageHours", "Demurrage Hour")}
+        {text("wharfageHours", "Wharfage Hour")}
+        {text("demurrageAmount", "Demurrage Amount")}
+        {text("wharfageAmount", "Wharfage Amount")}
+        <Field label="Company Name" htmlFor="rd-customerId" error={fe.customerId}>
+          <Select id="rd-customerId" value={f.customerId} disabled={ro} onChange={set("customerId")}>
+            {companies.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            {!d && <option value={f.customerId}>{j.customer}</option>}
+          </Select>
+        </Field>
+        <Field label="Company Address" htmlFor="rd-addr"><textarea id="rd-addr" className="min-h-16 w-full rounded-md border border-input bg-muted px-3 py-2 text-sm" value={k?.customerAddress ?? ""} disabled readOnly /></Field>
+        <Field label="Attach CRR Copy In Pdf (Max Size 100 Kb)" htmlFor="rd-crr" error={fe.file}>
+          <Input id="rd-crr" type="file" accept="application/pdf" disabled={ro} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          {k?.crrFile && <button type="button" className="mt-1 text-left text-sm text-primary underline" onClick={() => downloadFile(`/c/${companyId}/handling/jobs/${j.id}/crr`, j.branchId).catch((e) => toast.error(errorMessage(e)))}>View Uploaded PDF</button>}
+        </Field>
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">Demurrage and wharfage here are as the CRR shows them; the amount paid to the railway posts under Admin Charge. The reference number format (RR and 8 digits) is a demo default, pending Rajan&apos;s approval.</p>
+      {edit && (
+        <div className="mt-3 flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => { setF(rackForm(j)); setFile(null); }}>Clear</Button>
+          <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Update Rack</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// A pack weighed in a unit of mass gives the alternate quantity in MT; the server works it out and
+// keeps it, this only shows it while typing.
+const KG: Record<string, string> = { KGS: "1", KG: "1", GMS: "0.001", QTL: "100", TON: "1000", MT: "1000" };
+function altPreview(o: PickOptions | undefined, maker: string, pack: string, qty: string): string | null {
+  const p = o?.manufacturers.find((m) => m.id === maker)?.packs.find((x) => x.id === pack);
+  if (!p || !KG[p.unit] || !qty) return null;
+  const kg = packQuantity(p.quantity, qty);
+  return kg ? convertQuantity(kg, String(Number(KG[p.unit]) / 1000)) : null;
+}
+
+const blankLine = () => ({ id: "", version: 0, itemId: "", manufacturerId: "", packingSizeId: "", batchDate: today(), quantity: "", wagons: "" });
+
+function RackProducts({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
+  const { companyId } = useCompany();
+  const { call, refresh } = useHandlingCall();
+  const [f, setF] = useState(blankLine);
+  const opts = useQuery({
+    queryKey: ["pick-options", companyId, f.itemId],
+    queryFn: ({ signal }) => api<PickOptions>(`/c/${companyId}/pick-options/${f.itemId}`, { signal }),
+    enabled: !!f.itemId,
+  });
+  const save = useMutation({
+    mutationFn: () => call(f.id ? `jobs/${j.id}/products/${f.id}` : `jobs/${j.id}/products`, f.id ? "PUT" : "POST",
+      { ...f, wagons: f.wagons ? Number(f.wagons) : 0 }),
+    onSuccess: () => { toast.success(f.id ? "Product line updated." : "Product line added."); setF(blankLine()); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const del = useMutation({
+    mutationFn: (id: string) => call(`jobs/${j.id}/products/${id}`, "DELETE"),
+    onSuccess: () => { toast.success("Product line removed."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const fe = fieldErrors(save.error);
+  const k = j.rack;
+  const lines = k?.products ?? [];
+  const items = d?.goodsItems ?? [];
+  const alt = altPreview(opts.data, f.manufacturerId, f.packingSizeId, f.quantity);
+  return (
+    <Card className="overflow-x-auto p-3" data-rack-products>
+      <h2 className="mb-2 font-medium">Rack Received Products</h2>
+      {edit && (
+        <div className="mb-3 grid items-start gap-2 sm:grid-cols-2 lg:grid-cols-6">
+          <Field label="Product Name" htmlFor="rp-item" error={fe.itemId}>
+            <Select id="rp-item" value={f.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value, manufacturerId: "", packingSizeId: "" })}>
+              <option value="">Choose</option>{items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>
+            {f.itemId && <MakerSelect itemId={f.itemId} maker={f.manufacturerId || null} pack={f.packingSizeId || null} locked={false} label="Product"
+              onChange={(m, p) => setF({ ...f, manufacturerId: m ?? "", packingSizeId: p ?? "" })} />}
+            {fe.manufacturerId && <p className="mt-1 text-xs text-destructive">{fe.manufacturerId}</p>}
+          </Field>
+          <Field label="Batch No. (date)" htmlFor="rp-batch" error={fe.batchDate}><Input id="rp-batch" type="date" value={f.batchDate} onChange={(e) => setF({ ...f, batchDate: e.target.value })} /></Field>
+          <Field label="Quantity (Unit)" htmlFor="rp-qty" error={fe.quantity}><Input id="rp-qty" inputMode="decimal" placeholder="0.000" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></Field>
+          <Field label="Quantity (A. Unit, MT)" htmlFor="rp-alt"><Input id="rp-alt" value={alt ?? ""} disabled readOnly placeholder={f.packingSizeId ? "On Add" : "Choose the pack"} /></Field>
+          <Field label="No. Of Wagon" htmlFor="rp-wag" error={fe.wagons}><Input id="rp-wag" type="number" value={f.wagons} onChange={(e) => setF({ ...f, wagons: e.target.value })} /></Field>
+          <div className="flex items-end gap-2 pt-5">
+            <Button size="sm" variant="outline" onClick={() => setF(blankLine())}>Clear</Button>
+            <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button>
+          </div>
+        </div>
+      )}
+      <Table>
+        <THead><tr><TH>SNO</TH><TH>Product Name</TH><TH>Batch No.</TH><TH>Quantity (Unit)</TH><TH>Quantity (A. Unit)</TH><TH>No. Of Wagon</TH>{edit && <TH>Action</TH>}</tr></THead>
+        <tbody>
+          {lines.length === 0 ? <TR><TD colSpan={edit ? 7 : 6} className="text-muted-foreground">No product line yet.</TD></TR> : lines.map((l, i) => (
+            <TR key={l.id} data-product-line={i + 1}>
+              <TD>{i + 1}</TD>
+              <TD>{l.item}{(l.manufacturer || l.pack) && <div className="text-xs text-muted-foreground">{[l.manufacturer, l.pack].filter(Boolean).join(" · ")}</div>}</TD>
+              <TD>{dmy(l.batchDate)}</TD><TD className="tabular-nums">{l.quantity}</TD><TD className="tabular-nums">{l.altQuantity ?? "—"}</TD><TD className="tabular-nums">{l.wagons}</TD>
+              {edit && <TD>
+                <div className="flex gap-1">
+                  <Button size="icon-sm" variant="ghost" aria-label={`Edit line ${i + 1}`} onClick={() => setF({ id: l.id, version: l.version, itemId: l.itemId, manufacturerId: l.manufacturerId ?? "", packingSizeId: l.packingSizeId ?? "",
+                    batchDate: l.batchDate, quantity: l.quantity, wagons: String(l.wagons) })}><Pencil /></Button>
+                  <Button size="icon-sm" variant="ghost" aria-label={`Delete line ${i + 1}`} loading={del.isPending} onClick={() => del.mutate(l.id)}><Trash2 /></Button>
+                </div>
+              </TD>}
+            </TR>
+          ))}
+          {lines.length > 0 && k && (
+            <TR data-product-total><TD colSpan={3} className="font-medium">Grand Total</TD><TD className="tabular-nums font-medium">{k.productTotal.quantity}</TD>
+              <TD className="tabular-nums font-medium">{k.productTotal.altQuantity}</TD><TD className="tabular-nums font-medium">{k.productTotal.wagons}</TD>{edit && <TD />}</TR>
+          )}
+        </tbody>
+      </Table>
+    </Card>
   );
 }
 
