@@ -67,6 +67,8 @@ describe("sales invoice line master fields", () => {
     const u = userEvent.setup();
     show();
     const desc = await screen.findByLabelText("Line 1 description");
+    expect(screen.queryByRole("button", { name: "Pick from stock" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Line 1 choose from stock" })).toBeTruthy();
     expect((screen.getByLabelText("Line 1 HSN or SAC code") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).disabled).toBe(true);
     await u.click(desc);

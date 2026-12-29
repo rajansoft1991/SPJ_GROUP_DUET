@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Boxes, Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
+import { Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -239,17 +239,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   // Duet D2.4: pick an item from the branch's stock on the invoice date (Cursor's product-stock read).
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<string | null>(null);
   const addPicked = async (p: Picked) => {
     try {
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+      const patch = { itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
         altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
         manufacturerId: p.manufacturerId, packId: p.packId };
-      setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
-      setPicking(false);
+      setLines((ls) => picking ? ls.map((l) => (l.key === picking ? { ...l, ...patch } : l)) : [...ls.filter((l) => l.itemId || l.description), { ...blankLine(), ...patch }]);
+      setPicking(null);
     } catch (e) {
       toast.error(e instanceof Error && !(e instanceof ApiError) ? e.message : errorMessage(e));
     }
@@ -567,10 +567,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           description="Pick an item or type a description. Amounts are before tax; the totals below add it."
           action={challanId ? undefined :
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
-                <Boxes />
-                Pick from stock
-              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
                 <Plus />
                 Add line
@@ -584,23 +580,23 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           </p>
         )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
-        {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
+        {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(null)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[72rem] text-sm">
-            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+            <thead className="text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-8 px-2 py-2 font-medium">#</th>
-                <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Unit</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Alt unit</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
+                <th className="w-8 px-2 py-2 text-center font-medium">#</th>
+                <th className="px-2 py-2 text-center font-medium">Item or description</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">HSN/SAC</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Unit</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Alt unit</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">{taxRateHeading(invoiceDate)}</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">{withTaxHeading(invoiceDate)}</th>
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -610,15 +606,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               {lines.map((l, i) => {
                 const a = amounts[i];
                 const cell = "h-9 px-2 text-[0.8125rem]";
+                const locked = "disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100";
                 return (
                   <tr key={l.key} className="border-t align-top">
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-1.5">
+                      <div className="flex items-start gap-1">
                       <Lookup<ItemOption>
                         module="sales"
                         id={`line-${l.key}-desc`}
                         ariaLabel={`Line ${i + 1} description`}
-                        className={cell}
+                        className={cn(cell, "min-w-0 flex-1")}
                         placeholder="Search items or type a description"
                         value={l.description}
                         disabled={l.challanLineNo != null}
@@ -639,6 +637,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           </>
                         )}
                       />
+                      {l.challanLineNo == null && (
+                        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!branchId} aria-label={`Line ${i + 1} choose from stock`} onClick={() => setPicking(l.key)}>
+                          Choose
+                        </Button>
+                      )}
+                      </div>
                       <CellError text={lineError(i, "description")} />
                       {l.itemId && (
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={!!l.makerLocked} label={`Line ${i + 1}`}
@@ -649,7 +653,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} HSN or SAC code`}
-                        className={cn(cell, "font-mono")}
+                        className={cn(cell, locked, "font-mono")}
                         inputMode="numeric"
                         maxLength={8}
                         value={l.hsn}
@@ -676,7 +680,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} unit`}
-                        className={cn(cell, "uppercase")}
+                        className={cn(cell, locked, "uppercase")}
                         maxLength={8}
                         value={l.unit}
                         disabled={!!l.itemId || !l.description.trim()}
@@ -688,7 +692,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} alternate quantity`}
-                        className={cn(cell, "text-right tabular-nums")}
+                        className={cn(cell, locked, "text-right tabular-nums")}
                         inputMode="decimal"
                         value={l.altQty}
                         disabled={!l.altFactor}
@@ -703,7 +707,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} alternate unit`}
-                        className={cn(cell, "uppercase")}
+                        className={cn(cell, locked, "uppercase")}
                         value={l.altUnit}
                         disabled
                       />
@@ -738,7 +742,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Select
                         aria-label={`Line ${i + 1} ${taxRateHeading(invoiceDate)} rate`}
-                        className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
+                        className="[&_select]:h-9 [&_select]:text-[0.8125rem] [&_select:disabled]:bg-muted [&_select:disabled]:text-muted-foreground [&_select:disabled]:opacity-100"
                         value={l.gstRate}
                         disabled={!!l.itemId || !l.description.trim()}
                         aria-invalid={!!lineError(i, "gstRate")}
