@@ -83,6 +83,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/parties", h.createParty)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/agreements", h.createAgreement)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/masters/{kind}/{id}/active", h.setActive)
+		r.With(requireAny(ResSetup, ResOrder, ResStock, ResBill)).Get("/choices", h.choices)
 		// Stock in
 		r.With(authz.Require(ResStock, authz.View)).Get("/receipts", h.listReceipts)
 		r.With(authz.Require(ResStock, authz.Create)).Post("/receipts", h.createReceipt)
@@ -116,6 +117,24 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/reconciliation", h.reconciliation)
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/register", h.register)
 	})
+}
+
+// requireAny lets a request through when the user may view any of the resources somewhere: the
+// voucher screens need the masters as choice lists without the right to keep the masters.
+func requireAny(resources ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s := authz.ScopeFrom(r.Context()); s != nil && s.Perms != nil {
+				for _, res := range resources {
+					if all, ids := s.Perms.Branches(res, authz.View); all || len(ids) > 0 {
+						next.ServeHTTP(w, r)
+						return
+					}
+				}
+			}
+			httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+		})
+	}
 }
 
 type activeKey struct{}
@@ -188,11 +207,18 @@ var errStateChanged = &httpx.Problem{Status: http.StatusConflict, Code: "module_
 // tx runs fn scoped to the company and to the branches the user may act at that also have the
 // module on, under the module's lock, so a switch-off and this request run one after the other.
 func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) error {
-	all, ids := q.perms.Branches(res, a)
+	return h.txAny(q, []string{res}, a, fn)
+}
+
+// txAny is tx over the branches where the user holds the action on any of the resources.
+func (h *Handler) txAny(q *req, resources []string, a authz.Action, fn func(pgx.Tx) error) error {
 	var on []uuid.UUID
 	for b := range q.active {
-		if all || contains(ids, b) {
-			on = append(on, b)
+		for _, res := range resources {
+			if all, ids := q.perms.Branches(res, a); all || contains(ids, b) {
+				on = append(on, b)
+				break
+			}
 		}
 	}
 	if len(on) == 0 {
@@ -330,21 +356,26 @@ func q3(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
 
 func dmy(t time.Time) string { return t.Format("02/01/2006") }
 
-// nextNo gives the next voucher number of a kind at a branch: <branch code>/<kind>/<n>, one at a time.
-func nextNo(q *req, tx pgx.Tx, branch uuid.UUID, kind, table, column string) (string, error) {
-	if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-no:' || $1::text || ':' || $2, 0))`, branch, kind); err != nil {
+// nextNo gives the next voucher number of a kind at a branch in the voucher's financial year,
+// <branch code>/<tag>/<FY>/<n>, one at a time. The tags (WR receipt, GP gate pass, LC lifting
+// certificate, PK packing slip, WA adjustment) avoid Common's voucher types (PS is a POS sale, SA a
+// stock adjustment of the company's own goods); the 16-character form waits for Common's registry
+// to list them (Cursor handoff C-NUM-3).
+func nextNo(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day time.Time) (string, error) {
+	if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-no:' || $1::text || ':' || $2, 0))`, branch, tag); err != nil {
 		return "", err
 	}
 	var code string
-	if err := tx.QueryRow(q.ctx, `SELECT code FROM branches WHERE id = $1`, branch).Scan(&code); err != nil {
+	var start int
+	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&code, &start); err != nil {
 		return "", err
 	}
+	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, tax.FiscalYear(day, start))
 	var n int
-	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT count(*) + 1 FROM %s WHERE branch_id = $1`, table), branch).Scan(&n); err != nil {
+	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT count(*) + 1 FROM %s WHERE branch_id = $1 AND starts_with(%s, $2)`, table, column), branch, prefix).Scan(&n); err != nil {
 		return "", err
 	}
-	_ = column
-	return fmt.Sprintf("%s/%s/%d", code, kind, n), nil
+	return fmt.Sprintf("%s%d", prefix, n), nil
 }
 
 // offGuard keeps the module on while a company still holds a principal's goods or has an open gate
@@ -405,6 +436,8 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 // duplicateField says which field repeats an existing record, by the unique index it hit.
 func duplicateField(constraint string) fieldErrors {
 	switch constraint {
+	case "cnf_receipts_doc_key":
+		return fieldErrors{"sourceDoc": "A receipt of this principal on this document (challan or transfer note) is already saved; cancel it to enter it again."}
 	case "cnf_orders_no_key":
 		return fieldErrors{"orderNo": "This principal's order number is already entered."}
 	case "cnf_agreements_branch_id_principal_id_valid_from_key":

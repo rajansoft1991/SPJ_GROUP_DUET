@@ -74,10 +74,12 @@ func TestCNFWarehouse(t *testing.T) {
 
 	// Stock in: 100 MT the H&T truck brought (named as text: the two modules share no table).
 	rcpt := w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": urea, "receiptDate": day(-5),
-		"quantity": "100", "bags": 2222, "source": "H&T rake 1, challan CH-SYN-1", "truckNo": "jh01aa0001", "receivedBy": "Synthetic in-charge"})
-	if no := w.field(rcpt, "receiptNo"); no != "DIBR/CR/1" {
+		"quantity": "100", "bags": 2222, "source": "H&T rake 1, challan CH-SYN-1", "sourceDoc": "CH-SYN-1", "truckNo": "jh01aa0001", "receivedBy": "Synthetic in-charge"})
+	if no := w.field(rcpt, "receiptNo"); !strings.HasPrefix(no, "DIBR/WR/") || !strings.HasSuffix(no, "/1") {
 		t.Fatalf("receipt number %s", no)
 	}
+	refuse(422, "already saved", "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": urea, "receiptDate": day(-5),
+		"quantity": "100", "source": "H&T rake 1 again", "sourceDoc": "ch-syn-1", "receivedBy": "Synthetic in-charge"})
 	refuse(422, "godown in-charge", "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": urea, "receiptDate": day(-5),
 		"quantity": "1", "source": "Unsigned"})
 	want("100.000", "100.000")
@@ -208,17 +210,36 @@ func TestCNFWarehouse(t *testing.T) {
 	w.must(201, "POST", base+"/gate-passes/"+c+"/packing-slips", map[string]any{"psDate": day(-1), "quantity": "10", "loadedBy": "Synthetic gang"}) // the goods are still there
 	refuse(422, "physical stock of this product is 0.000", "POST", base+"/gate-passes/"+a+"/packing-slips", map[string]any{"psDate": day(-1), "quantity": "1", "loadedBy": "Gang"})
 
+	// A backdated voucher cannot take the stock below zero on its own date: MOP arrives on day -1, so a
+	// certificate dated day -2 is refused even though today's stock covers it. Bags stay within the gate pass.
+	mop := w.field(w.must(201, "POST", base+"/products", map[string]any{"principalId": pr, "code": "MOP50", "name": "Synthetic MOP 50 kg", "bagKg": "50"}), "id")
+	o3 := w.field(w.must(201, "POST", base+"/orders", map[string]any{"branchId": br, "principalId": pr, "orderNo": "SO-SYN-3", "orderDate": day(-3),
+		"partyId": party, "productId": mop, "quantity": "5"}), "id")
+	gpMop := w.field(w.must(201, "POST", base+"/gate-passes", map[string]any{"orderId": o3, "godownId": gd, "gpDate": day(-3), "truckNo": "BR02MOP", "quantity": "5", "bags": 100}), "id")
+	w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": mop, "receiptDate": day(-1),
+		"quantity": "5", "bags": 100, "source": "Principal's transfer note STN-SYN-3", "receivedBy": "Synthetic in-charge"})
+	refuse(422, "book stock of this product is 0.000 MT on", "POST", base+"/gate-passes/"+gpMop+"/liftings", map[string]any{"lcDate": day(-2), "quantity": "5"})
+	refuse(422, "100 bags left", "POST", base+"/gate-passes/"+gpMop+"/packing-slips", map[string]any{"psDate": day(-1), "quantity": "5", "bags": 101, "loadedBy": "Gang"})
+	w.must(201, "POST", base+"/gate-passes/"+gpMop+"/liftings", map[string]any{"lcDate": day(-1), "quantity": "5", "bags": 100})
+	w.must(201, "POST", base+"/gate-passes/"+gpMop+"/packing-slips", map[string]any{"psDate": day(-1), "quantity": "5", "bags": 100, "loadedBy": "Gang"})
+	// A gate clerk's screens read the masters as choices, without the masters page's agreements.
+	var ch map[string]any
+	get(base+"/choices", &ch)
+	if _, ok := ch["agreements"]; ok || ch["godowns"] == nil {
+		t.Fatalf("choices: %v", ch)
+	}
+
 	// Fee bill: receipts at 40 a tonne (110 MT), certificates at 60 a tonne (60 + 10 MT), GST 18%.
 	var pv struct {
 		Lines   []struct{ Kind, Quantity, Amount string }
 		Taxable string
 	}
 	get(base+"/bills/preview?branchId="+br+"&principalId="+pr+"&periodFrom="+day(-30)+"&periodTo="+day(0), &pv)
-	if pv.Taxable != "8600.00" || len(pv.Lines) != 2 {
+	if pv.Taxable != "9100.00" || len(pv.Lines) != 2 { // + MOP 5 MT received (200) and dispatched (300)
 		t.Fatalf("bill preview: %+v", pv)
 	}
 	bill := w.must(201, "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)})
-	if total := w.field(bill, "total"); total != "10148.00" {
+	if total := w.field(bill, "total"); total != "10738.00" {
 		t.Fatalf("bill total %s", total)
 	}
 	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'posted' AND notes LIKE 'Warehouse (C&F) handling fee%'`); n != 1 {
@@ -228,6 +249,20 @@ func TestCNFWarehouse(t *testing.T) {
 		t.Fatalf("fee invoice journal entries: %d", n)
 	}
 	refuse(409, "Nothing of Synthetic Fertilisers Ltd is left to bill", "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)})
+	// An entry dated in the billed period but entered late is taken by the next bill, not lost.
+	w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": mop, "receiptDate": day(-10),
+		"quantity": "2", "source": "Late synthetic challan", "receivedBy": "Synthetic in-charge"})
+	var late struct {
+		Lines []struct {
+			Kind    string
+			Earlier int
+		}
+		Taxable string
+	}
+	get(base+"/bills/preview?branchId="+br+"&principalId="+pr+"&periodFrom="+day(0)+"&periodTo="+day(0), &late)
+	if late.Taxable != "80.00" || len(late.Lines) != 1 || late.Lines[0].Earlier != 1 {
+		t.Fatalf("late entry preview: %+v", late)
+	}
 	refuse(409, "on a fee bill", "POST", base+"/liftings/"+w.field([]byte(`{"x":"`+lastLC(t, w, gp4)+`"}`), "x")+"/cancel", map[string]any{"reason": "Synthetic"})
 	refuse(422, "Fees are billed up to", "POST", base+"/agreements", map[string]any{"branchId": br, "principalId": pr, "validFrom": day(-1), "receiptRate": "45", "dispatchRate": "65", "itemId": feeItem})
 
@@ -246,7 +281,7 @@ func TestCNFWarehouse(t *testing.T) {
 	for _, x := range reg {
 		kinds[x.Kind]++
 	}
-	if kinds["Stock receipt"] != 2 || kinds["Stock adjustment"] != 1 || kinds["Packing slip"] < 5 || kinds["Lifting certificate"] < 6 {
+	if kinds["Stock receipt"] != 4 || kinds["Stock adjustment"] != 1 || kinds["Packing slip"] < 5 || kinds["Lifting certificate"] < 6 {
 		t.Fatalf("register: %v", kinds)
 	}
 }

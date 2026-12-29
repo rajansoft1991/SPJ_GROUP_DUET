@@ -322,7 +322,7 @@ func (h *Handler) reconciliation(w http.ResponseWriter, r *http.Request) {
 			t.quantity::text AS quantity, t.lifted::text AS lifted, t.packed::text AS packed,
 			CASE WHEN t.lifted > t.packed THEN 'physical' ELSE 'lc' END AS pending,
 			abs(t.lifted - t.packed)::text AS difference,
-			(CURRENT_DATE - t.gp_date) AS "ageDays",
+			((now() AT TIME ZONE 'Asia/Kolkata')::date - t.gp_date) AS "ageDays",
 			t."lastLc", t."lastPs"
 			FROM (SELECT x.id, x.gp_no AS "gpNo", to_char(x.gp_date, 'YYYY-MM-DD') AS "gpDate", x.gp_date, x.status, o.order_no AS "orderNo", p.name AS principal,
 			        pa.name AS party, pr.name AS product, g.name AS godown, x.truck_no AS "truckNo", x.quantity,

@@ -142,6 +142,8 @@ CREATE TABLE cnf_receipts (
   FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id)
 );
 CREATE UNIQUE INDEX cnf_receipts_no_key ON cnf_receipts (company_id, receipt_no);
+-- One live receipt of a principal on one document (an H&T challan, the principal's transfer note).
+CREATE UNIQUE INDEX cnf_receipts_doc_key ON cnf_receipts (principal_id, upper(source_doc)) WHERE cancelled_at IS NULL AND source_doc IS NOT NULL;
 
 -- The principal's sale order (delivery order): goods to go to its party.
 CREATE TABLE cnf_orders (

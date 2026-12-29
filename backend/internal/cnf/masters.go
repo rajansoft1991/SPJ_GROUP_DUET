@@ -281,11 +281,20 @@ func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// setup lists the masters for the screens.
+// setup lists the masters for the masters page.
 func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
+	h.masterLists(w, r, []string{ResSetup}, true)
+}
+
+// choices lists the masters the voucher screens choose from, for anyone who may view any warehouse page.
+func (h *Handler) choices(w http.ResponseWriter, r *http.Request) {
+	h.masterLists(w, r, []string{ResSetup, ResOrder, ResStock, ResBill}, false)
+}
+
+func (h *Handler) masterLists(w http.ResponseWriter, r *http.Request, resources []string, full bool) {
 	q := begin(r)
 	out := map[string]any{}
-	err := h.tx(q, ResSetup, authz.View, func(tx pgx.Tx) error {
+	err := h.txAny(q, resources, authz.View, func(tx pgx.Tx) error {
 		lists := []struct{ key, sql string }{
 			{"branches", `SELECT b.id, b.code, b.name FROM branches b JOIN plugin_branches p ON p.branch_id = b.id AND p.code = 'cnf' AND p.enabled WHERE b.company_id = $1 ORDER BY b.code`},
 			{"principals", `SELECT p.id, p.code, p.name, p.customer_id AS "customerId", c.name AS "customerName", p.is_active AS active FROM cnf_principals p JOIN customers c ON c.id = p.customer_id WHERE p.company_id = $1 ORDER BY p.code`},
@@ -297,6 +306,9 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 				FROM cnf_agreements a JOIN items i ON i.id = a.item_id WHERE a.company_id = $1 ORDER BY a.valid_from DESC`},
 			{"customers", `SELECT id, code, name FROM customers WHERE company_id = $1 AND is_active ORDER BY name`},
 			{"serviceItems", `SELECT id, code, name, hsn_code AS hsn FROM items WHERE company_id = $1 AND kind = 'service' AND is_active ORDER BY name`},
+		}
+		if !full { // agreements, customers and service items are for the masters page only
+			lists = lists[:5]
 		}
 		for _, l := range lists {
 			rows, err := tx.Query(q.ctx, l.sql, q.company)

@@ -69,10 +69,14 @@ them to the principal's dealers. The stock is never the agent's; the agent earns
 
 - Fee basis: receipt handling and dispatch handling a tonne, from an agreement with a start date; the
   dispatch fee is on LC quantity (what the principal recognises). Storage rent is not billed yet.
-- Numbers: receipt `<branch>/CR/<n>`, gate pass `<branch>/GP/<n>`, LC `<branch>/LC/<n>`, packing slip
-  `<branch>/PS/<n>`, adjustment `<branch>/SA/<n>`.
-- Stock is checked on today's balance (not day by day); backdated entries are allowed to the order or
-  gate pass date.
+- Numbers: `<branch>/<tag>/<FY>/<n>`, a series per branch, tag and financial year: WR receipt, GP gate
+  pass, LC lifting certificate, PK packing slip, WA adjustment (PS and SA are Common's POS sale and
+  stock adjustment, so they are not used here).
+- Stock is checked day by day: a voucher, however backdated, cannot take either stock below zero on its
+  own date or any later day.
+- A receipt on a document (H&T challan, transfer note) already received for the principal is refused.
+- A fee bill takes every unbilled entry up to its last day, so an entry entered late into an already
+  billed period goes on the next bill (the preview counts these).
 - Products carry the bag weight (kg) of the principal; quantities are MT with bags beside them.
 
 ## 5. Common dependencies (Cursor's side)
@@ -80,3 +84,6 @@ them to the principal's dealers. The stock is never the agent's; the agent earns
 - C-INV-1: the fee invoice repeats H&T's plug-in invoice helper (sales invoice insert, numbering, ledger
   post); a shared plug-in invoice helper in Common would serve both.
 - C-SRC-2: no journal source of its own is needed (the goods post nothing).
+- C-NUM-3: Common's voucher type registry (codes.VoucherTypes) has no WR, GP, LC, PK or WA; until it
+  lists them the module keeps its tagged numbers, which codes.RewriteLegacy can convert to the
+  16-character form after the cut-over.

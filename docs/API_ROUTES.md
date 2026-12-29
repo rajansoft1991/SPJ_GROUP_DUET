@@ -12,14 +12,14 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-712 routes are registered under /api/v1; 21 are in the contract. 47 frontend call sites name a path whose module could not be worked out and are not checked.
+713 routes are registered under /api/v1; 21 are in the contract. 47 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 69 | 0 | 63 |
 | c/business-modules | 4 | 0 | 2 |
-| c/cnf | 33 | 0 | 18 |
+| c/cnf | 34 | 0 | 19 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
@@ -132,6 +132,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/cnf/bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/cnf/cnf.tsx |
 | POST | `/c/{companyID}/cnf/bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/cnf/cnf.tsx |
 | GET | `/c/{companyID}/cnf/bills/preview` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/cnf/choices` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/cnf/cnf.tsx |
 | GET | `/c/{companyID}/cnf/gate-passes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/cnf/cnf.tsx |
 | POST | `/c/{companyID}/cnf/gate-passes` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/cnf/cnf.tsx |
 | GET | `/c/{companyID}/cnf/gate-passes/{id}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |

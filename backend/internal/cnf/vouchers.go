@@ -2,6 +2,7 @@ package cnf
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ func (h *Handler) createReceipt(w http.ResponseWriter, r *http.Request) {
 		if err := lockStock(q, tx, godown, product); err != nil {
 			return err
 		}
-		no, err := nextNo(q, tx, branch, "CR", "cnf_receipts", "receipt_no")
+		no, err := nextNo(q, tx, branch, "WR", "cnf_receipts", "receipt_no", day)
 		if err != nil {
 			return err
 		}
@@ -154,8 +155,9 @@ func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
 		var qtyT string
 		var cancelled *time.Time
 		var billed *uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id FROM cnf_receipts WHERE id = $1`, id).
-			Scan(&branch, &godown, &product, &no, &qtyT, &cancelled, &billed); err != nil {
+		var rday time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id, receipt_date FROM cnf_receipts WHERE id = $1`, id).
+			Scan(&branch, &godown, &product, &no, &qtyT, &cancelled, &billed, &rday); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Approve, branch) {
@@ -170,14 +172,18 @@ func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
 		if err := lockStock(q, tx, godown, product); err != nil {
 			return err
 		}
-		book, phys, err := stockNow(q, tx, godown, product)
+		book, err := minFrom(q, tx, godown, product, "book", rday)
+		if err != nil {
+			return err
+		}
+		phys, err := minFrom(q, tx, godown, product, "physical", rday)
 		if err != nil {
 			return err
 		}
 		qty := mustQty(qtyT)
 		if book < qty || phys < qty {
 			return problem(http.StatusConflict, "stock_used",
-				"Part of this receipt has already gone out (book stock "+q3(book)+" MT, physical "+q3(phys)+" MT, receipt "+q3(qty)+" MT). Cancel the lifting certificates or packing slips after it first, or record a stock adjustment.")
+				"Part of this receipt has already gone out (lowest book stock since it "+q3(book)+" MT, physical "+q3(phys)+" MT, receipt "+q3(qty)+" MT). Cancel the lifting certificates or packing slips after it first, or record a stock adjustment.")
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, why); err != nil {
 			return err
@@ -377,7 +383,7 @@ func (h *Handler) createGatePass(w http.ResponseWriter, r *http.Request) {
 		if left := mustQty(orderQtyT) - used; qty > left {
 			return fieldErrors{"quantity": "The order has " + q3(left) + " MT left to issue."}
 		}
-		no, err := nextNo(q, tx, branch, "GP", "cnf_gate_passes", "gp_no")
+		no, err := nextNo(q, tx, branch, "GP", "cnf_gate_passes", "gp_no", day)
 		if err != nil {
 			return err
 		}
@@ -557,7 +563,7 @@ func (h *Handler) createLifting(w http.ResponseWriter, r *http.Request) {
 	if in.InvoiceNo != "" && !textLen(in.InvoiceNo, 1, 40) {
 		f["invoiceNo"] = "Up to 40 characters."
 	}
-	h.out(w, r, f, "lifting", day, qty, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
+	h.out(w, r, f, "lifting", day, qty, bags, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
 		var id uuid.UUID
 		err := tx.QueryRow(q.ctx, `INSERT INTO cnf_liftings (company_id, branch_id, lc_no, gate_pass_id, lc_date, quantity, bags, invoice_no, eway_bill_no, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10) RETURNING id`,
@@ -581,7 +587,7 @@ func (h *Handler) createPackingSlip(w http.ResponseWriter, r *http.Request) {
 	if !textLen(in.LoadedBy, 2, 80) {
 		f["loadedBy"] = "Give the name of who loaded the truck (gang or godown staff)."
 	}
-	h.out(w, r, f, "packing", day, qty, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
+	h.out(w, r, f, "packing", day, qty, bags, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
 		var id uuid.UUID
 		err := tx.QueryRow(q.ctx, `INSERT INTO cnf_packing_slips (company_id, branch_id, ps_no, gate_pass_id, ps_date, quantity, bags, loaded_by, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9) RETURNING id`,
@@ -592,7 +598,7 @@ func (h *Handler) createPackingSlip(w http.ResponseWriter, r *http.Request) {
 
 // out takes goods out against a gate pass: a lifting certificate from the book stock, a packing slip
 // from the physical stock. Neither goes past the gate pass's quantity or below zero on its own stock.
-func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kind string, day time.Time, qty int64,
+func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kind string, day time.Time, qty int64, bags *int,
 	insert func(*req, pgx.Tx, uuid.UUID, gpRow, string) (uuid.UUID, error)) {
 	gp, err := urlID(r)
 	if err != nil {
@@ -605,7 +611,7 @@ func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kin
 	}
 	dateField, label, stockName, code, table, col := "lcDate", "lifting certificate", "book", "LC", "cnf_liftings", "lc_no"
 	if kind == "packing" {
-		dateField, label, stockName, code, table, col = "psDate", "packing slip", "physical", "PS", "cnf_packing_slips", "ps_no"
+		dateField, label, stockName, code, table, col = "psDate", "packing slip", "physical", "PK", "cnf_packing_slips", "ps_no"
 	}
 	q := begin(r)
 	var out struct {
@@ -641,18 +647,26 @@ func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kin
 		if err := lockStock(q, tx, g.godown, g.product); err != nil {
 			return err
 		}
-		book, phys, err := stockNow(q, tx, g.godown, g.product)
+		have, err := minFrom(q, tx, g.godown, g.product, stockName, day)
 		if err != nil {
 			return err
 		}
-		have := book
-		if kind == "packing" {
-			have = phys
-		}
 		if qty > have {
-			return fieldErrors{"quantity": "The godown's " + stockName + " stock of this product is " + q3(have) + " MT."}
+			return fieldErrors{"quantity": "The godown's " + stockName + " stock of this product is " + q3(have) + " MT on " + dmy(day) + " or a later day."}
 		}
-		no, err := nextNo(q, tx, g.branch, code, table, col)
+		// Bags too: not past the gate pass's bags, when it gives them.
+		if bags != nil {
+			var gpBags *int
+			var doneBags int
+			if err := tx.QueryRow(q.ctx, `SELECT bags, (SELECT COALESCE(sum(bags), 0) FROM `+table+` WHERE gate_pass_id = $1 AND cancelled_at IS NULL)::int
+				FROM cnf_gate_passes WHERE id = $1`, gp).Scan(&gpBags, &doneBags); err != nil {
+				return err
+			}
+			if gpBags != nil && doneBags+*bags > *gpBags {
+				return fieldErrors{"bags": fmt.Sprintf("The gate pass has %d bags left for a %s.", *gpBags-doneBags, label)}
+			}
+		}
+		no, err := nextNo(q, tx, g.branch, code, table, col, day)
 		if err != nil {
 			return err
 		}
@@ -791,19 +805,15 @@ func (h *Handler) createAdjustment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if in.Kind == "shortage" {
-			book, phys, err := stockNow(q, tx, godown, product)
+			have, err := minFrom(q, tx, godown, product, in.Side, day)
 			if err != nil {
 				return err
 			}
-			have := phys
-			if in.Side == "book" {
-				have = book
-			}
 			if qty > have {
-				return fieldErrors{"quantity": "The godown's " + in.Side + " stock of this product is " + q3(have) + " MT."}
+				return fieldErrors{"quantity": "The godown's " + in.Side + " stock of this product is " + q3(have) + " MT on " + dmy(day) + " or a later day."}
 			}
 		}
-		no, err := nextNo(q, tx, branch, "SA", "cnf_adjustments", "adj_no")
+		no, err := nextNo(q, tx, branch, "WA", "cnf_adjustments", "adj_no", day)
 		if err != nil {
 			return err
 		}
@@ -838,8 +848,9 @@ func (h *Handler) cancelAdjustment(w http.ResponseWriter, r *http.Request) {
 		var branch, godown, product uuid.UUID
 		var no, side, kind, qtyT string
 		var cancelled *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, adj_no, side, kind, quantity::text, cancelled_at FROM cnf_adjustments WHERE id = $1`, id).
-			Scan(&branch, &godown, &product, &no, &side, &kind, &qtyT, &cancelled); err != nil {
+		var aday time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, adj_no, side, kind, quantity::text, cancelled_at, adj_date FROM cnf_adjustments WHERE id = $1`, id).
+			Scan(&branch, &godown, &product, &no, &side, &kind, &qtyT, &cancelled, &aday); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Approve, branch) {
@@ -852,16 +863,12 @@ func (h *Handler) cancelAdjustment(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if kind == "excess" { // taking an excess back lowers the stock
-			book, phys, err := stockNow(q, tx, godown, product)
+			have, err := minFrom(q, tx, godown, product, side, aday)
 			if err != nil {
 				return err
 			}
-			have := phys
-			if side == "book" {
-				have = book
-			}
 			if mustQty(qtyT) > have {
-				return problem(http.StatusConflict, "stock_used", "The "+side+" stock is "+q3(have)+" MT now, less than this excess; it has already gone out.")
+				return problem(http.StatusConflict, "stock_used", "The "+side+" stock falls to "+q3(have)+" MT on or after "+dmy(aday)+", less than this excess; it has already gone out.")
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE cnf_adjustments SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, why); err != nil {

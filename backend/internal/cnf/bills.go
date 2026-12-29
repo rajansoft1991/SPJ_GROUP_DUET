@@ -23,6 +23,8 @@ import (
 // shared invoice series and ledger engine. Receipts are billed at the agreement's receipt fee a tonne
 // and lifting certificates (what the principal recognises as gone) at its dispatch fee, each at the
 // agreement in force on its own date. Each receipt and certificate is billed once: the bill marks them.
+// An entry dated in an earlier, already billed period (entered late) is not lost: the next bill takes
+// every unbilled entry up to its last day, and the preview counts the late ones.
 
 type feeLine struct {
 	Kind      string `json:"kind"` // receipt or dispatch
@@ -31,6 +33,7 @@ type feeLine struct {
 	ValidFrom string `json:"agreementFrom"`
 	Quantity  string `json:"quantity"`
 	Entries   int    `json:"entries"`
+	Earlier   int    `json:"earlier"` // entries dated before the period, entered late and not yet billed
 	Rate      string `json:"rate"`
 	Amount    string `json:"amount"`
 	qty, rate int64
@@ -62,10 +65,10 @@ func readBillReq(get func(string) string) (billReq, fieldErrors) {
 
 const feeEntries = `WITH e AS (
 	SELECT 'receipt' AS kind, x.id, x.receipt_date AS day, x.quantity FROM cnf_receipts x
-	 WHERE x.branch_id = $1 AND x.principal_id = $2 AND x.cancelled_at IS NULL AND x.bill_id IS NULL AND x.receipt_date BETWEEN $3 AND $4
+	 WHERE x.branch_id = $1 AND x.principal_id = $2 AND x.cancelled_at IS NULL AND x.bill_id IS NULL AND x.receipt_date <= $4 AND $3::date IS NOT NULL
 	UNION ALL
 	SELECT 'dispatch', l.id, l.lc_date, l.quantity FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
-	 WHERE l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date BETWEEN $3 AND $4
+	 WHERE l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date <= $4
 ), ea AS (
 	SELECT e.*, a.id AS agreement, a.item_id, a.valid_from, CASE e.kind WHEN 'receipt' THEN a.receipt_rate ELSE a.dispatch_rate END AS rate
 	  FROM e LEFT JOIN LATERAL (SELECT * FROM cnf_agreements WHERE branch_id = $1 AND principal_id = $2 AND valid_from <= e.day ORDER BY valid_from DESC LIMIT 1) a ON true
@@ -79,7 +82,7 @@ func feeLines(q *req, tx pgx.Tx, b billReq) ([]feeLine, error) {
 	if first != nil {
 		return nil, problem(http.StatusConflict, "no_agreement", "No fee agreement with this principal covers "+dmy(*first)+"; add one in Warehouse masters first.")
 	}
-	rows, err := tx.Query(q.ctx, feeEntries+` SELECT kind, agreement, item_id, to_char(valid_from, 'YYYY-MM-DD'), (sum(quantity) * 1000)::bigint, count(*)::int, (rate * 100)::bigint
+	rows, err := tx.Query(q.ctx, feeEntries+` SELECT kind, agreement, item_id, to_char(valid_from, 'YYYY-MM-DD'), (sum(quantity) * 1000)::bigint, count(*)::int, count(*) FILTER (WHERE day < $3)::int, (rate * 100)::bigint
 		FROM ea GROUP BY kind, agreement, item_id, valid_from, rate ORDER BY valid_from, kind DESC`, b.branch, b.principal, b.from, b.to)
 	if err != nil {
 		return nil, err
@@ -88,7 +91,7 @@ func feeLines(q *req, tx pgx.Tx, b billReq) ([]feeLine, error) {
 	var out []feeLine
 	for rows.Next() {
 		var l feeLine
-		if err := rows.Scan(&l.Kind, &l.Agreement, &l.item, &l.ValidFrom, &l.qty, &l.Entries, &l.rate); err != nil {
+		if err := rows.Scan(&l.Kind, &l.Agreement, &l.item, &l.ValidFrom, &l.qty, &l.Entries, &l.Earlier, &l.rate); err != nil {
 			return nil, err
 		}
 		l.Quantity, l.Rate = q3(l.qty), money(l.rate)
@@ -197,12 +200,12 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET bill_id = $5 WHERE branch_id = $1 AND principal_id = $2 AND cancelled_at IS NULL AND bill_id IS NULL AND receipt_date BETWEEN $3 AND $4`,
+		if _, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET bill_id = $5 WHERE branch_id = $1 AND principal_id = $2 AND cancelled_at IS NULL AND bill_id IS NULL AND receipt_date <= $4 AND $3::date IS NOT NULL`,
 			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE cnf_liftings l SET bill_id = $5 FROM cnf_gate_passes gp JOIN cnf_orders o ON o.id = gp.order_id
-			WHERE gp.id = l.gate_pass_id AND l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date BETWEEN $3 AND $4`,
+			WHERE gp.id = l.gate_pass_id AND l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date <= $4 AND $3::date IS NOT NULL`,
 			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
 			return err
 		}
@@ -291,6 +294,9 @@ func postFee(q *req, tx pgx.Tx, bill uuid.UUID, b billReq, customer uuid.UUID, f
 			what = "Dispatch handling (lifting certificates)"
 		}
 		x.desc = fmt.Sprintf("%s, %d entries, %s", what, f.Entries, period)
+		if f.Earlier > 0 {
+			x.desc += fmt.Sprintf(" (%d dated earlier, not billed before)", f.Earlier)
+		}
 		if x.hsn == "" {
 			return uuid.Nil, "", "", problem(http.StatusConflict, "sac_missing", "Give the fee's service item its SAC code first.")
 		}

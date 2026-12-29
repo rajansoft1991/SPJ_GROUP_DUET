@@ -54,7 +54,9 @@ gate passes only).
 - `go test ./cmd/api/ -run TestCNFWarehouse`: receipt, orders, gate passes, both drifts, reconciliation
   sums, short close, fully lifted and reopened order, count adjustment, receipt cancel refused once
   used, two trucks racing for the last 10 MT (one wins), stock limits on both sides, fee bill
-  (Rs 8,600 + GST = Rs 10,148), each entry billed once, no change to the company's own stock, no
+  (Rs 9,100 + GST = Rs 10,738), each entry billed once, a late entry taken by the next bill, a
+  backdated certificate refused before the goods arrived, bags within the gate pass, the same challan
+  not received twice, no change to the company's own stock, no
   table linked to H&T, the register.
 - `frontend/src/lib/menu-cnf.test.ts`: menus with and without the module, and for a gate clerk.
 - Common-only build: no Warehouse route, screen or menu entry.
@@ -62,6 +64,6 @@ gate passes only).
 ## 6. Duet defaults to confirm (not Rajan's decisions)
 
 1. Fee basis: receipt and dispatch a tonne; dispatch on lifting certificates. Storage rent not billed.
-2. Stock is checked on today's balance; vouchers may be backdated to their order or gate pass date.
+2. Vouchers may be backdated to their order or gate pass date; the stock is checked on that date and every later day.
 3. A gate pass closes short only when LC = packing slip; the rest returns to the order.
 4. Book adjustments (the principal's correction) need the same approve right as count adjustments.

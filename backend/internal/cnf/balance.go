@@ -2,6 +2,7 @@ package cnf
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,13 +66,6 @@ func lockStock(q *req, tx pgx.Tx, godown, product uuid.UUID) error {
 	return err
 }
 
-// stockNow is today's book and physical stock (in thousandths of a tonne) of a product in a godown.
-func stockNow(q *req, tx pgx.Tx, godown, product uuid.UUID) (book, physical int64, err error) {
-	err = tx.QueryRow(q.ctx, `SELECT COALESCE((sum(book) * 1000)::bigint, 0), COALESCE((sum(physical) * 1000)::bigint, 0)
-		FROM (`+balanceSQL+`) s WHERE s.godown_id = $1 AND s.product_id = $2`, godown, product).Scan(&book, &physical)
-	return
-}
-
 // gpDone is what a gate pass has had so far (thousandths of a tonne): lifting certificates and
 // packing slips, cancelled ones left out.
 func gpDone(q *req, tx pgx.Tx, gp uuid.UUID) (lifted, packed int64, err error) {
@@ -96,4 +90,27 @@ func orderUsed(q *req, tx pgx.Tx, order uuid.UUID) (int64, error) {
 func mustQty(s string) int64 {
 	v, _ := tax.ParseFixed(s, tax.ScaleQty)
 	return v
+}
+
+// minFrom is the lowest balance (thousandths of a tonne) one stock side of a product in a godown has on
+// any day from `from` onward, so a backdated voucher cannot take the stock below zero on the day it is
+// dated or on any later day. side is "book" or "physical".
+func minFrom(q *req, tx pgx.Tx, godown, product uuid.UUID, side string, from time.Time) (int64, error) {
+	out := `SELECT gp.godown_id, o.product_id, l.lc_date AS day, -l.quantity AS delta FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id
+		JOIN cnf_orders o ON o.id = gp.order_id WHERE l.cancelled_at IS NULL`
+	if side == "physical" {
+		out = `SELECT gp.godown_id, o.product_id, p.ps_date, -p.quantity FROM cnf_packing_slips p JOIN cnf_gate_passes gp ON gp.id = p.gate_pass_id
+		JOIN cnf_orders o ON o.id = gp.order_id WHERE p.cancelled_at IS NULL`
+	}
+	var v int64
+	err := tx.QueryRow(q.ctx, `WITH m AS (
+		SELECT godown_id, product_id, receipt_date AS day, quantity AS delta FROM cnf_receipts WHERE cancelled_at IS NULL
+		UNION ALL `+out+`
+		UNION ALL SELECT godown_id, product_id, adj_date, CASE kind WHEN 'excess' THEN quantity ELSE -quantity END FROM cnf_adjustments WHERE cancelled_at IS NULL AND side = $4
+	), d AS (SELECT day, sum(delta) AS delta FROM m WHERE godown_id = $1 AND product_id = $2 GROUP BY day),
+	r AS (SELECT day, sum(delta) OVER (ORDER BY day) AS bal FROM d)
+	SELECT COALESCE((min(bal) * 1000)::bigint, 0) FROM (
+		SELECT COALESCE((SELECT bal FROM r WHERE day <= $3 ORDER BY day DESC LIMIT 1), 0) AS bal
+		UNION ALL SELECT bal FROM r WHERE day > $3) x`, godown, product, from, side).Scan(&v)
+	return v, err
 }

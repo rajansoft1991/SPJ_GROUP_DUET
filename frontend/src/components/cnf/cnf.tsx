@@ -266,7 +266,7 @@ export function CNFSetupView() {
 
 /** The masters as choice lists for the voucher forms of one branch. */
 function useChoices(branch: string) {
-  const q = useCNF<Setup>("setup");
+  const q = useCNF<Setup>("choices");
   const d = q.data;
   return {
     ready: !!d,
@@ -638,7 +638,7 @@ export function CNFBillsView() {
   const [from, setFrom] = useState(today().slice(0, 8) + "01");
   const [to, setTo] = useState(today());
   const ch = useChoices(branch);
-  const preview = useCNF<{ lines: { kind: string; agreementFrom: string; quantity: string; entries: number; rate: string; amount: string }[]; taxable: string }>(
+  const preview = useCNF<{ lines: { kind: string; agreementFrom: string; quantity: string; entries: number; earlier: number; rate: string; amount: string }[]; taxable: string }>(
     `bills/preview?branchId=${branch}&principalId=${principal}&periodFrom=${from}&periodTo=${to}`, allowed && !!branch && !!principal);
   const list = useCNF<Row[]>(`bills?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = useCNFCall();
@@ -663,7 +663,8 @@ export function CNFBillsView() {
             <Card className="p-3">
               <h2 className="mb-2 font-medium">Not yet billed in these dates</h2>
               <Rows rows={p.lines.map((l, i) => ({ ...l, id: i, kind: l.kind === "receipt" ? "Receipt handling" : "Dispatch handling (LC)" }))} empty="Nothing left to bill."
-                cols={[["kind", "Fee"], ["agreementFrom", "Agreement from"], ["entries", "Entries"], ["quantity", "MT"], ["rate", "₹/MT"], ["amount", "Amount ₹"]]} />
+                cols={[["kind", "Fee"], ["agreementFrom", "Agreement from"], ["entries", "Entries"], ["earlier", "Dated earlier"], ["quantity", "MT"], ["rate", "₹/MT"], ["amount", "Amount ₹"]]} />
+              {p.lines.some((l) => l.earlier > 0) && <p className="mt-1 text-xs text-muted-foreground">Some entries are dated before these dates and were entered after their period was billed; this bill takes them.</p>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
                 {can(perms, "cnf.bill", "APPROVE") && p.lines.length > 0 && <Button size="sm" loading={bill.isPending} onClick={() => bill.mutate()}>Post fee invoice</Button>}</div>
             </Card>
