@@ -17,11 +17,11 @@
 | Other open drafts, overlapping files or migrations, integration order and isolation checks | Live ERP, scope flags and Duet demos are untouched. |
 | Next correction, reviewed SHA, evidence and delivery status to avoid duplicate requests | |
 | Last verified main SHA included, combined test results and remaining conflicts | `19cb186ca98f61d30cb64c83b87978b1741fc400` |
-| Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | `e8d579199a26032d93420cc4852aee4375475735` |
+| Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | `c7749ef426844f91ee4f47647da1bafeb2e2d7ff` |
 | Per ID or group, status, proof, CI result and residual risks including any accepted deferral | Isolated rehearsal recorded. Apply skip counts split. UAT items T03, T12, T14, T24, T56, T40, T63 and sign-off stay open. |
 | Current ID and exact next action | Draft PR open for Rajan. UAT sign-off stays open. |
 | Owner decisions received (date and where) and decisions still needed | 29 December 2026: record the isolated rehearsal, split the skip counts, keep UAT open, leave live ERP untouched. |
-| Checks run and the SHA each ran on; checks pending, failed or skipped | Local: `TestSplitAppliedCounts`, `TestGeo01IndiaGeography`, `TestGeo01ApplyReviewRows`, `TestGeo01ApplyTimeConflict`, `TestGeo01RepeatAddsNothing`, frontend `geography-applied` tests and typecheck. CI pending after push. |
+| Checks run and the SHA each ran on; checks pending, failed or skipped | Local: `TestSplitAppliedCounts`, `TestGeo01IndiaGeography`, `TestGeo01ApplyReviewRows`, `TestGeo01ApplyTimeConflict`, `TestGeo01RepeatAddsNothing`, frontend `geography-applied` tests and typecheck. CI on `c7749ef` failed Backend: `lib/geography-applied.ts` and its test had no owning module. |
 | Blockers, unpushed work and anything unknown | None. |
 | Data effects, recovery and rollback | Tests use synthetic databases only. No live import. Older stored summaries keep `skippedConflict`; reading them fills the two new counts. |
 
