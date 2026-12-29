@@ -166,10 +166,27 @@ Duet defaults in this review: proof of delivery is needed only to stop a cancel 
 
 Tests: `TestHandlingStorageRates` (renewal guard, rates by day, later-first billing, ended and switched-off contract, bills unchanged) and `TestHandlingRRUpgrade` (stop with the list, then upgrade after one rake is cancelled), with `TestHandlingRake` and `TestHandlingCustodyFlow`.
 
-## 12. Out of this round (open points for Rajan)
+## 12. Rajan's five decisions (29 Dec): the remaining flows
 
-- Own truck running costs (diesel, driver, toll, repairs) per trip.
-- Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.
-- Godown handling-out (loading at our warehouse) and the second transport leg from warehouse to party as billed services.
-- Demurrage recovery from a vendor when the delay is the vendor's fault (Rajan: no bill now).
-- Weekly gang payment instead of per rake.
+Rajan settled the five open points on 29 Dec; four are built here (local demo, synthetic data, H&T schema 3 by `00003_flows.sql`, package 0.3.0). Common code, `main`, Petroleum PR #126 and the live ERP are untouched.
+
+| # | Rajan's decision | Built |
+| --- | --- | --- |
+| F1 | Own truck costs: diesel, driver, toll and the like linked to the trip and shown in Rake Profit. | A rake's other cost can name a trip (a load carried by one of our own trucks) and its kind (diesel, driver, toll, repair, other). It posts like any other rake cost (a purchase bill to the party) and shows under **Own trucks** in Rake Profit, apart from Other. A hired or vendor's truck is refused (its cost is its hire), so is a date before the trip; a load with a trip cost cannot be deleted. |
+| F2 | Shortage claims: transit and custody shortage with evidence and approval; the vendor's claim and the transporter's recovery tracked apart; the approved posting linked to the source entry. | Shortage claims (draft, then approved, or cancelled): a transit claim on a received truck (no more than its receipt shows short) or a custody claim on a shortage found at a godown. Evidence is required. Approval posts journal source `handling.claim` against the claim: the vendor's claim to Stock losses and Expenses payable (2300), the transporter's recovery from Stock losses to Advances and deposits (1500), each line naming the party; the claim names the truck or godown check it came from. Cancel reverses on the cancel date; the receipt, the load and the shortage behind a live claim cannot be changed or cancelled. The transporter's recovery is recorded separately (recovered on, how). Rake Profit shows approved transit claims net of recovery. |
+| F3 | Warehouse billing: where the contract applies, a separate bill for warehouse loading and for warehouse-to-customer transport; each bill linked to its source; no double billing. | Two new service kinds, warehouse loading (a tonne or a bag) and warehouse-to-party transport (a tonne, a tonne-km, a bag or a trip). A delivery out of custody records whether we loaded it and whether our transport carried it (with km). Warehouse bills make one GST invoice for loading and another for transport, each line at the contract in force on the delivery day. Each delivery carries the bill that billed each service, so a second bill finds it billed (two bills at the same moment: one bills, the other is refused), a billed delivery cannot be cancelled, and the invoice cannot be cancelled from Sales. |
+| F4 | Gang bills rake-wise; weekly settlement groups several approved bills in one payment. Demurrage as a railway expense; its recovery from the customer out of scope. | Gang wage bills stay one a rake. Gang weekly settlement lists a gang's bills in a week with paid and due, and pays the ticked ones in one Common Finance payment allocated to each bill (Common's own payment; H&T keeps no copy). A paid gang bill cannot be cancelled. Demurrage stays a railway charge (a bill to the railway) and shows in Rake Profit; no recovery from the vendor. |
+
+Tests: `TestHandlingFlows` (rake to billing, settlement and Rake Profit; trip costs; transit and custody claims approved, posted, cancelled; warehouse bills, duplicate and concurrent billing refused, billed delivery and invoice cancel refused; one payment for two gang bills), with the earlier four.
+
+### Cursor handoff (Common dependencies of this round)
+
+- C-CLAIM-1: the plug-in journal (`ledger.PostJournal`) cannot name a party on a line, so a claim posts to Expenses payable and Advances and deposits with the party in the narration, not to the vendor's and transporter's party ledgers. Proposed: a party on `JournalLine` (as the ledger's own sources have), then the claim posts to receivables and payables directly.
+- C-SRC-1: the claim widens `journal_entries_source_check` from its own migration (as the Fuel station does); proposed again: a source registry in place of the list.
+- C-PAY-2: weekly gang settlement uses Common's payment with allocations; TDS under section 194C, where due, is deducted in Finance (H&T only shows the guide).
+- C-NOTE-1: a recovery set off against a transporter's hire, or a vendor's claim set off against our bill, is a Common debit or credit note; H&T only records that it was recovered.
+
+## 13. Out of this round (open points for Rajan)
+
+- Demurrage recovery from a vendor when the delay is the vendor's fault (Rajan: out of scope for now).
+- Recovery from a directly hired truck's owner (only a transporter's recovery is tracked) and from a godown keeper.

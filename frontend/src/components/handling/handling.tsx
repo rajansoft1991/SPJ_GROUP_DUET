@@ -51,7 +51,7 @@ type Job = {
   closedBy: string | null; invoiceId: string | null; invoiceNo: string | null; invoiceTotal: string | null; version: number;
   wagons: { id: string; wagonNo: string; goods: string; rrQty: string; rrBags: number | null; direct: string; indirect: string; balance: string }[];
   unloads: { id: string; date: string; wagonNo: string; goods: string; gang: string; operation: string; quantity: string; bags: number | null; damagedBags?: number; wages: string; wageRate: string | null; wageBasis: string | null; labourEntryNo: string | null }[];
-  loads: { id: string; date: string; truckNo: string; goods: string; source: string; quantity: string; bags: number | null; toKind: string; to: string; transport: boolean; km: string | null; challanNo: string | null;
+  loads: { id: string; date: string; truckNo: string; vehicleId?: string | null; goods: string; source: string; quantity: string; bags: number | null; toKind: string; to: string; transport: boolean; km: string | null; challanNo: string | null;
     hire: string | null; hiredFrom: string | null; hireEntryNo: string | null; hireBasis?: string | null; grossWt?: string | null; tareWt?: string | null; driver?: string | null;
     ewayBillNo?: string | null; goodsValue?: string | null; consigneeGstin?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receiptNote?: string | null; transitShort?: string | null }[];
   position: { goods: string; rrQty: string; direct: string; indirect: string; inWagons: string; fromWagon: string; fromPlatform: string; onPlatform: string; directOpen: string; toGodown: string; toParty: string }[];
@@ -61,7 +61,8 @@ type Job = {
   railwayCharges: { id: string; kind: string; date: string; units: string; period: string; rate: string; amount: string; circular: string | null; receiptNo: string | null; purchaseBillNo: string | null; entryNo: string; cancelReason?: string | null }[];
   railwayAmount: string;
   extras?: { id: string; service: string; quantity: string; note: string | null }[];
-  otherExpenses?: { id: string; date: string; party: string; item: string; description: string; quantity: string; rate: string; amount: string; purchaseBillNo: string | null; entryNo: string; cancelReason: string | null }[];
+  otherExpenses?: { id: string; date: string; party: string; item: string; description: string; quantity: string; rate: string; amount: string; purchaseBillNo: string | null; entryNo: string; cancelReason: string | null;
+    loadId?: string | null; costKind?: string | null }[];
   otherExpensesAmount?: string; hire?: string; damagedBags?: number; transitShort?: string; railwayFreeHours?: number | null; railwayOverHours?: string | null;
   amount: string; wages: string; problems: string[];
 };
@@ -74,6 +75,7 @@ const addDays = (iso: string, n: number) => { const d = new Date(`${iso}T00:00:0
 const dmy = (v: string | null | undefined) => (v ? v.split("-").reverse().join("/") : "—");
 const VKIND: Record<string, string> = { own: "Own", transporter: "Local transporter's", direct: "Direct (owner)", vendor: "Vendor's" };
 const RLY: Record<string, string> = { demurrage: "Demurrage", wharfage: "Wharfage" };
+const TRIP_COST: Record<string, string> = { diesel: "Diesel", driver: "Driver", toll: "Toll", repair: "Repair", other: "Other trip cost" };
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 const istInput = (v: string) => (v ? `${v}:00+05:30` : "");
 const showTime = (v: string | null) => (v ? new Date(v).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false }) : "—");
@@ -136,7 +138,8 @@ function useBranch() {
 
 // ---------- A small form: text, number, date and choice fields posted as one body ----------
 
-type FormField = { name: string; label: string; type?: "text" | "number" | "date" | "datetime-local" | "select"; options?: { value: string; label: string }[]; upper?: boolean; int?: boolean; initial?: string };
+type FormField = { name: string; label: string; type?: "text" | "number" | "date" | "datetime-local" | "select"; options?: { value: string; label: string }[]; upper?: boolean; int?: boolean; bool?: boolean; initial?: string };
+const YES_NO = [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }];
 
 function QuickForm({ id, fields, button, submit, onDone, extra }: {
   id: string; fields: FormField[]; button: string; submit: (body: Record<string, unknown>) => Promise<unknown>; onDone?: () => void; extra?: Record<string, unknown>;
@@ -148,7 +151,7 @@ function QuickForm({ id, fields, button, submit, onDone, extra }: {
       const body: Record<string, unknown> = { ...extra };
       for (const f of fields) {
         const x = v[f.name] ?? "";
-        body[f.name] = f.int ? (x === "" ? null : Number(x)) : f.type === "datetime-local" ? istInput(x) : x;
+        body[f.name] = f.bool ? x === "yes" : f.int ? (x === "" ? null : Number(x)) : f.type === "datetime-local" ? istInput(x) : x;
       }
       return submit(body);
     },
@@ -355,7 +358,8 @@ function Services({ setup: d, edit, change }: { setup: Setup; edit: boolean; cha
       {edit && <QuickForm id="hs-svc" button="Add service" submit={(b) => call("services", "POST", b)} onDone={refresh} fields={[
         { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
         { name: "kind", label: "Work", type: "select", options: [{ value: "direct", label: "Direct unloading" }, { value: "indirect", label: "Indirect unloading" }, { value: "transport", label: "Transport" },
-          { value: "storage", label: "Storage in custody" }, { value: "other", label: "Other (stitching, tarpaulin, weighment)" }] },
+          { value: "storage", label: "Storage in custody" }, { value: "wh_loading", label: "Warehouse loading (out of custody)" }, { value: "wh_transport", label: "Warehouse to party transport" },
+          { value: "other", label: "Other (stitching, tarpaulin, weighment)" }] },
         { name: "itemId", label: "Service item", type: "select", options: (items.data?.items ?? []).filter((i) => i.kind === "service").map((i) => ({ value: i.id, label: `${i.code} · ${i.name}` })) },
       ]} />}
     </Card>
@@ -423,8 +427,8 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
             </Select>
           </Field>
           {d.services.filter((s) => s.active).map((s) => {
-            const r = rates[s.id] ?? { basis: s.kind === "transport" ? "MTKM" : s.kind === "storage" ? "MTDAY" : s.kind === "other" ? "NOS" : "MT", clientRate: "" };
-            const bases = s.kind === "direct" || s.kind === "indirect" ? ["MT", "BAG"] : s.kind === "storage" ? ["MTDAY", "MTMONTH"] : s.kind === "other" ? ["NOS", "MT", "BAG", "TRIP"] : ["MT", "MTKM", "BAG", "TRIP"];
+            const r = rates[s.id] ?? { basis: s.kind === "transport" || s.kind === "wh_transport" ? "MTKM" : s.kind === "storage" ? "MTDAY" : s.kind === "other" ? "NOS" : "MT", clientRate: "" };
+            const bases = s.kind === "direct" || s.kind === "indirect" || s.kind === "wh_loading" ? ["MT", "BAG"] : s.kind === "storage" ? ["MTDAY", "MTMONTH"] : s.kind === "other" ? ["NOS", "MT", "BAG", "TRIP"] : ["MT", "MTKM", "BAG", "TRIP"];
             return (
               <div key={s.id} className="flex items-end gap-2 sm:col-span-3" data-rate={s.code}>
                 <span className="w-48 pb-2 text-sm">{s.name}</span>
@@ -814,11 +818,12 @@ function OtherExpenses({ jobId, job: j }: { jobId: string; job: Job }) {
   return (
     <Card className="overflow-x-auto p-3" id="other-expenses">
       <h2 className="mb-2 font-medium">Other costs of the rake</h2>
-      <p className="mb-2 text-xs text-muted-foreground">Loader or JCB hire, tarpaulins, sweeping, watch and ward. Each is a bill to the party&apos;s ledger, paid in Finance.</p>
+      <p className="mb-2 text-xs text-muted-foreground">Loader or JCB hire, tarpaulins, sweeping, watch and ward. Each is a bill to the party&apos;s ledger, paid in Finance. Our own trucks&apos; trip costs (diesel, driver, toll, repair) name the trip and show under Own trucks in Rake Profit.</p>
       <Table>
-        <THead><tr><TH>Date</TH><TH>Party</TH><TH>For</TH><TH>Qty</TH><TH>Rate ₹</TH><TH>Amount ₹</TH><TH>Bill</TH><TH /></tr></THead>
-        <tbody>{list.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">None.</TD></TR> : list.map((x) => (
-          <TR key={x.id} data-expense={x.entryNo}><TD>{dmy(x.date)}</TD><TD>{x.party}</TD><TD>{x.description}</TD><TD className="tabular-nums">{x.quantity}</TD><TD className="tabular-nums">{x.rate}</TD>
+        <THead><tr><TH>Date</TH><TH>Party</TH><TH>For</TH><TH>Own-truck trip</TH><TH>Qty</TH><TH>Rate ₹</TH><TH>Amount ₹</TH><TH>Bill</TH><TH /></tr></THead>
+        <tbody>{list.length === 0 ? <TR><TD colSpan={9} className="text-muted-foreground">None.</TD></TR> : list.map((x) => (
+          <TR key={x.id} data-expense={x.entryNo}><TD>{dmy(x.date)}</TD><TD>{x.party}</TD><TD>{x.description}</TD>
+            <TD>{x.costKind ? `${TRIP_COST[x.costKind] ?? x.costKind} · ${j.loads.find((l) => l.id === x.loadId)?.truckNo ?? ""}` : "—"}</TD><TD className="tabular-nums">{x.quantity}</TD><TD className="tabular-nums">{x.rate}</TD>
             <TD className="tabular-nums">{x.amount}</TD><TD>{x.purchaseBillNo ?? x.entryNo}{x.cancelReason ? " (cancelled)" : ""}</TD>
             <TD>{!x.cancelReason && approve && <CancelBill path={`other-expenses/${x.id}/cancel`} />}</TD></TR>
         ))}</tbody>
@@ -828,6 +833,8 @@ function OtherExpenses({ jobId, job: j }: { jobId: string; job: Job }) {
         { name: "itemId", label: "Expense item", type: "select", options: (setup.data?.serviceItems ?? []).map((x) => ({ value: x.id, label: x.name })) },
         { name: "expenseDate", label: "Date", type: "date", initial: today() }, { name: "description", label: "For" },
         { name: "quantity", label: "Quantity" }, { name: "rate", label: "Rate ₹" }, { name: "partyRef", label: "Party's bill no" },
+        { name: "loadId", label: "Own-truck trip (for a trip cost)", type: "select", options: j.loads.filter((l) => setup.data?.vehicles.find((v) => v.id === l.vehicleId)?.kind === "own").map((l) => ({ value: l.id, label: `${dmy(l.date)} · ${l.truckNo} · ${l.quantity} MT to ${l.to}` })) },
+        { name: "costKind", label: "Trip cost", type: "select", options: Object.entries(TRIP_COST).map(([value, label]) => ({ value, label })) },
       ]} />}
     </Card>
   );
@@ -936,7 +943,13 @@ type Custody = {
   godowns: { godownId: string; godown: string; customerId: string; vendor: string; goods: string; received: string; delivered: string; balance: string; bags?: number | null; inTransit?: string }[];
 };
 type Issue = { id: string; date: string; godown: string; vendor: string; goods: string; quantity: string; bags: number | null; truckNo: string; party: string; vendorOrder: string | null; cancelReason?: string | null;
-  goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string; podOn?: string | null; podBy?: string | null };
+  goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string; podOn?: string | null; podBy?: string | null;
+  whLoading?: boolean; whTransport?: boolean; km?: string | null; whBills?: string | null };
+/** The warehouse services we did on a delivery, and the bills that billed them. */
+const whText = (i: Issue) => {
+  const parts = [i.whLoading ? "Loading" : "", i.whTransport ? `Transport ${i.km ?? ""} km` : ""].filter(Boolean);
+  return parts.length === 0 ? "—" : `${parts.join(", ")}${i.whBills ? ` · billed ${i.whBills}` : " · not billed"}`;
+};
 type Move = { id: string; date: string; kind: "transfer" | "shortage" | "excess"; vendor: string; goods: string; from: string | null; to: string | null; quantity: string; bags: number | null; truckNo: string | null; reason: string; cancelReason: string | null;
   ewayBillNo?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receivedBy?: string | null };
 const MOVE: Record<string, string> = { transfer: "Shifted", shortage: "Found short", excess: "Found in excess" };
@@ -981,6 +994,8 @@ export function HandlingCustodyView() {
                   { name: "issueDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
                   { name: "truckNo", label: "Truck no", upper: true }, { name: "party", label: "To party" }, { name: "vendorOrder", label: "Vendor's DO no (required)" },
                   { name: "consigneeGstin", label: "Party's GSTIN", upper: true }, ...EWAY_FIELDS,
+                  { name: "whLoading", label: "We loaded the truck (warehouse loading)", type: "select", options: YES_NO, bool: true, initial: "no" },
+                  { name: "whTransport", label: "Our transport to the party", type: "select", options: YES_NO, bool: true, initial: "no" }, { name: "km", label: "Km to the party (for our transport)" },
                 ]} />
               )}
             </Card>
@@ -994,9 +1009,9 @@ export function HandlingCustodyView() {
           <Card className="overflow-x-auto p-3">
             <h2 className="mb-2 font-medium">Deliveries from custody</h2>
             <Table>
-              <THead><tr><TH>Date</TH><TH>From</TH><TH>Vendor</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>Truck</TH><TH>Party</TH><TH>Vendor order</TH><TH>Signed by party</TH><TH>Challan</TH><TH /></tr></THead>
-              <tbody>{d.issues.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">No delivery yet.</TD></TR> : d.issues.map((i) => (
-                <TR key={i.id} data-issue={i.truckNo}><TD>{dmy(i.date)}</TD><TD>{i.godown}</TD><TD>{i.vendor}</TD><TD>{i.goods}</TD><TD className="tabular-nums">{i.quantity}</TD><TD className="tabular-nums">{i.bags ?? "—"}</TD><TD>{i.truckNo}</TD><TD>{i.party}</TD><TD>{i.vendorOrder ?? "—"}</TD>
+              <THead><tr><TH>Date</TH><TH>From</TH><TH>Vendor</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>Truck</TH><TH>Party</TH><TH>Vendor order</TH><TH>Our services</TH><TH>Signed by party</TH><TH>Challan</TH><TH /></tr></THead>
+              <tbody>{d.issues.length === 0 ? <TR><TD colSpan={13} className="text-muted-foreground">No delivery yet.</TD></TR> : d.issues.map((i) => (
+                <TR key={i.id} data-issue={i.truckNo}><TD>{dmy(i.date)}</TD><TD>{i.godown}</TD><TD>{i.vendor}</TD><TD>{i.goods}</TD><TD className="tabular-nums">{i.quantity}</TD><TD className="tabular-nums">{i.bags ?? "—"}</TD><TD>{i.truckNo}</TD><TD>{i.party}</TD><TD>{i.vendorOrder ?? "—"}</TD><TD className="text-xs">{whText(i)}</TD>
                   <TD>{i.cancelReason ? "—" : i.podOn ? `${i.podBy} on ${dmy(i.podOn)}` : <span className="text-muted-foreground">awaited</span>}</TD>
                   <TD><Link className="underline" href={href(`handling/custody/delivery/${i.id}`)}>Print</Link></TD>
                   <TD>{i.cancelReason ? <Badge tone="outline">Cancelled</Badge> : can(perms, "handling.job", "APPROVE") && !i.podOn && <CancelBill path={`godown-issues/${i.id}/cancel`} done="Delivery cancelled." />}</TD></TR>
@@ -1237,8 +1252,8 @@ const REPORTS: Record<ReportPart, { title: string; description: string; path: st
     cols: [["vehicleNo", "Vehicle"], ["kind", "Kind"], ["trips", "Trips"], ["quantity", "MT"], ["bags", "Bags"], ["mtKm", "MT-km"]] },
   vouchers: { title: "H&T vouchers", path: "reports/vouchers", resource: "handling.bill", description: "The sales invoices rakes posted and the gang, truck and railway expense bills; each opens its rake.",
     cols: [["kind", "Kind"], ["no", "Number"], ["date", "Date"], ["from", "From"], ["amount", "Amount ₹"]] },
-  profit: { title: "Rake profit", path: "reports/profit", resource: "handling.bill", description: "Each rake: billed before GST less gang wages, truck hire, railway charges and other costs.",
-    cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["status", "Status"], ["billed", "Billed ₹"], ["labour", "Gangs ₹"], ["hire", "Truck hire ₹"], ["railway", "Railway ₹"], ["other", "Other ₹"], ["profit", "Margin ₹"]] },
+  profit: { title: "Rake profit", path: "reports/profit", resource: "handling.bill", description: "Each rake: billed before GST less gang wages, truck hire, own trucks' trip costs (diesel, driver, toll, repair), railway charges (demurrage and wharfage, paid by us; recovering demurrage from the vendor is not in this demo), other costs, and approved transit shortage claims net of the transporter's recovery.",
+    cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["status", "Status"], ["billed", "Billed ₹"], ["labour", "Gangs ₹"], ["hire", "Truck hire ₹"], ["ownTruck", "Own trucks ₹"], ["railway", "Railway ₹"], ["demurrage", "of it demurrage ₹"], ["other", "Other ₹"], ["claims", "Claims ₹"], ["profit", "Margin ₹"]] },
   custody: { title: "Custody statement", path: "reports/custody", resource: "handling.job", description: "Each vendor's goods by warehouse or godown: opening, received, delivered and closing in MT.",
     cols: [["vendor", "Vendor"], ["godown", "Warehouse / godown"], ["goods", "Goods"], ["opening", "Opening"], ["in", "Received"], ["out", "Delivered"], ["closing", "Closing"], ["closingBags", "Bags held"], ["inTransit", "In transit"]] },
   tds: { title: "TDS 194C guide", path: "reports/tds", resource: "handling.labour", description: "What H&T billed each gang, truck owner, transporter and contractor in the period (choose the financial year), with the section 194C rate by PAN and whether the Rs 30,000 bill or Rs 1,00,000 year limit is passed. A guide for Finance payments; railway charges are left out.",
@@ -1397,4 +1412,250 @@ export function HandlingChallanView({ jobId, loadId }: { jobId: string; loadId: 
 export function HandlingChallanRoute() {
   const { jobId, loadId } = useParams<{ jobId: string; loadId: string }>();
   return <HandlingChallanView jobId={jobId} loadId={loadId} />;
+}
+
+// ---------- Shortage claims ----------
+
+type Claim = { id: string; claimNo: string; kind: "transit" | "custody"; date: string; vendor: string; source: string; goods: string; quantity: string; valueRate: string; vendorAmount: string;
+  transporter: string | null; recoveryAmount: string; recoveredOn: string | null; evidence: string; status: "draft" | "approved" | "cancelled"; approvedBy: string | null; journalNo: string | null; cancelReason: string | null };
+
+/** Shortage claims: goods short in transit (a truck received less than loaded) or in our custody (a
+ * godown check). The vendor's claim on us and our recovery from the transporter are kept apart. */
+export function HandlingClaimsView() {
+  const { perms } = useCompany();
+  const allowed = useAllowed("handling.job");
+  const [branch, setBranch] = useBranch();
+  const q = useHandling<{ claims: Claim[] }>(`claims?branch=${branch}`, allowed && !!branch);
+  const { call, refresh } = useHandlingCall();
+  const [reason, setReason] = useState("");
+  const act = useMutation({
+    mutationFn: ({ c, what }: { c: Claim; what: "approve" | "cancel" }) => call(`claims/${c.id}/${what}`, "POST", what === "cancel" ? { reason } : undefined),
+    onSuccess: (_, v) => { toast.success(v.what === "approve" ? "Claim approved and posted." : "Claim cancelled."); setReason(""); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!allowed) return <NoAccess />;
+  const approve = can(perms, "handling.job", "APPROVE");
+  const create = can(perms, "handling.job", "CREATE");
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Shortage claims" description="Goods short in transit or in our custody. Give the evidence; an approver posts the claim against the entry it came from. What we owe the vendor and what we recover from the transporter are kept apart. A cancel reverses on the cancel date." />
+      <div className="flex flex-wrap items-end gap-3">
+        <BranchPick value={branch} onChange={setBranch} />
+        {approve && <Field label="Cancel reason" htmlFor="hc-reason"><Input id="hc-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>}
+      </div>
+      <Loaded query={q}>
+        {(d) => (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>Claim</TH><TH>Date</TH><TH>Where</TH><TH>Vendor</TH><TH>Short</TH><TH>Evidence</TH><TH>Vendor claim ₹</TH><TH>Recover from transporter ₹</TH><TH>Status</TH><TH /></tr></THead>
+              <tbody>{d.claims.length === 0 ? <TR><TD colSpan={10} className="text-muted-foreground">No claim yet.</TD></TR> : d.claims.map((c) => (
+                <TR key={c.id} data-claim={c.claimNo}><TD>{c.claimNo}</TD><TD>{dmy(c.date)}</TD><TD>{c.kind === "transit" ? "In transit" : "In custody"}: {c.source}</TD><TD>{c.vendor}</TD>
+                  <TD className="tabular-nums">{c.quantity} MT {c.goods} at ₹{c.valueRate}</TD><TD className="max-w-xs text-xs">{c.evidence}</TD>
+                  <TD className="tabular-nums">{c.vendorAmount}</TD>
+                  <TD className="tabular-nums">{Number(c.recoveryAmount) > 0 ? `${c.recoveryAmount} · ${c.transporter ?? ""} · ${c.recoveredOn ? `recovered ${dmy(c.recoveredOn)}` : "awaited"}` : "—"}</TD>
+                  <TD>{c.status === "approved" ? <Badge>Approved{c.journalNo ? ` · ${c.journalNo}` : ""}</Badge> : c.status === "cancelled" ? <Badge tone="outline">Cancelled</Badge> : <Badge tone="outline">Draft</Badge>}</TD>
+                  <TD className="whitespace-nowrap">{approve && c.status === "draft" && <Button size="sm" loading={act.isPending} onClick={() => act.mutate({ c, what: "approve" })}>Approve</Button>}
+                    {approve && c.status !== "cancelled" && !c.recoveredOn && <Button size="sm" variant="ghost" loading={act.isPending} onClick={() => act.mutate({ c, what: "cancel" })}>Cancel</Button>}</TD></TR>
+              ))}</tbody>
+            </Table>
+            {approve && d.claims.some((c) => c.status === "approved" && Number(c.recoveryAmount) > 0 && !c.recoveredOn) && (
+              <div className="px-3 pb-3"><QuickForm id="hc-rec" button="Record the transporter's recovery" submit={({ claimId, ...b }) => call(`claims/${String(claimId)}/recovered`, "PUT", b)} onDone={refresh} fields={[
+                { name: "claimId", label: "Claim", type: "select", options: d.claims.filter((c) => c.status === "approved" && Number(c.recoveryAmount) > 0 && !c.recoveredOn).map((c) => ({ value: c.id, label: `${c.claimNo} · ₹${c.recoveryAmount} from ${c.transporter ?? ""}` })) },
+                { name: "recoveredOn", label: "Recovered on", type: "date", initial: today() }, { name: "note", label: "How (payment or debit note)" },
+              ]} /></div>
+            )}
+          </Card>
+        )}
+      </Loaded>
+      {create && <NewClaim branch={branch} />}
+    </div>
+  );
+}
+
+function NewClaim({ branch }: { branch: string }) {
+  const { call, refresh } = useHandlingCall();
+  const jobs = useHandling<{ jobs: { id: string; no: number; rrNo: string; status: string }[] }>(`jobs?branch=${branch}`, !!branch);
+  const moves = useHandling<{ moves: Move[] }>(`custody-moves?branch=${branch}`, !!branch);
+  const [jobId, setJobId] = useState("");
+  const job = useHandling<Job>(`jobs/${jobId}`, !!jobId);
+  const shortLoads = (job.data?.loads ?? []).filter((l) => l.receivedQty != null && Number(l.receivedQty) < Number(l.quantity));
+  return (
+    <Card className="p-3">
+      <h2 className="mb-2 font-medium">Make a claim</h2>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div>
+          <h3 className="text-sm font-medium">In transit</h3>
+          <Field label="Rake" htmlFor="nc-job"><Select id="nc-job" value={jobId} onChange={(e) => setJobId(e.target.value)}><option value="">Choose</option>
+            {(jobs.data?.jobs ?? []).filter((j) => j.status !== "cancelled").map((j) => <option key={j.id} value={j.id}>Rake {j.no} · {j.rrNo}</option>)}</Select></Field>
+          {jobId && <QuickForm id="nc-tr" button="Save transit claim (draft)" extra={{ branchId: branch, kind: "transit" }} submit={(b) => call("claims", "POST", b)} onDone={refresh} fields={[
+            { name: "loadId", label: "Truck that arrived short", type: "select", options: shortLoads.map((l) => ({ value: l.id, label: `${l.truckNo} · ${l.quantity} MT loaded, ${l.receivedQty} received` })) },
+            { name: "claimDate", label: "Claim date", type: "date", initial: today() }, { name: "quantity", label: "MT claimed" }, { name: "valueRate", label: "Goods value ₹ a tonne" },
+            { name: "vendorAmount", label: "Owed to the vendor ₹ (blank: MT × value)" }, { name: "recoveryAmount", label: "Recover from the transporter ₹" },
+            { name: "evidence", label: "Evidence (signed challan, weighbridge slip)" },
+          ]} />}
+        </div>
+        <div>
+          <h3 className="text-sm font-medium">In our custody</h3>
+          <QuickForm id="nc-cu" button="Save custody claim (draft)" extra={{ branchId: branch, kind: "custody" }} submit={(b) => call("claims", "POST", b)} onDone={refresh} fields={[
+            { name: "moveId", label: "Shortage found", type: "select", options: (moves.data?.moves ?? []).filter((m) => m.kind === "shortage" && !m.cancelReason).map((m) => ({ value: m.id, label: `${dmy(m.date)} · ${m.from ?? ""} · ${m.quantity} MT ${m.goods}` })) },
+            { name: "claimDate", label: "Claim date", type: "date", initial: today() }, { name: "quantity", label: "MT claimed" }, { name: "valueRate", label: "Goods value ₹ a tonne" },
+            { name: "vendorAmount", label: "Owed to the vendor ₹ (blank: MT × value)" }, { name: "evidence", label: "Evidence (stock check sheet)" },
+          ]} />
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+// ---------- Warehouse billing ----------
+
+type WhPlan = { kind: string; name: string; lines: { service: string; basis: string; quantity: string; rate: string; amount: string; rcm: boolean; exempt?: boolean }[]; deliveries: number; amount: string; skipped: string[]; invoiceNo?: string };
+
+/** Warehouse loading and warehouse-to-party transport, each billed on its own invoice where the vendor's
+ * contract rates it. Each delivery is billed once for each service. */
+export function HandlingWarehouseBillsView() {
+  const { perms, href } = useCompany();
+  const allowed = useAllowed("handling.bill");
+  const [branch, setBranch] = useBranch();
+  const setup = useHandling<Setup>(`setup?branch=${branch}`, allowed && !!branch);
+  const [vendor, setVendor] = useState("");
+  const [from, setFrom] = useState(today().slice(0, 8) + "01");
+  const [to, setTo] = useState(today());
+  const ready = allowed && !!branch && !!vendor;
+  const preview = useHandling<{ bills: WhPlan[] }>(`warehouse?branch=${branch}&customer=${vendor}&from=${from}&to=${to}`, ready);
+  const list = useHandling<{ bills: { id: string; vendor: string; kind: string; from: string; to: string; deliveries: number; amount: string; invoiceId: string; invoiceNo: string | null; total: string }[] }>(`warehouse-bills?branch=${branch}`, allowed && !!branch);
+  const { call, refresh } = useHandlingCall();
+  const bill = useMutation({
+    mutationFn: () => call<{ bills: WhPlan[] }>("warehouse-bills", "POST", { branchId: branch, customerId: vendor, from, to }),
+    onSuccess: (d) => { toast.success(`Billed: ${d.bills.filter((b) => b.invoiceNo).map((b) => b.invoiceNo).join(", ")}`); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!allowed) return <NoAccess />;
+  const vendors = [...new Map((setup.data?.contracts ?? []).map((c) => [c.customerId, c.customer])).entries()];
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Warehouse bills" description="Loading the vendor's goods out of our warehouse, and carrying them to the vendor's party, billed separately from the rake where the contract rates them: one invoice for loading, one for transport. Each delivery is billed once; the deliveries list shows the bill." />
+      <DemoDefaults />
+      <div className="flex flex-wrap items-end gap-3">
+        <BranchPick value={branch} onChange={setBranch} />
+        <Field label="Vendor" htmlFor="hwb-v"><Select id="hwb-v" value={vendor} onChange={(e) => setVendor(e.target.value)}><option value="">Choose</option>{vendors.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select></Field>
+        <Field label="Deliveries from" htmlFor="hwb-f"><Input id="hwb-f" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" htmlFor="hwb-t"><Input id="hwb-t" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+      </div>
+      {ready && (
+        <Loaded query={preview}>
+          {(d) => (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {d.bills.map((b) => (
+                <Card key={b.kind} className="overflow-x-auto p-3" data-wh-plan={b.kind}>
+                  <h2 className="mb-2 font-medium capitalize">{b.name}: {b.deliveries} deliveries, ₹{b.amount}</h2>
+                  <Table>
+                    <THead><tr><TH>Service</TH><TH>Basis</TH><TH>Qty</TH><TH>Rate ₹</TH><TH>Amount ₹</TH></tr></THead>
+                    <tbody>{b.lines.length === 0 ? <TR><TD colSpan={5} className="text-muted-foreground">Nothing to bill.</TD></TR> : b.lines.map((l, i) => (
+                      <TR key={i}><TD>{l.service}{l.rcm ? " (reverse charge)" : ""}{l.exempt ? " (exempt)" : ""}</TD><TD>{BASIS[l.basis] ?? l.basis}</TD><TD className="tabular-nums">{l.quantity} {UNIT[l.basis] ?? ""}</TD><TD className="tabular-nums">{l.rate}</TD><TD className="tabular-nums">{l.amount}</TD></TR>
+                    ))}</tbody>
+                  </Table>
+                  {b.skipped.map((x) => <p key={x} className="mt-1 text-xs text-muted-foreground">{x}</p>)}
+                </Card>
+              ))}
+            </div>
+          )}
+        </Loaded>
+      )}
+      {ready && can(perms, "handling.bill", "APPROVE") && <Button loading={bill.isPending} onClick={() => bill.mutate()}>Make warehouse bills</Button>}
+      <Loaded query={list}>
+        {(d) => (
+          <Card className="overflow-x-auto">
+            <Table>
+              <THead><tr><TH>Invoice</TH><TH>Vendor</TH><TH>For</TH><TH>Deliveries of</TH><TH>Deliveries</TH><TH>Before GST ₹</TH><TH>Total ₹</TH></tr></THead>
+              <tbody>{d.bills.length === 0 ? <TR><TD colSpan={7} className="text-muted-foreground">No warehouse bill yet.</TD></TR> : d.bills.map((b) => (
+                <TR key={b.id} data-wh-bill={b.invoiceNo ?? ""}><TD><Link className="underline" href={href(`sales/invoices/${b.invoiceId}`)}>{b.invoiceNo ?? "—"}</Link></TD><TD>{b.vendor}</TD>
+                  <TD>{b.kind === "wh_loading" ? "Warehouse loading" : "Warehouse to party transport"}</TD><TD>{dmy(b.from)} to {dmy(b.to)}</TD><TD className="tabular-nums">{b.deliveries}</TD>
+                  <TD className="tabular-nums">{b.amount}</TD><TD className="tabular-nums">{b.total}</TD></TR>
+              ))}</tbody>
+            </Table>
+          </Card>
+        )}
+      </Loaded>
+    </div>
+  );
+}
+
+// ---------- Gang weekly settlement ----------
+
+type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string;
+  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[] }[] };
+
+const mondayOf = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); const n = (d.getUTCDay() + 6) % 7; return addDays(iso, -n); };
+
+/** A gang's wage bills (one a rake) in a week, paid together: one Finance payment allocated to each bill. */
+export function HandlingGangSettlementView() {
+  const { companyId, perms, href } = useCompany();
+  const allowed = useAllowed("handling.labour");
+  const [branch, setBranch] = useBranch();
+  const setup = useHandling<Setup>(`setup?branch=${branch}`, allowed && !!branch);
+  const [gang, setGang] = useState("");
+  const [from, setFrom] = useState(mondayOf(today()));
+  const [to, setTo] = useState(addDays(mondayOf(today()), 6));
+  const q = useHandling<Settlement>(`gang-settlement?branch=${branch}&gang=${gang}&from=${from}&to=${to}`, allowed && !!branch && !!gang);
+  const accounts = useQuery({ queryKey: ["handling-cash", companyId], queryFn: () => api<{ accounts: { id: string; code: string; name: string; groupCode?: string; group?: string }[] }>(`/c/${companyId}/finance/accounts`), enabled: allowed });
+  const { refresh } = useHandlingCall();
+  const [pick, setPick] = useState<Record<string, boolean>>({});
+  const [account, setAccount] = useState("");
+  const [mode, setMode] = useState("cash");
+  const [ref, setRef] = useState("");
+  const pay = useMutation({
+    mutationFn: async (d: Settlement) => {
+      const chosen = d.bills.filter((b) => pick[b.id] && Number(b.due) > 0);
+      if (chosen.length === 0) throw new Error("Tick the bills to pay.");
+      const amount = chosen.reduce((s, b) => s + Math.round(Number(b.due) * 100), 0) / 100;
+      const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: {
+        kind: "payment", branchId: branch, partyId: d.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
+        narration: `${d.gang}: wages of ${chosen.length} rake bills, ${dmy(from)} to ${dmy(to)}`, allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.due })) } });
+      const doc = await api<{ version: number }>(`/c/${companyId}/finance/payments/${made.id}`);
+      await api(`/c/${companyId}/finance/payments/${made.id}/approve`, { method: "POST", body: { version: doc.version } });
+      return made.id;
+    },
+    onSuccess: () => { toast.success("One payment made for the ticked bills."); setPick({}); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!allowed) return <NoAccess />;
+  const canPay = can(perms, "finance.payment", "APPROVE");
+  const cash = (accounts.data?.accounts ?? []).filter((a) => (a.groupCode ?? a.group) === "cash_bank");
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Gang weekly settlement" description="Each rake makes its own gang wage bill. Pick a gang and a week, tick its due bills and pay them together: one Finance payment allocated to each bill, so every rake's bill shows it paid. TDS under section 194C, if due, is shown in the TDS 194C guide; deduct it in Finance." />
+      <div className="flex flex-wrap items-end gap-3">
+        <BranchPick value={branch} onChange={setBranch} />
+        <Field label="Gang" htmlFor="hgs-g"><Select id="hgs-g" value={gang} onChange={(e) => setGang(e.target.value)}><option value="">Choose</option>{(setup.data?.gangs ?? []).map((g) => <option key={g.id} value={g.id}>{g.code} · {g.name}</option>)}</Select></Field>
+        <Field label="Week from" htmlFor="hgs-f"><Input id="hgs-f" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" htmlFor="hgs-t"><Input id="hgs-t" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+      </div>
+      {gang && (
+        <Loaded query={q}>
+          {(d) => (
+            <Card className="overflow-x-auto p-3">
+              <h2 className="mb-2 font-medium">{d.gang}: billed ₹{d.total}, paid ₹{d.paid}, due ₹{d.due}</h2>
+              <Table>
+                <THead><tr><TH /><TH>Date</TH><TH>Rake</TH><TH>Bill</TH><TH>Amount ₹</TH><TH>Paid ₹</TH><TH>Due ₹</TH><TH>Payments</TH></tr></THead>
+                <tbody>{d.bills.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">No wage bill in these dates.</TD></TR> : d.bills.map((b) => (
+                  <TR key={b.id} data-gang-bill={b.entryNo}><TD>{Number(b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
+                    <TD>{dmy(b.date)}</TD><TD>Rake {b.rakeNo} · {b.rrNo}</TD><TD><Link className="underline" href={href(`purchase/bills/${b.purchaseBillId}`)}>{b.purchaseBillNo ?? b.entryNo}</Link></TD>
+                    <TD className="tabular-nums">{b.total}</TD><TD className="tabular-nums">{b.paid}</TD><TD className="tabular-nums">{b.due}</TD><TD className="text-xs">{b.payments.join("; ") || "—"}</TD></TR>
+                ))}</tbody>
+              </Table>
+              {canPay && Number(d.due) > 0 && (
+                <div className="mt-3 flex flex-wrap items-end gap-3 border-t pt-3">
+                  <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>
+                  <Field label="Mode" htmlFor="hgs-m"><Select id="hgs-m" value={mode} onChange={(e) => setMode(e.target.value)}>{["cash", "transfer", "upi", "cheque"].map((m) => <option key={m} value={m}>{m}</option>)}</Select></Field>
+                  <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
+                  <Button loading={pay.isPending} onClick={() => pay.mutate(d)}>Pay ticked bills in one payment</Button>
+                </div>
+              )}
+            </Card>
+          )}
+        </Loaded>
+      )}
+    </div>
+  );
 }

@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-751 routes are registered under /api/v1; 21 are in the contract. 59 frontend call sites name a path whose module could not be worked out and are not checked.
+751 routes are registered under /api/v1; 21 are in the contract. 64 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -126,8 +126,8 @@ is a hint, not proof.
 | POST | `/c/{companyID}/business-modules/{code}/install` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/business-modules/{code}/remove` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/dashboard` | mfa-ready | company | in handler or none | not yet | components/reports/shared.tsx, components/views/business.tsx |
-| GET | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
-| POST | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
+| GET | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx, components/handling/handling.tsx |
+| POST | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx, components/handling/handling.tsx |
 | GET | `/c/{companyID}/finance/accounts/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/accounts.tsx |
 | PUT | `/c/{companyID}/finance/accounts/{accountID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/accounts.tsx |
 | GET | `/c/{companyID}/finance/accounts/{accountID}/bank` | mfa-ready | company | yes | not yet | components/finance/accounts.tsx |
@@ -163,17 +163,17 @@ is a hint, not proof.
 | GET | `/c/{companyID}/finance/journals/{entryID}/print` | mfa-ready | company | yes | not yet | components/finance/journal-print.tsx |
 | POST | `/c/{companyID}/finance/journals/{entryID}/print` | mfa-ready | company | yes | not yet | components/finance/journal-print.tsx |
 | GET | `/c/{companyID}/finance/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts |
-| GET | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| POST | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| GET | `/c/{companyID}/finance/payments/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| GET | `/c/{companyID}/finance/payments/open-documents` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
-| GET | `/c/{companyID}/finance/payments/options` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
-| GET | `/c/{companyID}/finance/payments/parties` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
-| DELETE | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| GET | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
-| PUT | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx |
+| GET | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx, components/handling/handling.tsx |
+| POST | `/c/{companyID}/finance/payments` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/journal-form.tsx, components/finance/payment-form.tsx, components/finance/payments.tsx, components/handling/handling.tsx |
+| GET | `/c/{companyID}/finance/payments/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx, components/finance/payments.tsx |
+| GET | `/c/{companyID}/finance/payments/open-documents` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx |
+| GET | `/c/{companyID}/finance/payments/options` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx |
+| GET | `/c/{companyID}/finance/payments/parties` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx |
+| DELETE | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx, components/finance/payments.tsx |
+| GET | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx, components/finance/payments.tsx |
+| PUT | `/c/{companyID}/finance/payments/{paymentID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx, components/finance/payments.tsx |
 | PUT | `/c/{companyID}/finance/payments/{paymentID}/allocations` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx |
-| POST | `/c/{companyID}/finance/payments/{paymentID}/approve` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx |
+| POST | `/c/{companyID}/finance/payments/{paymentID}/approve` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx, components/finance/payment-form.tsx, components/handling/handling.tsx |
 | POST | `/c/{companyID}/finance/payments/{paymentID}/cancel` | mfa-ready | company | yes | not yet | components/finance/payment-detail.tsx |
 | GET | `/c/{companyID}/finance/payments/{paymentID}/print` | mfa-ready | company | yes | not yet | components/finance/payment-print.tsx |
 | POST | `/c/{companyID}/finance/payments/{paymentID}/print` | mfa-ready | company | yes | not yet | components/finance/payment-print.tsx |

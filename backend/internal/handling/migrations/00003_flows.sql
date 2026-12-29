@@ -113,7 +113,9 @@ BEGIN
   -- The ledger's list of journal sources gains the claim (the plug-in widening its own source, as the
   -- Fuel station module does; proposed for Cursor: a source registry in place of the list).
   SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint WHERE conname = 'journal_entries_source_check' AND conrelid = 'journal_entries'::regclass;
-  SELECT array_agg(m[1]) INTO vals FROM regexp_matches(def, '''([^'']+)''', 'g') AS m;
+  -- The list reads either as IN ('a', 'b') or, once a module rewrote it, as = ANY ('{a,b}'::text[]).
+  SELECT array_agg(DISTINCT btrim(v, '"')) INTO vals
+    FROM regexp_matches(def, '''\{?([^''{}]+)\}?''', 'g') AS m, regexp_split_to_table(m[1], ',') AS v;
   IF NOT 'handling.claim' = ANY (vals) THEN
     vals := vals || ARRAY['handling.claim'];
     EXECUTE 'ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check';
@@ -134,7 +136,9 @@ BEGIN
     RAISE EXCEPTION 'H&T downgrade stopped: warehouse services are in use; nothing was changed.';
   END IF;
   SELECT pg_get_constraintdef(oid) INTO def FROM pg_constraint WHERE conname = 'journal_entries_source_check' AND conrelid = 'journal_entries'::regclass;
-  SELECT array_agg(m[1]) INTO vals FROM regexp_matches(def, '''([^'']+)''', 'g') AS m;
+  -- The list reads either as IN ('a', 'b') or, once a module rewrote it, as = ANY ('{a,b}'::text[]).
+  SELECT array_agg(DISTINCT btrim(v, '"')) INTO vals
+    FROM regexp_matches(def, '''\{?([^''{}]+)\}?''', 'g') AS m, regexp_split_to_table(m[1], ',') AS v;
   IF 'handling.claim' = ANY (vals) THEN
     vals := array_remove(vals, 'handling.claim');
     EXECUTE 'ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check';
