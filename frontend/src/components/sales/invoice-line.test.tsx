@@ -70,7 +70,10 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByRole("button", { name: "Pick from stock" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Line 1 choose from stock" })).toBeNull();
     expect((screen.getByLabelText("Line 1 HSN or SAC code") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Line 1 GST rate") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("Line 1 alternate quantity") as HTMLInputElement).disabled).toBe(false);
     await u.click(desc);
     await u.type(desc, "ITM");
     await u.click(await screen.findByText("Synthetic cement"));
@@ -80,7 +83,8 @@ describe("sales invoice line master fields", () => {
     expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 GST rate") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 alternate unit") as HTMLInputElement).value).toBe("BAG");
-    expect((screen.getByLabelText("Line 1 alternate unit") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Line 1 alternate unit") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Line 1 GST rate") as HTMLSelectElement).value).toBe("18.00");
     const qty = screen.getByLabelText("Line 1 quantity") as HTMLInputElement;
     await u.clear(qty);
     await u.type(qty, "100");

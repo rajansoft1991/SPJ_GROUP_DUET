@@ -175,7 +175,7 @@ type LineDraft = {
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
-  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "0", gstRate: "18.00",
+  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "0", gstRate: "",
   challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
 });
 
@@ -656,7 +656,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         inputMode="numeric"
                         maxLength={8}
                         value={l.hsn}
-                        disabled={!!l.itemId || !l.description.trim()}
+                        disabled
                         aria-invalid={!!lineError(i, "hsn")}
                         onChange={(e) => setLine(l.key, { hsn: e.target.value.replace(/\D/g, "") })}
                       />
@@ -682,7 +682,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         className={cn(cell, locked, "uppercase")}
                         maxLength={8}
                         value={l.unit}
-                        disabled={!!l.itemId || !l.description.trim()}
+                        disabled
                         aria-invalid={!!lineError(i, "unit")}
                         onChange={(e) => setLine(l.key, { unit: e.target.value.toUpperCase() })}
                       />
@@ -694,7 +694,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         className={cn(cell, "text-right tabular-nums")}
                         inputMode="decimal"
                         value={l.altQty}
-                        disabled={!l.altUnit}
                         aria-invalid={!!l.altFactor && l.altUnit === l.masterAltUnit && l.altQty !== "" && baseFromAlt(l.altQty, l.altFactor) === null}
                         onChange={(e) => {
                           const altQty = e.target.value;
@@ -706,18 +705,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} alternate unit`}
-                        className={cn(cell, "uppercase")}
+                        className={cn(cell, locked, "uppercase")}
                         maxLength={8}
                         value={l.altUnit}
-                        onChange={(e) => {
-                          const altUnit = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
-                          const same = !!l.masterAltFactor && altUnit === l.masterAltUnit;
-                          setLine(l.key, {
-                            altUnit,
-                            altFactor: same ? l.masterAltFactor : "",
-                            altQty: same ? (altFromBase(l.quantity, l.masterAltFactor) ?? l.altQty) : l.altQty,
-                          });
-                        }}
+                        disabled
                       />
                     </td>
                     <td className="px-2 py-1.5">
@@ -752,10 +743,11 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         aria-label={`Line ${i + 1} ${taxRateHeading(invoiceDate)} rate`}
                         className="[&_select]:h-9 [&_select]:text-[0.8125rem] [&_select:disabled]:bg-muted [&_select:disabled]:text-muted-foreground [&_select:disabled]:opacity-100"
                         value={l.gstRate}
-                        disabled={!!l.itemId || !l.description.trim()}
+                        disabled
                         aria-invalid={!!lineError(i, "gstRate")}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
+                        {!l.gstRate && <option value=""></option>}
                         {slabsOn(options.gstRates, options.taxRules, invoiceDate, l.gstRate).map((r) => (
                           <option key={r} value={r}>
                             {trimZeros(r)}%
