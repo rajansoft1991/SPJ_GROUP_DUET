@@ -34,7 +34,7 @@ const bothMenus = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: st
 const pages = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
   bothMenus(p, style, ctx).flatMap((g) => g.items.filter((i) => !i.create).map((i) => i.key)).sort();
 const entries = (p: PermissionsResponse, style: MenuStyle, ctx: { branchId: string | null }) =>
-  bothMenus(p, style, ctx).flatMap((g) => g.items.filter((i) => i.create).map((i) => i.key)).sort();
+  bothMenus(p, style, ctx).flatMap((g) => g.items.flatMap((i) => i.creates?.map((c) => c.key) ?? [])).sort();
 const searched = (p: PermissionsResponse, ctx: { branchId: string | null }) => searchEntries(p, ctx).map((e) => e.item.key);
 
 const ACCOUNTS: { name: string; p: PermissionsResponse }[] = [
@@ -60,7 +60,7 @@ describe("F21: one decision path for menus, search and selector views", () => {
         const found = searched(p, ctx);
         for (const k of base) expect(found).toContain(k);
         // Search offers nothing the menus do not.
-        const menuKeys = new Set([...pages(p, "modules", ctx), ...entries(p, "business", ctx)]);
+        const menuKeys = new Set([...pages(p, "modules", ctx), ...entries(p, "modules", ctx), "masters.dashboard", ...entries(p, "business", ctx)]);
         for (const k of found) expect(menuKeys.has(k)).toBe(true);
       }
     });

@@ -105,6 +105,8 @@ export type MenuItem = {
   create?: boolean;
   /** For a create entry point: where the new entry is made (may differ from the list's scope). */
   entry?: EntryScope;
+  /** New-entry shortcuts shown as + beside this list. The list itself stays one menu row. */
+  creates?: { key: string; title: string; path: string; entry: EntryScope }[];
 };
 
 /**
@@ -136,8 +138,9 @@ export type MenuGroup = {
 };
 
 export const DASHBOARD = { title: "Dashboard", path: "dashboard", icon: LayoutDashboard };
-export const OPERATIONS_HOME = { title: "Business Operations", path: "operations", icon: BriefcaseBusiness };
+export const OPERATIONS_HOME = { title: "Business Dashboard", path: "operations", icon: BriefcaseBusiness };
 export const ADMIN_HOME = { title: "Admin Dashboard", path: "admin", icon: Settings };
+export const MASTER_HOME = { title: "Master Dashboard", path: "masters", icon: Database };
 
 /** Where the page is listed: Master Dashboard, Business Operations, or Admin Dashboard. */
 export type MenuArea = "masters" | "operations" | "admin";
@@ -228,7 +231,28 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.packing-sizes", title: "Packing sizes", path: "masters/packing-sizes", resource: "master.packing_size", icon: PackageOpen, area: "masters", description: "Named packs such as a 50 KGS bag, in the group's units." }),
   d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, area: "masters", description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
   d("admin", "party", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, area: "masters", place: "party", description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
-  d("admin", "masters", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
+  d("admin", "party", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", place: "party", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
+  // Geography and the other shared reference lists. VIEW on the list opens it; the dashboard card uses the same right.
+  d("admin", "masters", "group-master", { key: "masters.geography-import", title: "India geography import", path: "masters/geography-import", resource: "master.geography", icon: MapPin, area: "masters", description: "Preview and apply the India geography package." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.countries", title: "Countries", path: "masters/ref/countries", resource: "master.geography", icon: MapPin, area: "masters", description: "Countries, by their two-letter code." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.states", title: "States and union territories", path: "masters/ref/states", resource: "master.geography", icon: MapPin, area: "masters", description: "States and union territories under their country." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.districts", title: "Districts", path: "masters/ref/districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Districts under their state." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.sub-districts", title: "Sub-districts", path: "masters/ref/sub-districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Sub-districts under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.blocks", title: "Blocks", path: "masters/ref/blocks", resource: "master.geography", icon: MapPin, area: "masters", description: "Rural development blocks under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.towns", title: "Towns and cities", path: "masters/ref/towns", resource: "master.geography", icon: MapPin, area: "masters", description: "Towns and cities under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.villages", title: "Villages and panchayats", path: "masters/ref/villages", resource: "master.geography", icon: MapPin, area: "masters", description: "Villages and panchayats under their block." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.police-stations", title: "Police stations", path: "masters/ref/police-stations", resource: "master.geography", icon: MapPin, area: "masters", description: "Police stations under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.post-offices", title: "Post offices", path: "masters/ref/post-offices", resource: "master.geography", icon: MapPin, area: "masters", description: "Post offices with their PIN." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.payment-modes", title: "Payment modes", path: "masters/ref/payment-modes", resource: "master.reference", icon: Database, area: "masters", description: "How money is paid or received." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.adjustment-reasons", title: "Adjustment reasons", path: "masters/ref/adjustment-reasons", resource: "master.reference", icon: Database, area: "masters", description: "Reasons for stock adjustments, notes and write-offs." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.banks", title: "Banks", path: "masters/ref/banks", resource: "master.reference", icon: Landmark, area: "masters", description: "The bank directory." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.bank-branches", title: "Bank branches (IFSC)", path: "masters/ref/bank-branches", resource: "master.reference", icon: Landmark, area: "masters", description: "Bank branches by IFSC." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.brands", title: "Brands", path: "masters/ref/brands", resource: "master.brand", icon: Tags, area: "masters", description: "Brand names products are sold under." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Goods and services codes." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TDS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TCS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "masters", description: "Departments of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "masters", description: "Designations of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, area: "admin", description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
@@ -238,7 +262,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, area: "admin", description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
-  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Switch this company's modules on or off. The same control as Company settings." }),
+  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Install, switch on or off, or remove a business module. A switch grants no right." }),
   d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
   d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
   d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, area: "admin", description: "Who can sign in, and their grants here." }),
@@ -281,6 +305,9 @@ export const ACTIONS_NEW: CreateAction[] = [
   n("sales.orders", "branch-type", { key: "new.sales-order", title: "New sales order", path: "sales/orders/new", business: "orders", description: "The same form as Sales orders › New." }),
   n("purchase.orders", "branch-type", { key: "new.purchase-order", title: "New purchase order", path: "purchase/orders/new", business: "orders", description: "The same form as Purchase orders › New." }),
   n("purchase.receipts", "source", { key: "new.goods-receipt", title: "New goods receipt", path: "purchase/receipts/new", business: "orders", description: "The same form as Goods receipts › New." }),
+  n("sales.challans", "branch", { key: "new.delivery-challan", title: "Delivery challan", path: "sales/delivery-challans/new", icon: Truck, description: "New delivery challan (the same form as Delivery challans › New)." }),
+  n("inventory.godown-transfers", "branch", { key: "new.godown-transfer", title: "Godown transfer", path: "inventory/godown-transfers/new", icon: ArrowLeftRight, description: "New godown transfer (the same form as Godown transfers › New)." }),
+  n("inventory.packs", "branch", { key: "new.pack-conversion", title: "Pack conversion", path: "inventory/packs/new", icon: PackageOpen, description: "Open or count packs (the same form as Open or count packs)." }),
 ];
 
 /** The Modules menu: module groups in their familiar order (routes and bookmarks unchanged). */
@@ -288,6 +315,7 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart, sectionId: "modules" },
   { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag, sectionId: "modules" },
   { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
+  { key: "reference", title: "Reference lists", module: "admin", icon: MapPin, sectionId: "setup" },
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
@@ -295,8 +323,6 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
-  // Group masters sit under Setup, beside the Business menu's Masters (MASTER-02).
-  { key: "masters", title: "Masters", module: "admin", icon: Database, business: "masters", sectionId: "setup" },
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
   { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
@@ -311,19 +337,75 @@ function strip(x: Destination): MenuItem {
   return item;
 }
 
+/** Inventory product masters, in the order they are entered: units first, products last. */
+export const INVENTORY_MASTER_KEYS = [
+  "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
+  "masters.manufacturers", "masters.packing-sizes", "masters.products",
+] as const;
+
+const INVENTORY_MASTER = new Set<string>(INVENTORY_MASTER_KEYS);
+
+/** Geography and the other shared reference lists, in dashboard order. */
+export const REFERENCE_MASTER_KEYS = [
+  "masters.geography-import",
+  "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
+  "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
+  "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
+  "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
+  "masters.ref.departments", "masters.ref.designations",
+] as const;
+
+const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
+
+/** Master Dashboard card order: the same entry sequence, then Parties. */
+export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
+
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (g.key === "party") return x.place === "party";
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
+  if (g.key === "inventory") return x.module === "inventory" || INVENTORY_MASTER.has(x.key);
+  if (g.key === "reference") return REFERENCE_MASTER.has(x.key);
   return x.module === g.module && (!g.business || x.business === g.business);
 }
 
-export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => {
+const INVENTORY_MENU_ORDER = [...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns", "inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers", "inventory.godown-stock", "inventory.ledger"];
+
+/** Modules that already have a fixed menu group. A later business module is not in this list. */
+export const COMMON_MODULES = ["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll", "reports", "admin"] as const;
+
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
+/**
+ * Menu groups for a business module that is not one of the common modules. Each page keeps the
+ * area it already declares, so Master, Business and Admin dashboards pick it up from DESTINATIONS.
+ */
+export function pluginMenuGroups(destinations: Destination[] = DESTINATIONS): MenuGroup[] {
+  const byModule = new Map<string, Destination[]>();
+  for (const x of destinations) {
+    if (COMMON_MODULE.has(x.module)) continue;
+    const list = byModule.get(x.module) ?? [];
+    list.push(x);
+    byModule.set(x.module, list);
+  }
+  return [...byModule.entries()].map(([module, items]) => ({
+    key: `plugin.${module}`,
+    title: module.replaceAll("_", " "),
+    module,
+    icon: Package,
+    sectionId: "modules" as const,
+    items: items.map(strip),
+  }));
+}
+
+export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
   const items = DESTINATIONS.filter((x) => inModuleGroup(x, { ...g, business }));
   // Reports first, then the E-Documents lists that sit under Reports.
   if (g.key === "reports") items.sort((a, b) => Number(a.place === "edocuments") - Number(b.place === "edocuments"));
+  if (g.key === "inventory") items.sort((a, b) => INVENTORY_MENU_ORDER.indexOf(a.key) - INVENTORY_MENU_ORDER.indexOf(b.key));
+  if (g.key === "reference") items.sort((a, b) => REFERENCE_MASTER_KEYS.indexOf(a.key as (typeof REFERENCE_MASTER_KEYS)[number]) - REFERENCE_MASTER_KEYS.indexOf(b.key as (typeof REFERENCE_MASTER_KEYS)[number]));
   return { ...g, items: items.map(strip) };
-});
+}), ...pluginMenuGroups()];
 
 const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
@@ -348,7 +430,8 @@ const REPORT_HEADING: Record<string, string> = {
 };
 
 /** Reports headings, including E-Documents, shown once above the first item of that group. */
-export function menuHeading(items: MenuItem[], index: number): string | null {
+export function menuHeading(items: MenuItem[], index: number, groupKey?: string): string | null {
+  if (groupKey && groupKey !== "reports" && groupKey !== "business.reports") return null;
   const key = items[index]?.key ?? "";
   if (BY_KEY.get(key)?.place === "edocuments") {
     if (index > 0 && BY_KEY.get(items[index - 1].key)?.place === "edocuments") return null;
@@ -366,6 +449,12 @@ export function areaOfPath(path: string): MenuArea {
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";
+}
+
+/** Admin Dashboard and Master Dashboard do not use the company or financial-year switch. */
+export function hidesCompanyYearSwitch(path: string): boolean {
+  const area = areaOfPath(path);
+  return area === "masters" || area === "admin";
 }
 
 

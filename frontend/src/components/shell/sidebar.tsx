@@ -5,6 +5,8 @@ import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { usePreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { SheetContent, Sheet, Tooltip } from "@/components/ui/overlay";
+import { usePathname } from "next/navigation";
+import { hidesCompanyYearSwitch } from "@/lib/menu";
 import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
@@ -62,7 +64,9 @@ export function Sidebar() {
 /** The same navigation in a drawer, for phones and tablets (any menu layout). */
 export function MobileNav() {
   const { mobileNavOpen, setMobileNavOpen } = useShell();
-  const { href } = useCompany();
+  const { href, companyId } = useCompany();
+  const pathname = usePathname();
+  const hideCompanyYear = hidesCompanyYearSwitch(pathname.replace(`/c/${companyId}/`, ""));
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
       <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
@@ -71,9 +75,11 @@ export function MobileNav() {
             <Logo />
           </Link>
         </div>
-        <div className="border-b border-sidebar-border p-3 md:hidden">
-          <ContextSelector full />
-        </div>
+        {!hideCompanyYear && (
+          <div className="border-b border-sidebar-border p-3 md:hidden">
+            <ContextSelector full />
+          </div>
+        )}
         {/* The menu style is here on every screen size, without going through Settings. */}
         <div className="border-b border-sidebar-border p-3">
           <MenuStyleSwitch full className="flex-wrap" />

@@ -42,7 +42,7 @@ export function CommandPalette() {
     const list: Command[] = [
       { id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) },
       ...(masterMenu(perms).length ? [{ id: "masters-home", group: "Pages", title: "Master Dashboard", icon: DASHBOARD.icon, run: go(href("masters")) }] : []),
-      { id: "operations", group: "Pages", title: "Business Operations", icon: DASHBOARD.icon, run: go(href("operations")) },
+      { id: "operations", group: "Pages", title: "Business Dashboard", icon: DASHBOARD.icon, run: go(href("operations")) },
       ...(adminMenu(perms).length ? [{ id: "admin-home", group: "Pages", title: "Admin Dashboard", icon: DASHBOARD.icon, run: go(href("admin")) }] : []),
     ];
     // Every page and new-entry form once, whatever menu style is shown (same table as both menus).

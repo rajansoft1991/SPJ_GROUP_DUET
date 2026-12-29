@@ -156,13 +156,17 @@ describe("what each menu shows", () => {
     await choose(u, "Business");
     expect(within(nav()).getByRole("button", { name: "Sales" })).toBeTruthy();
     expect(within(nav()).getByRole("button", { name: "Purchase" })).toBeTruthy();
+    expect(within(nav()).getByRole("button", { name: "Finance" })).toBeTruthy();
+    expect(within(nav()).queryByRole("button", { name: "Registers" })).toBeNull();
+    expect(within(nav()).queryByRole("button", { name: "Orders & workflows" })).toBeNull();
     expect(within(nav()).getByRole("button", { name: "Reports" })).toBeTruthy();
     expect(within(nav()).getByText("Reports")).toBeTruthy();
     expect(within(nav()).queryByRole("link", { name: /^Customers$/ })).toBeNull();
     expect(within(nav()).queryByText("Administration")).toBeNull(); // no admin right: not shown in either menu
-    const link = within(nav()).getByRole("link", { name: /^Sales invoice$/ });
+    const link = within(nav()).getByRole("link", { name: "New Sales invoice" });
     expect(link.getAttribute("href")).toBe("/c/c-sdfa/sales/invoices/new");
     expect(within(nav()).getByRole("link", { name: /^Sales invoices$/ }).getAttribute("href")).toBe("/c/c-sdfa/sales/invoices");
+    expect(within(nav()).queryByRole("link", { name: /^Sales invoice$/ })).toBeNull();
 
     const card = screen.getByTestId("business-context");
     expect(card.textContent).toContain("Sri Durga Fertilizer Agency");
@@ -189,7 +193,7 @@ describe("what each menu shows", () => {
     const nav = await screen.findByRole("navigation", { name: /main/i });
     expect(within(nav).getByText("Reports")).toBeTruthy();
     for (const t of ["Sales", "Purchase", "Masters", "Administration"]) expect(within(nav).queryByRole("button", { name: t })).toBeNull();
-    expect(within(nav).queryByRole("link", { name: /^Sales invoice$/ })).toBeNull();
+    expect(within(nav).queryByRole("link", { name: "New Sales invoice" })).toBeNull();
   });
 
   it("a disabled module stays out of Business too", async () => {
@@ -198,8 +202,8 @@ describe("what each menu shows", () => {
     localStorage.setItem(KEY, "business");
     renderShell(<div>page</div>);
     const nav = await screen.findByRole("navigation", { name: /main/i });
-    expect(within(nav).getByRole("link", { name: /^Purchase bill$/ })).toBeTruthy();
-    expect(within(nav).queryByRole("link", { name: /^Sales invoice$/ })).toBeNull();
+    expect(within(nav).getByRole("link", { name: "New Purchase bill" })).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: "New Sales invoice" })).toBeNull();
     expect(within(nav).queryByRole("link", { name: /^Customers$/ })).toBeNull();
   });
 
@@ -213,6 +217,8 @@ describe("what each menu shows", () => {
     expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
     await choose(u, "Business");
     expect(screen.getByRole("button", { name: /^Sales$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Purchase$/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Registers$/ })).toBeNull();
     expect(screen.getByTestId("business-context").textContent).toContain("Palamu (OVPL)");
   });
 });

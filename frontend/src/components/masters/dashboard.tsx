@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
-import { DESTINATIONS, GROUP_MASTER_RESOURCES, mayOpen } from "@/lib/menu";
+import { COMMON_MODULES, DESTINATIONS, GROUP_MASTER_RESOURCES, MASTER_CARD_ORDER, mayOpen } from "@/lib/menu";
 import { moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -60,7 +60,7 @@ function CompanyMasterDashboard() {
   }
   return (
     <>
-      <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Operations." crumbs={[{ label: "Master Dashboard" }]} />
+      <PageHeader title="Master Dashboard" description="Create, edit and list masters here. Daily vouchers stay on Business Dashboard." crumbs={[{ label: "Master Dashboard" }]} />
       <CompanyMasterSections href={href} />
       {group ? <DashboardBody hide={["parties"]} /> : null}
     </>
@@ -68,13 +68,17 @@ function CompanyMasterDashboard() {
 }
 
 const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
-  { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers"], testId: "party-masters" },
+  { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers", "masters.ledgers"], testId: "party-masters" },
   { title: "Product masters", keys: ["inventory.items", "manufacturing.boms"], testId: "product-masters" },
   { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
 ];
 
+const KNOWN_MASTER = new Set(COMPANY_SECTIONS.flatMap((s) => s.keys));
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
 function CompanyMasterSections({ href }: { href: (path: string) => string }) {
   const { perms } = useCompany();
+  const extra = DESTINATIONS.filter((d) => d.area === "masters" && !KNOWN_MASTER.has(d.key) && !COMMON_MODULE.has(d.module) && mayOpen(perms, d.module, d));
   return (
     <>
       {COMPANY_SECTIONS.map((section) => {
@@ -101,6 +105,24 @@ function CompanyMasterSections({ href }: { href: (path: string) => string }) {
           </section>
         );
       })}
+      {extra.length > 0 && (
+        <section className="mb-6 space-y-3" data-testid="business-masters">
+          <h2 className="text-sm font-semibold">Business masters</h2>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {extra.map((r) => (
+              <Card key={r.path}>
+                <CardHeader title={r.title} description={r.description} />
+                <CardBody>
+                  <Link href={href(r.path)} className={buttonClass("outline", "sm")}>
+                    Open {r.title}
+                    <ArrowRight />
+                  </Link>
+                </CardBody>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -111,7 +133,11 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
   return (
     <Loaded query={query}>
       {(d) => {
-        const masters = d.masters.filter((m) => !hide.includes(m.key));
+        const masters = d.masters.filter((m) => !hide.includes(m.key)).slice().sort((a, b) => {
+          const ai = MASTER_CARD_ORDER.indexOf(a.key as (typeof MASTER_CARD_ORDER)[number]);
+          const bi = MASTER_CARD_ORDER.indexOf(b.key as (typeof MASTER_CARD_ORDER)[number]);
+          return (ai < 0 ? MASTER_CARD_ORDER.length : ai) - (bi < 0 ? MASTER_CARD_ORDER.length : bi);
+        });
         return (
         <div className="space-y-4">
           <Alert tone="info" title={`Group: ${d.group.name}`}>
