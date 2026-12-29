@@ -421,6 +421,8 @@
   "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
+  "lib/geography-applied.ts": "masters",
+  "lib/geography-applied.test.ts": "masters",
   "lib/refcat.ts": "masters",
   "lib/tax-rules.ts": "client-shell",
   "lib/menu.ts": "client-shell",

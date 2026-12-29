@@ -516,10 +516,32 @@ type GeoNote struct {
 }
 
 // GeoApplied is the result written by apply, counted from the staged rows after the last batch.
+// SkippedConflict stays the combined count for older consumers. SkippedConflicts and SkippedReview
+// are the same total split: staged conflicts, and review rows that were never staged.
 type GeoApplied struct {
 	Added            int `json:"added"`
 	ExistingEnriched int `json:"existingEnriched"`
 	SkippedConflict  int `json:"skippedConflict"`
+	SkippedConflicts int `json:"skippedConflicts"`
+	SkippedReview    int `json:"skippedReview"`
+}
+
+// splitAppliedCounts fills the separate skip counts on a summary saved before those fields existed.
+// A new summary already has them, including when both are zero.
+func splitAppliedCounts(sum *GeoSummary) {
+	if sum == nil || sum.Applied == nil {
+		return
+	}
+	a := sum.Applied
+	if a.SkippedConflicts != 0 || a.SkippedReview != 0 || a.SkippedConflict == 0 {
+		return
+	}
+	review := sum.Review
+	if review > a.SkippedConflict {
+		review = a.SkippedConflict
+	}
+	a.SkippedReview = review
+	a.SkippedConflicts = a.SkippedConflict - review
 }
 
 // GeoSummary is the preview of one package.

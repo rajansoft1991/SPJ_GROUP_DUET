@@ -237,4 +237,4 @@ The draft-evidence proofs named in the table were re-run on this main and passed
 
 Counts after this re-check: verified 59 · draft evidence 0 · gap 2 · blocked 3. F56 and UAT sign-off stay open while T03, T12, T14, T24 and T56 remain.
 
-The real geography package `SPJ-GEOGRAPHY-INDIA-2026.zip`, SHA-256 `347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, was not on this machine. Preview, apply and repeat apply of that file were not run. The expected post-office count 163,521, coordinate-link count 7,037 and conflict count zero were not measured.
+The real geography package `SPJ-GEOGRAPHY-INDIA-2026.zip`, SHA-256 `347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, was previewed, applied and applied again on an isolated database on 29 December 2026. First apply added 1,114,600 records with 0 actual conflicts, 22,809 review rows and 7,037 coordinate links. Repeat apply added 0 records and all nine live counts stayed unchanged. Live import was not run. UAT sign-off stays open.
