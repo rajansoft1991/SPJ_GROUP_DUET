@@ -3,12 +3,12 @@
 -- Details screen keeps them, the Rack Received Products lines, and the attached CRR copy. A rake is
 -- still one handling_jobs row: R.R. No is rr_no, arrival is placed_at and departure is released_at.
 
--- Rake types (01-21 Wagon, 22-42 Wagon...) and demurrage types (Round O Clock DC...) the company
--- keeps for its rakes.
+-- Rake types (01-21 Wagon, 22-42 Wagon...), demurrage types (Round O Clock DC...) and admin charge
+-- particulars the company keeps for its rakes.
 CREATE TABLE handling_rake_lookups (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
-  kind        text NOT NULL CHECK (kind IN ('rake_type', 'demurrage_type')),
+  kind        text NOT NULL CHECK (kind IN ('rake_type', 'demurrage_type', 'admin_charge')),
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 60),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
@@ -32,8 +32,28 @@ ALTER TABLE handling_jobs
   ADD COLUMN demurrage_hours  numeric(8,2) NOT NULL DEFAULT 0 CHECK (demurrage_hours >= 0),
   ADD COLUMN wharfage_hours   numeric(8,2) NOT NULL DEFAULT 0 CHECK (wharfage_hours >= 0),
   ADD COLUMN demurrage_amount numeric(14,2) NOT NULL DEFAULT 0 CHECK (demurrage_amount >= 0),
-  ADD COLUMN wharfage_amount  numeric(14,2) NOT NULL DEFAULT 0 CHECK (wharfage_amount >= 0);
+  ADD COLUMN wharfage_amount  numeric(14,2) NOT NULL DEFAULT 0 CHECK (wharfage_amount >= 0),
+  -- Who last changed the rake's entries, and when (the Rack Record register).
+  ADD COLUMN updated_by       uuid REFERENCES users(id),
+  ADD COLUMN updated_at       timestamptz;
 CREATE UNIQUE INDEX handling_jobs_ref_key ON handling_jobs (company_id, ref_no) WHERE ref_no IS NOT NULL;
+
+-- More railway paper sets of one rake: each a D.A., R.R. and C.R.R. number and date (the + on the
+-- Receive screen). The first set stays on handling_jobs (rr_no, da_no, crr_no...). An R.R. number is
+-- one live rake company-wide, here as on handling_jobs (checked when saved).
+CREATE TABLE handling_rake_papers (
+  job_id      uuid NOT NULL REFERENCES handling_jobs(id),
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  line_no     int NOT NULL CHECK (line_no BETWEEN 2 AND 20),
+  da_no       text CHECK (da_no IS NULL OR char_length(btrim(da_no)) BETWEEN 1 AND 40),
+  da_date     date,
+  rr_no       text NOT NULL CHECK (char_length(btrim(rr_no)) BETWEEN 1 AND 40),
+  rr_date     date,
+  crr_no      text CHECK (crr_no IS NULL OR char_length(btrim(crr_no)) BETWEEN 1 AND 40),
+  crr_date    date,
+  PRIMARY KEY (job_id, line_no),
+  UNIQUE (job_id, rr_no)
+);
 
 -- The rake's attached CRR copy: one PDF of up to 100 KB.
 CREATE TABLE handling_job_files (
@@ -71,7 +91,7 @@ CREATE INDEX handling_rake_products_job ON handling_rake_products (job_id);
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['handling_rake_lookups', 'handling_job_files', 'handling_rake_products'] LOOP
+  FOREACH t IN ARRAY ARRAY['handling_rake_lookups', 'handling_job_files', 'handling_rake_products', 'handling_rake_papers'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -83,9 +103,9 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
-DROP TABLE handling_rake_products, handling_job_files;
+DROP TABLE handling_rake_products, handling_job_files, handling_rake_papers;
 DROP INDEX handling_jobs_ref_key;
 ALTER TABLE handling_jobs DROP COLUMN ref_no, DROP COLUMN rake_date, DROP COLUMN da_no, DROP COLUMN da_date, DROP COLUMN rr_date,
   DROP COLUMN crr_no, DROP COLUMN crr_date, DROP COLUMN wagon_count, DROP COLUMN rake_type_id, DROP COLUMN demurrage_type_id,
-  DROP COLUMN demurrage_hours, DROP COLUMN wharfage_hours, DROP COLUMN demurrage_amount, DROP COLUMN wharfage_amount;
+  DROP COLUMN demurrage_hours, DROP COLUMN wharfage_hours, DROP COLUMN demurrage_amount, DROP COLUMN wharfage_amount, DROP COLUMN updated_by, DROP COLUMN updated_at;
 DROP TABLE handling_rake_lookups;

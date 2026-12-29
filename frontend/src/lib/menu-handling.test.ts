@@ -30,9 +30,9 @@ describe("H&T menus", () => {
       permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
     const menu = m.businessMenu(p, { branchId: "b-pl" });
     const ops = m.navSections(menu).find((s) => s.id === "operations")!;
-    expect(ops.groups.map((g) => g.title)).toEqual(["Rake Handling", "H&T Billing", "Gang & Truck Bills", "H&T reports"]);
+    expect(ops.groups.map((g) => g.title)).toEqual(["Rack Received", "H&T Billing", "Gang & Truck Bills", "H&T reports"]);
     expect(ops.groups.find((g) => g.title === "H&T reports")!.items.map((i) => i.title)).toEqual(["Rake register", "Vendor billing", "Gang report", "Rake turnaround", "Vehicle trips", "Rake profit", "TDS 194C guide", "Railway charges", "H&T vouchers"]);
-    expect(ops.groups.find((g) => g.title === "Rake Handling")!.items.map((i) => i.key)).toEqual(["handling.rake-list", "handling.claims"]);
+    expect(ops.groups.find((g) => g.title === "Rack Received")!.items.map((i) => i.title)).toEqual(["Rack Record", "Admin Charge", "Wagon Entry", "Distribution", "Delivery Challan", "Transit shortage claims"]);
     expect(ops.groups.find((g) => g.title === "H&T Billing")!.items.map((i) => i.key)).toEqual(["handling.billing-list"]);
     // H&T carries no warehouse page: custody, deliveries and storage are the Warehouse (CNF) module's.
     expect(m.DESTINATIONS.filter((x) => x.module === "handling").map((x) => x.path)).not.toEqual(expect.arrayContaining(["handling/custody"]));

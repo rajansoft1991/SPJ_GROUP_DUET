@@ -1,4 +1,4 @@
-import { BookOpenCheck, HandCoins, Receipt, TrainFront, Truck } from "lucide-react";
+import { BookOpenCheck, FileText, HandCoins, Receipt, ReceiptIndianRupee, TrainFront, Truck } from "lucide-react";
 
 import type { BusinessSection, MenuItem, SectionId } from "./menu";
 
@@ -16,7 +16,7 @@ import type { BusinessSection, MenuItem, SectionId } from "./menu";
 export type HandlingWork = "rakes" | "billing" | "wages" | "reports";
 
 export const HANDLING_WORK_GROUPS: { work: HandlingWork; key: string; title: string; icon: typeof Truck; sectionId: SectionId; note: string }[] = [
-  { work: "rakes", key: "handling.rakes", title: "Rake Handling", icon: TrainFront, sectionId: "operations", note: "Vendor rakes, wagons, Direct and Indirect unloading by gang, truck loading to the party or the local warehouse, and transit shortage claims." },
+  { work: "rakes", key: "handling.rakes", title: "Rack Received", icon: TrainFront, sectionId: "operations", note: "Rack Record and the rack's Admin Charge, Wagon Entry, Distribution and Delivery Challan, and transit shortage claims." },
   { work: "billing", key: "handling.billing", title: "H&T Billing", icon: Receipt, sectionId: "operations", note: "Closed rakes billed to the vendor at the contract's rates, with GST." },
   { work: "wages", key: "handling.wages", title: "Gang & Truck Bills", icon: HandCoins, sectionId: "operations", note: "Gang wage and truck hire bills made when a rake closes, posted to each party's ledger; a gang's week paid in one payment." },
   { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, rake profit, TDS 194C guide, railway charges and vouchers." },
@@ -26,7 +26,12 @@ type Page = Omit<MenuItem, "scope" | "create">;
 
 /** Every H&T page once: [Business menu section, work group or none for a master, page]. */
 export const HANDLING_DESTINATIONS: [BusinessSection, HandlingWork | null, Page][] = [
-  ["vouchers", "rakes", { key: "handling.rake-list", title: "Rakes", path: "handling/rakes", resource: "handling.job", icon: TrainFront, description: "Open a rake, unload its wagons Direct or Indirect, load the trucks and close it." }],
+  ["vouchers", "rakes", { key: "handling.rake-list", title: "Rack Record", path: "handling/rakes", resource: "handling.job", icon: TrainFront, description: "The register of received racks; Receive New Rack, then open one to work it and close it." }],
+  // The four entries of a rack: the register opens, a rack is chosen, and its entry opens on it.
+  ["vouchers", "rakes", { key: "handling.rack-admin", title: "Admin Charge", path: "handling/rakes?popup=admin", resource: "handling.job", icon: ReceiptIndianRupee, description: "A rack's admin charges: particular, amount and remarks." }],
+  ["vouchers", "rakes", { key: "handling.rack-wagon", title: "Wagon Entry", path: "handling/rakes?popup=wagon", resource: "handling.job", icon: TrainFront, description: "A rack's wagons: shortage, excess, Direct and Indirect by gang." }],
+  ["vouchers", "rakes", { key: "handling.rack-distribution", title: "Distribution", path: "handling/rakes?popup=distribution", resource: "handling.job", icon: Truck, description: "A rack's goods by transporter and warehouse, split by godown." }],
+  ["vouchers", "rakes", { key: "handling.rack-challan", title: "Delivery Challan", path: "handling/rakes?popup=challan", resource: "handling.job", icon: FileText, description: "A rack's Local and Rack Movement challans, matched to wagons." }],
   ["vouchers", "rakes", { key: "handling.claims", title: "Transit shortage claims", path: "handling/claims", resource: "handling.job", icon: Truck, description: "Trucks received short: evidence, approval, the vendor's claim and the transporter's recovery apart." }],
   ["vouchers", "billing", { key: "handling.billing-list", title: "Rakes to bill", path: "handling/billing", resource: "handling.bill", icon: Receipt, description: "Closed rakes waiting for the vendor's bill." }],
   ["vouchers", "wages", { key: "handling.wage-list", title: "Gang and truck bills", path: "handling/wages", resource: "handling.labour", icon: HandCoins, description: "Gang wage and truck hire bills to each party's ledger, paid in Finance." }],

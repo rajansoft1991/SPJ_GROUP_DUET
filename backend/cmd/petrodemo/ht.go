@@ -391,39 +391,66 @@ func htPlay(ctx context.Context, e env) error {
 			"quantity": "2560", "wagons": 2}, nil)
 		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &r2)
 
-		// Rake 4 entered through the four Rack Receive popups: 3 wagons of cement (1000 bags each), one
-		// short a bag; distribution between the local transporter's warehouse and ours; Local Movement
-		// challans to the warehouse's godowns and one Rack Movement challan to the vendor's party.
+		// Rake 4, the whole Rack Receive voucher on Rajan's synthetic numbers: Receive New Rack with two
+		// DA/RR/CRR sets, 1,000 bags in two wagons, 10 short and 2 excess (992 net, 800 Direct and 192
+		// Indirect), an admin charge from the charge master, one distribution split by two godowns,
+		// Local and Rack Movement challans matched to the wagons (one wagon split over three challans),
+		// one challan cancelled and one cancelled and activated again. It is left reconciled, released
+		// and open, for the approver to press Close Rack.
 		wh2 := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "CHT", "name": "Synthetic Chetna Warehouse", "kind": "warehouse"})
 		bzs := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "BZS", "name": "Bazar Samiti", "kind": "godown", "parentId": wh2})
 		rkd := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "RKD", "name": "RKPT Dispatch", "kind": "godown", "parentId": wh2})
 		cht := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "CHTT", "name": "Synthetic Chetna Enterprises", "supplierId": pTr})
-		j4 := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "customerId": cust2.CustomerID, "siteId": rp2, "rrNo": "RR-SYN-4001",
-			"placedAt": time.Now().Add(-6 * time.Hour).UTC().Format(time.RFC3339)})
-		var r4 struct{ PlacedAt string }
-		sup.must(200, "GET", hb+"/jobs/"+j4, nil, &r4)
-		sup.must(204, "PUT", hb+"/jobs/"+j4+"/rack", map[string]any{"siteId": rp2, "customerId": cust2.CustomerID, "rrNo": "RR-SYN-4001", "rrDate": day, "rakeDate": day,
-			"daNo": "26JD0099", "daDate": yday, "placedAt": r4.PlacedAt, "wagonCount": 3, "rakeTypeId": rtype, "demurrageTypeId": dtype}, nil)
+		fee := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": "Synthetic siding admin charge"})
+		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": "Synthetic weighment charge"})
+		arrived, left := time.Now().Add(-9*time.Hour).UTC(), time.Now().Add(-time.Hour).UTC()
+		j4 := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "customerId": cust2.CustomerID, "siteId": rp2, "rakeDate": day,
+			"papers": []map[string]any{
+				{"daNo": "26JD0099", "daDate": yday, "rrNo": "RR-SYN-4001", "rrDate": day, "crrNo": "CJRN40000001", "crrDate": day},
+				{"daNo": "26JD0100", "daDate": yday, "rrNo": "RR-SYN-4002", "rrDate": day, "crrNo": "CJRN40000002", "crrDate": day},
+			},
+			"placedAt": arrived.Format(time.RFC3339), "releasedAt": left.Format(time.RFC3339), "wagonCount": 2, "rakeTypeId": rtype, "demurrageTypeId": dtype,
+			"demurrageHours": "0", "wharfageHours": "0", "demurrageAmount": "0", "wharfageAmount": "0"})
 		pl := sup.id(201, "POST", hb+"/jobs/"+j4+"/products", map[string]any{"itemId": cement, "manufacturerId": mk.String(), "packingSizeId": bag50.String(), "batchDate": day,
-			"quantity": "3000", "wagons": 3})
-		sup.id(201, "POST", hb+"/jobs/"+j4+"/admin-charges", map[string]any{"itemId": unlItem, "amount": "1500", "remarks": "Synthetic siding admin charge"})
-		for i, wg := range []map[string]any{{"wagonNo": "EC56177", "shortage": "1", "indirect": "200"}, {"wagonNo": "CR17540", "indirect": "0"}, {"wagonNo": "SEC11891", "excess": "2", "indirect": "100"}} {
-			wg["productId"], wg["quantity"], wg["gangId"] = pl, "1000", []string{g1, g2, g1}[i]
-			sup.id(201, "POST", hb+"/jobs/"+j4+"/wagon-entries", wg)
+			"quantity": "1000", "wagons": 2})
+		sup.id(201, "POST", hb+"/jobs/"+j4+"/admin-charges", map[string]any{"particularId": fee, "amount": "1500", "remarks": "Synthetic siding admin charge"})
+		w1 := sup.id(201, "POST", hb+"/jobs/"+j4+"/wagon-entries", map[string]any{"wagonNo": "BCN-SYN-1", "productId": pl, "quantity": "500", "shortage": "10", "indirect": "192", "gangId": g1})
+		w2 := sup.id(201, "POST", hb+"/jobs/"+j4+"/wagon-entries", map[string]any{"wagonNo": "BCN-SYN-2", "productId": pl, "quantity": "500", "excess": "2", "indirect": "0", "gangId": g2})
+		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2",
+			"transporterId": cht, "warehouseId": wh2, "godowns": []map[string]any{{"warehouseId": wh2, "godownId": bzs, "quantity": "600"}, {"warehouseId": wh2, "godownId": rkd, "quantity": "392"}}})
+		pty := func(name, addr string, roles ...string) string {
+			b := map[string]any{"name": name, "address": addr}
+			for _, r := range roles {
+				b[r] = true
+			}
+			return adm.id(201, "POST", hb+"/parties", b)
 		}
-		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 2, "quantity": "2000", "transporterId": cht, "warehouseId": wh2})
-		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 1, "quantity": "1000", "transporterId": lt, "warehouseId": wh1})
-		pty := func(name, addr string) string {
-			return sup.id(201, "POST", hb+"/parties", map[string]any{"name": name, "address": addr})
-		}
-		pStore, pPacs := pty("Synthetic eBazar Store, Garhwa", "1 Synthetic Market, Garhwa"), pty("Synthetic Primary Agricultural Society", "2 Synthetic Village Road")
-		for _, c := range []map[string]any{
-			{"movement": "local", "quantity": "600", "truckNo": "BR09504", "godownId": bzs, "gangId": g3},
-			{"movement": "local", "quantity": "500", "truckNo": "JH19A1133", "godownId": bzs, "gangId": g3},
-			{"movement": "rack", "quantity": "560", "truckNo": "JH19A3790", "godownId": rkd, "whPartyId": pStore, "consigneeId": pStore, "consignorId": pPacs},
-		} {
+		pStore := pty("Synthetic eBazar Store, Garhwa", "1 Synthetic Market, Garhwa", "warehousing", "consignee")
+		pPacs := pty("Synthetic Primary Agricultural Society", "2 Synthetic Village Road", "consignor")
+		pty("Synthetic Kisan Kendra", "3 Synthetic Chowk", "consignee")
+		ch := func(c map[string]any, match ...any) string {
 			c["productId"], c["transporterId"], c["warehouseId"] = pl, cht, wh2
-			sup.id(201, "POST", hb+"/jobs/"+j4+"/challans", c)
+			var wm []map[string]any
+			for i := 0; i+1 < len(match); i += 2 {
+				wm = append(wm, map[string]any{"wagonId": match[i], "quantity": match[i+1]})
+			}
+			c["wagons"] = wm
+			return sup.id(201, "POST", hb+"/jobs/"+j4+"/challans", c)
+		}
+		// A challan entered by mistake, cancelled: it stays listed and holds nothing.
+		wrong := ch(map[string]any{"movement": "local", "quantity": "50", "truckNo": "JH19SYN9", "godownId": bzs, "gangId": g3})
+		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+wrong+"/cancel", nil, nil)
+		ch(map[string]any{"movement": "local", "quantity": "600", "truckNo": "BR09504", "godownId": bzs, "gangId": g3}, w1, "490", w2, "110")
+		ch(map[string]any{"movement": "rack", "quantity": "300", "truckNo": "JH19A3790", "godownId": rkd, "whPartyId": pStore, "consigneeId": pStore, "consignorId": pPacs}, w2, "300")
+		l2 := ch(map[string]any{"movement": "local", "quantity": "92", "truckNo": "JH19A1133", "godownId": rkd, "gangId": g3}, w2, "92")
+		// Cancelled and activated again: the second press counts once, activation checks the wagons again.
+		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+l2+"/cancel", nil, nil)
+		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+l2+"/cancel", nil, nil)
+		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+l2+"/activate", nil, nil)
+		var r4 struct{ Problems []string }
+		sup.must(200, "GET", hb+"/jobs/"+j4, nil, &r4)
+		if len(r4.Problems) > 0 {
+			fail(fmt.Errorf("rake 4 does not reconcile: %v", r4.Problems))
 		}
 
 		var eb struct {
@@ -438,7 +465,8 @@ func htPlay(ctx context.Context, e env) error {
 			fmt.Printf("  Expense bill %s (%s) to %s: ₹%s, unpaid (pay it in Finance > Payments).\n", b.PurchaseBillNo, b.Kind, b.Party, b.Amount)
 		}
 		fmt.Println("  Rake 2's three trucks to WH1 are on the way (no signed receipt yet); the warehouse takes them over on its receipt.")
-		fmt.Println("  Rake 4 (RR-SYN-4001): entered through the Rack Receive popups: 3 wagons, distribution, 2 Local Movement and 1 Rack Movement challans, an admin charge.")
+		fmt.Println("  Rake 4 (RR-SYN-4001/4002): the whole Rack Receive voucher, 1,000 bags in 2 wagons, 992 net (800 Direct, 192 Indirect), split by two godowns,")
+		fmt.Println("    Local and Rack Movement challans matched to wagons, one cancelled, one cancelled and activated again; reconciled and open for Close Rack.")
 		// Rake 3: a small fertiliser rake for gang 1, so its week has two rake bills.
 		j3, r3 := openRake(c1, rp1, "RR-SYN-1002", []map[string]any{{"wagonNo": "BCN-103", "goods": "Urea", "rrQty": "20", "rrBags": 400}})
 		un(j3, r3.Wagons[0].ID, g1, "direct", "20", 400, 0)

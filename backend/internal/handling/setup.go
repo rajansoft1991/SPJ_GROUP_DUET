@@ -135,6 +135,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Name         string    `json:"name"`
 		CustomerID   uuid.UUID `json:"customerId"`
 		Customer     string    `json:"customer"`
+		CustAddress  string    `json:"customerAddress"`
 		ValidFrom    string    `json:"validFrom"`
 		ValidTo      *string   `json:"validTo"`
 		FreeHours    int       `json:"freeHours"`
@@ -322,14 +323,16 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		}
 		out["rakeLookups"] = lookups
 		out["truckRates"], out["suppliers"], out["serviceItems"] = truckRates, suppliers, serviceItems
-		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name, c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active, c.transport_exempt, c.handling_exempt, c.work_order_no
+		rows, err = tx.Query(q.ctx, `SELECT c.id, c.code, c.name, c.customer_id, cu.name,
+			       COALESCE(NULLIF(concat_ws(', ', NULLIF(btrim(cu.address->>'line1'), ''), NULLIF(btrim(cu.address->>'line2'), ''), NULLIF(btrim(cu.address->>'city'), ''), NULLIF(btrim(cu.address->>'postalCode'), '')), ''), 'N/A'),
+			       c.valid_from::text, c.valid_to::text, c.free_hours, c.transport_gst, c.is_active, c.transport_exempt, c.handling_exempt, c.work_order_no
 			FROM handling_contracts c JOIN customers cu ON cu.id = c.customer_id WHERE c.branch_id = $1 ORDER BY c.code`, branch)
 		if err != nil {
 			return err
 		}
 		contracts, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (contract, error) {
 			x := contract{Rates: []rate{}}
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.TransportGST, &x.Active, &x.TExempt, &x.HExempt, &x.WorkOrder)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.CustomerID, &x.Customer, &x.CustAddress, &x.ValidFrom, &x.ValidTo, &x.FreeHours, &x.TransportGST, &x.Active, &x.TExempt, &x.HExempt, &x.WorkOrder)
 		})
 		if err != nil {
 			return err

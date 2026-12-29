@@ -1,6 +1,8 @@
 package handling
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/tax"
 )
 
@@ -20,8 +23,8 @@ import (
 
 type adminChargeView struct {
 	ID      uuid.UUID `json:"id"`
-	ItemID  uuid.UUID `json:"itemId"`
-	Item    string    `json:"item"`
+	ItemID  uuid.UUID `json:"particularId"`
+	Item    string    `json:"particular"`
 	Amount  string    `json:"amount"`
 	Remarks *string   `json:"remarks"`
 }
@@ -41,59 +44,69 @@ type wagonEntryView struct {
 	GangID    *uuid.UUID `json:"gangId"`
 	Gang      *string    `json:"gang"`
 	Remarks   *string    `json:"remarks"`
-	Billed    bool       `json:"billed"` // its unloading is in a gang's wage bill
+	Billed    bool       `json:"billed"`  // its unloading is in a gang's wage bill
+	Matched   string     `json:"matched"` // held by active challans' Match
 }
 
 type distributionView struct {
-	ID            uuid.UUID `json:"id"`
-	ProductID     uuid.UUID `json:"productId"`
-	Product       string    `json:"product"`
-	Wagons        int       `json:"wagons"`
-	Quantity      string    `json:"quantity"`
-	Alt           *string   `json:"altQuantity"`
-	Shortage      string    `json:"shortage"`
-	Excess        string    `json:"excess"`
-	Total         string    `json:"total"`
-	TransporterID uuid.UUID `json:"transporterId"`
-	Transporter   string    `json:"transporter"`
-	WarehouseID   uuid.UUID `json:"warehouseId"`
-	Warehouse     string    `json:"warehouse"`
-	Remarks       *string   `json:"remarks"`
-	Version       int       `json:"version"`
+	ID            uuid.UUID    `json:"id"`
+	ProductID     uuid.UUID    `json:"productId"`
+	Product       string       `json:"product"`
+	Wagons        int          `json:"wagons"`
+	Quantity      string       `json:"quantity"`
+	Alt           *string      `json:"altQuantity"`
+	Shortage      string       `json:"shortage"`
+	Excess        string       `json:"excess"`
+	Total         string       `json:"total"`
+	TransporterID uuid.UUID    `json:"transporterId"`
+	Transporter   string       `json:"transporter"`
+	WarehouseID   uuid.UUID    `json:"warehouseId"`
+	Warehouse     string       `json:"warehouse"`
+	Remarks       *string      `json:"remarks"`
+	Version       int          `json:"version"`
+	Godowns       []godownView `json:"godowns"`
 }
 
 type challanView struct {
-	ID            uuid.UUID  `json:"id"`
-	Movement      string     `json:"movement"`
-	ChallanNo     string     `json:"challanNo"`
-	ManualNo      string     `json:"manualNo"`
-	Date          string     `json:"date"`
-	ProductID     uuid.UUID  `json:"productId"`
-	Product       string     `json:"product"`
-	Quantity      string     `json:"quantity"`
-	Alt           *string    `json:"altQuantity"`
-	VehicleID     *uuid.UUID `json:"vehicleId"`
-	TruckNo       string     `json:"truckNo"`
-	TransporterID uuid.UUID  `json:"transporterId"`
-	Transporter   string     `json:"transporter"`
-	WarehouseID   uuid.UUID  `json:"warehouseId"`
-	Warehouse     string     `json:"warehouse"`
-	GodownID      uuid.UUID  `json:"godownId"`
-	Godown        string     `json:"godown"`
-	Shortage      string     `json:"shortage"`
-	Excess        string     `json:"excess"`
-	Total         string     `json:"total"`
-	GangID        *uuid.UUID `json:"gangId"`
-	Gang          *string    `json:"gang"`
-	Remarks       *string    `json:"remarks"`
-	WHPartyID     *uuid.UUID `json:"whPartyId"`
-	WHParty       *string    `json:"whParty"`
-	ConsigneeID   *uuid.UUID `json:"consigneeId"`
-	Consignee     *string    `json:"consignee"`
-	ConsignorID   *uuid.UUID `json:"consignorId"`
-	Consignor     *string    `json:"consignor"`
-	Status        string     `json:"status"`
-	Version       int        `json:"version"`
+	ID            uuid.UUID   `json:"id"`
+	Movement      string      `json:"movement"`
+	ChallanNo     string      `json:"challanNo"`
+	ManualNo      string      `json:"manualNo"`
+	Date          string      `json:"date"`
+	ProductID     uuid.UUID   `json:"productId"`
+	Product       string      `json:"product"`
+	Quantity      string      `json:"quantity"`
+	Alt           *string     `json:"altQuantity"`
+	VehicleID     *uuid.UUID  `json:"vehicleId"`
+	TruckNo       string      `json:"truckNo"`
+	TransporterID uuid.UUID   `json:"transporterId"`
+	Transporter   string      `json:"transporter"`
+	WarehouseID   uuid.UUID   `json:"warehouseId"`
+	Warehouse     string      `json:"warehouse"`
+	GodownID      uuid.UUID   `json:"godownId"`
+	Godown        string      `json:"godown"`
+	Shortage      string      `json:"shortage"`
+	Excess        string      `json:"excess"`
+	Total         string      `json:"total"`
+	GangID        *uuid.UUID  `json:"gangId"`
+	Gang          *string     `json:"gang"`
+	Remarks       *string     `json:"remarks"`
+	WHPartyID     *uuid.UUID  `json:"whPartyId"`
+	WHParty       *string     `json:"whParty"`
+	ConsigneeID   *uuid.UUID  `json:"consigneeId"`
+	Consignee     *string     `json:"consignee"`
+	ConsignorID   *uuid.UUID  `json:"consignorId"`
+	Consignor     *string     `json:"consignor"`
+	Status        string      `json:"status"`
+	Version       int         `json:"version"`
+	Wagons        []matchView `json:"wagons"`
+	Matched       string      `json:"matched"`
+}
+
+type matchView struct {
+	WagonID  uuid.UUID `json:"wagonId"`
+	WagonNo  string    `json:"wagonNo"`
+	Quantity string    `json:"quantity"`
 }
 
 type rackTotals struct {
@@ -101,14 +114,15 @@ type rackTotals struct {
 	Handled     string `json:"handled"`     // wagon entries, packs by the RR
 	HandledNet  string `json:"handledNet"`  // wagon entries' total quantity (less shortage, plus excess)
 	Distributed string `json:"distributed"` // Distribution, packs
-	Moved       string `json:"moved"`       // active challans, packs
+	Moved       string `json:"moved"`       // active challans' quantity loaded, packs
+	MovedNet    string `json:"movedNet"`    // active challans' net (less shortage, plus excess)
 	AdminAmount string `json:"adminAmount"`
 }
 
 // loadPopups fills the popups' lists and totals into the rake's view.
 func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 	k.AdminCharges, k.WagonEntries, k.Distributions, k.Challans = []adminChargeView{}, []wagonEntryView{}, []distributionView{}, []challanView{}
-	rows, err := tx.Query(q.ctx, `SELECT a.id, a.item_id, i.name, (a.amount * 100)::bigint, a.remarks FROM handling_admin_charges a JOIN items i ON i.id = a.item_id
+	rows, err := tx.Query(q.ctx, `SELECT a.id, a.lookup_id, l.name, (a.amount * 100)::bigint, a.remarks FROM handling_admin_charges a JOIN handling_rake_lookups l ON l.id = a.lookup_id
 		WHERE a.job_id = $1 ORDER BY a.created_at, a.id`, job)
 	if err != nil {
 		return err
@@ -136,7 +150,8 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 		       COALESCE((SELECT sum(bags) FROM handling_unloads WHERE wagon_id = w.id AND operation = 'direct'), 0),
 		       COALESCE((SELECT sum(bags) FROM handling_unloads WHERE wagon_id = w.id AND operation = 'indirect'), 0),
 		       w.gang_id, g.name || ' (' || t.name || ')', w.remarks,
-		       EXISTS (SELECT 1 FROM handling_unloads WHERE wagon_id = w.id AND labour_id IS NOT NULL)
+		       EXISTS (SELECT 1 FROM handling_unloads WHERE wagon_id = w.id AND labour_id IS NOT NULL),
+		       COALESCE((SELECT (sum(cw.quantity) * 1000)::bigint FROM handling_challan_wagons cw JOIN handling_challans c ON c.id = cw.challan_id WHERE cw.wagon_id = w.id AND c.status = 'active'), 0)
 		  FROM handling_wagons w LEFT JOIN handling_rake_products p ON p.id = w.product_id LEFT JOIN items i ON i.id = p.item_id
 		  LEFT JOIN handling_gangs g ON g.id = w.gang_id LEFT JOIN handling_gang_types t ON t.id = g.gang_type_id
 		 WHERE w.job_id = $1 ORDER BY w.wagon_no`, job)
@@ -148,8 +163,8 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 		var x wagonEntryView
 		var unit *int64
 		var alt, sh, ex int64
-		var bags, d, in int64
-		if err := rows.Scan(&x.ID, &x.WagonNo, &x.ProductID, &x.Product, &unit, &alt, &sh, &ex, &bags, &d, &in, &x.GangID, &x.Gang, &x.Remarks, &x.Billed); err != nil {
+		var bags, d, in, matched int64
+		if err := rows.Scan(&x.ID, &x.WagonNo, &x.ProductID, &x.Product, &unit, &alt, &sh, &ex, &bags, &d, &in, &x.GangID, &x.Gang, &x.Remarks, &x.Billed, &matched); err != nil {
 			rows.Close()
 			return err
 		}
@@ -161,7 +176,7 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 		a := q3(alt)
 		x.Alt = &a
 		x.Shortage, x.Excess = q3(sh), q3(ex)
-		x.Total, x.Direct, x.Indirect = q3(bags*1000), q3(d*1000), q3(in*1000)
+		x.Total, x.Direct, x.Indirect, x.Matched = q3(bags*1000), q3(d*1000), q3(in*1000), q3(matched)
 		handledNet += bags * 1000
 		k.WagonEntries = append(k.WagonEntries, x)
 	}
@@ -193,10 +208,36 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 			x.Alt = &s
 		}
 		distributed += qty
+		x.Godowns = []godownView{}
 		k.Distributions = append(k.Distributions, x)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return err
+	}
+	grows, err := tx.Query(q.ctx, `SELECT g.distribution_id, g.warehouse_id, w.name, g.godown_id, gd.name, (g.quantity * 1000)::bigint
+		FROM handling_distribution_godowns g JOIN handling_distributions d ON d.id = g.distribution_id JOIN handling_sites w ON w.id = g.warehouse_id JOIN handling_sites gd ON gd.id = g.godown_id
+		WHERE d.job_id = $1 ORDER BY w.name, gd.name`, job)
+	if err != nil {
+		return err
+	}
+	for grows.Next() {
+		var did uuid.UUID
+		var x godownView
+		var qty int64
+		if err := grows.Scan(&did, &x.WarehouseID, &x.Warehouse, &x.GodownID, &x.Godown, &qty); err != nil {
+			grows.Close()
+			return err
+		}
+		x.Quantity = q3(qty)
+		for i := range k.Distributions {
+			if k.Distributions[i].ID == did {
+				k.Distributions[i].Godowns = append(k.Distributions[i].Godowns, x)
+			}
+		}
+	}
+	grows.Close()
+	if err := grows.Err(); err != nil {
 		return err
 	}
 	rows, err = tx.Query(q.ctx, `
@@ -212,7 +253,7 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	var moved int64
+	var moved, movedNet int64
 	for rows.Next() {
 		var x challanView
 		var qty, sh, ex int64
@@ -229,12 +270,40 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 			x.Alt = &s
 		}
 		if x.Status == "active" {
-			moved += qty - sh + ex
+			moved += qty
+			movedNet += qty - sh + ex
 		}
+		x.Wagons, x.Matched = []matchView{}, "0.000"
 		k.Challans = append(k.Challans, x)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return err
+	}
+	mrows, err := tx.Query(q.ctx, `SELECT cw.challan_id, cw.wagon_id, w.wagon_no, (cw.quantity * 1000)::bigint FROM handling_challan_wagons cw JOIN handling_wagons w ON w.id = cw.wagon_id
+		JOIN handling_challans c ON c.id = cw.challan_id WHERE c.job_id = $1 ORDER BY w.wagon_no`, job)
+	if err != nil {
+		return err
+	}
+	for mrows.Next() {
+		var cid uuid.UUID
+		var m matchView
+		var qty int64
+		if err := mrows.Scan(&cid, &m.WagonID, &m.WagonNo, &qty); err != nil {
+			mrows.Close()
+			return err
+		}
+		m.Quantity = q3(qty)
+		for i := range k.Challans {
+			if k.Challans[i].ID == cid {
+				k.Challans[i].Wagons = append(k.Challans[i].Wagons, m)
+				had, _ := tax.ParseFixed(k.Challans[i].Matched, tax.ScaleQty)
+				k.Challans[i].Matched = q3(had + qty)
+			}
+		}
+	}
+	mrows.Close()
+	if err := mrows.Err(); err != nil {
 		return err
 	}
 	var received int64
@@ -242,7 +311,8 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 		v, _ := tax.ParseFixed(p.Quantity, tax.ScaleQty)
 		received += v
 	}
-	k.Totals = rackTotals{Received: q3(received), Handled: q3(handled), HandledNet: q3(handledNet), Distributed: q3(distributed), Moved: q3(moved), AdminAmount: tax.Money(admin)}
+	k.Problems = rackProblems(k, received, handled, handledNet, moved)
+	k.Totals = rackTotals{Received: q3(received), Handled: q3(handled), HandledNet: q3(handledNet), Distributed: q3(distributed), Moved: q3(moved), MovedNet: q3(movedNet), AdminAmount: tax.Money(admin)}
 	return nil
 }
 
@@ -313,6 +383,64 @@ func jobLine(r *http.Request, param string) (uuid.UUID, *uuid.UUID, bool) {
 	return id, &l, true
 }
 
+// ---------- Repeated requests ----------
+
+// replayed is a repeated request: its key was already used for this very request, which saved id.
+type replayed struct{ id string }
+
+func (replayed) Error() string { return "replayed" }
+
+// once records the request's Idempotency-Key, when the screen sends one: the same Add pressed twice,
+// or retried after a dropped answer, saves once. A repeat answers with what the first one saved.
+func once(q *req, tx pgx.Tx, r *http.Request) (*uuid.UUID, error) {
+	raw := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if raw == "" {
+		return nil, nil
+	}
+	key, err := uuid.Parse(raw)
+	if err != nil || key == uuid.Nil {
+		return nil, fieldErrors{"key": "The request identity is not valid. Nothing was saved."}
+	}
+	replay, err := idem.HoldReq(q.ctx, tx, q.company, &key, r, httpx.Raw(r))
+	if err != nil {
+		return nil, err
+	}
+	if replay {
+		id, err := idem.Load(q.ctx, tx, q.company, key)
+		if err != nil {
+			return nil, err
+		}
+		return nil, replayed{id}
+	}
+	return &key, nil
+}
+
+// keep saves what the first request saved, for its repeats.
+func keep(q *req, tx pgx.Tx, key *uuid.UUID, id uuid.UUID) error {
+	if key == nil {
+		return nil
+	}
+	return idem.Save(q.ctx, tx, q.company, *key, id.String())
+}
+
+// answer replies to a save: a repeat answers 200 with the first one's id.
+func answer(w http.ResponseWriter, r *http.Request, err error, status int, body map[string]any) {
+	var rp replayed
+	if errors.As(err, &rp) {
+		httpx.JSON(w, http.StatusOK, map[string]any{"id": rp.id, "replayed": true})
+		return
+	}
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	if status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
+	}
+	httpx.JSON(w, status, body)
+}
+
 // ---------- Admin Charge ----------
 
 func (h *Handler) saveAdminCharge(w http.ResponseWriter, r *http.Request) {
@@ -321,14 +449,14 @@ func (h *Handler) saveAdminCharge(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
-	var in struct{ ItemID, Amount, Remarks string }
+	var in struct{ ParticularID, Amount, Remarks string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	f := fieldErrors{}
-	item, err := uuid.Parse(in.ItemID)
+	item, err := uuid.Parse(in.ParticularID)
 	if err != nil {
-		f["itemId"] = "Choose the particular."
+		f["particularId"] = "Choose the particular."
 	}
 	amt, err := tax.ParseFixed(strings.TrimSpace(in.Amount), 2)
 	if err != nil || amt <= 0 {
@@ -346,16 +474,20 @@ func (h *Handler) saveAdminCharge(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM items WHERE id = $1 AND company_id = $2`, item, q.company).Scan(&active); err != nil || !active {
-			return fieldErrors{"itemId": "Choose an active particular of this company."}
+		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM handling_rake_lookups WHERE id = $1 AND company_id = $2 AND kind = 'admin_charge'`, item, q.company).Scan(&active); err != nil || !active {
+			return fieldErrors{"particularId": "Choose an active particular from the charge master."}
+		}
+		key, err := once(q, tx, r)
+		if err != nil {
+			return err
 		}
 		if line == nil {
-			if err := tx.QueryRow(q.ctx, `INSERT INTO handling_admin_charges (company_id, job_id, item_id, amount, remarks, created_by) VALUES ($1, $2, $3, $4::numeric, $5, $6) RETURNING id`,
+			if err := tx.QueryRow(q.ctx, `INSERT INTO handling_admin_charges (company_id, job_id, lookup_id, amount, remarks, created_by) VALUES ($1, $2, $3, $4::numeric, $5, $6) RETURNING id`,
 				q.company, id, item, tax.Money(amt), remarks, q.p.UserID).Scan(&saved); err != nil {
 				return err
 			}
 		} else {
-			tag, err := tx.Exec(q.ctx, `UPDATE handling_admin_charges SET item_id = $3, amount = $4::numeric, remarks = $5 WHERE id = $1 AND job_id = $2`, *line, id, item, tax.Money(amt), remarks)
+			tag, err := tx.Exec(q.ctx, `UPDATE handling_admin_charges SET lookup_id = $3, amount = $4::numeric, remarks = $5 WHERE id = $1 AND job_id = $2`, *line, id, item, tax.Money(amt), remarks)
 			if err != nil {
 				return err
 			}
@@ -364,14 +496,13 @@ func (h *Handler) saveAdminCharge(w http.ResponseWriter, r *http.Request) {
 			}
 			saved = *line
 		}
+		if err := keep(q, tx, key, saved); err != nil {
+			return err
+		}
 		q.audit(tx, "admin_charge_saved", "handling_job", id.String(), map[string]any{"line": saved, "amount": tax.Money(amt)})
 		return touch(q, tx, id)
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
+	answer(w, r, err, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
 }
 
 // deleteSQL is each popup list's delete: a fixed statement, never a built one.
@@ -479,6 +610,10 @@ func (h *Handler) saveWagonEntry(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		key, err := once(q, tx, r)
+		if err != nil {
+			return err
+		}
 		goods, perMT, err := lineInfo(q, tx, id, product)
 		if err != nil {
 			return err
@@ -543,6 +678,24 @@ func (h *Handler) saveWagonEntry(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		var held int64
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT (sum(cw.quantity) * 1000)::bigint FROM handling_challan_wagons cw JOIN handling_challans c ON c.id = cw.challan_id
+			WHERE cw.wagon_id = $1 AND c.status = 'active'), 0)`, saved).Scan(&held); err != nil {
+			return err
+		}
+		if held > total {
+			return problem(http.StatusConflict, "wagon_matched", "Active challans are matched to "+q3(held)+" of this wagon, more than its new total "+q3(total)+".")
+		}
+		if line != nil {
+			var other bool
+			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_challan_wagons cw JOIN handling_challans c ON c.id = cw.challan_id JOIN handling_wagons w ON w.id = cw.wagon_id
+				WHERE cw.wagon_id = $1 AND c.product_id IS DISTINCT FROM w.product_id)`, saved).Scan(&other); err != nil {
+				return err
+			}
+			if other {
+				return problem(http.StatusConflict, "wagon_matched", "Challans of the wagon's earlier product are matched to it; change their Match first.")
+			}
+		}
 		for _, g := range []string{goods, oldGoods} {
 			if g == "" {
 				continue
@@ -551,14 +704,13 @@ func (h *Handler) saveWagonEntry(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if err := keep(q, tx, key, saved); err != nil {
+			return err
+		}
 		q.audit(tx, "wagon_entry_saved", "handling_job", id.String(), map[string]any{"wagon": no, "qty": q3(qty), "indirect": q3(indirect)})
 		return touch(q, tx, id)
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
+	answer(w, r, err, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
 }
 
 func (h *Handler) deleteWagonEntry(w http.ResponseWriter, r *http.Request) {
@@ -580,6 +732,13 @@ func (h *Handler) deleteWagonEntry(w http.ResponseWriter, r *http.Request) {
 		if billed {
 			return problem(http.StatusConflict, "wages_billed", "This wagon's unloading is in a gang's wage bill; cancel that bill first.")
 		}
+		var matched bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_challan_wagons WHERE wagon_id = $1)`, *line).Scan(&matched); err != nil {
+			return err
+		}
+		if matched {
+			return problem(http.StatusConflict, "wagon_matched", "Delivery challans are matched to this wagon; change their Match first.")
+		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM handling_wagons WHERE id = $1`, *line); err != nil {
 			return err
 		}
@@ -598,10 +757,21 @@ func (h *Handler) deleteWagonEntry(w http.ResponseWriter, r *http.Request) {
 
 // ---------- Distribution ----------
 
+type godownIn struct{ WarehouseID, GodownID, Quantity string }
+
 type distributionIn struct {
 	ProductID, Quantity, Shortage, Excess, TransporterID, WarehouseID, Remarks string
 	Wagons                                                                     int
 	Version                                                                    int
+	Godowns                                                                    []godownIn // Transfer: the net quantity split by godown
+}
+
+type godownView struct {
+	WarehouseID uuid.UUID `json:"warehouseId"`
+	Warehouse   string    `json:"warehouse"`
+	GodownID    uuid.UUID `json:"godownId"`
+	Godown      string    `json:"godown"`
+	Quantity    string    `json:"quantity"`
 }
 
 func checkTransporterWarehouse(q *req, tx pgx.Tx, branch, transporter, warehouse uuid.UUID) error {
@@ -647,7 +817,8 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 	qty := packsIn(in.Quantity, f, "quantity", true)
 	short := packsIn(in.Shortage, f, "shortage", false)
 	excess := packsIn(in.Excess, f, "excess", false)
-	if qty-short+excess <= 0 && f["quantity"] == "" {
+	net := qty - short + excess
+	if net <= 0 && f["quantity"] == "" {
 		f["shortage"] = "The shortage leaves nothing."
 	}
 	if in.Wagons < 0 || in.Wagons > 99 {
@@ -662,6 +833,33 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 		f["warehouseId"] = "Choose the warehouse."
 	}
 	remarks := rackText(in.Remarks, 200, f, "remarks", "Use up to 200 characters.")
+	// Transfer: the net quantity split by godown, each godown once.
+	type split struct {
+		warehouse, godown uuid.UUID
+		qty               int64
+	}
+	var splits []split
+	seen := map[uuid.UUID]bool{}
+	var splitTotal int64
+	for i, g := range in.Godowns {
+		key := fmt.Sprintf("godowns.%d", i)
+		wh, e1 := uuid.Parse(g.WarehouseID)
+		gd, e2 := uuid.Parse(g.GodownID)
+		if e1 != nil || e2 != nil {
+			f[key] = "Choose the warehouse and its godown."
+			continue
+		}
+		if seen[gd] {
+			f[key] = "This godown is given twice; change its quantity on the one row."
+		}
+		seen[gd] = true
+		q := packsIn(g.Quantity, f, key, true)
+		splitTotal += q
+		splits = append(splits, split{wh, gd, q})
+	}
+	if splitTotal > net && len(f) == 0 {
+		f["godowns"] = "The godowns take " + q3(splitTotal) + ", more than this distribution's net " + q3(net) + "."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -670,6 +868,10 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 	var saved uuid.UUID
 	err = h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
 		branch, _, err := lockJob(q, tx, id, ResJob, authz.Edit)
+		if err != nil {
+			return err
+		}
+		key, err := once(q, tx, r)
 		if err != nil {
 			return err
 		}
@@ -682,6 +884,16 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := distributionLimit(q, tx, product, line, qty); err != nil {
 			return err
+		}
+		for i, s := range splits {
+			var gb uuid.UUID
+			var kind string
+			var parent *uuid.UUID
+			var active bool
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, parent_id, is_active FROM handling_sites WHERE id = $1`, s.godown).Scan(&gb, &kind, &parent, &active); err != nil ||
+				gb != branch || kind != "godown" || !active || parent == nil || *parent != s.warehouse {
+				return fieldErrors{fmt.Sprintf("godowns.%d", i): "Choose an active godown of the chosen warehouse."}
+			}
 		}
 		var alt *string
 		if perMT != nil {
@@ -710,178 +922,26 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 			}
 			saved = *line
 		}
-		q.audit(tx, "distribution_saved", "handling_job", id.String(), map[string]any{"line": saved, "qty": q3(qty)})
+		// The split replaces the line's earlier one: the line's own quantity is never counted twice.
+		if _, err := tx.Exec(q.ctx, `DELETE FROM handling_distribution_godowns WHERE distribution_id = $1`, saved); err != nil {
+			return err
+		}
+		for _, s := range splits {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO handling_distribution_godowns (distribution_id, company_id, warehouse_id, godown_id, quantity) VALUES ($1, $2, $3, $4, $5::numeric)`,
+				saved, q.company, s.warehouse, s.godown, q3(s.qty)); err != nil {
+				return err
+			}
+		}
+		if err := keep(q, tx, key, saved); err != nil {
+			return err
+		}
+		q.audit(tx, "distribution_saved", "handling_job", id.String(), map[string]any{"line": saved, "qty": q3(qty), "godowns": len(splits)})
 		return touch(q, tx, id)
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
-}
-
-// transferDistribution moves part of a distribution line to another transporter or warehouse.
-func (h *Handler) transferDistribution(w http.ResponseWriter, r *http.Request) {
-	id, line, ok := jobLine(r, "lineID")
-	if !ok {
-		reply(w, r, pgx.ErrNoRows)
-		return
-	}
-	var in struct {
-		Quantity, TransporterID, WarehouseID string
-		Wagons                               int
-	}
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	f := fieldErrors{}
-	qty := packsIn(in.Quantity, f, "quantity", true)
-	transporter, err := uuid.Parse(in.TransporterID)
-	if err != nil {
-		f["transporterId"] = "Choose the transporter."
-	}
-	warehouse, err := uuid.Parse(in.WarehouseID)
-	if err != nil {
-		f["warehouseId"] = "Choose the warehouse."
-	}
-	if in.Wagons < 0 {
-		f["wagons"] = "Give 0 or more wagons."
-	}
-	if len(f) > 0 {
-		reply(w, r, f)
-		return
-	}
-	q := begin(r)
-	var moved uuid.UUID
-	err = h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
-		branch, _, err := lockJob(q, tx, id, ResJob, authz.Edit)
-		if err != nil {
-			return err
-		}
-		if err := checkTransporterWarehouse(q, tx, branch, transporter, warehouse); err != nil {
-			return err
-		}
-		var product uuid.UUID
-		var have int64
-		var wagons int
-		if err := tx.QueryRow(q.ctx, `SELECT product_id, (quantity * 1000)::bigint, wagons FROM handling_distributions WHERE id = $1 AND job_id = $2 FOR UPDATE`, *line, id).Scan(&product, &have, &wagons); err != nil {
-			return err
-		}
-		if qty > have {
-			return fieldErrors{"quantity": "This line has " + q3(have) + " to transfer."}
-		}
-		if in.Wagons > wagons {
-			return fieldErrors{"wagons": fmt.Sprintf("This line has %d wagons.", wagons)}
-		}
-		_, perMT, err := lineInfo(q, tx, id, product)
-		if err != nil {
-			return err
-		}
-		alt := func(v int64) (*string, error) {
-			if perMT == nil {
-				return nil, nil
-			}
-			mt, err := toMT(q, tx, v, perMT)
-			s := q3(mt)
-			return &s, err
-		}
-		newAlt, err := alt(qty)
-		if err != nil {
-			return err
-		}
-		if qty == have {
-			if _, err := tx.Exec(q.ctx, `UPDATE handling_distributions SET transporter_id = $2, warehouse_id = $3, version = version + 1 WHERE id = $1`, *line, transporter, warehouse); err != nil {
-				return err
-			}
-			moved = *line
-		} else {
-			restAlt, err := alt(have - qty)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(q.ctx, `UPDATE handling_distributions SET quantity = $2::numeric, alt_quantity = $3::numeric, wagons = wagons - $4, version = version + 1 WHERE id = $1`,
-				*line, q3(have-qty), restAlt, in.Wagons); err != nil {
-				return err
-			}
-			if err := tx.QueryRow(q.ctx, `INSERT INTO handling_distributions (company_id, job_id, product_id, wagons, quantity, alt_quantity, transporter_id, warehouse_id, remarks, created_by)
-				VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7, $8, 'Transferred', $9) RETURNING id`, q.company, id, product, in.Wagons, q3(qty), newAlt, transporter, warehouse, q.p.UserID).Scan(&moved); err != nil {
-				return err
-			}
-		}
-		q.audit(tx, "distribution_transferred", "handling_job", id.String(), map[string]any{"from": *line, "to": moved, "qty": q3(qty)})
-		return touch(q, tx, id)
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"id": moved})
+	answer(w, r, err, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved})
 }
 
 // ---------- Delivery Challan ----------
-
-type challanIn struct {
-	Movement, ManualNo, ProductID, Quantity, VehicleID, TruckNo, TransporterID, WarehouseID, GodownID string
-	Shortage, Excess, GangID, Remarks, WHPartyID, ConsigneeID, ConsignorID                            string
-	Version                                                                                           int
-}
-
-type challanRow struct {
-	movement                                   string
-	product, transporter, warehouse, godown    uuid.UUID
-	vehicle, gang, whParty, consignee, consign *uuid.UUID
-	qty, short, excess                         int64
-	truck, manual                              string
-	remarks                                    *string
-}
-
-func readChallan(in challanIn) (challanRow, fieldErrors) {
-	f := fieldErrors{}
-	c := challanRow{movement: in.Movement}
-	if c.movement != "local" && c.movement != "rack" {
-		f["movement"] = "Choose Local Movement or Rack Movement."
-	}
-	var err error
-	if c.product, err = uuid.Parse(in.ProductID); err != nil {
-		f["productId"] = "Choose the product."
-	}
-	c.qty = packsIn(in.Quantity, f, "quantity", true)
-	c.short = packsIn(in.Shortage, f, "shortage", false)
-	c.excess = packsIn(in.Excess, f, "excess", false)
-	if c.qty-c.short+c.excess <= 0 && f["quantity"] == "" {
-		f["shortage"] = "The shortage leaves nothing."
-	}
-	c.vehicle = optUUID(in.VehicleID, f, "vehicleId")
-	c.truck = strings.ToUpper(strings.TrimSpace(in.TruckNo))
-	if c.vehicle == nil && (c.truck == "" || len([]rune(c.truck)) > 20) {
-		f["truckNo"] = "Choose a registered vehicle or give the truck number."
-	}
-	if c.transporter, err = uuid.Parse(in.TransporterID); err != nil {
-		f["transporterId"] = "Choose the transporter."
-	}
-	if c.warehouse, err = uuid.Parse(in.WarehouseID); err != nil {
-		f["warehouseId"] = "Choose the warehouse."
-	}
-	if c.godown, err = uuid.Parse(in.GodownID); err != nil {
-		f["godownId"] = "Choose the godown."
-	}
-	c.gang = optUUID(in.GangID, f, "gangId")
-	c.manual = strings.TrimSpace(in.ManualNo)
-	if len([]rune(c.manual)) > 30 {
-		f["manualNo"] = "Use up to 30 characters."
-	}
-	c.remarks = rackText(in.Remarks, 200, f, "remarks", "Use up to 200 characters.")
-	if c.movement == "rack" {
-		for field, p := range map[string]**uuid.UUID{"whPartyId": &c.whParty, "consigneeId": &c.consignee, "consignorId": &c.consign} {
-			raw := map[string]string{"whPartyId": in.WHPartyID, "consigneeId": in.ConsigneeID, "consignorId": in.ConsignorID}[field]
-			*p = optUUID(raw, f, field)
-			if *p == nil && f[field] == "" {
-				f[field] = "Select the party."
-			}
-		}
-	}
-	return c, f
-}
 
 // dropLoads takes back the trucks an active challan put on the rake.
 func dropLoads(q *req, tx pgx.Tx, challan uuid.UUID) error {
@@ -1047,9 +1107,143 @@ func nextChallanNo(q *req, tx pgx.Tx, job uuid.UUID, movement string) (string, e
 	return fmt.Sprintf("%s%02d", prefix, n), nil
 }
 
-func checkChallanMasters(q *req, tx pgx.Tx, branch uuid.UUID, c *challanRow) error {
-	if err := checkTransporterWarehouse(q, tx, branch, c.transporter, c.warehouse); err != nil {
+type matchIn struct{ WagonID, Quantity string }
+
+type challanIn struct {
+	Movement, ManualNo, ProductID, Quantity, VehicleID, TruckNo, TransporterID, WarehouseID, GodownID string
+	Shortage, Excess, GangID, Remarks, WHPartyID, ConsigneeID, ConsignorID                            string
+	Version                                                                                           int
+	Wagons                                                                                            []matchIn // Match: the wagons the quantity was loaded from
+}
+
+type match struct {
+	wagon uuid.UUID
+	qty   int64
+}
+
+type challanRow struct {
+	movement                                   string
+	product, transporter, warehouse, godown    uuid.UUID
+	vehicle, gang, whParty, consignee, consign *uuid.UUID
+	qty, short, excess                         int64
+	truck, manual                              string
+	remarks                                    *string
+	matches                                    []match
+}
+
+func readChallan(in challanIn) (challanRow, fieldErrors) {
+	f := fieldErrors{}
+	c := challanRow{movement: in.Movement}
+	if c.movement != "local" && c.movement != "rack" {
+		f["movement"] = "Choose Local Movement or Rack Movement."
+	}
+	var err error
+	if c.product, err = uuid.Parse(in.ProductID); err != nil {
+		f["productId"] = "Choose the product."
+	}
+	c.qty = packsIn(in.Quantity, f, "quantity", true)
+	c.short = packsIn(in.Shortage, f, "shortage", false)
+	c.excess = packsIn(in.Excess, f, "excess", false)
+	if c.qty-c.short+c.excess <= 0 && f["quantity"] == "" {
+		f["shortage"] = "The shortage leaves nothing."
+	}
+	c.vehicle = optUUID(in.VehicleID, f, "vehicleId")
+	c.truck = strings.ToUpper(strings.TrimSpace(in.TruckNo))
+	if c.vehicle == nil && (c.truck == "" || len([]rune(c.truck)) > 20) {
+		f["truckNo"] = "Choose a registered vehicle or give the truck number."
+	}
+	if c.transporter, err = uuid.Parse(in.TransporterID); err != nil {
+		f["transporterId"] = "Choose the transporter."
+	}
+	if c.warehouse, err = uuid.Parse(in.WarehouseID); err != nil {
+		f["warehouseId"] = "Choose the warehouse."
+	}
+	if c.godown, err = uuid.Parse(in.GodownID); err != nil {
+		f["godownId"] = "Choose the godown."
+	}
+	c.gang = optUUID(in.GangID, f, "gangId")
+	c.manual = strings.TrimSpace(in.ManualNo)
+	if len([]rune(c.manual)) > 30 {
+		f["manualNo"] = "Use up to 30 characters."
+	}
+	c.remarks = rackText(in.Remarks, 200, f, "remarks", "Use up to 200 characters.")
+	if c.movement == "rack" {
+		for field, p := range map[string]**uuid.UUID{"whPartyId": &c.whParty, "consigneeId": &c.consignee, "consignorId": &c.consign} {
+			raw := map[string]string{"whPartyId": in.WHPartyID, "consigneeId": in.ConsigneeID, "consignorId": in.ConsignorID}[field]
+			*p = optUUID(raw, f, field)
+			if *p == nil && f[field] == "" {
+				f[field] = "Select the party."
+			}
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	var matched int64
+	for i, m := range in.Wagons {
+		key := fmt.Sprintf("wagons.%d", i)
+		wg, err := uuid.Parse(m.WagonID)
+		if err != nil {
+			f[key] = "Choose the wagon."
+			continue
+		}
+		if seen[wg] {
+			f[key] = "This wagon is matched twice."
+		}
+		seen[wg] = true
+		v := packsIn(m.Quantity, f, key, true)
+		matched += v
+		c.matches = append(c.matches, match{wg, v})
+	}
+	if matched > c.qty && f["quantity"] == "" {
+		f["wagons"] = "The wagons are matched for " + q3(matched) + ", more than the challan's " + q3(c.qty) + "."
+	}
+	return c, f
+}
+
+// checkMatches holds each matched wagon's quantity: the same rake and product, and no more than the
+// wagon's net quantity less what other active challans hold. The challan's own earlier matches are
+// left out, so editing it never counts them twice.
+func checkMatches(q *req, tx pgx.Tx, job uuid.UUID, challan *uuid.UUID, product uuid.UUID, matches []match) error {
+	for i, m := range matches {
+		var wjob uuid.UUID
+		var wprod *uuid.UUID
+		var no string
+		var net, held int64
+		if err := tx.QueryRow(q.ctx, `SELECT w.job_id, w.product_id, w.wagon_no, (COALESCE(w.rr_bags, 0) * 1000)::bigint,
+			COALESCE((SELECT (sum(cw.quantity) * 1000)::bigint FROM handling_challan_wagons cw JOIN handling_challans c ON c.id = cw.challan_id
+			           WHERE cw.wagon_id = w.id AND c.status = 'active' AND c.id IS DISTINCT FROM $2), 0)
+			FROM handling_wagons w WHERE w.id = $1`, m.wagon, challan).Scan(&wjob, &wprod, &no, &net, &held); err != nil {
+			if err == pgx.ErrNoRows {
+				return fieldErrors{fmt.Sprintf("wagons.%d", i): "Choose a wagon of this rake."}
+			}
+			return err
+		}
+		if wjob != job || wprod == nil || *wprod != product {
+			return fieldErrors{fmt.Sprintf("wagons.%d", i): "Wagon " + no + " is not on this rake with this product."}
+		}
+		if held+m.qty > net {
+			return fieldErrors{fmt.Sprintf("wagons.%d", i): "Wagon " + no + " has " + q3(max(net-held, 0)) + " left to match."}
+		}
+	}
+	return nil
+}
+
+func saveMatches(q *req, tx pgx.Tx, challan uuid.UUID, matches []match) error {
+	if _, err := tx.Exec(q.ctx, `DELETE FROM handling_challan_wagons WHERE challan_id = $1`, challan); err != nil {
 		return err
+	}
+	for _, m := range matches {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_challan_wagons (challan_id, company_id, wagon_id, quantity) VALUES ($1, $2, $3, $4::numeric)`, challan, q.company, m.wagon, q3(m.qty)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkChallanMasters checks the challan's masters and returns the parties as they stand now, kept
+// with the challan.
+func checkChallanMasters(q *req, tx pgx.Tx, branch uuid.UUID, c *challanRow) (*string, error) {
+	if err := checkTransporterWarehouse(q, tx, branch, c.transporter, c.warehouse); err != nil {
+		return nil, err
 	}
 	var gb uuid.UUID
 	var kind string
@@ -1057,29 +1251,43 @@ func checkChallanMasters(q *req, tx pgx.Tx, branch uuid.UUID, c *challanRow) err
 	var active bool
 	if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, parent_id, is_active FROM handling_sites WHERE id = $1`, c.godown).Scan(&gb, &kind, &parent, &active); err != nil ||
 		gb != branch || !active || kind != "godown" || parent == nil || *parent != c.warehouse {
-		return fieldErrors{"godownId": "Choose an active godown of the chosen warehouse."}
+		return nil, fieldErrors{"godownId": "Choose an active godown of the chosen warehouse."}
 	}
 	if c.vehicle != nil {
 		var no string
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, vehicle_no, is_active FROM handling_vehicles WHERE id = $1`, *c.vehicle).Scan(&gb, &no, &active); err != nil || gb != branch || !active {
-			return fieldErrors{"vehicleId": "Choose an active registered vehicle of the rake's branch."}
+			return nil, fieldErrors{"vehicleId": "Choose an active registered vehicle of the rake's branch."}
 		}
 		c.truck = no
 	}
 	if c.gang != nil {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, is_active FROM handling_gangs WHERE id = $1`, *c.gang).Scan(&gb, &active); err != nil || gb != branch || !active {
-			return fieldErrors{"gangId": "Choose an active gang of the rake's branch."}
+			return nil, fieldErrors{"gangId": "Choose an active gang of the rake's branch."}
 		}
 	}
-	for field, p := range map[string]*uuid.UUID{"whPartyId": c.whParty, "consigneeId": c.consignee, "consignorId": c.consign} {
-		if p == nil {
-			continue
-		}
-		if err := tx.QueryRow(q.ctx, `SELECT is_active FROM handling_parties WHERE id = $1 AND company_id = $2`, *p, q.company).Scan(&active); err != nil || !active {
-			return fieldErrors{field: "Select an active party."}
-		}
+	if c.movement != "rack" {
+		return nil, nil
 	}
-	return nil
+	snap := map[string]any{}
+	for _, p := range []struct {
+		field, role, key string
+		id               *uuid.UUID
+	}{{"whPartyId", "is_warehousing", "warehousing", c.whParty}, {"consigneeId", "is_consignee", "consignee", c.consignee}, {"consignorId", "is_consignor", "consignor", c.consign}} {
+		var name string
+		var addr, gstin *string
+		var ok bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, address, gstin, is_active AND `+map[string]string{"is_warehousing": "is_warehousing", "is_consignee": "is_consignee", "is_consignor": "is_consignor"}[p.role]+`
+			FROM handling_parties WHERE id = $1 AND company_id = $2`, *p.id, q.company).Scan(&name, &addr, &gstin, &ok); err != nil || !ok {
+			return nil, fieldErrors{p.field: "Select an active party kept for this role in the H&T masters."}
+		}
+		snap[p.key] = map[string]any{"id": *p.id, "name": name, "address": addr, "gstin": gstin}
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	s := string(b)
+	return &s, nil
 }
 
 func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
@@ -1105,7 +1313,15 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if err := checkChallanMasters(q, tx, branch, &c); err != nil {
+		key, err := once(q, tx, r)
+		if err != nil {
+			return err
+		}
+		snap, err := checkChallanMasters(q, tx, branch, &c)
+		if err != nil {
+			return err
+		}
+		if err := checkMatches(q, tx, id, line, c.product, c.matches); err != nil {
 			return err
 		}
 		_, perMT, err := lineInfo(q, tx, id, c.product)
@@ -1125,10 +1341,10 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 				c.manual = number
 			}
 			if err := tx.QueryRow(q.ctx, `INSERT INTO handling_challans (company_id, job_id, movement, challan_no, manual_no, challan_date, product_id, quantity, alt_quantity, vehicle_id, truck_no,
-				transporter_id, warehouse_id, godown_id, shortage, excess, gang_id, remarks, wh_party_id, consignee_id, consignor_id, created_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10, $11, $12, $13, $14, $15::numeric, $16::numeric, $17, $18, $19, $20, $21, $22) RETURNING id`,
+				transporter_id, warehouse_id, godown_id, shortage, excess, gang_id, remarks, wh_party_id, consignee_id, consignor_id, parties_snapshot, created_by)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10, $11, $12, $13, $14, $15::numeric, $16::numeric, $17, $18, $19, $20, $21, $22::jsonb, $23) RETURNING id`,
 				q.company, id, c.movement, number, c.manual, istDate(time.Now()), c.product, q3(c.qty), q3(mt), c.vehicle, c.truck, c.transporter, c.warehouse, c.godown,
-				q3(c.short), q3(c.excess), c.gang, c.remarks, c.whParty, c.consignee, c.consign, q.p.UserID).Scan(&saved); err != nil {
+				q3(c.short), q3(c.excess), c.gang, c.remarks, c.whParty, c.consignee, c.consign, snap, q.p.UserID).Scan(&saved); err != nil {
 				return err
 			}
 		} else {
@@ -1141,42 +1357,44 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 			if in.Version != 0 && in.Version != version {
 				return problem(http.StatusConflict, "stale", "This challan was changed meanwhile; reload the rake.")
 			}
+			if oldMovement != c.movement {
+				return problem(http.StatusConflict, "movement_fixed", "A challan keeps its movement and number; cancel it and enter a new one under the other tab.")
+			}
+			if status != "active" {
+				return problem(http.StatusConflict, "challan_cancelled", "This challan is cancelled; activate it before changing it.")
+			}
 			if err := dropLoads(q, tx, saved); err != nil {
 				return err
-			}
-			if oldMovement != c.movement { // moved between Local and Rack Movement: the other series' next number
-				if number, err = nextChallanNo(q, tx, id, c.movement); err != nil {
-					return err
-				}
 			}
 			if c.manual == "" {
 				c.manual = number
 			}
-			if _, err := tx.Exec(q.ctx, `UPDATE handling_challans SET movement = $2, challan_no = $3, manual_no = $4, product_id = $5, quantity = $6::numeric, alt_quantity = $7::numeric, vehicle_id = $8,
-				truck_no = $9, transporter_id = $10, warehouse_id = $11, godown_id = $12, shortage = $13::numeric, excess = $14::numeric, gang_id = $15, remarks = $16,
-				wh_party_id = $17, consignee_id = $18, consignor_id = $19, version = version + 1 WHERE id = $1`,
-				saved, c.movement, number, c.manual, c.product, q3(c.qty), q3(mt), c.vehicle, c.truck, c.transporter, c.warehouse, c.godown, q3(c.short), q3(c.excess), c.gang, c.remarks,
-				c.whParty, c.consignee, c.consign); err != nil {
+			if _, err := tx.Exec(q.ctx, `UPDATE handling_challans SET manual_no = $2, product_id = $3, quantity = $4::numeric, alt_quantity = $5::numeric, vehicle_id = $6,
+				truck_no = $7, transporter_id = $8, warehouse_id = $9, godown_id = $10, shortage = $11::numeric, excess = $12::numeric, gang_id = $13, remarks = $14,
+				wh_party_id = $15, consignee_id = $16, consignor_id = $17, parties_snapshot = COALESCE($18::jsonb, parties_snapshot), version = version + 1 WHERE id = $1`,
+				saved, c.manual, c.product, q3(c.qty), q3(mt), c.vehicle, c.truck, c.transporter, c.warehouse, c.godown, q3(c.short), q3(c.excess), c.gang, c.remarks,
+				c.whParty, c.consignee, c.consign, snap); err != nil {
 				return err
 			}
 		}
-		if status == "active" {
-			if err := putLoads(q, tx, id, saved); err != nil {
-				return err
-			}
+		if err := saveMatches(q, tx, saved, c.matches); err != nil {
+			return err
 		}
-		q.audit(tx, "challan_saved", "handling_job", id.String(), map[string]any{"challan": number, "movement": c.movement, "qty": q3(c.qty)})
+		if err := putLoads(q, tx, id, saved); err != nil {
+			return err
+		}
+		if err := keep(q, tx, key, saved); err != nil {
+			return err
+		}
+		q.audit(tx, "challan_saved", "handling_job", id.String(), map[string]any{"challan": number, "movement": c.movement, "qty": q3(c.qty), "wagons": len(c.matches)})
 		return touch(q, tx, id)
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved, "challanNo": number})
+	answer(w, r, err, map[bool]int{true: http.StatusCreated, false: http.StatusOK}[line == nil], map[string]any{"id": saved, "challanNo": number})
 }
 
-// setChallanStatus cancels a challan (it stays listed and its truck comes off the rake) or activates
-// it again.
+// setChallanStatus cancels a challan (it stays listed, its truck comes off the rake and its wagon
+// matches are released) or activates it again, rechecking its wagons and goods. A repeat of the same
+// change does nothing.
 func (h *Handler) setChallanStatus(status string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, line, ok := jobLine(r, "challanID")
@@ -1190,15 +1408,34 @@ func (h *Handler) setChallanStatus(status string) http.HandlerFunc {
 				return err
 			}
 			var now string
-			if err := tx.QueryRow(q.ctx, `SELECT status FROM handling_challans WHERE id = $1 AND job_id = $2 FOR UPDATE`, *line, id).Scan(&now); err != nil {
+			var product uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT status, product_id FROM handling_challans WHERE id = $1 AND job_id = $2 FOR UPDATE`, *line, id).Scan(&now, &product); err != nil {
 				return err
 			}
 			if now == status {
-				return problem(http.StatusConflict, "same_status", "This challan is already "+map[string]string{"active": "active", "cancelled": "cancelled"}[status]+".")
+				return nil
 			}
 			if status == "cancelled" {
 				if err := dropLoads(q, tx, *line); err != nil {
 					return err
+				}
+			} else {
+				rows, err := tx.Query(q.ctx, `SELECT wagon_id, (quantity * 1000)::bigint FROM handling_challan_wagons WHERE challan_id = $1`, *line)
+				if err != nil {
+					return err
+				}
+				var ms []match
+				for rows.Next() {
+					var m match
+					if err := rows.Scan(&m.wagon, &m.qty); err != nil {
+						rows.Close()
+						return err
+					}
+					ms = append(ms, m)
+				}
+				rows.Close()
+				if err := checkMatches(q, tx, id, line, product, ms); err != nil {
+					return problem(http.StatusConflict, "match_taken", "Its wagons are now matched to other challans: "+err.Error())
 				}
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE handling_challans SET status = $2, version = version + 1 WHERE id = $1`, *line, status); err != nil {
@@ -1220,6 +1457,7 @@ func (h *Handler) setChallanStatus(status string) http.HandlerFunc {
 	}
 }
 
+// deleteChallan removes a cancelled challan entered by mistake; an active one is cancelled first.
 func (h *Handler) deleteChallan(w http.ResponseWriter, r *http.Request) {
 	id, line, ok := jobLine(r, "challanID")
 	if !ok {
@@ -1231,15 +1469,15 @@ func (h *Handler) deleteChallan(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := lockJob(q, tx, id, ResJob, authz.Edit); err != nil {
 			return err
 		}
-		if err := dropLoads(q, tx, *line); err != nil {
+		var status string
+		if err := tx.QueryRow(q.ctx, `SELECT status FROM handling_challans WHERE id = $1 AND job_id = $2 FOR UPDATE`, *line, id).Scan(&status); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(q.ctx, `DELETE FROM handling_challans WHERE id = $1 AND job_id = $2`, *line, id)
-		if err != nil {
-			return err
+		if status != "cancelled" {
+			return problem(http.StatusConflict, "challan_active", "Cancel the challan first; only a cancelled challan can be removed.")
 		}
-		if tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows
+		if _, err := tx.Exec(q.ctx, `DELETE FROM handling_challans WHERE id = $1`, *line); err != nil {
+			return err
 		}
 		q.audit(tx, "challan_removed", "handling_job", id.String(), map[string]any{"challan": *line})
 		return touch(q, tx, id)
@@ -1251,9 +1489,12 @@ func (h *Handler) deleteChallan(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// createParty adds one of the vendor's parties (warehousing party, consignee, consignor).
+// createParty adds one of the vendor's parties to the H&T masters, with the roles it may play.
 func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Name, Address, Gstin string }
+	var in struct {
+		Name, Address, Gstin              string
+		Warehousing, Consignee, Consignor bool
+	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -1264,15 +1505,18 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	}
 	addr := rackText(in.Address, 300, f, "address", "Use up to 300 characters.")
 	gstin := consigneeGSTIN(in.Gstin, f)
+	if !in.Warehousing && !in.Consignee && !in.Consignor {
+		f["roles"] = "Tick at least one role: warehousing party, consignee or consignor."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	q := begin(r)
 	var id uuid.UUID
-	err := h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_parties (company_id, name, address, gstin, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-			q.company, name, addr, gstin, q.p.UserID).Scan(&id); err != nil {
+	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_parties (company_id, name, address, gstin, is_warehousing, is_consignee, is_consignor, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, q.company, name, addr, gstin, in.Warehousing, in.Consignee, in.Consignor, q.p.UserID).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "delivery_party_created", "handling_party", id.String(), map[string]any{"name": name})
@@ -1285,17 +1529,22 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
+// listParties lists the vendor's parties, active and closed, for the party pickers and the masters.
 func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	type party struct {
-		ID      uuid.UUID `json:"id"`
-		Name    string    `json:"name"`
-		Address *string   `json:"address"`
-		Gstin   *string   `json:"gstin"`
+		ID          uuid.UUID `json:"id"`
+		Name        string    `json:"name"`
+		Address     *string   `json:"address"`
+		Gstin       *string   `json:"gstin"`
+		Warehousing bool      `json:"warehousing"`
+		Consignee   bool      `json:"consignee"`
+		Consignor   bool      `json:"consignor"`
+		Active      bool      `json:"active"`
 	}
 	var out []party
 	err := h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT id, name, address, gstin FROM handling_parties WHERE company_id = $1 AND is_active ORDER BY name`, q.company)
+		rows, err := tx.Query(q.ctx, `SELECT id, name, address, gstin, is_warehousing, is_consignee, is_consignor, is_active FROM handling_parties WHERE company_id = $1 ORDER BY name`, q.company)
 		if err != nil {
 			return err
 		}
@@ -1310,4 +1559,29 @@ func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 		out = []party{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"parties": out})
+}
+
+// rackProblems is what keeps an open rake from closing on its Rack Receive entries: every wagon
+// entered, every received bag handled, every handled bag on an active challan, each challan matched
+// to its wagons in full.
+func rackProblems(k *rackView, received, handled, handledNet, moved int64) []string {
+	out := []string{}
+	if len(k.Products) == 0 && len(k.WagonEntries) == 0 {
+		return out
+	}
+	if k.WagonCount != nil && len(k.WagonEntries) < *k.WagonCount {
+		out = append(out, fmt.Sprintf("Wagon Entry has %d of the rake's %d wagons.", len(k.WagonEntries), *k.WagonCount))
+	}
+	if handled != received {
+		out = append(out, "Wagon Entry takes "+q3(handled)+" of the "+q3(received)+" received.")
+	}
+	if len(k.Challans) > 0 && moved != handledNet {
+		out = append(out, "Delivery challans move "+q3(moved)+" of the "+q3(handledNet)+" handled (net).")
+	}
+	for _, c := range k.Challans {
+		if c.Status == "active" && c.Matched != c.Quantity {
+			out = append(out, "Challan "+c.ChallanNo+" is matched to wagons for "+c.Matched+" of "+c.Quantity+".")
+		}
+	}
+	return out
 }

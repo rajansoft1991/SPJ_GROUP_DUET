@@ -13,8 +13,9 @@ import { installServer } from "@/test/server";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
-vi.mock("next/navigation", () => ({ useParams: () => ({ jobId: "j1" }) }));
-const { HandlingRakeView } = await import("./handling");
+const nav = vi.hoisted(() => ({ query: "", push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ jobId: "j1" }), useSearchParams: () => new URLSearchParams(nav.query), useRouter: () => ({ push: nav.push }) }));
+const { HandlingRakeView, HandlingRakesView } = await import("./handling");
 
 const job = {
   id: "j1", no: 7, branchId: "b1", contractId: "c1", contract: "VCEM Cement", customerId: "v1", customer: "Synthetic cement company", siteId: "rp2", site: "RP2 Synthetic siding",
@@ -34,9 +35,11 @@ const job = {
   rack: { refNo: "RR00000007", seqNo: "HTR1/7/26-27", rakeDate: "2026-12-28", daNo: "26JD0042", daDate: "2026-12-27", rrDate: "2026-12-28", crrNo: null, crrDate: null, wagonCount: 21,
     rakeTypeId: "rt1", rakeType: "01-21 Wagon", demurrageTypeId: null, demurrageType: null, demurrageHours: "5.00", wharfageHours: "0.00", demurrageAmount: "16538.00", wharfageAmount: "0.00",
     customerAddress: "1 Synthetic Road, Ranchi", crrFile: null,
-    products: [{ id: "p1", itemId: "i1", item: "SUREA Synthetic Neem Urea (45 Kg)", manufacturerId: null, manufacturer: null, packingSizeId: null, pack: null, unit: "KGS", batchDate: "2026-12-28",
+    papers: [{ daNo: "26JD0042", daDate: "2026-12-27", rrNo: "RR-SYN-2001", rrDate: "2026-12-28", crrNo: null, crrDate: null },
+      { daNo: "26JD0043", daDate: "2026-12-27", rrNo: "RR-SYN-2002", rrDate: "2026-12-28", crrNo: "CJRN9", crrDate: "2026-12-28" }],
+    products: [{ id: "p1", itemId: "i1", item: "SUREA Synthetic Neem Urea (45 Kg)", manufacturerId: null, manufacturer: null, packingSizeId: null, pack: null, unit: "KGS", unitLabel: "Bag", batchDate: "2026-12-28",
       quantity: "29642.000", altQuantity: "1333.890", wagons: 20, version: 1 }],
-    productTotal: { quantity: "29642.000", altQuantity: "1333.890", wagons: 20 } },
+    productTotal: { unit: "Bag", quantity: "29642.000", altQuantity: "1333.890", wagons: 20 } },
 };
 const setup = {
   services: [], sites: [{ id: "rp2", code: "RP2", name: "Synthetic siding", kind: "rake_point", active: true }, { id: "wh1", code: "WH1", name: "Synthetic warehouse", kind: "warehouse", active: true }],
@@ -52,16 +55,18 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement;
 let server: ReturnType<typeof installServer>;
 beforeEach(() => {
   server = installServer();
+  nav.query = "";
+  vi.spyOn(window, "confirm").mockReturnValue(true);
 });
 
-function show(permissions: Record<string, string[]>) {
+function show(permissions: Record<string, string[]>, node: ReactNode = <HandlingRakeView jobId="j1" />) {
   const { sdfa } = world();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
       <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
         extra={{ perms: perms(sdfa, { modules: ["handling"], permissions: permissions as never }) }}>
-        <HandlingRakeView jobId="j1" />
+        {node}
       </Harness>
     </QueryClientProvider>,
   );
@@ -108,20 +113,27 @@ describe("H&T rake", () => {
     expect(await screen.findByText("Rack Details")).toBeTruthy();
     expect(document.querySelector("[data-rack-bar]")?.textContent).toContain("HTR1/7/26-27");
     expect((byId("rd-ref") as HTMLInputElement).value).toBe("RR00000007");
-    expect(document.querySelector("[data-product-total]")?.textContent).toContain("1333.890");
     await waitFor(() => expect(screen.getByRole("option", { name: "Round O Clock DC" })).toBeTruthy());
     await userEvent.selectOptions(byId("rd-demurrageTypeId"), "dt1");
-    await userEvent.clear(byId("rd-crrNo"));
-    await userEvent.type(byId("rd-crrNo"), "CJRN20000325");
+    // Both DA/RR/CRR sets are kept on edit.
+    expect(document.querySelectorAll("[data-paper-row]").length).toBe(2);
+    expect((byId("rd-p1-rrNo") as HTMLInputElement).value).toBe("RR-SYN-2002");
+    await userEvent.type(byId("rd-p0-crrNo"), "cjrn20000325");
     await userEvent.click(screen.getByRole("button", { name: "Update Rack" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
-    expect(server.mutations()[0].body).toMatchObject({ customerId: "v1", siteId: "rp2", crrNo: "CJRN20000325", demurrageTypeId: "dt1", wagonCount: 21, version: 3, placedAt: "2026-12-28T09:30:00+05:30" });
+    expect(server.mutations()[0].body).toMatchObject({ customerId: "v1", siteId: "rp2", demurrageTypeId: "dt1", wagonCount: 21, version: 3, placedAt: "2026-12-28T09:30:00+05:30",
+      papers: [{ rrNo: "RR-SYN-2001", crrNo: "CJRN20000325" }, { rrNo: "RR-SYN-2002", crrNo: "CJRN9" }] });
+    // Accordion: Products opens and Rack Update folds.
+    await userEvent.click(document.querySelector("[data-panel=products]") as HTMLElement);
+    expect(document.querySelector("[data-rack-details]")).toBeNull();
+    expect(document.querySelector("[data-product-total]")?.textContent).toContain("29642 Bag");
     await userEvent.selectOptions(byId("rp-item"), "i1");
     await userEvent.type(byId("rp-qty"), "100");
     await userEvent.type(byId("rp-wag"), "1");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(2));
     expect(server.mutations()[1].body).toMatchObject({ itemId: "i1", quantity: "100", wagons: 1 });
+    expect(server.mutations()[1].key).toBeTruthy();
   });
 
   it("enters a wagon and a local movement challan in the popups", async () => {
@@ -129,8 +141,8 @@ describe("H&T rake", () => {
       challans: [{ id: "c1", movement: "local", challanNo: "LMV01", manualNo: "1922/26-27", date: "2026-12-28", productId: "p1", product: "Synthetic Neem Urea (45 Kg)", quantity: "320.000",
         altQuantity: "14.400", vehicleId: null, truckNo: "BR09504", transporterId: "t9", transporter: "Synthetic Chetna Enterprises", warehouseId: "wh1", warehouse: "Synthetic warehouse",
         godownId: "gd1", godown: "Bazar Samiti (WH1)", shortage: "0.000", excess: "0.000", total: "320.000", gangId: null, gang: null, remarks: null, whPartyId: null, whParty: null,
-        consigneeId: null, consignee: null, consignorId: null, consignor: null, status: "active", version: 1 }],
-      totals: { received: "29642.000", handled: "0.000", handledNet: "29623.000", distributed: "0.000", moved: "320.000", adminAmount: "0.00" } } };
+        consigneeId: null, consignee: null, consignorId: null, consignor: null, status: "active", version: 1, wagons: [], matched: "0.000" }],
+      totals: { received: "29642.000", handled: "0.000", handledNet: "29623.000", distributed: "0.000", moved: "320.000", movedNet: "320.000", adminAmount: "0.00" } } };
     const popSetup = { ...setup, gangs: [{ id: "g1", code: "G1", name: "Shambhu Prasad", gangTypeId: "gt", gangType: "Fci", party: "x", leader: null, headcount: 5, active: true }],
       transporters: [{ id: "t9", code: "CHT", name: "Synthetic Chetna Enterprises", phone: null, party: "x", active: true }],
       sites: [...setup.sites, { id: "gd1", code: "BZS", name: "Bazar Samiti", kind: "godown", active: true, parentId: "wh1" }] };
@@ -157,11 +169,14 @@ describe("H&T rake", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
     expect(server.mutations()[0].body).toMatchObject({ wagonNo: "EC56177", productId: "p1", quantity: "1418", shortage: "1", indirect: "217", gangId: "g1" });
+    expect(server.mutations()[0].key).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     await userEvent.click(document.querySelector("[data-tile=challan]") as HTMLElement);
     await waitFor(() => expect(byId("ch-productId")).toBeTruthy());
     expect((byId("ch-no") as HTMLInputElement).value).toBe("LMV02");
-    expect(document.querySelector("[data-remaining]")?.textContent).toBe("29303");
+    expect(document.querySelector("[data-remaining]")?.textContent).toBe("29303 Bag");
+    // Godown waits for the transporter and the warehouse.
+    expect((byId("ch-godownId") as HTMLSelectElement).disabled).toBe(true);
     await userEvent.selectOptions(byId("ch-productId"), "p1");
     await userEvent.type(byId("ch-quantity"), "500");
     await userEvent.selectOptions(byId("ch-reg"), "no");
@@ -183,5 +198,219 @@ describe("H&T rake", () => {
     expect(screen.queryByRole("button", { name: "Close Rack" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Update Rack" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save truck" })).toBeNull();
+  });
+});
+
+// The full voucher on Rajan's synthetic numbers: 1,000 bags in two wagons, 10 short and 2 excess, 992 net.
+const W = (id: string, wagonNo: string, q: string, sh: string, ex: string, tot: string, dir: string, ind: string, matched: string) => ({ id, wagonNo, productId: "p1", product: "Synthetic cement 50 kg",
+  quantity: q, altQuantity: (Number(q) * 0.05).toFixed(3), shortage: sh, excess: ex, total: tot, direct: dir, indirect: ind, gangId: "g1", gang: "Synthetic gang", remarks: null, billed: false, matched });
+const voucher = {
+  ...job, problems: ["Challan LMV01 is matched to wagons for 400 of 600."],
+  rack: { ...job.rack, products: [{ ...job.rack.products[0], item: "Synthetic cement 50 kg", quantity: "1000.000", altQuantity: "50.000", wagons: 2 }],
+    productTotal: { unit: "Bag", quantity: "1000.000", altQuantity: "50.000", wagons: 2 },
+    adminCharges: [{ id: "a1", particularId: "ac1", particular: "Synthetic siding fee", amount: "1500.00", remarks: null }],
+    wagonEntries: [W("we1", "BCN-SYN-1", "500.000", "10.000", "0.000", "490.000", "298.000", "192.000", "490.000"), W("we2", "BCN-SYN-2", "500.000", "0.000", "2.000", "502.000", "502.000", "0.000", "110.000")],
+    distributions: [], challans: [{ id: "c1", movement: "local", challanNo: "LMV01", manualNo: "M1", date: "2026-12-29", productId: "p1", product: "Synthetic cement 50 kg", quantity: "600.000",
+      altQuantity: "30.000", vehicleId: null, truckNo: "JH01SYN1", transporterId: "t9", transporter: "Synthetic transporter", warehouseId: "wh1", warehouse: "Synthetic warehouse",
+      godownId: "gd1", godown: "Synthetic godown A", shortage: "0.000", excess: "0.000", total: "600.000", gangId: null, gang: null, remarks: null, whPartyId: null, whParty: null,
+      consigneeId: null, consignee: null, consignorId: null, consignor: null, status: "active", version: 1,
+      wagons: [{ wagonId: "we1", wagonNo: "BCN-SYN-1", quantity: "400.000" }], matched: "400.000" }],
+    totals: { received: "1000.000", handled: "1000.000", handledNet: "992.000", distributed: "0.000", moved: "600.000", movedNet: "600.000", adminAmount: "1500.00" } },
+};
+const vSetup = { ...setup,
+  sites: [...setup.sites, { id: "gd1", code: "GDA", name: "Synthetic godown A", kind: "godown", active: true, parentId: "wh1" }, { id: "gd2", code: "GDB", name: "Synthetic godown B", kind: "godown", active: true, parentId: "wh1" }],
+  gangs: [{ id: "g1", code: "G1", name: "Synthetic gang", gangTypeId: "gt", gangType: "Fci", party: "x", leader: null, headcount: 5, active: true }],
+  transporters: [{ id: "t9", code: "SYT", name: "Synthetic transporter", phone: null, party: "x", active: true }],
+  rakeLookups: [...setup.rakeLookups, { id: "ac1", kind: "admin_charge", name: "Synthetic siding fee", active: true }] };
+const parties = { parties: [
+  { id: "pa1", name: "Synthetic warehousing party", address: "Plot 1, Synthetic Nagar", gstin: null, warehousing: true, consignee: false, consignor: false, active: true },
+  { id: "pa2", name: "Synthetic consignee", address: "Shop 2, Synthetic Bazar", gstin: null, warehousing: false, consignee: true, consignor: false, active: true },
+  { id: "pa3", name: "Synthetic closed consignee", address: null, gstin: null, warehousing: false, consignee: true, consignor: false, active: false },
+  { id: "pa4", name: "Synthetic consignor", address: "Depot 3", gstin: null, warehousing: false, consignee: false, consignor: true, active: true },
+] };
+
+describe("H&T Rack Receive voucher", () => {
+  it("the register lists racks, views one without change and receives a new rack with two DA/RR/CRR sets", async () => {
+    server.on("GET", /\/handling\/jobs\?branch=/, { jobs: [{ id: "j1", no: 7, rrNo: "RR-SYN-2001", customer: "Synthetic cement company", site: "Synthetic siding", goods: "Cement", wagons: 2, rrQty: "50.000", unloaded: "0.000",
+      placedAt: "2026-12-28T04:00:00Z", status: "open", invoiceNo: null, refNo: "RR00000007", seqNo: "HTR1/7/26-27", crrNo: "CJRN9", crrDate: "2026-12-28", product: "Multiple", altQuantity: "50.000",
+      rakeDate: "2026-12-28", wagonCount: 2, createdBy: "Synthetic supervisor", createdAt: "2026-12-28T04:00:00Z", updatedBy: null, updatedAt: null }] });
+    server.on("GET", /\/handling\/setup\?branch=/, setup);
+    server.on("POST", /\/handling\/jobs$/, { id: "j2", no: 8 }, 201);
+    show({ "handling.job": ["VIEW", "CREATE", "EDIT"] }, <HandlingRakesView />);
+    const row = await screen.findByText("RR00000007");
+    expect(row.closest("tr")?.textContent).toContain("Multiple");
+    expect(screen.getByRole("link", { name: "View rack HTR1/7/26-27" }).getAttribute("href")).toContain("handling/rakes/j1?mode=view");
+    await userEvent.click(screen.getByRole("button", { name: "Receive New Rack" }));
+    expect((byId("rr-ref") as HTMLInputElement).value).toBe("Made on Receive");
+    await userEvent.selectOptions(byId("rr-siteId"), "rp2");
+    await userEvent.type(byId("rr-p0-rrNo"), "rr-syn-4001");
+    await userEvent.click(screen.getByRole("button", { name: "Add another DA, RR and CRR set" }));
+    await userEvent.type(byId("rr-p1-rrNo"), "RR-SYN-4002");
+    await userEvent.type(byId("rr-p1-daNo"), "DA-SYN-2");
+    await userEvent.type(byId("rr-arrDate"), "2026-12-29");
+    await userEvent.type(byId("rr-arrTime"), "06:00");
+    await userEvent.type(byId("rr-depDate"), "2026-12-29");
+    await userEvent.type(byId("rr-depTime"), "14:30");
+    expect((byId("rr-hh") as HTMLInputElement).value).toBe("8.50");
+    await userEvent.selectOptions(byId("rr-customerId"), "v1");
+    await userEvent.click(screen.getByRole("button", { name: "Receive" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    const m = server.mutations()[0];
+    expect(m.body).toMatchObject({ siteId: "rp2", customerId: "v1", placedAt: "2026-12-29T06:00:00+05:30", releasedAt: "2026-12-29T14:30:00+05:30",
+      papers: [{ rrNo: "RR-SYN-4001" }, { rrNo: "RR-SYN-4002", daNo: "DA-SYN-2" }] });
+    expect(m.key).toBeTruthy();
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith(expect.stringContaining("handling/rakes/j2")));
+  });
+
+  it("opens in view mode from the register: nothing to change until Close View Mode", async () => {
+    nav.query = "mode=view";
+    server.on("GET", /\/handling\/jobs\/j1$/, voucher);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    show({ "handling.job": ["VIEW", "EDIT", "APPROVE"] });
+    expect(await screen.findByText("Rack Details")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update Rack" })).toBeNull();
+    // Close Rack waits while the rack does not reconcile, and says why.
+    expect((screen.getByRole("button", { name: "Close Rack" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Challan LMV01 is matched to wagons for 400 of 600.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Close View Mode" }));
+    expect(await screen.findByRole("button", { name: "Update Rack" })).toBeTruthy();
+  });
+
+  it("admin charge takes a particular from the charge master; wagon entry keeps original and net apart", async () => {
+    nav.query = "popup=admin";
+    server.on("GET", /\/handling\/jobs\/j1$/, voucher);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    server.on("POST", /\/handling\/jobs\/j1\/admin-charges$/, { id: "a2" }, 201);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(byId("ac-item")).toBeTruthy());
+    expect(document.querySelector("[data-admin-total]")?.textContent).toContain("1500.00");
+    expect(document.querySelector("[data-list-tools]")).toBeNull();
+    await waitFor(() => expect(screen.getByRole("option", { name: "Synthetic siding fee" })).toBeTruthy());
+    await userEvent.selectOptions(byId("ac-item"), "ac1");
+    await userEvent.type(byId("ac-amt"), "250");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ particularId: "ac1", amount: "250" });
+    await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await userEvent.click(document.querySelector("[data-tile=wagon]") as HTMLElement);
+    await waitFor(() => expect(document.querySelector("[data-wagon-total]")).toBeTruthy());
+    const total = document.querySelector("[data-wagon-total]")!.textContent!;
+    expect(total).toContain("1000");
+    expect(total).toContain("992");
+    expect(total).toContain("800");
+    expect(total).toContain("192");
+    expect(document.querySelector("[data-remaining]")?.textContent).toBe("0 Bag");
+    expect(document.querySelector("[data-net-note]")?.textContent).toContain("992 Bag handled from 1000 Bag");
+  });
+
+  it("distribution splits a line by two godowns in Transfer, kept in the draft until Add", async () => {
+    nav.query = "popup=distribution";
+    server.on("GET", /\/handling\/jobs\/j1$/, voucher);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    server.on("POST", /\/handling\/jobs\/j1\/distributions$/, { id: "d1" }, 201);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(byId("di-productId")).toBeTruthy());
+    expect(screen.getByRole("option", { name: /Synthetic cement 50 kg \(1000 Bag, 2 wagons\)/ })).toBeTruthy();
+    await userEvent.selectOptions(byId("di-productId"), "p1");
+    await userEvent.type(byId("di-wagons"), "2");
+    await userEvent.type(byId("di-quantity"), "1000");
+    await userEvent.type(byId("di-shortage"), "10");
+    await userEvent.type(byId("di-excess"), "2");
+    await waitFor(() => expect(screen.getAllByRole("option", { name: "Synthetic transporter" }).length).toBeGreaterThan(0));
+    await userEvent.selectOptions(byId("di-transporterId"), "t9");
+    await userEvent.selectOptions(byId("di-warehouseId"), "wh1");
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Net Qty: 992");
+    await userEvent.selectOptions(byId("tr-wh"), "wh1");
+    await userEvent.selectOptions(byId("tr-gd"), "gd1");
+    await userEvent.type(byId("tr-qty"), "600");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    // The same godown twice, and more than the net, are refused here before the server.
+    await userEvent.selectOptions(byId("tr-gd"), "gd1");
+    await userEvent.type(byId("tr-qty"), "1");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByText("This godown is already in the split; change its quantity on its row.")).toBeTruthy();
+    await userEvent.selectOptions(byId("tr-gd"), "gd2");
+    await userEvent.clear(byId("tr-qty"));
+    await userEvent.type(byId("tr-qty"), "393");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByText("The split would be 993, more than the net 992.")).toBeTruthy();
+    await userEvent.clear(byId("tr-qty"));
+    await userEvent.type(byId("tr-qty"), "392");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(document.querySelectorAll("[data-transfer-row]").length).toBe(2);
+    await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(byId("di-transfer").textContent).toBe("Transfer (2)");
+    expect(server.mutations().length).toBe(0);
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ productId: "p1", quantity: "1000", shortage: "10", excess: "2", warehouseId: "wh1",
+      godowns: [{ warehouseId: "wh1", godownId: "gd1", quantity: "600" }, { warehouseId: "wh1", godownId: "gd2", quantity: "392" }] });
+  });
+
+  it("matches a challan to wagons, keeping its own earlier match, and picks Rack Movement parties by role", async () => {
+    nav.query = "popup=challan";
+    server.on("GET", /\/handling\/jobs\/j1$/, voucher);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    server.on("GET", /\/handling\/parties$/, parties);
+    server.on("PUT", /\/handling\/jobs\/j1\/challans\/c1$/, null, 204);
+    server.on("POST", /\/handling\/jobs\/j1\/challans$/, { id: "c2", challanNo: "RMV01" }, 201);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
+    // No movement flip: a challan keeps its tab.
+    expect(screen.queryByRole("button", { name: /Move .* to/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Match LMV01" }));
+    const bar = () => document.querySelector("[data-nested-bar]")!.textContent!;
+    expect(bar()).toContain("Challan Qty: 600 Bag");
+    // BCN-SYN-1 holds 490, all this challan's 400 plus 90 elsewhere... its own 400 is given back.
+    const rem = (w: string) => document.querySelector(`[data-match-row="${w}"] [data-remaining-qty]`)!.textContent;
+    expect(rem("BCN-SYN-1")).toBe("0");
+    expect(rem("BCN-SYN-2")).toBe("392");
+    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "490");
+    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "110");
+    expect(rem("BCN-SYN-1")).toBe("-90");
+    expect(bar()).toContain("Left: 0 Bag");
+    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "400");
+    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "200");
+    await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await userEvent.click(screen.getByRole("button", { name: "Update" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ movement: "local", quantity: "600", wagons: [{ wagonId: "we1", quantity: "400" }, { wagonId: "we2", quantity: "200" }] });
+    // Rack Movement: parties from the master, by role, active by default.
+    await userEvent.click(screen.getByRole("tab", { name: "Rack Movement" }));
+    expect((byId("ch-no") as HTMLInputElement).value).toBe("RMV01");
+    const pick = document.querySelector("[data-party=consignee]") as HTMLElement;
+    await userEvent.click(pick.querySelector("button") as HTMLElement);
+    expect(document.querySelector("[data-party-row='Synthetic consignee']")).toBeTruthy();
+    expect(document.querySelector("[data-party-row='Synthetic warehousing party']")).toBeNull();
+    expect(document.querySelector("[data-party-row='Synthetic closed consignee']")).toBeNull();
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Active or closed" }), "closed");
+    expect(document.querySelector("[data-party-row='Synthetic closed consignee']")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await userEvent.click((document.querySelector("[data-party-row='Synthetic consignee'] button") as HTMLElement));
+    expect((byId("ch-consignee-addr") as HTMLTextAreaElement).value).toBe("Shop 2, Synthetic Bazar");
+    expect(screen.queryByRole("button", { name: "Add party" })).toBeNull();
+  });
+
+  it("a cancelled challan stays listed, can be activated, and only a cancelled one can be deleted", async () => {
+    nav.query = "popup=challan";
+    const c = voucher.rack.challans[0];
+    const v = { ...voucher, rack: { ...voucher.rack, challans: [{ ...c, status: "cancelled" }, { ...c, id: "c3", challanNo: "LMV02", status: "active" }] } };
+    server.on("GET", /\/handling\/jobs\/j1$/, v);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    server.on("GET", /\/handling\/parties$/, parties);
+    server.on("POST", /\/handling\/jobs\/j1\/challans\/c1\/activate$/, null, 204);
+    server.on("DELETE", /\/handling\/jobs\/j1\/challans\/c1$/, null, 204);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
+    const row = (no: string) => document.querySelector(`[data-challan=${no}]`) as HTMLElement;
+    expect(row("LMV01").textContent).toContain("Cancelled");
+    expect(row("LMV02").querySelector("[aria-label=Delete]")).toBeNull();
+    await userEvent.click(row("LMV01").querySelector("[aria-label=Delete]") as HTMLElement);
+    await userEvent.click(screen.getByRole("button", { name: "Activate LMV01" }));
+    await waitFor(() => expect(server.mutations().map((m) => `${m.method} ${m.path.split("/handling/")[1]}`)).toEqual(["DELETE jobs/j1/challans/c1", "POST jobs/j1/challans/c1/activate"]));
   });
 });

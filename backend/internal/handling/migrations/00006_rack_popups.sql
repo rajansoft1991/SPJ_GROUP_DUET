@@ -10,12 +10,13 @@
 ALTER TABLE handling_sites ADD COLUMN parent_id uuid REFERENCES handling_sites(id),
   ADD CONSTRAINT handling_sites_parent CHECK (parent_id IS NULL OR kind = 'godown');
 
--- Admin Charge: what the rake cost besides the railway (a particular from the item master and its amount).
+-- Admin Charge: a rack-level charge, a particular from the charge master and its amount. Recorded on
+-- the rake only; it posts to no ledger.
 CREATE TABLE handling_admin_charges (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
   job_id      uuid NOT NULL REFERENCES handling_jobs(id),
-  item_id     uuid NOT NULL REFERENCES items(id),
+  lookup_id   uuid NOT NULL REFERENCES handling_rake_lookups(id),
   amount      numeric(14,2) NOT NULL CHECK (amount > 0),
   remarks     text CHECK (remarks IS NULL OR char_length(btrim(remarks)) BETWEEN 1 AND 200),
   created_by  uuid REFERENCES users(id),
@@ -34,7 +35,9 @@ ALTER TABLE handling_wagons
   ADD COLUMN gang_id    uuid REFERENCES handling_gangs(id),
   ADD COLUMN remarks    text CHECK (remarks IS NULL OR char_length(btrim(remarks)) BETWEEN 1 AND 200);
 
--- Distribution: how the rake's goods are shared out among transporters and their warehouses.
+-- Distribution: how the rake's goods are shared out among transporters and their warehouses; Transfer
+-- splits one line's net quantity by godown (handling_distribution_godowns). Warehouse and godown are
+-- destinations and handover evidence only: what a warehouse then holds is the Warehouse (CNF) module.
 CREATE TABLE handling_distributions (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id     uuid NOT NULL REFERENCES companies(id),
@@ -54,13 +57,27 @@ CREATE TABLE handling_distributions (
 );
 CREATE INDEX handling_distributions_job ON handling_distributions (job_id);
 
--- The vendor's parties a rake's goods go to: warehousing party, consignee (bill to), consignor (ship to).
+CREATE TABLE handling_distribution_godowns (
+  distribution_id uuid NOT NULL REFERENCES handling_distributions(id) ON DELETE CASCADE,
+  company_id      uuid NOT NULL REFERENCES companies(id),
+  warehouse_id    uuid NOT NULL REFERENCES handling_sites(id),
+  godown_id       uuid NOT NULL REFERENCES handling_sites(id),
+  quantity        numeric(16,3) NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (distribution_id, godown_id)
+);
+
+-- The vendor's parties a rake's goods go to, kept in the H&T masters: each may act as warehousing
+-- party, consignee (bill to) and consignor (ship to).
 CREATE TABLE handling_parties (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   company_id  uuid NOT NULL REFERENCES companies(id),
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 120),
   address     text CHECK (address IS NULL OR char_length(btrim(address)) BETWEEN 1 AND 300),
   gstin       text CHECK (gstin IS NULL OR gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),
+  is_warehousing boolean NOT NULL DEFAULT false,
+  is_consignee   boolean NOT NULL DEFAULT false,
+  is_consignor   boolean NOT NULL DEFAULT false,
+  CHECK (is_warehousing OR is_consignee OR is_consignor),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
   created_at  timestamptz NOT NULL DEFAULT now()
@@ -93,6 +110,8 @@ CREATE TABLE handling_challans (
   consignee_id     uuid REFERENCES handling_parties(id),
   consignor_id     uuid REFERENCES handling_parties(id),
   CHECK (movement = 'local' OR (wh_party_id IS NOT NULL AND consignee_id IS NOT NULL AND consignor_id IS NOT NULL)),
+  -- The parties as they stood on the challan (name and address), kept with it.
+  parties_snapshot jsonb,
   status           text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
   wagon_load_id    uuid REFERENCES handling_loads(id),
   platform_load_id uuid REFERENCES handling_loads(id),
@@ -103,11 +122,22 @@ CREATE TABLE handling_challans (
   UNIQUE (job_id, challan_no)
 );
 
+-- Match: which wagons a challan's quantity was loaded from (packs). One challan may draw on several
+-- wagons and one wagon may feed several challans; an active challan's matches hold the wagon's
+-- quantity, a cancelled challan's release it.
+CREATE TABLE handling_challan_wagons (
+  challan_id  uuid NOT NULL REFERENCES handling_challans(id) ON DELETE CASCADE,
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  wagon_id    uuid NOT NULL REFERENCES handling_wagons(id),
+  quantity    numeric(16,3) NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (challan_id, wagon_id)
+);
+
 -- +goose StatementBegin
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['handling_admin_charges', 'handling_distributions', 'handling_parties', 'handling_challans'] LOOP
+  FOREACH t IN ARRAY ARRAY['handling_admin_charges', 'handling_distributions', 'handling_distribution_godowns', 'handling_parties', 'handling_challans', 'handling_challan_wagons'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
     EXECUTE format($p$CREATE POLICY company_isolation ON %I
@@ -119,6 +149,6 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
-DROP TABLE handling_challans, handling_parties, handling_distributions, handling_admin_charges;
+DROP TABLE handling_challan_wagons, handling_challans, handling_parties, handling_distribution_godowns, handling_distributions, handling_admin_charges;
 ALTER TABLE handling_wagons DROP COLUMN product_id, DROP COLUMN unit_qty, DROP COLUMN shortage, DROP COLUMN excess, DROP COLUMN gang_id, DROP COLUMN remarks;
 ALTER TABLE handling_sites DROP CONSTRAINT handling_sites_parent, DROP COLUMN parent_id;

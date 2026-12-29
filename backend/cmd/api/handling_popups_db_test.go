@@ -10,11 +10,12 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestHandlingRackPopups: Rajan's four Rack Receive popups (29 Dec 2026). Admin Charge lines; a
-// wagon entry makes the wagon and its Direct and Indirect unloading (total = RR less shortage plus
-// excess); Distribution with Transfer; Delivery Challans in Local and Rack Movement put trucks on the
-// rake (Direct goods first, then the platform), cancel and activate, and godowns belong to their
-// warehouse. Synthetic data only.
+// TestHandlingRackPopups: the whole Rack Receive voucher (Rajan's brief, 29 Dec 2026) on the
+// synthetic suggestion: 1,000 bags on two wagons, 10 short and 2 excess = 992 net, 800 Direct and 192
+// Indirect. Receive New Rack with a second DA/RR/CRR set; Admin Charge from the charge master;
+// Wagon Entry; Distribution split by two godowns (Transfer); Local and Rack Movement challans with
+// parties from the masters, Match across wagons (one challan on two wagons, one wagon on three
+// challans), cancel and activate, a repeated Add counted once, and a reconciled Close Rack.
 func TestHandlingRackPopups(t *testing.T) {
 	w := newBillingWorld(t, "handling")
 	base := w.base + "/handling"
@@ -31,6 +32,7 @@ func TestHandlingRackPopups(t *testing.T) {
 	svcItem := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "HSVC", "name": "Handling service", "kind": "service", "hsn": "996719",
 		"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "0", "reorderLevel": "0"}), "id")
 	direct := w.field(w.must(201, "POST", base+"/services", map[string]any{"code": "D", "name": "Direct unloading", "kind": "direct", "itemId": svcItem}), "id")
+	indirect := w.field(w.must(201, "POST", base+"/services", map[string]any{"code": "I", "name": "Indirect unloading", "kind": "indirect", "itemId": svcItem}), "id")
 	rp := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "RP", "name": "Synthetic Rack Point", "kind": "rake_point"}), "id")
 	wh1 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "CHT", "name": "Synthetic Chetna Warehouse", "kind": "warehouse"}), "id")
 	wh2 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "PPA", "name": "Synthetic Agarwal Warehouse", "kind": "warehouse"}), "id")
@@ -38,9 +40,20 @@ func TestHandlingRackPopups(t *testing.T) {
 	gd2 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "PKH", "name": "Pokharaha", "kind": "godown", "parentId": wh2}), "id")
 	refuse(422, "Only a godown", "POST", base+"/sites", map[string]any{"branchId": br, "code": "X", "name": "X", "kind": "warehouse", "parentId": wh1})
 	w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "SC", "name": "Synthetic contract",
-		"validFrom": day(-10), "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}}})
+		"validFrom": day(-10), "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": indirect, "basis": "MT", "clientRate": "150"}}})
 	gt := w.field(w.must(201, "POST", base+"/gang-types", map[string]any{"code": "RKPT", "name": "Rkpt"}), "id")
 	gang := w.field(w.must(201, "POST", base+"/gangs", map[string]any{"branchId": br, "code": "G1", "name": "Synthetic gang", "gangTypeId": gt, "supplierId": w.sup, "headcount": 10}), "id")
+	for _, op := range []string{"direct", "indirect"} {
+		w.must(201, "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": gt, "operation": op, "basis": "MT", "rate": "40", "validFrom": day(-10)})
+	}
+	expItem := func(code, name string) string {
+		return w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": code, "name": name, "kind": "service", "hsn": "998519",
+			"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "0", "reorderLevel": "0"}), "id")
+	}
+	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourItemId": expItem("XLAB", "Labour charges"), "hireItemId": expItem("XHIRE", "Truck hire"),
+		"demurrageItemId": expItem("XDEM", "Demurrage"), "wharfageItemId": expItem("XWHF", "Wharfage"), "railwaySupplierId": w.sup})
+	rt := w.field(w.must(201, "POST", base+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "01-21 Wagon"}), "id")
+	siding := w.field(w.must(201, "POST", base+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": "Siding admin charge"}), "id")
 	t1 := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "T1", "name": "Synthetic Chetna Enterprises", "supplierId": w.sup}), "id")
 	t2 := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "T2", "name": "Synthetic Agarwal", "supplierId": w.sup}), "id")
 	// A product of 45 kg bags, 100 bags on a rake of 2 wagons.
@@ -55,22 +68,39 @@ func TestHandlingRackPopups(t *testing.T) {
 	w.must(http.StatusOK, "PUT", w.base+"/masters/products/"+pid+"/manufacturers", map[string]any{"manufacturers": []map[string]any{
 		{"manufacturerId": maker.String(), "packingSizeIds": []string{bag.String()}}}})
 	item := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"productId": pid, "code": "SUREA", "name": "Synthetic Neem Urea (45 Kg)"}), "id")
-	job := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "customerId": w.cust, "siteId": rp, "rrNo": "RR-POP-1",
-		"placedAt": time.Now().Add(-30 * time.Hour).UTC().Format(time.RFC3339)}), "id")
+	arrived := time.Now().Add(-30 * time.Hour).UTC()
+	// Receive New Rack, with a second DA/RR/CRR set. An R.R. already on a live rake is refused.
+	receive := map[string]any{"branchId": br, "customerId": w.cust, "siteId": rp, "rakeDate": day(-1), "placedAt": arrived.Format(time.RFC3339), "wagonCount": 2, "rakeTypeId": rt,
+		"papers": []map[string]any{{"daNo": "26JD0042", "daDate": day(-2), "rrNo": "262010395", "rrDate": day(-1), "crrNo": "CJRN20000325", "crrDate": day(-1)},
+			{"daNo": "26JD0043", "rrNo": "262010396", "crrNo": "CJRN20000326"}},
+		"demurrageHours": "5", "demurrageAmount": "16538"}
+	refuse(422, "given twice", "POST", base+"/jobs", map[string]any{"branchId": br, "customerId": w.cust, "siteId": rp, "rakeDate": day(-1), "placedAt": arrived.Format(time.RFC3339),
+		"papers": []map[string]any{{"rrNo": "X1"}, {"rrNo": "x1"}}})
+	job := w.field(w.must(201, "POST", base+"/jobs", receive), "id")
+	receive["papers"] = []map[string]any{{"rrNo": "OTHER-1"}, {"rrNo": "262010396"}}
+	refuse(422, "already on rack 1", "POST", base+"/jobs", receive)
 	jb := base + "/jobs/" + job
 	line := w.field(w.must(201, "POST", jb+"/products", map[string]any{"itemId": item, "manufacturerId": maker.String(), "packingSizeId": bag.String(),
-		"batchDate": day(-1), "quantity": "100", "wagons": 2}), "id")
+		"batchDate": day(-1), "quantity": "1000", "wagons": 2}), "id")
 
 	type rake struct {
+		Version  int
+		Status   string
 		Problems []string
 		Rack     struct {
-			AdminCharges  []struct{ ID, Amount string }
-			WagonEntries  []struct{ ID, WagonNo, Total, Direct, Indirect, AltQuantity string }
+			RefNo         string
+			Papers        []struct{ RRNo string }
+			AdminCharges  []struct{ ID, Amount, Particular string }
+			WagonEntries  []struct{ ID, WagonNo, Total, Direct, Indirect, AltQuantity, Matched string }
 			Distributions []struct {
-				ID, Quantity, Transporter string
+				ID, Quantity, Total string
+				Godowns             []struct{ Godown, Quantity string }
 			}
-			Challans []struct{ ID, ChallanNo, Movement, Status, Total, Godown string }
-			Totals   struct{ Received, Handled, HandledNet, Distributed, Moved, AdminAmount string }
+			Challans []struct {
+				ID, ChallanNo, Movement, Status, Total, Godown, Matched, Quantity string
+			}
+			Totals   struct{ Received, Handled, HandledNet, Distributed, Moved, MovedNet, AdminAmount string }
+			Problems []string
 		}
 		Loads []struct{ Source, Quantity, To, ChallanNo string }
 	}
@@ -82,94 +112,124 @@ func TestHandlingRackPopups(t *testing.T) {
 		}
 		return v
 	}
-
-	// Admin Charge.
-	w.must(201, "POST", jb+"/admin-charges", map[string]any{"itemId": svcItem, "amount": "500", "remarks": "Synthetic siding fee"})
-	a2 := w.field(w.must(201, "POST", jb+"/admin-charges", map[string]any{"itemId": svcItem, "amount": "250.50"}), "id")
-	refuse(422, "amount above 0", "POST", jb+"/admin-charges", map[string]any{"itemId": svcItem, "amount": "0"})
-	w.must(204, "DELETE", jb+"/admin-charges/"+a2, nil)
-	if v := read(); v.Rack.Totals.AdminAmount != "500.00" || len(v.Rack.AdminCharges) != 1 {
-		t.Fatalf("admin charges: %+v", v.Rack.Totals)
+	if v := read(); len(v.Rack.Papers) != 2 || v.Rack.Papers[1].RRNo != "262010396" || !strings.HasPrefix(v.Rack.RefNo, "RR") {
+		t.Fatalf("papers: %+v", v.Rack)
 	}
 
-	// Wagon Entry: W1 60 bags, 1 short, 10 Indirect; W2 40 bags, 2 excess, all Direct.
-	w1 := w.field(w.must(201, "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "ec56177", "productId": line, "quantity": "60", "shortage": "1", "indirect": "10", "gangId": gang}), "id")
-	refuse(422, "other wagons already take 60", "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "41", "gangId": gang})
-	refuse(422, "Indirect is more", "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "40", "indirect": "41", "gangId": gang})
-	w.must(201, "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "40", "excess": "2", "gangId": gang})
+	// Admin Charge from the charge master.
+	w.must(201, "POST", jb+"/admin-charges", map[string]any{"particularId": siding, "amount": "500", "remarks": "Synthetic siding fee"})
+	refuse(422, "charge master", "POST", jb+"/admin-charges", map[string]any{"particularId": rt, "amount": "10"})
+	refuse(422, "amount above 0", "POST", jb+"/admin-charges", map[string]any{"particularId": siding, "amount": "0"})
+	if v := read(); v.Rack.Totals.AdminAmount != "500.00" || v.Rack.AdminCharges[0].Particular != "Siding admin charge" {
+		t.Fatalf("admin charges: %+v", v.Rack.AdminCharges)
+	}
+
+	// Wagon Entry: W1 500 bags, 10 short, 192 Indirect; W2 500 bags, 2 excess, all Direct. The same Add
+	// sent twice with one request key saves once.
+	key := map[string]string{"Idempotency-Key": uuid.NewString()}
+	we := map[string]any{"wagonNo": "ec56177", "productId": line, "quantity": "500", "shortage": "10", "indirect": "192", "gangId": gang}
+	st, b1 := w.callH("POST", jb+"/wagon-entries", we, key)
+	st2, b2 := w.callH("POST", jb+"/wagon-entries", we, key)
+	if st != 201 || st2 != 200 || w.field(b1, "id") != w.field(b2, "id") {
+		t.Fatalf("repeated Add: %d %s / %d %s", st, b1, st2, b2)
+	}
+	w1 := w.field(b1, "id")
+	refuse(422, "other wagons already take 500", "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "501", "gangId": gang})
+	refuse(422, "Indirect is more", "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "500", "indirect": "503", "gangId": gang})
+	refuse(422, "leaves nothing", "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "W2", "productId": line, "quantity": "5", "shortage": "6", "gangId": gang})
+	w2 := w.field(w.must(201, "POST", jb+"/wagon-entries", map[string]any{"wagonNo": "CR17540", "productId": line, "quantity": "500", "excess": "2", "gangId": gang}), "id")
 	v := read()
-	if len(v.Rack.WagonEntries) != 2 || v.Rack.WagonEntries[0].WagonNo != "EC56177" || v.Rack.WagonEntries[0].Total != "59.000" || v.Rack.WagonEntries[0].Direct != "49.000" ||
-		v.Rack.WagonEntries[0].Indirect != "10.000" || v.Rack.WagonEntries[0].AltQuantity != "2.700" || v.Rack.Totals.Handled != "100.000" || v.Rack.Totals.HandledNet != "101.000" {
+	if len(v.Rack.WagonEntries) != 2 || v.Rack.WagonEntries[1].WagonNo != "EC56177" || v.Rack.WagonEntries[1].Total != "490.000" || v.Rack.WagonEntries[1].Direct != "298.000" ||
+		v.Rack.WagonEntries[1].Indirect != "192.000" || v.Rack.WagonEntries[1].AltQuantity != "22.500" || v.Rack.Totals.Handled != "1000.000" || v.Rack.Totals.HandledNet != "992.000" {
 		t.Fatalf("wagon entries: %+v %+v", v.Rack.WagonEntries, v.Rack.Totals)
 	}
 	refuse(409, "use this product line", "DELETE", jb+"/products/"+line, nil)
 
-	// Distribution and Transfer.
-	d1 := w.field(w.must(201, "POST", jb+"/distributions", map[string]any{"productId": line, "wagons": 2, "quantity": "100", "transporterId": t1, "warehouseId": wh1}), "id")
+	// Distribution: 1,000 to the Chetna warehouse, its 992 net split by two godowns (Transfer).
+	refuse(422, "more than this distribution's net", "POST", jb+"/distributions", map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2",
+		"transporterId": t1, "warehouseId": wh1, "godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "993"}}})
+	refuse(422, "given twice", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1000", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "1"}, {"warehouseId": wh1, "godownId": gd1, "quantity": "1"}}})
+	refuse(422, "godown of the chosen warehouse", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1000", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd2, "quantity": "1"}}})
+	d1 := w.field(w.must(201, "POST", jb+"/distributions", map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh2, "godownId": gd2, "quantity": "392"}}}), "id")
 	refuse(422, "already distributed", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1", "transporterId": t2, "warehouseId": wh2})
-	refuse(422, "active warehouse", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1", "transporterId": t2, "warehouseId": gd1})
-	w.must(200, "POST", jb+"/distributions/"+d1+"/transfer", map[string]any{"quantity": "40", "wagons": 1, "transporterId": t2, "warehouseId": wh2})
-	if v := read(); len(v.Rack.Distributions) != 2 || v.Rack.Distributions[0].Quantity != "60.000" || v.Rack.Distributions[1].Transporter != "Synthetic Agarwal" || v.Rack.Totals.Distributed != "100.000" {
+	// Re-editing the line does not count its own split twice.
+	w.must(200, "PUT", jb+"/distributions/"+d1, map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh2, "godownId": gd2, "quantity": "392"}}})
+	if v := read(); len(v.Rack.Distributions) != 1 || v.Rack.Distributions[0].Total != "992.000" || len(v.Rack.Distributions[0].Godowns) != 2 || v.Rack.Totals.Distributed != "1000.000" {
 		t.Fatalf("distribution: %+v", v.Rack.Distributions)
 	}
 
-	// Parties.
-	pa := w.field(w.must(201, "POST", base+"/parties", map[string]any{"name": "Synthetic eBazar Store", "address": "1 Synthetic Road, Garhwa"}), "id")
-	pb := w.field(w.must(201, "POST", base+"/parties", map[string]any{"name": "Synthetic PACS"}), "id")
+	// Parties from the H&T masters, with roles; a party without the role is refused.
+	pa := w.field(w.must(201, "POST", base+"/parties", map[string]any{"name": "Synthetic eBazar Store", "address": "1 Synthetic Road, Garhwa", "warehousing": true, "consignee": true, "consignor": true}), "id")
+	pb := w.field(w.must(201, "POST", base+"/parties", map[string]any{"name": "Synthetic PACS", "consignee": true}), "id")
+	refuse(422, "role", "POST", base+"/parties", map[string]any{"name": "No role"})
 
-	// Local Movement: 30 bags to Bazar Samiti of the Chetna warehouse, 1 short at the godown.
-	refuse(422, "godown of the chosen warehouse", "POST", jb+"/challans", map[string]any{"movement": "local", "productId": line, "quantity": "30", "truckNo": "br09504",
-		"transporterId": t1, "warehouseId": wh1, "godownId": gd2})
-	refuse(422, "Select the party", "POST", jb+"/challans", map[string]any{"movement": "rack", "productId": line, "quantity": "30", "truckNo": "X1",
-		"transporterId": t1, "warehouseId": wh1, "godownId": gd1})
-	c1 := w.field(w.must(201, "POST", jb+"/challans", map[string]any{"movement": "local", "productId": line, "quantity": "30", "shortage": "1", "truckNo": "br09504",
-		"transporterId": t1, "warehouseId": wh1, "godownId": gd1, "gangId": gang}), "id")
-	// Rack Movement: 50 bags to the party.
-	w.must(201, "POST", jb+"/challans", map[string]any{"movement": "rack", "productId": line, "quantity": "50", "truckNo": "JH19A3790", "transporterId": t1,
-		"warehouseId": wh1, "godownId": gd1, "whPartyId": pa, "consigneeId": pa, "consignorId": pb})
-	// 11 Direct bags and 10 on the platform are left: 25 is too many, 21 takes both.
-	refuse(422, "unloaded and not yet on a truck", "POST", jb+"/challans", map[string]any{"movement": "local", "productId": line, "quantity": "25", "truckNo": "X2",
-		"transporterId": t2, "warehouseId": wh2, "godownId": gd2})
-	c3 := w.field(w.must(201, "POST", jb+"/challans", map[string]any{"movement": "local", "productId": line, "quantity": "21", "truckNo": "X2",
-		"transporterId": t2, "warehouseId": wh2, "godownId": gd2}), "id")
+	ch := func(mv, qty string, godown, wh string, wagons []map[string]any, extra map[string]any) map[string]any {
+		m := map[string]any{"movement": mv, "productId": line, "quantity": qty, "truckNo": "JH19A" + qty, "transporterId": t1, "warehouseId": wh, "godownId": godown, "gangId": gang, "wagons": wagons}
+		for k, x := range extra {
+			m[k] = x
+		}
+		return m
+	}
+	rackParties := map[string]any{"whPartyId": pa, "consigneeId": pa, "consignorId": pa}
+	// L1: 600 bags, matched W1 490 + W2 110 (one challan on two wagons).
+	refuse(422, "has 490.000 left to match", "POST", jb+"/challans", ch("local", "600", gd1, wh1, []map[string]any{{"wagonId": w1, "quantity": "491"}}, nil))
+	refuse(422, "more than the challan's", "POST", jb+"/challans", ch("local", "600", gd1, wh1, []map[string]any{{"wagonId": w1, "quantity": "490"}, {"wagonId": w2, "quantity": "111"}}, nil))
+	l1 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "600", gd1, wh1, []map[string]any{{"wagonId": w1, "quantity": "490"}, {"wagonId": w2, "quantity": "110"}}, nil)), "id")
+	// R1: 300 bags to the party, from W2; the consignor must be a party kept as consignor.
+	refuse(422, "kept for this role", "POST", jb+"/challans", ch("rack", "300", gd1, wh1, nil, map[string]any{"whPartyId": pa, "consigneeId": pa, "consignorId": pb}))
+	r1 := w.field(w.must(201, "POST", jb+"/challans", ch("rack", "300", gd1, wh1, []map[string]any{{"wagonId": w2, "quantity": "300"}}, rackParties)), "id")
+	// L2: 92 bags to the other warehouse's godown, from W2 (one wagon on three challans).
+	l2 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
+	refuse(422, "has 0.000 left to match", "POST", jb+"/challans", ch("local", "1", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "1"}}, nil))
 	v = read()
 	if len(v.Rack.Challans) != 3 || v.Rack.Challans[0].ChallanNo != "LMV01" || v.Rack.Challans[1].ChallanNo != "LMV02" || v.Rack.Challans[2].ChallanNo != "RMV01" ||
-		v.Rack.Challans[0].Total != "29.000" || v.Rack.Challans[0].Godown != "Bazar Samiti (CHT)" || v.Rack.Totals.Moved != "100.000" {
+		v.Rack.Totals.Moved != "992.000" || v.Rack.WagonEntries[0].Matched != "502.000" || v.Rack.Challans[0].Matched != "600.000" {
 		t.Fatalf("challans: %+v %+v", v.Rack.Challans, v.Rack.Totals)
 	}
-	if len(v.Loads) != 4 {
-		t.Fatalf("loads: %+v", v.Loads)
+	// A challan keeps its movement; editing it keeps its own matches.
+	refuse(409, "keeps its movement", "PUT", jb+"/challans/"+l2, ch("rack", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, rackParties))
+	w.must(200, "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, map[string]any{"remarks": "Edited"}))
+	// Cutting W2 below what challans hold is refused.
+	refuse(409, "more than its new total", "PUT", jb+"/wagon-entries/"+w2, map[string]any{"wagonNo": "CR17540", "productId": line, "quantity": "500", "gangId": gang})
+	refuse(409, "matched to this wagon", "DELETE", jb+"/wagon-entries/"+w2, nil)
+	// Cancel releases L2's wagon quantity and its truck; a repeated cancel changes nothing; delete only once cancelled.
+	refuse(409, "Cancel the challan first", "DELETE", jb+"/challans/"+l2, nil)
+	w.must(204, "POST", jb+"/challans/"+l2+"/cancel", nil)
+	w.must(204, "POST", jb+"/challans/"+l2+"/cancel", nil)
+	if v := read(); v.Rack.Totals.Moved != "900.000" || v.Rack.WagonEntries[0].Matched != "410.000" || v.Rack.Challans[1].Status != "cancelled" {
+		t.Fatalf("cancelled: %+v %+v", v.Rack.Totals, v.Rack.WagonEntries)
 	}
+	refuse(409, "cancelled", "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh2, nil, nil))
+	// While L2 is cancelled, another challan takes W2's 92; activating L2 then finds its wagon taken.
+	l3 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
+	refuse(409, "matched to other challans", "POST", jb+"/challans/"+l2+"/activate", nil)
+	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
+	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
+	w.must(204, "DELETE", jb+"/challans/"+l3, nil)
+	w.must(204, "POST", jb+"/challans/"+l2+"/activate", nil)
+	_ = r1
+	_ = l1
+
+	// Close Rack: the departure, then a rake reconciled on original (1,000) and net (992) quantities.
+	v = read()
 	for _, p := range v.Problems {
-		if strings.Contains(p, "platform") || strings.Contains(p, "loaded on trucks") {
-			t.Fatalf("goods left after the challans: %v", v.Problems)
+		if strings.Contains(p, "Wagon Entry") || strings.Contains(p, "challans move") || strings.Contains(p, "matched to wagons") || strings.Contains(p, "platform") {
+			t.Fatalf("not reconciled: %v", v.Problems)
 		}
 	}
-	// Cutting W1's Indirect now would leave the platform truck short: refused.
-	refuse(409, "Trucks already carry", "PUT", jb+"/wagon-entries/"+w1, map[string]any{"wagonNo": "EC56177", "productId": line, "quantity": "60", "shortage": "1", "indirect": "0", "gangId": gang})
-	// Cancel and activate.
-	w.must(204, "POST", jb+"/challans/"+c3+"/cancel", nil)
-	refuse(409, "already cancelled", "POST", jb+"/challans/"+c3+"/cancel", nil)
-	if v := read(); v.Rack.Totals.Moved != "79.000" || len(v.Loads) != 2 || v.Rack.Challans[1].Status != "cancelled" {
-		t.Fatalf("cancelled: %+v %d", v.Rack.Totals, len(v.Loads))
+	upd := map[string]any{"siteId": rp, "customerId": w.cust, "rakeDate": day(-1), "placedAt": arrived.Format(time.RFC3339), "releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		"wagonCount": 2, "rakeTypeId": rt, "papers": []map[string]any{{"daNo": "26JD0042", "rrNo": "262010395"}, {"daNo": "26JD0043", "rrNo": "262010396", "crrNo": "CJRN20000326"}}}
+	w.must(204, "PUT", jb+"/rack", upd)
+	if v := read(); len(v.Problems) != 0 {
+		t.Fatalf("problems before close: %v", v.Problems)
 	}
-	w.must(204, "POST", jb+"/challans/"+c3+"/activate", nil)
-	// Moved from Local to Rack Movement: the Rack series' next number.
-	w.must(200, "PUT", jb+"/challans/"+c1, map[string]any{"movement": "rack", "productId": line, "quantity": "30", "shortage": "1", "truckNo": "br09504",
-		"transporterId": t1, "warehouseId": wh1, "godownId": gd1, "whPartyId": pa, "consigneeId": pa, "consignorId": pb})
-	v = read()
-	if v.Rack.Totals.Moved != "100.000" || len(v.Loads) != 4 {
-		t.Fatalf("after activate and move: %+v %d", v.Rack.Totals, len(v.Loads))
+	w.must(200, "POST", jb+"/close", nil)
+	if v := read(); v.Status != "closed" {
+		t.Fatalf("not closed: %s", v.Status)
 	}
-	found := false
-	for _, c := range v.Rack.Challans {
-		found = found || (c.ID == c1 && c.ChallanNo == "RMV02" && c.Movement == "rack")
-	}
-	if !found {
-		t.Fatalf("moved challan: %+v", v.Rack.Challans)
-	}
-	w.must(204, "DELETE", jb+"/challans/"+c3, nil)
-	if v := read(); v.Rack.Totals.Moved != "79.000" {
-		t.Fatalf("deleted: %+v", v.Rack.Totals)
-	}
+	refuse(409, "closed", "POST", jb+"/challans", ch("local", "1", gd2, wh2, nil, nil))
 }

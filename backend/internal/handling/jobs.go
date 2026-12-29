@@ -645,6 +645,19 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 		// A closed rake not yet billed: the tax invoice is due within 30 days of the service (Rule 47
 		// of the CGST Rules), counted here from closing.
 		BillBy *string `json:"billBy"`
+		// The Rack Record register (Rajan's Rack Receive).
+		RefNo      *string    `json:"refNo"`
+		SeqNo      string     `json:"seqNo"`
+		CRRNo      *string    `json:"crrNo"`
+		CRRDate    *string    `json:"crrDate"`
+		Product    *string    `json:"product"` // the one product, or Multiple
+		AltQty     *string    `json:"altQuantity"`
+		RakeDate   *string    `json:"rakeDate"`
+		WagonCount *int       `json:"wagonCount"`
+		CreatedBy  *string    `json:"createdBy"`
+		CreatedAt  time.Time  `json:"createdAt"`
+		UpdatedBy  *string    `json:"updatedBy"`
+		UpdatedAt  *time.Time `json:"updatedAt"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -657,9 +670,16 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 			       COALESCE((SELECT trim_scale(sum(rr_qty)) FROM handling_wagons WHERE job_id = j.id), 0)::text,
 			       COALESCE((SELECT trim_scale(sum(quantity)) FROM handling_unloads WHERE job_id = j.id), 0)::text,
 			       j.placed_at, j.released_at, j.status, j.invoice_id, i.invoice_no,
-			       CASE WHEN j.status = 'closed' AND j.invoice_id IS NULL THEN ((j.closed_at AT TIME ZONE 'Asia/Kolkata')::date + 30)::text END
-			  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
+			       CASE WHEN j.status = 'closed' AND j.invoice_id IS NULL THEN ((j.closed_at AT TIME ZONE 'Asia/Kolkata')::date + 30)::text END,
+			       j.ref_no, b.code || '/' || j.job_no || '/' || to_char(COALESCE(j.rake_date, (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date) - interval '3 months', 'YY') || '-' ||
+			         to_char(COALESCE(j.rake_date, (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date) + interval '9 months', 'YY'),
+			       j.crr_no, j.crr_date::text,
+			       (SELECT CASE WHEN count(DISTINCT p.item_id) > 1 THEN 'Multiple' ELSE max(it.name) END FROM handling_rake_products p JOIN items it ON it.id = p.item_id WHERE p.job_id = j.id),
+			       (SELECT trim_scale(sum(alt_quantity))::text FROM handling_rake_products WHERE job_id = j.id),
+			       j.rake_date::text, j.wagon_count, cb.full_name, j.created_at, ub.full_name, j.updated_at
+			  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id JOIN branches b ON b.id = j.branch_id
 			  JOIN handling_sites s ON s.id = j.site_id LEFT JOIN sales_invoices i ON i.id = j.invoice_id
+			  LEFT JOIN users cb ON cb.id = j.created_by LEFT JOIN users ub ON ub.id = j.updated_by
 			 WHERE j.branch_id = $1 AND ($2 = '' OR j.status = $2)
 			 ORDER BY j.job_no DESC LIMIT 200`, branch, status)
 		if err != nil {
@@ -667,7 +687,8 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Customer, &x.Site, &x.Goods, &x.Wagons, &x.RRQty, &x.Unloaded, &x.PlacedAt, &x.ReleasedAt, &x.Status, &x.InvoiceID, &x.InvoiceNo, &x.BillBy)
+			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Customer, &x.Site, &x.Goods, &x.Wagons, &x.RRQty, &x.Unloaded, &x.PlacedAt, &x.ReleasedAt, &x.Status, &x.InvoiceID, &x.InvoiceNo, &x.BillBy,
+				&x.RefNo, &x.SeqNo, &x.CRRNo, &x.CRRDate, &x.Product, &x.AltQty, &x.RakeDate, &x.WagonCount, &x.CreatedBy, &x.CreatedAt, &x.UpdatedBy, &x.UpdatedAt)
 		})
 		return err
 	})
@@ -701,15 +722,22 @@ func checkWagon(x wagonIn, f fieldErrors, field string) (string, string, int64) 
 
 func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, ContractID, CustomerID, SiteID, RRNo string
-		PlacedAt                                       time.Time
-		Wagons                                         []wagonIn
+		rackIn
+		BranchID, ContractID string
+		Wagons               []wagonIn
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	q := begin(r)
 	f := fieldErrors{}
+	// Receive New Rack sends the whole Rack Details form; an older caller sends the RR and arrival.
+	full := len(in.Papers) > 0 || strings.TrimSpace(in.RakeDate) != ""
+	var rack rackVals
+	if full {
+		rack = readRack(in.rackIn, f)
+		in.RRNo = *rack.papers[0].rrNo
+	}
 	branch, err := uuid.Parse(in.BranchID)
 	if err != nil || !q.branchAllowed(ResJob, authz.Create, branch) {
 		f["branchId"] = "Choose a branch where you may enter rakes."
@@ -753,6 +781,10 @@ func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	var no int
 	err = h.tx(q, ResJob, authz.Create, func(tx pgx.Tx) error {
+		key, err := once(q, tx, r)
+		if err != nil {
+			return err
+		}
 		var cb uuid.UUID
 		var from time.Time
 		var to *time.Time
@@ -792,14 +824,18 @@ func (h *Handler) openJob(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if full {
+			if err := applyRack(q, tx, id, branch, rack); err != nil {
+				return err
+			}
+		}
+		if err := keep(q, tx, key, id); err != nil {
+			return err
+		}
 		q.audit(tx, "rake_entered", "handling_job", id.String(), map[string]any{"no": no, "rr": rr, "wagons": len(wagons)})
 		return nil
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id, "no": no})
+	answer(w, r, err, http.StatusCreated, map[string]any{"id": id, "no": no})
 }
 
 func (h *Handler) getJob(w http.ResponseWriter, r *http.Request) {
@@ -844,7 +880,7 @@ func lockJob(q *req, tx pgx.Tx, id uuid.UUID, res string, a authz.Action) (branc
 }
 
 func touch(q *req, tx pgx.Tx, id uuid.UUID) error {
-	_, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET version = version + 1 WHERE id = $1`, id)
+	_, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID)
 	return err
 }
 

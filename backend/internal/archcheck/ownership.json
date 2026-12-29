@@ -384,7 +384,10 @@
   "handling_admin_charges": "sales",
   "handling_distributions": "sales",
   "handling_parties": "sales",
-  "handling_challans": "sales"
+  "handling_challans": "sales",
+  "handling_challan_wagons": "sales",
+  "handling_distribution_godowns": "sales",
+  "handling_rake_papers": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
