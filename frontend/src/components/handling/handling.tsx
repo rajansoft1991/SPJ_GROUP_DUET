@@ -1697,6 +1697,7 @@ function MatchDialog({ open, onClose, job: j, productId, challanId, quantity, ro
 }
 
 function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
+  const { companyId } = useCompany();
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
   const partiesQ = useHandling<{ parties: Party[] }>("parties");
@@ -1718,7 +1719,7 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
       { ...f, movement: tab, vehicleId: f.registered === "yes" ? f.vehicleId : "", truckNo: f.registered === "yes" ? "" : f.truckNo }, key.headers),
     onSuccess: () => { setF(blank); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
   });
-  const act = useMutation({ mutationFn: ({ id, path, method = "POST" }: { id: string; path: string; method?: "POST" | "DELETE" }) => call(`jobs/${j.id}/challans/${id}${path}`, method),
+  const act = useMutation({ mutationFn: ({ id, path }: { id: string; path: string }) => call(`jobs/${j.id}/challans/${id}${path}`, "POST"),
     onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
   const transporters = (d?.transporters ?? []).filter((t) => t.active);
@@ -1800,7 +1801,8 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
       )}
       <MatchDialog open={matching} onClose={() => setMatching(false)} job={j} productId={f.productId} challanId={f.id} quantity={f.quantity} rows={f.wagons} setRows={(w) => setF({ ...f, wagons: w })} />
       {lt.bar(`delivery-challan-${tab}`, cols(rack), cells(rack),
-        <Button size="sm" variant="destructive" title="Export Local and Rack Movement together" onClick={() => csvDownload("delivery-challan-local-rack", [cols(true), ...all.map(cells(true))])}>Export Local + Rack</Button>)}
+        <Button size="sm" variant="destructive" title="Excel workbook of Local and Rack Movement together"
+          onClick={() => downloadFile(`/c/${companyId}/handling/jobs/${j.id}/challans/export?format=xlsx`, j.branchId).catch((e) => toast.error(errorMessage(e)))}>Export Local + Rack</Button>)}
       <div className="overflow-x-auto">
         <Table>
           <THead><tr><TH>SNO</TH><TH>Delivery No.</TH><TH>Manual No.</TH><TH>Product Name</TH><TH>Qty ({unit})</TH><TH>Qty (MT)</TH><TH>Vehicle No</TH><TH>Transporter</TH><TH>Warehouse</TH><TH>Godown</TH>
@@ -1818,8 +1820,7 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
                     ? <Button size="sm" variant="destructive" aria-label={`Cancel ${r.challanNo}`} onClick={() => act.mutate({ id: r.id, path: "/cancel" })}>Cancel</Button>
                     : <Button size="sm" aria-label={`Activate ${r.challanNo}`} onClick={() => act.mutate({ id: r.id, path: "/activate" })}>Activate</Button>}
                   {r.status === "active" && <Button size="sm" variant="outline" aria-label={`Match ${r.challanNo}`} onClick={() => { setF(fromChallan(r)); setMatching(true); }}>Match</Button>}
-                </>} onEdit={r.status === "active" ? () => setF(fromChallan(r)) : undefined}
-                  onDelete={r.status === "cancelled" ? () => act.mutate({ id: r.id, path: "", method: "DELETE" }) : undefined} /></TD>}
+                </>} onEdit={r.status === "active" ? () => setF(fromChallan(r)) : undefined} /></TD>}
               </TR>
             ))}
             {active.length > 0 && <TR className="font-medium" data-challan-total><TD /><TD /><TD /><TD>{rack ? "Rack Movement" : "Local Movement"} Total</TD><TD className="tabular-nums">{sum("quantity")}</TD><TD className="tabular-nums">{sum("altQuantity")}</TD><TD /><TD /><TD /><TD />
@@ -1828,7 +1829,7 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
         </Table>
       </div>
       <QtyTiles unit={rackUnit(j)} tiles={["Net Qty Available for Movement", t?.handledNet ?? "0", "Moved Qty (Local + Rack)", t?.moved ?? "0", "Remaining to Move"]}
-        note={`Net Qty is Original Received Qty ${fmt3(n3(t?.received))} less shortage plus excess in Wagon Entry. Moved Qty counts active Local + Rack Movement challans; received at destination ${fmt3(n3(t?.movedNet))} ${rackUnit(j)}. A cancelled challan counts for nothing.`} />
+        note={`Net Qty is the quantity handled so far in Wagon Entry (${fmt3(n3(t?.handled))} ${rackUnit(j)}) less shortage plus excess. Moved Qty counts active Local + Rack Movement challans; received at destination ${fmt3(n3(t?.movedNet))} ${rackUnit(j)}. A cancelled challan keeps its number in the list and counts for nothing.`} />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -15,7 +16,7 @@ import (
 // Indirect. Receive New Rack with a second DA/RR/CRR set; Admin Charge from the charge master;
 // Wagon Entry; Distribution split by two godowns (Transfer); Local and Rack Movement challans with
 // parties from the masters, Match across wagons (one challan on two wagons, one wagon on three
-// challans), cancel and activate, a repeated Add counted once, and a reconciled Close Rack.
+// challans), cancel and activate, no delete of an issued challan, a repeated Add counted once, and a reconciled Close Rack.
 func TestHandlingRackPopups(t *testing.T) {
 	w := newBillingWorld(t, "handling")
 	base := w.base + "/handling"
@@ -197,7 +198,7 @@ func TestHandlingRackPopups(t *testing.T) {
 	refuse(409, "more than its new total", "PUT", jb+"/wagon-entries/"+w2, map[string]any{"wagonNo": "CR17540", "productId": line, "quantity": "500", "gangId": gang})
 	refuse(409, "matched to this wagon", "DELETE", jb+"/wagon-entries/"+w2, nil)
 	// Cancel releases L2's wagon quantity and its truck; a repeated cancel changes nothing; delete only once cancelled.
-	refuse(409, "Cancel the challan first", "DELETE", jb+"/challans/"+l2, nil)
+	refuse(409, "cancel it instead", "DELETE", jb+"/challans/"+l2, nil)
 	w.must(204, "POST", jb+"/challans/"+l2+"/cancel", nil)
 	w.must(204, "POST", jb+"/challans/"+l2+"/cancel", nil)
 	if v := read(); v.Rack.Totals.Moved != "900.000" || v.Rack.WagonEntries[0].Matched != "410.000" || v.Rack.Challans[1].Status != "cancelled" {
@@ -209,7 +210,13 @@ func TestHandlingRackPopups(t *testing.T) {
 	refuse(409, "matched to other challans", "POST", jb+"/challans/"+l2+"/activate", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
-	w.must(204, "DELETE", jb+"/challans/"+l3, nil)
+	// The last challan, cancelled, cannot be deleted; the next challan takes a new number and the old row stays.
+	refuse(409, "stays in the register", "DELETE", jb+"/challans/"+l3, nil)
+	l4 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "1", gd2, wh2, nil, nil)), "id")
+	if v := read(); len(v.Rack.Challans) != 5 || v.Rack.Challans[2].ChallanNo != "LMV03" || v.Rack.Challans[2].Status != "cancelled" || v.Rack.Challans[3].ChallanNo != "LMV04" {
+		t.Fatalf("numbers: %+v", v.Rack.Challans)
+	}
+	w.must(204, "POST", jb+"/challans/"+l4+"/cancel", nil)
 	w.must(204, "POST", jb+"/challans/"+l2+"/activate", nil)
 	_ = r1
 	_ = l1
@@ -226,6 +233,14 @@ func TestHandlingRackPopups(t *testing.T) {
 	w.must(204, "PUT", jb+"/rack", upd)
 	if v := read(); len(v.Problems) != 0 {
 		t.Fatalf("problems before close: %v", v.Problems)
+	}
+	// Export Local + Rack: both movements in one list, cancelled ones marked; ?format=xlsx is a real workbook.
+	if st, b := w.call("GET", jb+"/challans/export", nil); st != 200 || !strings.Contains(string(b), "Local Movement,LMV01") || !strings.Contains(string(b), "Rack Movement,RMV01") ||
+		!strings.Contains(string(b), "Cancelled") {
+		t.Fatalf("export csv: %d %s", st, b)
+	}
+	if st, b := w.call("GET", jb+"/challans/export?format=xlsx", nil); st != 200 || !bytes.HasPrefix(b, []byte("PK")) {
+		t.Fatalf("export xlsx: %d %.40q", st, b)
 	}
 	w.must(200, "POST", jb+"/close", nil)
 	if v := read(); v.Status != "closed" {

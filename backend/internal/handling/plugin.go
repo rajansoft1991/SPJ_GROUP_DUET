@@ -120,6 +120,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/challans", h.saveChallan)
 		r.With(authz.Require(ResJob, authz.Edit)).Put("/jobs/{jobID}/challans/{challanID}", h.saveChallan)
 		r.With(authz.Require(ResJob, authz.Edit)).Delete("/jobs/{jobID}/challans/{challanID}", h.deleteChallan)
+		r.With(authz.Require(ResJob, authz.View)).Get("/jobs/{jobID}/challans/export", h.exportChallans)
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/challans/{challanID}/cancel", h.setChallanStatus("cancelled"))
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/challans/{challanID}/activate", h.setChallanStatus("active"))
 		r.With(authz.Require(ResJob, authz.View)).Get("/parties", h.listParties)

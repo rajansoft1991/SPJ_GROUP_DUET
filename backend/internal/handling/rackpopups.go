@@ -1,6 +1,8 @@
 package handling
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1465,28 +1467,16 @@ func (h *Handler) deleteChallan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	// An issued challan is never deleted (Rajan, 29 Dec): cancelled, it stays in the register under its
+	// number and counts for nothing; its number is never issued again.
 	err := h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
-		if _, _, err := lockJob(q, tx, id, ResJob, authz.Edit); err != nil {
+		var no string
+		if err := tx.QueryRow(q.ctx, `SELECT challan_no FROM handling_challans WHERE id = $1 AND job_id = $2`, *line, id).Scan(&no); err != nil {
 			return err
 		}
-		var status string
-		if err := tx.QueryRow(q.ctx, `SELECT status FROM handling_challans WHERE id = $1 AND job_id = $2 FOR UPDATE`, *line, id).Scan(&status); err != nil {
-			return err
-		}
-		if status != "cancelled" {
-			return problem(http.StatusConflict, "challan_active", "Cancel the challan first; only a cancelled challan can be removed.")
-		}
-		if _, err := tx.Exec(q.ctx, `DELETE FROM handling_challans WHERE id = $1`, *line); err != nil {
-			return err
-		}
-		q.audit(tx, "challan_removed", "handling_job", id.String(), map[string]any{"challan": *line})
-		return touch(q, tx, id)
+		return problem(http.StatusConflict, "challan_issued", "Challan "+no+" is issued and stays in the register; cancel it instead. Its number is not used again.")
 	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	reply(w, r, err)
 }
 
 // createParty adds one of the vendor's parties to the H&T masters, with the roles it may play.
@@ -1584,4 +1574,58 @@ func rackProblems(k *rackView, received, handled, handledNet, moved int64) []str
 		}
 	}
 	return out
+}
+
+// exportChallans is Delivery Challan's Export Local + Rack: both movements of one rake in one list,
+// cancelled challans included and marked. It answers CSV; ?format=xlsx turns the same rows into an
+// Excel workbook (the shared export middleware), with the same check and audit.
+func (h *Handler) exportChallans(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "jobID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	q := begin(r)
+	var v *jobView
+	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
+		if v, err = loadJob(q, tx, id); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResJob, authz.View, v.BranchID) {
+			return errNoAccess
+		}
+		q.audit(tx, "challans_exported", "handling_job", id.String(), map[string]any{"format": r.URL.Query().Get("format")})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	var buf bytes.Buffer
+	cw := csv.NewWriter(&buf)
+	_ = cw.Write([]string{"Movement", "Delivery No.", "Manual No.", "Date", "Product", "Qty", "Qty (MT)", "Vehicle No", "Transporter", "Warehouse", "Godown",
+		"Shortage", "Excess", "Total Qty", "Unloading Labour", "Warehousing Party", "Consignee", "Consignor", "Matched to Wagons", "Remarks", "Status"})
+	s := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	if v.Rack != nil {
+		for _, c := range v.Rack.Challans {
+			mv := map[string]string{"local": "Local Movement", "rack": "Rack Movement"}[c.Movement]
+			st := map[string]string{"active": "Active", "cancelled": "Cancelled"}[c.Status]
+			_ = cw.Write([]string{mv, c.ChallanNo, c.ManualNo, c.Date, c.Product, c.Quantity, s(c.Alt), c.TruckNo, c.Transporter, c.Warehouse, c.Godown,
+				c.Shortage, c.Excess, c.Total, s(c.Gang), s(c.WHParty), s(c.Consignee), s(c.Consignor), c.Matched, s(c.Remarks), st})
+		}
+	}
+	cw.Flush()
+	ref := fmt.Sprintf("rack-%d", v.No)
+	if v.Rack != nil && v.Rack.RefNo != nil {
+		ref = *v.Rack.RefNo
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="delivery-challans-local-rack-`+ref+`.csv"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
 }

@@ -410,7 +410,7 @@ describe("H&T Rack Receive voucher", () => {
     expect(screen.queryByRole("button", { name: "Add party" })).toBeNull();
   });
 
-  it("a cancelled challan stays listed, can be activated, and only a cancelled one can be deleted", async () => {
+  it("a cancelled challan stays listed under its number, can be activated, and is never deleted; Export Local + Rack asks for Excel", async () => {
     nav.query = "popup=challan";
     const c = voucher.rack.challans[0];
     const v = { ...voucher, rack: { ...voucher.rack, challans: [{ ...c, status: "cancelled" }, { ...c, id: "c3", challanNo: "LMV02", status: "active" }] } };
@@ -418,14 +418,22 @@ describe("H&T Rack Receive voucher", () => {
     server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
     server.on("GET", /\/handling\/parties$/, parties);
     server.on("POST", /\/handling\/jobs\/j1\/challans\/c1\/activate$/, null, 204);
-    server.on("DELETE", /\/handling\/jobs\/j1\/challans\/c1$/, null, 204);
+    const fetched: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = ((u: RequestInfo | URL, i?: RequestInit) => { fetched.push(String(u)); return real(u, i); }) as typeof fetch;
     show({ "handling.job": ["VIEW", "EDIT"] });
     await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
     const row = (no: string) => document.querySelector(`[data-challan=${no}]`) as HTMLElement;
     expect(row("LMV01").textContent).toContain("Cancelled");
-    expect(row("LMV02").querySelector("[aria-label=Delete]")).toBeNull();
-    await userEvent.click(row("LMV01").querySelector("[aria-label=Delete]") as HTMLElement);
+    expect(document.querySelector("[aria-label=Delete]")).toBeNull();
+    // The next number never reuses an issued one, cancelled or not.
+    expect((byId("ch-no") as HTMLInputElement).value).toBe("LMV03");
+    expect(document.querySelector("[data-net-note]")?.textContent).toContain("Net Qty is the quantity handled so far in Wagon Entry (1000 Bag) less shortage plus excess");
     await userEvent.click(screen.getByRole("button", { name: "Activate LMV01" }));
-    await waitFor(() => expect(server.mutations().map((m) => `${m.method} ${m.path.split("/handling/")[1]}`)).toEqual(["DELETE jobs/j1/challans/c1", "POST jobs/j1/challans/c1/activate"]));
+    await waitFor(() => expect(server.mutations().map((m) => `${m.method} ${m.path.split("/handling/")[1]}`)).toEqual(["POST jobs/j1/challans/c1/activate"]));
+    await userEvent.click(screen.getByRole("button", { name: "Export Local + Rack" }));
+    await waitFor(() => expect(fetched.some((u) => u.includes("/handling/jobs/j1/challans/export?format=xlsx"))).toBe(true));
+    globalThis.fetch = real;
   });
+
 });

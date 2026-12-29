@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-757 routes are registered under /api/v1; 21 are in the contract. 64 frontend call sites name a path whose module could not be worked out and are not checked.
+758 routes are registered under /api/v1; 21 are in the contract. 65 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 78 | 0 | 37 |
+| c/handling | 79 | 0 | 38 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -205,8 +205,9 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/jobs/{jobID}/bill` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/challans` | mfa-ready | company | yes | not yet | none found |
-| DELETE | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
-| PUT | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| GET | `/c/{companyID}/handling/jobs/{jobID}/challans/export` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/handling/handling.tsx |
+| DELETE | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/handling/handling.tsx |
+| PUT | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}/activate` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/challans/{challanID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/jobs/{jobID}/close` | mfa-ready | company | yes | not yet | none found |
