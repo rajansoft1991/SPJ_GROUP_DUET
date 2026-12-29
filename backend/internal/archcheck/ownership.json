@@ -362,7 +362,6 @@
   "handling_labour_bills": "sales",
   "handling_unloads": "sales",
   "handling_loads": "sales",
-  "handling_godown_issues": "sales",
   "migration_history_archive": "platform",
   "plugin_backup_checks": "organisation",
   "pump_opening_allocations": "inventory",
@@ -377,10 +376,7 @@
   "handling_truck_rates": "sales",
   "handling_job_expenses": "sales",
   "handling_job_extras": "sales",
-  "handling_storage_bills": "sales",
-  "handling_custody_moves": "sales",
   "handling_job_rates": "sales",
-  "handling_wh_bills": "sales",
   "handling_claims": "sales"
  },
  "frontend": {

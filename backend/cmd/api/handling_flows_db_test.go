@@ -4,17 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
 // TestHandlingFlows walks the remaining H&T flows on synthetic data, from the rake to billing,
-// settlement and Rake Profit: own-truck trip costs, a transit and a custody shortage claim (the
-// vendor's claim and the transporter's recovery apart, approved, posted, cancelled), warehouse
-// loading and warehouse-to-party transport billed on their own invoices (no delivery billed twice,
-// even by two bills at once), demurrage as a railway cost, and two rakes' gang bills paid in one
-// Common payment.
+// settlement and Rake Profit: own-truck trip costs, transit shortage claims (the vendor's claim and the
+// transporter's recovery apart, approved, posted, cancelled), demurrage as a railway cost, and two
+// rakes' gang bills paid in one Common payment. Warehouse work (custody, deliveries, storage) is the
+// Warehouse (CNF) module's.
 func TestHandlingFlows(t *testing.T) {
 	w := newBillingWorld(t, "handling")
 	base := w.base + "/handling"
@@ -45,7 +43,6 @@ func TestHandlingFlows(t *testing.T) {
 		return w.field(w.must(201, "POST", base+"/services", map[string]any{"code": code, "name": name, "kind": kind, "itemId": svcItem}), "id")
 	}
 	direct, transport := svc("D", "Direct unloading", "direct"), svc("T", "Transport", "transport")
-	whLoad, whCarry := svc("WL", "Warehouse loading", "wh_loading"), svc("WT", "Warehouse to party transport", "wh_transport")
 	site := func(code, kind string) string {
 		return w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": code, "name": "Synthetic " + code, "kind": kind}), "id")
 	}
@@ -64,12 +61,8 @@ func TestHandlingFlows(t *testing.T) {
 	w.must(201, "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toWH, "basis": "MT", "rate": "50", "validFrom": threeDaysAgo})
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourItemId": item("XLAB", "Labour", "998519"), "hireItemId": item("XHIRE", "Hire", "996791"),
 		"demurrageItemId": item("XDEM", "Demurrage", "996719"), "wharfageItemId": item("XWHF", "Wharfage", "996719"), "railwaySupplierId": supRly})
-	// Warehouse rates: loading Rs 2 a bag, transport to the party Rs 3 a tonne-km. A wrong basis is refused.
-	refuse(422, "Warehouse loading is billed a tonne (MT) or a bag", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "BAD",
-		"name": "Wrong basis", "validFrom": threeDaysAgo, "rates": []map[string]any{{"serviceId": whLoad, "basis": "TRIP", "clientRate": "1"}}})
 	contract := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "FL1", "name": "Synthetic flows contract",
-		"validFrom": threeDaysAgo, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "50"},
-			{"serviceId": whLoad, "basis": "BAG", "clientRate": "2"}, {"serviceId": whCarry, "basis": "MTKM", "clientRate": "3"}}}), "id")
+		"validFrom": threeDaysAgo, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "50"}}}), "id")
 
 	// Rake 1: 60 MT rice in 1,200 bags, unloaded Direct; our own truck and a transporter's truck carry 30 MT each to the warehouse.
 	placed := time.Now().Add(-50 * time.Hour).UTC().Format(time.RFC3339)
@@ -122,25 +115,25 @@ func TestHandlingFlows(t *testing.T) {
 		body["branchId"], body["claimDate"] = br, today
 		return w.call("POST", base+"/claims", body)
 	}
-	if st, b := claim(map[string]any{"kind": "transit", "loadId": hiredLoad, "quantity": "0.5", "valueRate": "20000", "recoveryAmount": "6000"}); st != 422 || !strings.Contains(string(b), "evidence") {
+	if st, b := claim(map[string]any{"loadId": hiredLoad, "quantity": "0.5", "valueRate": "20000", "recoveryAmount": "6000"}); st != 422 || !strings.Contains(string(b), "evidence") {
 		t.Fatalf("claim without evidence: %d %s", st, b)
 	}
-	if st, b := claim(map[string]any{"kind": "transit", "loadId": hiredLoad, "quantity": "0.6", "valueRate": "20000", "evidence": "Signed challan CH-1"}); st != 422 || !strings.Contains(string(b), "0.500 MT short") {
+	if st, b := claim(map[string]any{"loadId": hiredLoad, "quantity": "0.6", "valueRate": "20000", "evidence": "Signed challan CH-1"}); st != 422 || !strings.Contains(string(b), "0.500 MT short") {
 		t.Fatalf("claim over the shortage: %d %s", st, b)
 	}
-	if st, b := claim(map[string]any{"kind": "transit", "loadId": ownLoad, "quantity": "0.5", "valueRate": "20000", "evidence": "Signed challan CH-1"}); st != 422 || !strings.Contains(string(b), "arrived in full") {
+	if st, b := claim(map[string]any{"loadId": ownLoad, "quantity": "0.5", "valueRate": "20000", "evidence": "Signed challan CH-1"}); st != 422 || !strings.Contains(string(b), "arrived in full") {
 		t.Fatalf("claim on a full truck: %d %s", st, b)
 	}
-	if st, b := claim(map[string]any{"kind": "transit", "loadId": ownLoad, "quantity": "0.5", "valueRate": "20000", "evidence": "x"}); st != 422 {
+	if st, b := claim(map[string]any{"loadId": ownLoad, "quantity": "0.5", "valueRate": "20000", "evidence": "x"}); st != 422 {
 		t.Fatalf("short evidence: %d %s", st, b)
 	}
-	st, b = claim(map[string]any{"kind": "transit", "loadId": hiredLoad, "quantity": "0.5", "valueRate": "20000", "recoveryAmount": "6000",
+	st, b = claim(map[string]any{"loadId": hiredLoad, "quantity": "0.5", "valueRate": "20000", "recoveryAmount": "6000",
 		"evidence": "Signed challan CH-2: 10 bags torn, weighbridge slip WB-9"})
 	if st != 201 {
 		t.Fatalf("transit claim: %d %s", st, b)
 	}
 	transit := w.field(b, "id")
-	if st, b := claim(map[string]any{"kind": "transit", "loadId": hiredLoad, "quantity": "0.1", "valueRate": "20000", "evidence": "Signed challan CH-2"}); st != 422 || !strings.Contains(string(b), "already made on this truck") {
+	if st, b := claim(map[string]any{"loadId": hiredLoad, "quantity": "0.1", "valueRate": "20000", "evidence": "Signed challan CH-2"}); st != 422 || !strings.Contains(string(b), "already made on this truck") {
 		t.Fatalf("second claim on the truck: %d %s", st, b)
 	}
 	// Nothing posts until approval.
@@ -163,33 +156,27 @@ func TestHandlingFlows(t *testing.T) {
 	}
 	// The claim's receipt and load now stand: correcting the receipt or deleting the load is refused.
 	refuse(409, "Shortage claim", "PUT", jp+"/loads/"+hiredLoad+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "30", "receivedBags": 600, "receivedBy": "Synthetic keeper"})
-
-	// Custody shortage found at the warehouse: 0.2 MT; the claim is ours to pay, no transporter recovery.
-	move := w.field(w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Rice", "kind": "shortage", "moveDate": today,
-		"fromGodownId": wh, "quantity": "0.2", "bags": 4, "reason": "Synthetic stock check"}), "id")
-	if st, b := claim(map[string]any{"kind": "custody", "moveId": move, "quantity": "0.2", "valueRate": "20000", "recoveryAmount": "100", "evidence": "Stock check sheet SC-1"}); st != 422 || !strings.Contains(string(b), "no transporter") {
-		t.Fatalf("custody claim with recovery: %d %s", st, b)
-	}
-	st, b = claim(map[string]any{"kind": "custody", "moveId": move, "quantity": "0.2", "valueRate": "20000", "evidence": "Stock check sheet SC-1"})
-	if st != 201 {
-		t.Fatalf("custody claim: %d %s", st, b)
-	}
-	custody := w.field(b, "id")
-	w.must(204, "POST", base+"/claims/"+custody+"/approve", nil)
-	refuse(409, "Shortage claim", "POST", base+"/custody-moves/"+move+"/cancel", map[string]any{"reason": "Synthetic recount"})
-	if ledgerOf("2300") != "-14000.00" {
-		t.Fatalf("custody claim posted: %s", ledgerOf("2300"))
-	}
-	// Cancelled: reversed on the cancel date; a new claim may then be made on the same shortage.
-	w.must(204, "POST", base+"/claims/"+custody+"/cancel", map[string]any{"reason": "Synthetic: stock found on recount"})
-	refuse(409, "cancelled already", "POST", base+"/claims/"+custody+"/cancel", map[string]any{"reason": "Synthetic again"})
-	if ledgerOf("2300") != "-10000.00" || ledgerOf("5020") != "4000.00" {
-		t.Fatalf("custody claim reversed: payable %s, losses %s", ledgerOf("2300"), ledgerOf("5020"))
+	refuse(409, "shortage claim", "DELETE", jp+"/loads/"+hiredLoad, nil)
+	// Cancelled: reversed on the cancel date (one reversal entry); a new claim may then be made on the same truck.
+	w.must(204, "POST", base+"/claims/"+transit+"/cancel", map[string]any{"reason": "Synthetic: wrong value rate"})
+	refuse(409, "cancelled already", "POST", base+"/claims/"+transit+"/cancel", map[string]any{"reason": "Synthetic again"})
+	if l := ledgerOf("2300"); l != "0.00" && l != "0" {
+		t.Fatalf("claim reversed: payable %s", l)
 	}
 	var rev int
-	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE source = 'handling.claim' AND source_id = $1 AND reversal_of IS NOT NULL`, custody).Scan(&rev); err != nil || rev != 1 {
-		t.Fatalf("custody claim reversal entries: %d %v", rev, err)
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE source = 'handling.claim' AND source_id = $1 AND reversal_of IS NOT NULL`, transit).Scan(&rev); err != nil || rev != 1 {
+		t.Fatalf("claim reversal entries: %d %v", rev, err)
 	}
+	st, b = claim(map[string]any{"loadId": hiredLoad, "quantity": "0.5", "valueRate": "20000", "recoveryAmount": "6000", "evidence": "Signed challan CH-2: 10 bags torn, weighbridge slip WB-9"})
+	if st != 201 {
+		t.Fatalf("claim again: %d %s", st, b)
+	}
+	transit = w.field(b, "id")
+	w.must(204, "POST", base+"/claims/"+transit+"/approve", nil)
+	if ledgerOf("2300") != "-10000.00" || ledgerOf("1500") != "6000.00" || ledgerOf("5020") != "4000.00" {
+		t.Fatalf("claim made again: payable %s, recoverable %s, losses %s", ledgerOf("2300"), ledgerOf("1500"), ledgerOf("5020"))
+	}
+
 	// The transporter's recovery is tracked apart: recorded once.
 	w.must(204, "PUT", base+"/claims/"+transit+"/recovered", map[string]any{"recoveredOn": today, "note": "Synthetic: set off against the transporter's hire"})
 	refuse(409, "recorded already", "PUT", base+"/claims/"+transit+"/recovered", map[string]any{"recoveredOn": today, "note": "Synthetic again"})
@@ -200,70 +187,6 @@ func TestHandlingFlows(t *testing.T) {
 	decode(w.must(200, "GET", base+"/claims?branch="+br, nil), &claims)
 	if len(claims.Claims) != 2 {
 		t.Fatalf("claims: %+v", claims)
-	}
-
-	// Deliveries out of the warehouse: (a) 10 MT, 200 bags, loaded by us and carried 15 km; (b) 5 MT, 100 bags, loaded only;
-	// (c) 4 MT, nothing done by us.
-	deliver := func(qty string, bags any, loading, carry bool, km string) string {
-		body := map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today, "quantity": qty, "truckNo": "BR01FL1",
-			"party": "Synthetic mill", "vendorOrder": "DO-SYN-FL", "ewayExempt": "annexure", "whLoading": loading, "whTransport": carry, "km": km}
-		if bags != nil {
-			body["bags"] = bags
-		}
-		return w.field(w.must(201, "POST", base+"/godown-issues", body), "id")
-	}
-	refuse(422, "km from the warehouse", "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today,
-		"quantity": "1", "truckNo": "BR01FL1", "party": "Synthetic mill", "vendorOrder": "DO-SYN-FL", "ewayExempt": "annexure", "whTransport": true})
-	ia := deliver("10", 200, true, true, "15")
-	deliver("5", 100, true, false, "")
-	deliver("4", 80, false, false, "")
-	type whBill struct {
-		Kind, Amount, InvoiceNo, InvoiceID string
-		Deliveries                         int
-		Lines                              []struct{ Basis, Quantity, Rate, Amount string }
-		Skipped                            []string
-	}
-	var pv struct{ Bills []whBill }
-	decode(w.must(200, "GET", base+"/warehouse?branch="+br+"&customer="+w.cust+"&from="+today+"&to="+today, nil), &pv)
-	if len(pv.Bills) != 2 || pv.Bills[0].Kind != "wh_loading" || pv.Bills[0].Amount != "600.00" || pv.Bills[0].Deliveries != 2 || len(pv.Bills[0].Skipped) != 0 ||
-		pv.Bills[1].Amount != "450.00" || pv.Bills[1].Lines[0].Quantity != "150.000" {
-		t.Fatalf("warehouse preview: %+v", pv)
-	}
-	var made struct{ Bills []whBill }
-	decode(w.must(201, "POST", base+"/warehouse-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today}), &made)
-	if len(made.Bills) != 2 || made.Bills[0].InvoiceNo == "" || made.Bills[1].InvoiceNo == "" || made.Bills[0].InvoiceID == made.Bills[1].InvoiceID {
-		t.Fatalf("warehouse bills: %+v", made)
-	}
-	var sub0, sub1 string
-	if err := w.pool.QueryRow(ctx, `SELECT (SELECT subtotal::text FROM sales_invoices WHERE id = $1), (SELECT subtotal::text FROM sales_invoices WHERE id = $2)`,
-		made.Bills[0].InvoiceID, made.Bills[1].InvoiceID).Scan(&sub0, &sub1); err != nil || sub0 != "600.00" || sub1 != "450.00" {
-		t.Fatalf("warehouse invoices: %s %s %v", sub0, sub1, err)
-	}
-	// Duplicate billing: the same period again finds nothing left; the billed delivery is not cancelled;
-	// the warehouse invoice is not cancelled from Sales.
-	refuse(409, "billed already", "POST", base+"/warehouse-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today})
-	refuse(409, "warehouse bill", "POST", base+"/godown-issues/"+ia+"/cancel", map[string]any{"reason": "Synthetic late cancel"})
-	if st, b := w.call("POST", w.base+"/sales/invoices/"+made.Bills[0].InvoiceID+"/cancel", map[string]any{"reason": "Synthetic"}); st != 409 || !strings.Contains(string(b), "warehouse loading") {
-		t.Fatalf("warehouse invoice cancelled from Sales: %d %s", st, b)
-	}
-	// Two bills at the same moment for a new delivery: one bills it, the other finds it billed.
-	deliver("3", 60, true, false, "")
-	var wg sync.WaitGroup
-	codes := make([]int, 2)
-	for i := range codes {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			codes[i], _ = w.call("POST", base+"/warehouse-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today})
-		}(i)
-	}
-	wg.Wait()
-	if !((codes[0] == 201 && codes[1] == 409) || (codes[0] == 409 && codes[1] == 201)) {
-		t.Fatalf("two warehouse bills at once: %v", codes)
-	}
-	var twice int
-	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM handling_wh_bills WHERE customer_id = $1`, w.cust).Scan(&twice); err != nil || twice != 3 {
-		t.Fatalf("warehouse bills after the race: %d %v", twice, err)
 	}
 
 	// Rake 1 is released, closed and billed; demurrage is paid to the railway.

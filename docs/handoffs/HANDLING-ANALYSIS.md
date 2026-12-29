@@ -186,7 +186,21 @@ Tests: `TestHandlingFlows` (rake to billing, settlement and Rake Profit; trip co
 - C-PAY-2: weekly gang settlement uses Common's payment with allocations; TDS under section 194C, where due, is deducted in Finance (H&T only shows the guide).
 - C-NOTE-1: a recovery set off against a transporter's hire, or a vendor's claim set off against our bill, is a Common debit or credit note; H&T only records that it was recovered.
 
-## 13. Out of this round (open points for Rajan)
+## 13. H&T and Warehouse apart (Rajan, 29 Dec)
+
+Rajan: H&T and Warehousing are two separate businesses. H&T handles the rake and brings the goods to the local warehouse or godown; the warehouse receives the stock sent by H&T and then works on its own, like a C&F (clearing and forwarding) agent. So the warehouse part found inside H&T was taken out (`00004_warehouse_out.sql`, package 0.4.0):
+
+| Taken out of H&T | Now |
+| --- | --- |
+| Deliveries out of a godown (with proof of delivery and challan), custody moves (shifts, shortages, excesses), custody balances and statement | Warehouse (CNF) module |
+| Storage bills, Storage Due, storage service kind and its rates | Warehouse (CNF) module |
+| Warehouse loading and warehouse-to-party transport bills (F3 above) and their service kinds | Warehouse (CNF) module |
+| Warehouse room (capacity) | Warehouse (CNF) module |
+| Custody shortage claims (F2 above, custody side) | Warehouse (CNF) module; H&T keeps transit claims |
+
+H&T keeps the rake, unloading, trucks and transport to the party or to the warehouse, the warehouse's signed receipt (the hand-over: who signed, MT, bags; a truck it signed for is not removed), transit shortage claims, rake billing, gang and truck bills, weekly gang settlement, railway charges and Rake Profit. The two modules share no table; the warehouse records its own receipt of what H&T delivered. A database still holding warehouse records stops at 00004 with the list and changes nothing (synthetic demo: reset it).
+
+## 14. Out of this round (open points for Rajan)
 
 - Demurrage recovery from a vendor when the delay is the vendor's fault (Rajan: out of scope for now).
 - Recovery from a directly hired truck's owner (only a transporter's recovery is tracked) and from a godown keeper.

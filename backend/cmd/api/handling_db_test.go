@@ -15,12 +15,12 @@ import (
 // TestHandlingRake is the local Handling services demo proof on synthetic data (Rajan, 28 Dec):
 // a vendor's rake of two wagons at a rake point. Wagon 1 (Urea) is unloaded Direct into trucks;
 // wagon 2 (DAP) Indirect, dumped on the platform and lifted from it. Trucks from the Vehicle Master
-// carry the goods over Distance Master routes to a warehouse (custody stays with the business) or to
+// carry the goods over Distance Master routes to the local warehouse (handed over on its signed receipt) or to
 // the vendor's party. Each place bills its own way: this vendor pays Direct a tonne, Indirect a bag
 // and transport a tonne-km; the gangs earn the Labour Charges Master rate of their group type, the
 // rake point's own rate (a bag) beating the branch's (a tonne). Closing needs every wagon unloaded,
 // every tonne on a truck and the release time; billing posts one GST sales invoice; wages post one
-// journal a gang; the warehouse hands out only what it holds for the vendor. The module refuses to
+// journal a gang. What the warehouse then holds is the Warehouse (CNF) module's. The module refuses to
 // switch off while a rake is open.
 func TestHandlingRake(t *testing.T) {
 	w := newBillingWorld(t, "handling")
@@ -53,7 +53,8 @@ func TestHandlingRake(t *testing.T) {
 	unlItem, trnItem := svcItem("HUNL", "Rake handling service"), svcItem("HTRN", "Goods transport service")
 	direct, indirect := svc("UNL-D", "Direct unloading", "direct", unlItem), svc("UNL-I", "Indirect unloading", "indirect", unlItem)
 	transport := svc("TRN", "Transport", "transport", trnItem)
-	stitch, storage := svc("STITCH", "Bag stitching", "other", unlItem), svc("STOR", "Storage in custody", "storage", unlItem)
+	stitch := svc("STITCH", "Bag stitching", "other", unlItem)
+	refuse(422, "Warehouse (CNF) module", "POST", base+"/services", map[string]any{"code": "STOR", "name": "Storage in custody", "kind": "storage", "itemId": unlItem})
 	site := func(code, name, kind string) string {
 		return w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind}), "id")
 	}
@@ -115,9 +116,7 @@ func TestHandlingRake(t *testing.T) {
 	demItem, whfItem := expItem("XDEM", "Demurrage", "996719"), expItem("XWHF", "Wharfage", "996719")
 	refuse(422, "active service item", "PUT", base+"/branches/"+br, map[string]any{"labourItemId": w.item})
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourItemId": labItem, "hireItemId": hireItem, "demurrageItemId": demItem, "wharfageItemId": whfItem, "railwaySupplierId": supRly})
-	refuse(422, "a tonne a day or a tonne a month", "PUT", base+"/contracts/"+contract+"/rates", map[string]any{"rates": []map[string]any{{"serviceId": storage, "basis": "MT", "clientRate": "2"}}})
-	w.must(204, "PUT", base+"/contracts/"+contract+"/rates", map[string]any{"rates": []map[string]any{{"serviceId": stitch, "basis": "NOS", "clientRate": "2"},
-		{"serviceId": storage, "basis": "MTDAY", "clientRate": "2"}}})
+	w.must(204, "PUT", base+"/contracts/"+contract+"/rates", map[string]any{"rates": []map[string]any{{"serviceId": stitch, "basis": "NOS", "clientRate": "2"}}})
 	// A truck whose insurance ran out is not loaded until its papers are renewed.
 	v5 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH05PP0001", "kind": "own", "capacity": "30", "insuranceUpto": "2020-01-01"}), "id")
 	var setup struct {
@@ -457,61 +456,6 @@ func TestHandlingRake(t *testing.T) {
 	refuse(422, "already posted", "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": unloadType, "operation": "direct", "basis": "MT", "rate": "45", "validFrom": today})
 	refuse(422, "already billed on or after", "POST", base+"/truck-rates", map[string]any{"branchId": br, "distanceId": toWH, "basis": "MT", "rate": "55", "validFrom": today})
 
-	// Custody: the warehouse holds 30 MT Urea and 58 MT DAP for the vendor and hands out no more.
-	var cust struct {
-		Godowns []struct{ Goods, Balance string }
-	}
-	decode(w.must(200, "GET", base+"/custody?branch="+br, nil), &cust)
-	held := map[string]string{}
-	for _, g := range cust.Godowns {
-		held[g.Goods] = g.Balance
-	}
-	if held["Urea"] != "30" || held["DAP"] != "57.5" {
-		t.Fatalf("custody: %+v", cust)
-	}
-	issue := func(qty string) (int, []byte) {
-		return w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-			"quantity": qty, "bags": 400, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-1"})
-	}
-	if st, b := issue("20"); st != 201 {
-		t.Fatalf("issue: %d %s", st, b)
-	}
-	if st, b := issue("50"); st != 422 {
-		t.Fatalf("over-issue: %d %s", st, b)
-	}
-	// Nothing goes out on a day before the goods arrived.
-	if st, b := w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": yesterday,
-		"quantity": "1", "bags": 20, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-1"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
-		t.Fatalf("delivery before arrival: %d %s", st, b)
-	}
-	// A wrong delivery is cancelled and the goods count as held again.
-	var wrong struct{ ID string }
-	decode(w.must(201, "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-		"quantity": "1", "bags": 20, "truckNo": "BR01X2", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-2"}), &wrong)
-	w.must(204, "POST", base+"/godown-issues/"+wrong.ID+"/cancel", map[string]any{"reason": "Synthetic wrong truck"})
-	// Inside custody: 5 MT Urea shifted to the godown; 0.5 MT DAP found short at the warehouse check.
-	refuse(422, "only 30.000 MT", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
-		"fromGodownId": wh, "toGodownId": gd, "quantity": "31", "truckNo": "JH02AB1234", "reason": "Synthetic shift", "goodsValue": "40000"})
-	shift := w.field(w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,
-		"fromGodownId": wh, "toGodownId": gd, "quantity": "5", "truckNo": "JH02AB1234", "reason": "Synthetic space in the warehouse", "goodsValue": "40000"}), "id")
-	w.must(204, "PUT", base+"/custody-moves/"+shift+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "5", "receivedBy": "Synthetic godown keeper"})
-	w.must(201, "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "DAP", "kind": "shortage", "moveDate": today,
-		"fromGodownId": wh, "quantity": "0.5", "bags": 10, "reason": "Synthetic monthly physical check"})
-	// Storage: today custody ends with 30 MT Urea (25 + 5 shifted) and 37 MT DAP = 67 tonne-days at Rs 2.
-	var stor struct{ MTDays, Amount, InvoiceNo string }
-	decode(w.must(200, "GET", base+"/storage?branch="+br+"&customer="+w.cust+"&from="+today+"&to="+today, nil), &stor)
-	if stor.MTDays != "67.000" || stor.Amount != "134.00" {
-		t.Fatalf("storage preview: %+v", stor)
-	}
-	decode(w.must(201, "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today}), &stor)
-	if stor.InvoiceNo == "" || stor.Amount != "134.00" {
-		t.Fatalf("storage bill: %+v", stor)
-	}
-	// Once storage is billed for today, today's custody can no longer change.
-	refuse(409, "billed up to", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "DAP", "kind": "shortage", "moveDate": today,
-		"fromGodownId": wh, "quantity": "0.1", "reason": "Synthetic late check"})
-	refuse(422, "is billed already", "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": yesterday, "to": today})
-
 	// Reports.
 	var veh struct {
 		Rows []struct {
@@ -523,7 +467,7 @@ func TestHandlingRake(t *testing.T) {
 	if len(veh.Rows) != 3 || veh.Rows[1].VehicleNo != "JH02 AB 1234" || veh.Rows[1].Trips != 4 || veh.Rows[1].MTKm != "1908" {
 		t.Fatalf("vehicle report: %+v", veh)
 	}
-	for _, rep := range []string{"jobs", "clients", "gangs", "turnaround", "vouchers", "railway", "profit", "custody"} {
+	for _, rep := range []string{"jobs", "clients", "gangs", "turnaround", "vouchers", "railway", "profit"} {
 		w.must(200, "GET", base+"/reports/"+rep+"?branch="+br+"&from="+yesterday+"&to="+today, nil)
 	}
 

@@ -23,7 +23,7 @@ Later the same day (his words, summarised in English):
 
 ## 2. What was built
 
-Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `internal/handling/migrations/00001_handling.sql` to `00003_flows.sql`, version 0.3.0. It installs, switches on per company and branch, and switches off like the Fuel station (no switch-off while a rake is open or closed and not billed).
+Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `internal/handling/migrations/00001_handling.sql` to `00004_warehouse_out.sql`, version 0.4.0. It installs, switches on per company and branch, and switches off like the Fuel station (no switch-off while a rake is open or closed and not billed).
 
 | Part | Where |
 | --- | --- |
@@ -31,11 +31,11 @@ Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `intern
 | Rakes | Open a rake (vendor contract, rake point, RR no, placed time, wagons with goods, RR MT and bags). Unload each wagon Direct or Indirect by a gang (MT and bags). Load trucks from the wagon or the platform, to a warehouse/godown or the party, with a vehicle and a Distance Master route. Release time, close, cancel. |
 | Checks | One RR no once per branch. A truck takes no more than is waiting (Direct not yet on a truck, or on the platform) and no more than its capacity. The vendor's own truck cannot be billed as our transport. A hired truck needs a Truck Rate Master rate for its route. Close needs every wagon unloaded, every tonne on a truck, the release time and a rate for every service used. An unloading needs a Labour Charges rate for the gang type; bags are needed where the gang or the vendor is paid by the bag. Each truck gets a challan number (R<rake>/<n>) and a printable challan. |
 | Billing | Billing a closed rake posts a GST sales invoice to the vendor through the shared sales, numbering and ledger engines (CGST+SGST or IGST by the vendor's state). Each service is counted the way the contract bills it: unloading a tonne or a bag; transport a tonne, a tonne-km, a bag or a trip. Where the contract's transport is GTA under RCM, transport goes on its own invoice with no tax and a reverse-charge note. |
-| Custody | Platform balances by rake, and warehouse/godown custody by vendor and goods (in from trucks, out by deliveries). A delivery from custody never exceeds what is held for that vendor there. |
+| Hand-over at the warehouse | A truck to the local warehouse or godown is on the way until the warehouse signs its receipt (who signed, MT and bags). With it, H&T's work on those goods ends: what the warehouse holds, stores, delivers and bills is the Warehouse (CNF) module, kept apart (29 Dec). |
 | Expense bills (no journals) | Closing a rake makes purchase bills itself, through the shared purchase numbering, stock and ledger engines: one to each gang at the Labour Charges rate in force on the work date (the rake point's own rate before the branch's), and one to each local transporter or direct truck owner at the Truck Rate Master rate. Each posts to that party's ledger (payables). Paying it in Finance > Payments settles the ledger. A railway charge (demurrage or wharfage: units × hours/days × the circular's rate, with circular and railway receipt no) makes a bill to the railway's ledger and is not billed to the vendor. A wrong gang or truck bill can be cancelled (reversed on the cancel date) and made again from the rake; a rate cannot start on or before billed work. Own trucks get no hire bill. |
 | Reports | Rake register, Vendor billing (with transport bills), Gang report (earned, billed, not billed), Rake turnaround (hours against free hours), Vehicle trips (trips, MT, bags, MT-km), Railway charges (demurrage and wharfage by rake), H&T vouchers (invoices and expense bills). |
-| Remaining flows (29 Dec) | Own-truck trip costs (diesel, driver, toll, repair) on the rake's other costs, shown under Own trucks in Rake Profit; Shortage claims (transit and custody, evidence, approve, cancel, transporter recovery); Warehouse bills (warehouse loading and warehouse-to-party transport, each on its own invoice, each delivery billed once); Gang weekly settlement (a gang's rake bills in a week paid in one Finance payment). Rake Profit shows Own trucks, Railway with its demurrage, and Claims. |
-| Menus | Business operations: Rake Handling, Custody & Delivery (with Shortage claims), H&T Billing (with Warehouse bills), Gang & Truck Bills (with Gang weekly settlement), H&T reports. Setup: H&T masters (also on the Master Dashboard). A Common-only build carries none of it. |
+| Remaining flows (29 Dec) | Own-truck trip costs (diesel, driver, toll, repair) on the rake's other costs, shown under Own trucks in Rake Profit; Transit shortage claims (evidence, approve, cancel, transporter recovery); Gang weekly settlement (a gang's rake bills in a week paid in one Finance payment). Rake Profit shows Own trucks, Railway with its demurrage, and Claims. |
+| Menus | Business operations: Rake Handling (with Transit shortage claims), H&T Billing, Gang & Truck Bills (with Gang weekly settlement), H&T reports. Setup: H&T masters (also on the Master Dashboard). A Common-only build carries none of it. |
 
 ## 3. Duet defaults (not Rajan's decisions; change on his word)
 
@@ -45,7 +45,7 @@ Plug-in module `handling` (name "Handling & Transporting (H&T)"), schema `intern
 - A transporter's own truck rate comes before the general rate for the route.
 - The Indirect labour rate covers dumping and reloading from the platform.
 - Exempt goods (contract flags) get a tax invoice with GST 0 and an exemption note until Common has a bill of supply. A rake is billed at the rates it closed with.
-- The fertiliser contract carries work order WO-SYN-FERT-01 (synthetic); it shows on Rake 1's and the storage bill's reference.
+- The fertiliser contract carries work order WO-SYN-FERT-01 (synthetic); it shows on Rake 1's bill reference.
 - Transport is billed per load; a trip is one truck load.
 - The demo rates (₹120/MT Direct, ₹175/MT or ₹4.50/bag Indirect, ₹3.50/MT-km or ₹1,800/trip transport; gangs ₹40/MT Direct, ₹65/MT or ₹1.50/bag Indirect) are invented.
 
@@ -68,15 +68,13 @@ Expected (checked on 29 Dec, after the sixth batch; every truck carries goods va
 - Rake 1, RR-SYN-1001, fertiliser vendor at the goods shed: Urea 62 MT Direct (4 bags damaged), DAP 60 MT Indirect; four trucks (own, weighed, with e-way bill, to the warehouse; own to the godown; the local transporter's to the party 80 km away; a direct owner's to the warehouse, received 0.4 MT short). 40 bags stitched as an extra service. Closed and billed: invoice HTR1SI2627000001, ₹35,553 with GST.
 - Closing rake 1 made four purchase bills to party ledgers: Gang 1 ₹2,480, Gang 2 ₹3,900, the truck owner ₹1,480 (29.6 MT received × ₹50) and the local transporter ₹6,000 (one trip). Railway demurrage ₹300 and wharfage ₹900, and a JCB loader ₹4,400, are three more bills. All unpaid: pay them in Finance > Payments.
 - Rake 2, RR-SYN-2001, cement vendor (Bihar, IGST; transport GTA under RCM on a separate bill) at the private siding: left open (39 MT on the platform, three truck receipts and the release time missing) for the screen walkthrough. Bill so far ₹15,000.
-- Rake 2's three trucks to WH1 have no signed receipt: the custody screen shows their 89 MT under "In transit", not held, not deliverable and not in storage.
-- Warehouse WH1 delivered 10 MT Urea (200 bags) for the fertiliser vendor; 5 MT Urea (100 bags) shifted to GD1 and received there with a signed receipt; 0.2 MT DAP (4 bags) found short at the GD1 check. Storage for today billed to it: 79.4 tonne-days at ₹2.50, invoice HTR1SI2627000002, ₹198.50 before GST.
+- Rake 2's three trucks to WH1 have no signed receipt yet: they are on the way; the warehouse takes them over on its receipt.
 - Rake points carry the railway's free time (9 hours at the goods shed, 7 at the private siding); the rake shows the hours past it.
 
 Added on 29 Dec (remaining flows):
 
 - Rake 1's own trucks carry trip costs: JH02AB1001 diesel ₹1,656 and toll ₹120; JH02AB1002 diesel ₹920 and driver ₹400 (Own trucks ₹3,096).
-- The local transporter's truck to the town arrived 0.1 MT (2 bags) short. Two transit claims are approved: HTR1/HCL/1, 0.4 MT DAP on the direct truck, ₹2,320 to the vendor; HTR1/HCL/2, 0.1 MT Urea, ₹580 to the vendor and ₹580 to recover from LT1. HTR1/HCL/3, the 0.2 MT DAP custody shortage at GD1 (₹1,240), waits in draft for approval.
-- The WH1 delivery (10 MT) was loaded by our gang and carried 22 km by our transport: warehouse loading invoice HTR1SI2627000003, ₹250 (10 MT × ₹25), and warehouse-to-party transport invoice HTR1SI2627000004, ₹880 (220 MT-km × ₹4), both before GST.
+- The local transporter's truck to the town arrived 0.1 MT (2 bags) short. Two transit claims are approved: HTR1/HCL/1, 0.4 MT DAP on the direct truck, ₹2,320 to the vendor; HTR1/HCL/2, 0.1 MT Urea, ₹580 to the vendor and ₹580 to recover from LT1.
 - Rake 3, RR-SYN-1002, 20 MT Urea Direct by Gang 1 straight to the dealer: closed and billed. Gang 1's week (rake 1 ₹2,480 and rake 3 ₹800) is paid in one cash payment of ₹3,280.
 - Rake Profit, rake 1: billed ₹30,130; gangs ₹6,380, truck hire ₹7,480, own trucks ₹3,096, railway ₹1,200 (demurrage ₹300), other ₹4,400, claims ₹2,320; margin ₹5,254.
 
@@ -84,13 +82,12 @@ Sign in as ht.supervisor@spj.local (Common demo password) to see only H&T work.
 
 Screen checks for the sixth batch (all synthetic):
 
-1. Rakes > rake 2: try "Deliver from custody" for Cement at WH1: refused, "still on its way there: record its signed receipt first".
+1. Rakes > rake 2: a truck to WH1 shows "on the way" until its receipt; a truck the warehouse signed for cannot be removed (correct its receipt instead).
 2. On rake 2, enter a receipt without "Signed by" or without bags: refused; with both, the cement is held and can be delivered.
-3. Deliver Urea from WH1 without bags: refused ("held by the bag"); with more bags than held: refused.
 4. Add a truck with no goods value and no reason: refused; pick a reason from the e-way bill list instead, or give the value (above ₹50,000 the e-way bill number is needed); reuse an e-way bill number: refused.
 6. Gang and truck bills: the local transporter LT1 is a GTA under reverse charge: its ₹6,000 hire bill carries ₹300 GST payable by us; the transporter is owed ₹6,000. Reports > TDS 194C guide shows each party's total and rate (LT1 nil: its 194C(6) declaration).
 7. Rakes to bill: a closed rake shows "Bill by", 30 days from closing.
-8. Custody: the WH1 delivery shows the retailer's signature (proof of delivery) and has no Cancel; "Storage not billed yet" is empty after today's storage bill. WH1 and GD1 have a 500 MT room each.
+8. H&T has no custody, delivery or storage screen: those are in the Warehouse (CNF) module.
 9. Cancel a delivery or remove a truck that has an e-way bill: the message reminds to cancel it on the portal within 24 hours.
 10. H&T masters > contracts: a second contract for the same vendor and dates is refused; give the old one its last day first.
 5. Purchase > bills: cancel a gang or truck bill made by H&T: refused with the H&T screen to use; cancel it in Gang and truck bills: the rake profit and the party's payable follow.
@@ -98,16 +95,15 @@ Screen checks for the sixth batch (all synthetic):
 Screen checks for the remaining flows (29 Dec, synthetic):
 
 11. Rakes > rake 1 > Other costs: the four trip costs show their truck and kind. Add one for the transporter's truck BR26GA7777: refused, "not one of our own trucks". Cancel the toll: Rake profit's Own trucks drops by ₹120.
-12. Custody & Delivery > Shortage claims: approve HTR1/HCL/3 (the GD1 shortage): it shows its journal number. Cancel it with a reason: reversed. Make a second claim on the same truck as HTR1/HCL/2: refused. Record HTR1/HCL/2's recovery from LT1; after that it cannot be cancelled.
-13. H&T Billing > Warehouse bills: choose the fertiliser company and today: both bills are listed with their invoices; "Make warehouse bills" again: refused, "billed already". Custody: the WH1 delivery shows "Loading, Transport 22 km · billed" and has no Cancel; Sales > the warehouse invoice > Cancel: refused.
+12. Rake Handling > Transit shortage claims: cancel HTR1/HCL/2 with a reason: reversed on the cancel date; make it again and approve it; record its recovery from LT1, after which it cannot be cancelled. A second claim on the same truck is refused.
 14. Gang & Truck Bills > Gang weekly settlement: Gang 1, this week: two rake bills, due ₹0, both naming the same payment. Gang 2: rake 1's ₹3,900 due; tick it, choose Cash in hand and pay: one payment, due ₹0.
 15. H&T reports > Rake profit: the columns Own trucks, Railway, of it demurrage, and Claims.
 
 ## 5. Proof
 
-- `TestHandlingCustodyFlow` (cmd/api, sixth batch): trucks in transit not held, not billed for storage, not deliverable or shifted; signed receipt needs who signed and the bags; deliveries checked in MT and bags, a backdated delivery and two receipt corrections refused; blank goods value, missing e-way bill and "other" without a reason refused; one e-way bill on two dispatches saved at the same moment goes to one only; a storage bill and a delivery saved at the same moment agree with what is held; a delivery cancel after the storage bill refused; rake closed and billed; the gang bill cancelled from Purchase refused (H&T screen named, no stock message), then from H&T: purchase bill and source cancelled, payable back to 0, rake profit labour 0.
+- `TestHandlingTransitFlow` (cmd/api): e-way bill rules (blank value, missing number, "other" without a reason refused; one e-way bill on two trucks saved at the same moment goes to one only); the warehouse's signed receipt needs who signed and the bags and no more than loaded; a received truck is not removed, one on the way is, with the e-way bill portal note; no custody, delivery or storage route in H&T; rake closed and billed; the gang bill cancelled from Purchase refused (H&T screen named), then from H&T: purchase bill and source cancelled, payable back to 0, rake profit labour 0. `TestHandlingContractRenewal`: one contract a vendor a day on create, last-day change and reactivation; storage no longer an H&T service.
 
-- `TestHandlingFlows` (cmd/api, 29 Dec): own-truck trip costs (hired truck and unknown kind refused, load with a cost not deleted); transit claim (no evidence, over the shortage and a full truck refused; one live claim a truck; nothing posted in draft; approval posts ₹10,000 payable, ₹6,000 recoverable, ₹4,000 loss; receipt change refused); custody claim (recovery refused; approved, then cancelled with one reversal entry; the shortage cannot be cancelled under a live claim); recovery recorded once, then no cancel; warehouse loading ₹600 and transport ₹450 on two invoices; the same period again, two bills at once, a billed delivery cancel and the invoice cancel from Sales all refused; Rake Profit billed ₹9,000 less gangs ₹2,400, hire ₹1,475, own trucks ₹3,900, railway ₹1,050 (demurrage), claims ₹4,000; toll cancelled and Own trucks follows; two rakes' gang bills (₹2,800) paid in one Common payment, then the paid bill cannot be cancelled.
+- `TestHandlingFlows` (cmd/api, 29 Dec): own-truck trip costs (hired truck and unknown kind refused, load with a cost not deleted); transit claim (no evidence, over the shortage and a full truck refused; one live claim a truck; nothing posted in draft; approval posts ₹10,000 payable, ₹6,000 recoverable, ₹4,000 loss; receipt change and load removal refused; cancelled with one reversal entry and made again); recovery recorded once, then no cancel; Rake Profit billed ₹9,000 less gangs ₹2,400, hire ₹1,475, own trucks ₹3,900, railway ₹1,050 (demurrage), claims ₹4,000; toll cancelled and Own trucks follows; two rakes' gang bills (₹2,800) paid in one Common payment, then the paid bill cannot be cancelled.
 - `TestHandlingRake` (cmd/api): masters with party ledgers, transporters, truck rates and expense items; a two-wagon rake, Direct and Indirect; duplicate RR, wrong route, missing vehicle, over capacity, vendor's truck and duplicate vehicle refused; master switched off and on; truck challans R1/1 to R1/4; close checks; bill by MT, bag and MT-km (₹23,936 + GST = ₹28,244); closing made purchase bills G1 ₹2,400 (and ₹400 from the second rake), G2 ₹1,740, transporter ₹6,000, owner ₹1,450, five postings; a gang bill cancelled and made again; demurrage ₹1,050 as a bill to the railway; back-dated labour and truck rates refused; inter-state vendor billed IGST with transport on a separate RCM bill (₹800, no tax); custody and over-delivery refused; vehicle and railway reports; module off refused with an open rake, then off and on again.
 - Frontend: menu test (lib/menu-handling.test.ts) and rake screen test (components/handling/handling.test.tsx).
 - cmd/api suite (TestFoundationContract's login rate-limit step also fails on the Petroleum base 713471c here, so it is not H&T), release suite with the three binaries, archcheck, route inventory, petrodemo tests, typecheck, eslint, vitest, Common-only build and bundle check.
@@ -116,7 +112,7 @@ Screen checks for the remaining flows (29 Dec, synthetic):
 
 1. Real rates and units per rake point, vendor, route and transporter, and the SAC/GST of the handling, transport, warehouse and expense items.
 2. Any advance to a gang sardar (gangs are billed per rake and settled weekly, Rajan's decision 29 Dec).
-3. Shortage between RR quantity and unloaded quantity is reported, not claimed (claims cover transit and custody shortage).
+3. Shortage between RR quantity and unloaded quantity is reported, not claimed (H&T claims cover transit shortage; a shortage inside the warehouse is the Warehouse (CNF) module's).
 4. Demurrage recovery from a vendor stays out of scope (Rajan, 29 Dec).
 
 ## 7. Common dependencies (Cursor's side; not built in H&T)
@@ -127,6 +123,7 @@ Screen checks for the remaining flows (29 Dec, synthetic):
 - C-RCM-1: sales invoices have no reverse-charge flag; the RCM transport bill uses GST 0 and a note.
 - Payments use Common Finance > Payments; the gang weekly settlement screen makes that Common payment with an allocation to each gang bill (C-PAY-2), no H&T copy.
 - C-CLAIM-1, C-SRC-1, C-NOTE-1 (claims post without a party line; the plug-in widens the journal source list; recovery and set-off are Common notes): see HANDLING-ANALYSIS.md section 12.
+- Warehouse work (custody, deliveries, storage, warehouse bills) left H&T on 29 Dec (migration 00004, which stops with a list if a database still holds such records); it is the separate Warehouse (CNF) module.
 
 ## 8. Run the demo in the browser (your PC, synthetic data)
 
@@ -148,5 +145,5 @@ Then:
 1. Window 1: `.\scripts\petro-demo.ps1 api`. Window 2: `.\scripts\petro-demo.ps1 web`. Open http://127.0.0.1:3091 and sign in as admin@spj.local (Common demo password).
 2. Company SPJ H&T (demo) > Administration > Business modules: install H&T. Stop window 1, run `.\scripts\petro-demo.ps1 release`, start window 1 again.
 3. Switch H&T on for the type Rake handling (demo), for the company and for branch HTR1 (Administration > Business modules).
-4. Play the synthetic data: `cd backend; go run ./cmd/petrodemo -env .env.petrodemo htplay; cd ..` (it prints the invoices, claims, warehouse bills and the gang payment listed in section 4).
-5. Walk it: Rakes > rake 1 (Other costs show the trip costs) > Custody & Delivery > Shortage claims > H&T Billing > Warehouse bills > Gang & Truck Bills > Gang weekly settlement > H&T reports > Rake profit. Section 4's screen checks 11 to 15 cover the new flows; sign in as ht.supervisor@spj.local to see H&T only.
+4. Play the synthetic data: `cd backend; go run ./cmd/petrodemo -env .env.petrodemo htplay; cd ..` (it prints the invoices, claims and the gang payment listed in section 4).
+5. Walk it: Rakes > rake 1 (Other costs show the trip costs) > Transit shortage claims > H&T Billing > Gang & Truck Bills > Gang weekly settlement > H&T reports > Rake profit. Section 4's screen checks 11, 12, 14 and 15 cover the new flows; sign in as ht.supervisor@spj.local to see H&T only.

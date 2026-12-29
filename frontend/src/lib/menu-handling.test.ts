@@ -30,10 +30,12 @@ describe("H&T menus", () => {
       permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
     const menu = m.businessMenu(p, { branchId: "b-pl" });
     const ops = m.navSections(menu).find((s) => s.id === "operations")!;
-    expect(ops.groups.map((g) => g.title)).toEqual(["Rake Handling", "Custody & Delivery", "H&T Billing", "Gang & Truck Bills", "H&T reports"]);
-    expect(ops.groups.find((g) => g.title === "H&T reports")!.items.map((i) => i.title)).toEqual(["Rake register", "Vendor billing", "Gang report", "Rake turnaround", "Vehicle trips", "Rake profit", "Custody statement", "TDS 194C guide", "Railway charges", "H&T vouchers"]);
-    expect(ops.groups.find((g) => g.title === "Custody & Delivery")!.items.map((i) => i.key)).toEqual(["handling.custody-list", "handling.claims"]);
-    expect(ops.groups.find((g) => g.title === "H&T Billing")!.items.map((i) => i.key)).toEqual(["handling.billing-list", "handling.warehouse-bills"]);
+    expect(ops.groups.map((g) => g.title)).toEqual(["Rake Handling", "H&T Billing", "Gang & Truck Bills", "H&T reports"]);
+    expect(ops.groups.find((g) => g.title === "H&T reports")!.items.map((i) => i.title)).toEqual(["Rake register", "Vendor billing", "Gang report", "Rake turnaround", "Vehicle trips", "Rake profit", "TDS 194C guide", "Railway charges", "H&T vouchers"]);
+    expect(ops.groups.find((g) => g.title === "Rake Handling")!.items.map((i) => i.key)).toEqual(["handling.rake-list", "handling.claims"]);
+    expect(ops.groups.find((g) => g.title === "H&T Billing")!.items.map((i) => i.key)).toEqual(["handling.billing-list"]);
+    // H&T carries no warehouse page: custody, deliveries and storage are the Warehouse (CNF) module's.
+    expect(m.DESTINATIONS.filter((x) => x.module === "handling").map((x) => x.path)).not.toEqual(expect.arrayContaining(["handling/custody"]));
     expect(ops.groups.find((g) => g.title === "Gang & Truck Bills")!.items.map((i) => i.key)).toEqual(["handling.wage-list", "handling.gang-settlement"]);
     expect(ops.groups.flatMap((g) => g.items.map((i) => i.key))).not.toContain("handling.setup");
     expect(m.navSections(menu).find((s) => s.id === "setup")!.groups.flatMap((g) => g.items.map((i) => i.key))).toContain("handling.setup");
@@ -44,7 +46,7 @@ describe("H&T menus", () => {
     // A gang clerk without the masters right sees the work but no masters.
     const clerk = perms(sdfa, { modules: ["handling"], operationalScope: "off", permissions: { "handling.job": ["VIEW", "EDIT"] }, scopedPermissions: {} });
     const shown = m.businessMenu(clerk, { branchId: "b-pl" }).flatMap((g) => g.items.map((i) => i.key));
-    expect(shown).toEqual(expect.arrayContaining(["handling.rake-list", "handling.custody-list"]));
+    expect(shown).toEqual(expect.arrayContaining(["handling.rake-list", "handling.claims"]));
     expect(shown).not.toContain("handling.setup");
   });
 

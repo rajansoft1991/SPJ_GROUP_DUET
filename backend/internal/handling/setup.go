@@ -46,7 +46,6 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Kind    string    `json:"kind"`
 		Active  bool      `json:"active"`
 		FreeHrs *int      `json:"railwayFreeHours"`
-		Cap     *string   `json:"capacityMt"`
 	}
 	type gang struct {
 		ID        uuid.UUID `json:"id"`
@@ -171,13 +170,13 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active, railway_free_hours, trim_scale(capacity_mt)::text FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active, railway_free_hours FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
 		if err != nil {
 			return err
 		}
 		sites, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (site, error) {
 			var x site
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active, &x.FreeHrs, &x.Cap)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active, &x.FreeHrs)
 		})
 		if err != nil {
 			return err
@@ -362,9 +361,9 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 		f["name"] = "Give the service a name of up to 80 characters."
 	}
 	switch in.Kind {
-	case "direct", "indirect", "transport", "storage", "other", "wh_loading", "wh_transport":
+	case "direct", "indirect", "transport", "other":
 	default:
-		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport, storage in custody, warehouse loading, warehouse-to-party transport or another service."
+		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport or another service (storage and warehouse work are the Warehouse (CNF) module's)."
 	}
 	item, err := uuid.Parse(in.ItemID)
 	if err != nil {
@@ -398,8 +397,8 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, Code, Name, Kind, CapacityMt string
-		RailwayFreeHours                       *int
+		BranchID, Code, Name, Kind string
+		RailwayFreeHours           *int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -408,15 +407,6 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	f := fieldErrors{}
 	if in.RailwayFreeHours != nil && (*in.RailwayFreeHours < 0 || *in.RailwayFreeHours > 240 || in.Kind != "rake_point") {
 		f["railwayFreeHours"] = "The railway's free hours (0 to 240) are given for a rake point only."
-	}
-	var capacity *string
-	if strings.TrimSpace(in.CapacityMt) != "" {
-		c := parseQty(in.CapacityMt, f, "capacityMt")
-		if in.Kind == "rake_point" {
-			f["capacityMt"] = "Give the room in MT for a warehouse or godown only."
-		}
-		cs := q3(c)
-		capacity = &cs
 	}
 	branch, err := uuid.Parse(in.BranchID)
 	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
@@ -442,8 +432,8 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, railway_free_hours, created_by, capacity_mt) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric)`,
-			id, q.company, branch, code, name, in.Kind, in.RailwayFreeHours, q.p.UserID, capacity); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, railway_free_hours, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			id, q.company, branch, code, name, in.Kind, in.RailwayFreeHours, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "site_created", "handling_site", id.String(), map[string]any{"code": code, "kind": in.Kind})
@@ -651,9 +641,9 @@ func parseRates(in []rateIn) ([]rate, fieldErrors) {
 		seen[s] = true
 		b := strings.ToUpper(strings.TrimSpace(x.Basis))
 		switch b {
-		case "MT", "BAG", "MTKM", "TRIP", "NOS", "MTDAY", "MTMONTH":
+		case "MT", "BAG", "MTKM", "TRIP", "NOS":
 		default:
-			f["rates"] = "Say what each rate is for: a tonne (MT), a bag, a tonne-km (MTKM), a trip, a unit (NOS), or a tonne a day or a month for storage."
+			f["rates"] = "Say what each rate is for: a tonne (MT), a bag, a tonne-km (MTKM), a trip or a unit (NOS)."
 		}
 		c := parseMoney(x.ClientRate, f, "rates", false)
 		out = append(out, rate{service: s, basis: b, client: c, clientText: tax.Money(c)})
@@ -673,12 +663,6 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 			return fieldErrors{"rates": "Unloading is billed a tonne (MT) or a bag."}
 		case kind == "transport" && x.basis != "MT" && x.basis != "MTKM" && x.basis != "BAG" && x.basis != "TRIP":
 			return fieldErrors{"rates": "Transport is billed a tonne (MT), a tonne-km, a bag or a trip."}
-		case kind == "storage" && x.basis != "MTDAY" && x.basis != "MTMONTH":
-			return fieldErrors{"rates": "Storage is billed a tonne a day or a tonne a month."}
-		case kind == "wh_loading" && x.basis != "MT" && x.basis != "BAG":
-			return fieldErrors{"rates": "Warehouse loading is billed a tonne (MT) or a bag."}
-		case kind == "wh_transport" && x.basis != "MT" && x.basis != "MTKM" && x.basis != "BAG" && x.basis != "TRIP":
-			return fieldErrors{"rates": "Warehouse-to-party transport is billed a tonne (MT), a tonne-km, a bag or a trip."}
 		case kind == "other" && x.basis != "MT" && x.basis != "BAG" && x.basis != "TRIP" && x.basis != "NOS":
 			return fieldErrors{"rates": "Another service is billed a tonne (MT), a bag, a trip or a unit (NOS)."}
 		}
@@ -688,7 +672,7 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 			return err
 		}
 	}
-	// Direct and Indirect unloading, transport and storage are billed on measured quantities, so the
+	// Direct and Indirect unloading and transport are billed on measured quantities, so the
 	// contract holds at most one service of each.
 	var dup string
 	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(string_agg(DISTINCT s.kind, ', '), '') FROM handling_contract_rates r JOIN handling_services s ON s.id = r.service_id
@@ -696,7 +680,7 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 		return err
 	}
 	if dup != "" {
-		return fieldErrors{"rates": "A contract has one rate each for direct unloading, indirect unloading, transport and storage; " + dup + " is given twice."}
+		return fieldErrors{"rates": "A contract has one rate each for direct unloading, indirect unloading and transport; " + dup + " is given twice."}
 	}
 	return nil
 }
@@ -834,7 +818,7 @@ func postErr(err error) error {
 }
 
 // endContract gives a contract its last day, so a renewed contract can follow it. The day is not
-// before a rake placed under it or a storage day billed under it.
+// before a rake placed under it.
 func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "contractID"))
 	if err != nil {
@@ -856,9 +840,8 @@ func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 		var from time.Time
 		var used *time.Time
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, is_active, valid_from, GREATEST(
-			(SELECT max((placed_at AT TIME ZONE 'Asia/Kolkata')::date) FROM handling_jobs WHERE contract_id = c.id AND status <> 'cancelled'),
-			(SELECT max(period_to) FROM handling_storage_bills WHERE contract_id = c.id))
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, is_active, valid_from,
+			(SELECT max((placed_at AT TIME ZONE 'Asia/Kolkata')::date) FROM handling_jobs WHERE contract_id = c.id AND status <> 'cancelled')
 			FROM handling_contracts c WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &cust, &active, &from, &used); err != nil {
 			return err
 		}
@@ -869,7 +852,7 @@ func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"validTo": "Give a day on or after the contract's start, " + from.Format("02/01/2006") + "."}
 		}
 		if used != nil && to.Before(*used) {
-			return fieldErrors{"validTo": "A rake or storage under this contract is dated " + used.Format("02/01/2006") + "; give that day or later."}
+			return fieldErrors{"validTo": "A rake under this contract is dated " + used.Format("02/01/2006") + "; give that day or later."}
 		}
 		// Moving the last day later must not run into the renewal that follows.
 		if active {

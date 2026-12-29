@@ -20,7 +20,8 @@ import (
 
 // Rakes: a vendor's rake at a rake point under the vendor's contract. Each wagon carries its own
 // goods. Gangs unload wagons Direct (into trucks) or Indirect (onto the platform); trucks are loaded
-// from a wagon or from the platform and go to a godown (custody stays) or to the vendor's party.
+// from a wagon or from the platform and go to the local warehouse or godown (handed over there on its
+// signed receipt) or to the vendor's party.
 
 var ist = time.FixedZone("IST", 5*3600+1800)
 
@@ -369,7 +370,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 			s := q3(sh)
 			x.Short, short = &s, short+sh
 		} else if x.ToKind == "godown" || x.Hire != nil {
-			// Goods into our custody, and a hired truck's hire, wait on the signed challan.
+			// Goods to the warehouse, and a hired truck's hire, wait on the signed challan.
 			unreceived = append(unreceived, x.TruckNo+" ("+deref(x.ChallanNo)+")")
 		}
 		p := get(x.Goods)
@@ -1093,16 +1094,13 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 		if err := checkEway(q, tx, ew, uuid.Nil); err != nil {
 			return err
 		}
-		// A truck to a godown is in transit until its signed receipt: custody changes only then.
+		// A truck to a godown is in transit until the warehouse signs its receipt.
 		if godown != nil {
 			var gb uuid.UUID
 			var kind string
 			var active bool
 			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, *godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
 				return fieldErrors{"godownId": "Choose an active warehouse or godown of the same branch."}
-			}
-			if err := checkRoom(q, tx, branch, *godown, qty, "quantity"); err != nil {
-				return err
 			}
 		}
 		var vehicleKind string
@@ -1272,8 +1270,7 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			if table == "unloads" {
 				sql = `DELETE FROM handling_unloads WHERE id = $1 AND job_id = $2 AND labour_id IS NULL`
 			}
-			// A truck received into custody: storage billed over its receipt day, or goods of it already
-			// gone out, keep it. A truck still in transit changes no custody.
+			// A truck the warehouse or godown has signed for stays: the warehouse holds those goods now.
 			var godown *uuid.UUID
 			var goods string
 			var day *time.Time
@@ -1285,9 +1282,6 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 					return err
 				}
 				note = ewayCancelNote(eway, made)
-				if day == nil {
-					godown = nil
-				}
 				var linked string
 				if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT 'trip cost ' || entry_no FROM handling_job_expenses WHERE load_id = $1 AND cancelled_at IS NULL LIMIT 1),
 					(SELECT 'shortage claim ' || claim_no FROM handling_claims WHERE load_id = $1 AND status <> 'cancelled' LIMIT 1), '')`, eid).Scan(&linked); err != nil {
@@ -1295,6 +1289,9 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 				}
 				if linked != "" {
 					return problem(http.StatusConflict, "load_linked", "This truck load has "+linked+"; cancel it first.")
+				}
+				if day != nil && godown != nil {
+					return problem(http.StatusConflict, "load_received", "The warehouse signed for this truck on "+day.Format("02/01/2006")+"; correct its receipt instead of removing it.")
 				}
 			}
 			tag, err := tx.Exec(q.ctx, sql, eid, id)
@@ -1304,22 +1301,7 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			if tag.RowsAffected() == 0 {
 				return pgx.ErrNoRows
 			}
-			if godown != nil {
-				branch, cust, err := jobVendor(q, tx, id)
-				if err != nil {
-					return err
-				}
-				if err := storageLock(q, tx, branch, cust, *day); err != nil {
-					return err
-				}
-				neg, err := custodyNegative(q, tx, branch, *godown, cust, goods)
-				if err != nil {
-					return err
-				}
-				if neg {
-					return problem(http.StatusConflict, "custody_used", "Goods of this truck have gone out of the godown since; cancel those deliveries first.")
-				}
-			}
+			_ = goods
 			q.audit(tx, table+"_removed", "handling_job", id.String(), map[string]any{"entry": eid})
 			return touch(q, tx, id)
 		})

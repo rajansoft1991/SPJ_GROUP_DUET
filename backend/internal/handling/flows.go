@@ -18,367 +18,9 @@ import (
 	"spjerp/internal/tax"
 )
 
-// The remaining H&T flows (Rajan, 29 Dec 2026): warehouse billing, shortage claims and gang weekly
-// settlement. Own-truck trip costs are rake expenses linked to a load (rakework.go addJobExpense).
-
-// ---------- Warehouse billing ----------
-
-// whKinds are the two warehouse services, each billed on its own invoice.
-var whKinds = []string{"wh_loading", "wh_transport"}
-
-var whKindName = map[string]string{"wh_loading": "warehouse loading", "wh_transport": "warehouse-to-party transport"}
-
-// whContract is a contract's rate for one warehouse service.
-type whContract struct {
-	id, service       uuid.UUID
-	code, name, basis string
-	rate              int64
-	validFrom         time.Time
-	validTo           *time.Time
-	exempt, rcm       bool
-	wo                *string
-}
-
-// whIssue is one delivery out of a warehouse still to bill for a service.
-type whIssue struct {
-	id      uuid.UUID
-	day     time.Time
-	truck   string
-	qty     int64 // x1000
-	bags    *int
-	km10    *int64
-	loading bool
-	carried bool
-}
-
-// whLine is one line of a warehouse bill: the deliveries of one contract at one rate.
-type whLine struct {
-	c      whContract
-	qty    int64 // what the basis counts, x1000
-	amount int64
-	issues []uuid.UUID
-}
-
-// whPlan is what a warehouse bill of one kind would hold, and what it leaves out and why.
-type whPlan struct {
-	kind    string
-	lines   []*whLine
-	amount  int64
-	issues  []uuid.UUID
-	skipped []string
-}
-
-// planWarehouse works out the warehouse bills of a vendor's deliveries in a period: each delivery not
-// yet billed for a service we did on it, at the rate of the vendor's contract in force on its day.
-// lock: the deliveries are locked for billing.
-func planWarehouse(q *req, tx pgx.Tx, branch, vendor uuid.UUID, from, to time.Time, lock bool) (map[string]*whPlan, error) {
-	plans := map[string]*whPlan{}
-	for _, k := range whKinds {
-		plans[k] = &whPlan{kind: k}
-	}
-	sql := `SELECT g.id, g.issue_date, g.truck_no, (g.quantity * 1000)::bigint, g.bags, (g.km * 10)::bigint,
-		g.wh_loading AND g.loading_bill_id IS NULL, g.wh_transport AND g.transport_bill_id IS NULL
-		FROM handling_godown_issues g
-		WHERE g.branch_id = $1 AND g.customer_id = $2 AND g.issue_date BETWEEN $3 AND $4 AND g.cancelled_at IS NULL
-		  AND ((g.wh_loading AND g.loading_bill_id IS NULL) OR (g.wh_transport AND g.transport_bill_id IS NULL))
-		ORDER BY g.issue_date, g.created_at`
-	if lock {
-		sql += ` FOR UPDATE OF g`
-	}
-	rows, err := tx.Query(q.ctx, sql, branch, vendor, from, to)
-	if err != nil {
-		return nil, err
-	}
-	issues, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (whIssue, error) {
-		var x whIssue
-		return x, r.Scan(&x.id, &x.day, &x.truck, &x.qty, &x.bags, &x.km10, &x.loading, &x.carried)
-	})
-	if err != nil {
-		return nil, err
-	}
-	rows, err = tx.Query(q.ctx, `SELECT hc.id, s.id, hc.code, s.name, s.kind, r.basis, (r.client_rate * 100)::bigint, hc.valid_from, hc.valid_to,
-		CASE WHEN s.kind = 'wh_loading' THEN hc.handling_exempt ELSE hc.transport_exempt END, s.kind = 'wh_transport' AND hc.transport_gst = 'rcm', hc.work_order_no
-		FROM handling_contracts hc JOIN handling_contract_rates r ON r.contract_id = hc.id JOIN handling_services s ON s.id = r.service_id AND s.kind IN ('wh_loading', 'wh_transport')
-		WHERE hc.branch_id = $1 AND hc.customer_id = $2 AND hc.valid_from <= $4 AND (hc.valid_to IS NULL OR hc.valid_to >= $3)
-		ORDER BY hc.is_active DESC, hc.valid_from DESC`, branch, vendor, from, to)
-	if err != nil {
-		return nil, err
-	}
-	contracts := map[string][]whContract{}
-	for rows.Next() {
-		var c whContract
-		var kind string
-		if err := rows.Scan(&c.id, &c.service, &c.code, &c.name, &kind, &c.basis, &c.rate, &c.validFrom, &c.validTo, &c.exempt, &c.rcm, &c.wo); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		contracts[kind] = append(contracts[kind], c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for _, g := range issues {
-		for _, kind := range whKinds {
-			if (kind == "wh_loading" && !g.loading) || (kind == "wh_transport" && !g.carried) {
-				continue
-			}
-			p := plans[kind]
-			label := g.day.Format("02/01/2006") + " truck " + g.truck
-			var pick *whContract
-			for i, c := range contracts[kind] {
-				if !c.validFrom.After(g.day) && (c.validTo == nil || !c.validTo.Before(g.day)) {
-					pick = &contracts[kind][i]
-					break
-				}
-			}
-			if pick == nil {
-				p.skipped = append(p.skipped, label+": the contract of that day has no "+whKindName[kind]+" rate, so it is not billed.")
-				continue
-			}
-			var n int64
-			switch pick.basis {
-			case "MT":
-				n = g.qty
-			case "BAG":
-				if g.bags == nil {
-					p.skipped = append(p.skipped, label+": the contract bills "+whKindName[kind]+" a bag; the delivery has no bags.")
-					continue
-				}
-				n = int64(*g.bags) * 1000
-			case "MTKM":
-				if g.km10 == nil {
-					p.skipped = append(p.skipped, label+": no km given for the transport.")
-					continue
-				}
-				n = tax.MulDiv(g.qty, *g.km10, 1, 10)
-			case "TRIP":
-				n = 1000
-			}
-			var line *whLine
-			for _, l := range p.lines {
-				if l.c.id == pick.id && l.c.service == pick.service {
-					line = l
-				}
-			}
-			if line == nil {
-				line = &whLine{c: *pick}
-				p.lines = append(p.lines, line)
-			}
-			line.qty += n
-			line.issues = append(line.issues, g.id)
-			p.issues = append(p.issues, g.id)
-		}
-	}
-	for _, p := range plans {
-		for _, l := range p.lines {
-			l.amount = tax.MulDiv(l.qty, l.c.rate, 1, 1000)
-			p.amount += l.amount
-		}
-	}
-	return plans, nil
-}
-
-type whPlanOut struct {
-	Kind       string     `json:"kind"`
-	Name       string     `json:"name"`
-	Lines      []billLine `json:"lines"`
-	Deliveries int        `json:"deliveries"`
-	Amount     string     `json:"amount"`
-	Skipped    []string   `json:"skipped"`
-	InvoiceID  *uuid.UUID `json:"invoiceId,omitempty"`
-	InvoiceNo  string     `json:"invoiceNo,omitempty"`
-	Total      string     `json:"total,omitempty"`
-}
-
-func (p *whPlan) out() whPlanOut {
-	o := whPlanOut{Kind: p.kind, Name: whKindName[p.kind], Deliveries: len(p.issues), Amount: tax.Money(p.amount), Skipped: p.skipped, Lines: []billLine{}}
-	if o.Skipped == nil {
-		o.Skipped = []string{}
-	}
-	for _, l := range p.lines {
-		o.Lines = append(o.Lines, l.bill(p.kind))
-	}
-	return o
-}
-
-func (l *whLine) bill(kind string) billLine {
-	return billLine{Kind: kind, Service: l.c.name + " (" + l.c.code + ")", Basis: l.c.basis, Quantity: q3(l.qty), Rate: tax.Money(l.c.rate), Amount: tax.Money(l.amount),
-		RCM: l.c.rcm, Exempt: l.c.exempt, svc: l.c.service, rate: l.c.rate}
-}
-
-// warehousePreview shows the warehouse bills a vendor's deliveries in a period would make.
-func (h *Handler) warehousePreview(w http.ResponseWriter, r *http.Request) {
-	qs := r.URL.Query()
-	branch, vendor, from, to, f := storageArgs(qs.Get("branch"), qs.Get("customer"), qs.Get("from"), qs.Get("to"))
-	if len(f) > 0 {
-		reply(w, r, f)
-		return
-	}
-	q := begin(r)
-	var out []whPlanOut
-	err := h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
-		if !q.branchAllowed(ResBill, authz.View, branch) {
-			return errNoAccess
-		}
-		plans, err := planWarehouse(q, tx, branch, vendor, from, to, false)
-		if err != nil {
-			return err
-		}
-		for _, k := range whKinds {
-			out = append(out, plans[k].out())
-		}
-		return nil
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"bills": out})
-}
-
-// billWarehouse makes the warehouse bills of a vendor's deliveries in a period: one GST invoice for
-// warehouse loading and another for warehouse-to-party transport, each line at the contract rate of
-// the delivery's day. Each delivery is marked with its bill, so a second run finds it billed.
-func (h *Handler) billWarehouse(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, CustomerID, From, To string }
-	if !httpx.Decode(w, r, &in) {
-		return
-	}
-	branch, vendor, from, to, f := storageArgs(in.BranchID, in.CustomerID, in.From, in.To)
-	if len(f) > 0 {
-		reply(w, r, f)
-		return
-	}
-	q := begin(r)
-	var out []whPlanOut
-	err := h.tx(q, ResBill, authz.Approve, func(tx pgx.Tx) error {
-		if !q.branchAllowed(ResBill, authz.Approve, branch) {
-			return errNoAccess
-		}
-		// The vendor's custody lock: one bill at a time, and no delivery changes meanwhile.
-		if err := custodyLock(q, tx, branch, vendor); err != nil {
-			return err
-		}
-		plans, err := planWarehouse(q, tx, branch, vendor, from, to, true)
-		if err != nil {
-			return err
-		}
-		if plans["wh_loading"].amount <= 0 && plans["wh_transport"].amount <= 0 {
-			var billed int
-			if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM handling_godown_issues WHERE branch_id = $1 AND customer_id = $2 AND issue_date BETWEEN $3 AND $4
-				AND cancelled_at IS NULL AND (loading_bill_id IS NOT NULL OR transport_bill_id IS NOT NULL)`, branch, vendor, from, to).Scan(&billed); err != nil {
-				return err
-			}
-			if billed > 0 {
-				return problem(http.StatusConflict, "wh_billed", fmt.Sprintf("Nothing is left to bill in these dates: %d deliveries are billed already.", billed))
-			}
-			return fieldErrors{"from": "No delivery in these dates had warehouse loading or transport rated in the vendor's contract."}
-		}
-		period := from.Format("02/01/2006") + " to " + to.Format("02/01/2006")
-		day := istDate(time.Now())
-		for _, kind := range whKinds {
-			p := plans[kind]
-			if p.amount <= 0 {
-				out = append(out, p.out())
-				continue
-			}
-			id := uuid.New()
-			var bill []billLine
-			rcm := false
-			for _, l := range p.lines {
-				bill = append(bill, l.bill(kind))
-				rcm = rcm || l.c.rcm
-			}
-			last := p.lines[len(p.lines)-1].c
-			ref := "Warehouse " + period
-			if last.wo != nil {
-				ref += ", WO " + *last.wo
-			}
-			notes := fmt.Sprintf("%s of %d deliveries out of the warehouse, %s", strings.ToUpper(whKindName[kind][:1])+whKindName[kind][1:], len(p.issues), period)
-			if rcm {
-				notes += ". GST on this goods transport is payable by the recipient under reverse charge."
-			}
-			inv, num, total, err := postJobInvoice(q, tx, jobInvoice{job: id, part: kind, branch: branch, contract: last.id, customer: vendor, day: day,
-				reference: ref, notes: notes + exemptNote(bill), bill: bill, rcm: rcm})
-			if err != nil {
-				return postErr(err)
-			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO handling_wh_bills (id, company_id, branch_id, customer_id, kind, period_from, period_to, deliveries, amount, invoice_id, created_by)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11)`, id, q.company, branch, vendor, kind, from, to, len(p.issues), tax.Money(p.amount), inv, q.p.UserID); err != nil {
-				return err
-			}
-			col := "loading_bill_id"
-			if kind == "wh_transport" {
-				col = "transport_bill_id"
-			}
-			tag, err := tx.Exec(q.ctx, `UPDATE handling_godown_issues SET `+col+` = $2 WHERE id = ANY ($1) AND `+col+` IS NULL`, p.issues, id)
-			if err != nil {
-				return err
-			}
-			if int(tag.RowsAffected()) != len(p.issues) {
-				return problem(http.StatusConflict, "wh_billed", "Another bill took some of these deliveries just now; nothing was billed. Look again.")
-			}
-			o := p.out()
-			o.InvoiceID, o.InvoiceNo, o.Total = &inv, num, total
-			out = append(out, o)
-			q.audit(tx, "warehouse_billed", "handling_wh_bill", id.String(), map[string]any{"vendor": vendor, "kind": kind, "from": from, "to": to, "invoice": num, "deliveries": len(p.issues)})
-		}
-		return nil
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusCreated, map[string]any{"bills": out})
-}
-
-// warehouseBills lists a branch's warehouse bills, newest first.
-func (h *Handler) warehouseBills(w http.ResponseWriter, r *http.Request) {
-	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
-	if err != nil {
-		reply(w, r, fieldErrors{"branch": "Choose a branch."})
-		return
-	}
-	type row struct {
-		ID         uuid.UUID `json:"id"`
-		Vendor     string    `json:"vendor"`
-		Kind       string    `json:"kind"`
-		From       string    `json:"from"`
-		To         string    `json:"to"`
-		Deliveries int       `json:"deliveries"`
-		Amount     string    `json:"amount"`
-		InvoiceID  uuid.UUID `json:"invoiceId"`
-		InvoiceNo  *string   `json:"invoiceNo"`
-		Total      string    `json:"total"`
-	}
-	q := begin(r)
-	out := []row{}
-	err = h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
-		if !q.branchAllowed(ResBill, authz.View, branch) {
-			return errNoAccess
-		}
-		rows, err := tx.Query(q.ctx, `SELECT b.id, cu.name, b.kind, b.period_from::text, b.period_to::text, b.deliveries, b.amount::text, b.invoice_id, i.invoice_no, i.total::text
-			FROM handling_wh_bills b JOIN customers cu ON cu.id = b.customer_id JOIN sales_invoices i ON i.id = b.invoice_id
-			WHERE b.branch_id = $1 ORDER BY b.created_at DESC`, branch)
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
-			var x row
-			return x, r.Scan(&x.ID, &x.Vendor, &x.Kind, &x.From, &x.To, &x.Deliveries, &x.Amount, &x.InvoiceID, &x.InvoiceNo, &x.Total)
-		})
-		return err
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	if out == nil {
-		out = []row{}
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"bills": out})
-}
+// The remaining H&T flows (Rajan, 29 Dec 2026): transit shortage claims and gang weekly settlement.
+// Own-truck trip costs are rake expenses linked to a load (rakework.go addJobExpense). Goods held in a
+// warehouse, their deliveries and their shortages are the Warehouse (CNF) module's, not H&T's.
 
 // ---------- Shortage claims ----------
 
@@ -395,11 +37,11 @@ const (
 	claimRecoverableCode = "1500"
 )
 
-// createClaim records a shortage claim, in draft: goods short in transit on a received truck, or a
-// shortage found in our custody. Evidence is required; nothing posts until it is approved.
+// createClaim records a shortage claim, in draft: goods short in transit on a truck the warehouse or
+// the party received short. Evidence is required; nothing posts until it is approved.
 func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, Kind, LoadID, MoveID, ClaimDate, Quantity, ValueRate, VendorAmount, RecoveryAmount, Evidence string
+		BranchID, LoadID, ClaimDate, Quantity, ValueRate, VendorAmount, RecoveryAmount, Evidence string
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -410,18 +52,9 @@ func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f["branchId"] = "Choose the branch."
 	}
-	var source uuid.UUID
-	switch in.Kind {
-	case "transit":
-		if source, err = uuid.Parse(in.LoadID); err != nil {
-			f["loadId"] = "Choose the truck that arrived short."
-		}
-	case "custody":
-		if source, err = uuid.Parse(in.MoveID); err != nil {
-			f["moveId"] = "Choose the shortage found at the godown."
-		}
-	default:
-		f["kind"] = "Choose where the goods went short: in transit or in our custody."
+	source, err := uuid.Parse(in.LoadID)
+	if err != nil {
+		f["loadId"] = "Choose the truck that arrived short."
 	}
 	day, err := time.Parse("2006-01-02", in.ClaimDate)
 	if err != nil || day.After(istDate(time.Now())) {
@@ -439,7 +72,7 @@ func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	evidence := strings.TrimSpace(in.Evidence)
 	if n := len([]rune(evidence)); n < 3 || n > 300 {
-		f["evidence"] = "Give the evidence: the signed challan, weighbridge slip or godown check that shows the shortage (3 to 300 characters)."
+		f["evidence"] = "Give the evidence: the signed challan or weighbridge slip that shows the shortage (3 to 300 characters)."
 	}
 	if len(f) > 0 {
 		reply(w, r, f)
@@ -458,59 +91,39 @@ func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 		}
 		var vendor uuid.UUID
 		var goods string
-		var job, load, move, transporter *uuid.UUID
-		if in.Kind == "transit" {
-			var loaded int64
-			var received *int64
-			var vkind *string
-			var jb, lb uuid.UUID
-			if err := tx.QueryRow(q.ctx, `SELECT l.job_id, j.branch_id, c.customer_id, l.goods, (l.quantity * 1000)::bigint, (l.received_qty * 1000)::bigint, v.kind, v.transporter_id
-				FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
-				LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id WHERE l.id = $1`, source).
-				Scan(&jb, &lb, &vendor, &goods, &loaded, &received, &vkind, &transporter); errors.Is(err, pgx.ErrNoRows) {
-				return fieldErrors{"loadId": "Choose a truck load of a rake."}
-			} else if err != nil {
-				return err
-			}
-			if lb != branch {
-				return fieldErrors{"loadId": "This truck belongs to a rake of another branch."}
-			}
-			if received == nil {
-				return fieldErrors{"loadId": "Record the truck's signed receipt first; the shortage is what it shows."}
-			}
-			short := loaded - *received
-			if short <= 0 {
-				return fieldErrors{"loadId": "This truck arrived in full; there is nothing short."}
-			}
-			if qty > short {
-				return fieldErrors{"quantity": "The receipt shows " + q3(short) + " MT short; claim no more."}
-			}
-			if recovery > 0 && (vkind == nil || *vkind != "transporter" || transporter == nil) {
-				return fieldErrors{"recoveryAmount": "Recovery is from the truck's transporter; this truck was not a transporter's."}
-			}
-			if recovery == 0 {
-				transporter = nil
-			}
-			job, load = &jb, &source
-		} else {
-			var kind string
-			var mb uuid.UUID
-			var mq int64
-			var cancelled bool
-			if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, goods, kind, (quantity * 1000)::bigint, cancelled_at IS NOT NULL FROM handling_custody_moves WHERE id = $1`, source).
-				Scan(&mb, &vendor, &goods, &kind, &mq, &cancelled); errors.Is(err, pgx.ErrNoRows) || (err == nil && (mb != branch || kind != "shortage" || cancelled)) {
-				return fieldErrors{"moveId": "Choose a live shortage found at a godown of this branch."}
-			} else if err != nil {
-				return err
-			}
-			if qty > mq {
-				return fieldErrors{"quantity": "The shortage found was " + q3(mq) + " MT; claim no more."}
-			}
-			if recovery > 0 {
-				return fieldErrors{"recoveryAmount": "Goods short in our own custody are ours to make good; there is no transporter to recover from."}
-			}
-			move = &source
+		var job, load, transporter *uuid.UUID
+		var loaded int64
+		var received *int64
+		var vkind *string
+		var jb, lb uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT l.job_id, j.branch_id, c.customer_id, l.goods, (l.quantity * 1000)::bigint, (l.received_qty * 1000)::bigint, v.kind, v.transporter_id
+			FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
+			LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id WHERE l.id = $1`, source).
+			Scan(&jb, &lb, &vendor, &goods, &loaded, &received, &vkind, &transporter); errors.Is(err, pgx.ErrNoRows) {
+			return fieldErrors{"loadId": "Choose a truck load of a rake."}
+		} else if err != nil {
+			return err
 		}
+		if lb != branch {
+			return fieldErrors{"loadId": "This truck belongs to a rake of another branch."}
+		}
+		if received == nil {
+			return fieldErrors{"loadId": "Record the truck's signed receipt first; the shortage is what it shows."}
+		}
+		short := loaded - *received
+		if short <= 0 {
+			return fieldErrors{"loadId": "This truck arrived in full; there is nothing short."}
+		}
+		if qty > short {
+			return fieldErrors{"quantity": "The receipt shows " + q3(short) + " MT short; claim no more."}
+		}
+		if recovery > 0 && (vkind == nil || *vkind != "transporter" || transporter == nil) {
+			return fieldErrors{"recoveryAmount": "Recovery is from the truck's transporter; this truck was not a transporter's."}
+		}
+		if recovery == 0 {
+			transporter = nil
+		}
+		job, load = &jb, &source
 		if vendorAmt+recovery <= 0 {
 			return fieldErrors{"vendorAmount": "The claim works out to nothing."}
 		}
@@ -523,13 +136,13 @@ func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.ID, out.ClaimNo = uuid.New(), fmt.Sprintf("%s/HCL/%d", code, n)
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_claims (id, company_id, branch_id, claim_no, kind, customer_id, job_id, load_id, move_id, goods, claim_date,
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_claims (id, company_id, branch_id, claim_no, kind, customer_id, job_id, load_id, goods, claim_date,
 			quantity, value_rate, vendor_amount, transporter_id, recovery_amount, evidence, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::numeric, $13::numeric, $14::numeric, $15, $16::numeric, $17, $18)`,
-			out.ID, q.company, branch, out.ClaimNo, in.Kind, vendor, job, load, move, goods, day, q3(qty), tax.Money(rate), tax.Money(vendorAmt), transporter, tax.Money(recovery), evidence, q.p.UserID); err != nil {
+			VALUES ($1, $2, $3, $4, 'transit', $5, $6, $7, $8, $9, $10::numeric, $11::numeric, $12::numeric, $13, $14::numeric, $15, $16)`,
+			out.ID, q.company, branch, out.ClaimNo, vendor, job, load, goods, day, q3(qty), tax.Money(rate), tax.Money(vendorAmt), transporter, tax.Money(recovery), evidence, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "claim_made", "handling_claim", out.ID.String(), map[string]any{"claim": out.ClaimNo, "kind": in.Kind, "vendorAmount": tax.Money(vendorAmt), "recovery": tax.Money(recovery)})
+		q.audit(tx, "claim_made", "handling_claim", out.ID.String(), map[string]any{"claim": out.ClaimNo, "vendorAmount": tax.Money(vendorAmt), "recovery": tax.Money(recovery)})
 		return nil
 	})
 	if err != nil {
@@ -573,8 +186,7 @@ func (h *Handler) approveClaim(w http.ResponseWriter, r *http.Request) {
 		var vendor, kind, goods, ref string
 		var transporter *string
 		if err := tx.QueryRow(q.ctx, `SELECT c.claim_no, cu.name, c.kind, c.goods, (c.vendor_amount * 100)::bigint, (c.recovery_amount * 100)::bigint, t.name,
-			COALESCE((SELECT 'rake ' || j.job_no || ' truck ' || l.truck_no FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE l.id = c.load_id),
-			         (SELECT 'godown shortage of ' || to_char(m.move_date, 'DD/MM/YYYY') FROM handling_custody_moves m WHERE m.id = c.move_id), '')
+			COALESCE((SELECT 'rake ' || j.job_no || ' truck ' || l.truck_no FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE l.id = c.load_id), '')
 			FROM handling_claims c JOIN customers cu ON cu.id = c.customer_id LEFT JOIN handling_transporters t ON t.id = c.transporter_id WHERE c.id = $1`, id).
 			Scan(&e.Number, &vendor, &kind, &goods, &vendorAmt, &recovery, &transporter, &ref); err != nil {
 			return err
@@ -737,7 +349,7 @@ func (h *Handler) recoverClaim(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// listClaims lists a branch's shortage claims, the vendor's claim and the transporter's recovery apart.
+// listClaims lists a branch's transit shortage claims, the vendor's claim and the transporter's recovery apart.
 func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request) {
 	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
 	if err != nil {
@@ -772,8 +384,7 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err := tx.Query(q.ctx, `SELECT c.id, c.claim_no, c.kind, c.claim_date::text, cu.name,
 			COALESCE((SELECT 'Rake ' || j.job_no || ', truck ' || l.truck_no || ' (' || trim_scale(l.quantity) || ' MT loaded, ' || trim_scale(l.received_qty) || ' received)'
-			            FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE l.id = c.load_id),
-			         (SELECT 'Godown check ' || to_char(m.move_date, 'DD/MM/YYYY') || ', ' || s.name FROM handling_custody_moves m JOIN handling_sites s ON s.id = m.from_godown_id WHERE m.id = c.move_id), ''),
+			            FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE l.id = c.load_id), ''),
 			c.goods, trim_scale(c.quantity)::text, c.value_rate::text, c.vendor_amount::text, t.name, c.recovery_amount::text, c.recovered_on::text, c.evidence, c.status,
 			u.full_name, (SELECT entry_no FROM journal_entries WHERE source = $2 AND source_id = c.id AND reversal_of IS NULL ORDER BY created_at LIMIT 1), c.cancel_reason
 			FROM handling_claims c JOIN customers cu ON cu.id = c.customer_id LEFT JOIN handling_transporters t ON t.id = c.transporter_id LEFT JOIN users u ON u.id = c.approved_by

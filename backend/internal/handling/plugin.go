@@ -1,6 +1,7 @@
 // Package handling is Handling & Transporting (H&T), a plug-in business module (Duet, local demo):
 // vendors' rakes unloaded by labour gangs Direct (wagon to truck) or Indirect (via the railway
-// platform), trucked to a warehouse or godown (custody) or to the vendor's party. A closed rake bills
+// platform), trucked to the local warehouse or godown or to the vendor's party; at the warehouse its
+// work ends (what the warehouse holds and delivers is the Warehouse (CNF) module). A closed rake bills
 // the vendor as a posted sales invoice, and makes a posted purchase bill for each gang, each hired
 // truck's transporter or owner and each railway charge, all through the shared engines. The module
 // writes Common's tables only through those engines.
@@ -36,7 +37,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Handling & Transporting (H&T) package's version.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 // Code is the module's code in the modules table.
 const Code = "handling"
@@ -108,26 +109,9 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/other-expenses/{billID}/cancel", h.cancelEntry("other"))
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/reopen", h.reopenJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/cancel", h.cancelJob)
-		// Vendor goods in custody: platform and godowns, and deliveries out of a godown
-		r.With(authz.Require(ResJob, authz.View)).Get("/custody", h.custody)
-		r.With(authz.Require(ResJob, authz.View)).Get("/godown-issues", h.listIssues)
-		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
-		r.With(authz.Require(ResJob, authz.Approve)).Post("/godown-issues/{issueID}/cancel", h.cancelIssue)
-		r.With(authz.Require(ResJob, authz.Edit)).Put("/godown-issues/{issueID}/pod", h.recordPOD)
-		r.With(authz.Require(ResJob, authz.View)).Get("/custody-moves", h.custodyMoves)
-		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves", h.addCustodyMove)
-		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves/{moveID}/cancel", h.cancelCustodyMove)
-		r.With(authz.Require(ResJob, authz.Approve)).Put("/custody-moves/{moveID}/receipt", h.receiveMove)
 		// Billing
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
-		r.With(authz.Require(ResBill, authz.View)).Get("/storage", h.storagePreview)
-		r.With(authz.Require(ResBill, authz.View)).Get("/storage-bills", h.storageBills)
-		r.With(authz.Require(ResBill, authz.View)).Get("/storage-due", h.storageDue)
-		r.With(authz.Require(ResBill, authz.Approve)).Post("/storage-bills", h.billStorage)
-		r.With(authz.Require(ResBill, authz.View)).Get("/warehouse", h.warehousePreview)
-		r.With(authz.Require(ResBill, authz.View)).Get("/warehouse-bills", h.warehouseBills)
-		r.With(authz.Require(ResBill, authz.Approve)).Post("/warehouse-bills", h.billWarehouse)
-		// Shortage claims: in transit or in custody, the vendor's claim and the transporter's recovery apart
+		// Transit shortage claims: the vendor's claim and the transporter's recovery apart
 		r.With(authz.Require(ResJob, authz.View)).Get("/claims", h.listClaims)
 		r.With(authz.Require(ResJob, authz.Create)).Post("/claims", h.createClaim)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/claims/{claimID}/approve", h.approveClaim)
@@ -148,7 +132,6 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/railway", h.railwayReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vouchers", h.vouchers)
 		r.With(authz.Require(ResBill, authz.View)).Get("/reports/profit", h.profitReport)
-		r.With(authz.Require(ResJob, authz.View)).Get("/reports/custody", h.custodyStatement)
 		r.With(authz.Require(ResLabour, authz.View)).Get("/reports/tds", h.tdsWatch)
 	})
 }
@@ -375,13 +358,7 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 	var no int
 	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1 OR transport_invoice_id = $1`, id).Scan(&no)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var what string
-		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT 'storage of goods held by H&T' FROM handling_storage_bills WHERE invoice_id = $1),
-			(SELECT CASE kind WHEN 'wh_loading' THEN 'H&T warehouse loading of ' ELSE 'H&T warehouse-to-party transport of ' END || deliveries || ' deliveries'
-			   FROM handling_wh_bills WHERE invoice_id = $1), '')`, id).Scan(&what); err != nil || what == "" {
-			return "", err
-		}
-		return "This invoice bills " + what + ", so it cannot be cancelled here (the deliveries would stay billed). Correct it with a credit note.", nil
+		return "", nil
 	}
 	if err != nil {
 		return "", err

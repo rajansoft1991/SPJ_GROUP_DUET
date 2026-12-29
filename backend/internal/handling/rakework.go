@@ -107,24 +107,13 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if toKind == "godown" {
-			// Goods count in custody only from the signed receipt, at what arrived in MT and bags.
+			// The warehouse's signed receipt hands the goods over, at what arrived in MT and bags; from
+			// there the Warehouse (CNF) module holds them.
 			if by == nil {
 				return fieldErrors{"receivedBy": "Give who signed the receipt at the godown."}
 			}
 			if bags != nil && in.ReceivedBags == nil {
 				return fieldErrors{"receivedBags": fmt.Sprintf("%d bags were loaded; give the bags received.", *bags)}
-			}
-			// The earlier of this and any earlier receipt day is the one a storage bill may cover.
-			first := day
-			if prevDay != nil && prevDay.Before(first) {
-				first = *prevDay
-			}
-			_, cust, err := jobVendor(q, tx, id)
-			if err != nil {
-				return err
-			}
-			if err := storageLock(q, tx, branch, cust, first); err != nil {
-				return err
 			}
 		}
 		if qty > loadedQty {
@@ -160,20 +149,6 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_loads SET received_on = $2, received_qty = $3::numeric, received_bags = $4, receipt_note = $5,
 			hire_amount = COALESCE($6::numeric, hire_amount), received_by = $7 WHERE id = $1`, load, day, q3(qty), in.ReceivedBags, note, hire, by); err != nil {
 			return err
-		}
-		// Goods already delivered out of custody cannot be taken back by a lower receipt.
-		if toKind == "godown" && godown != nil {
-			_, cust, err := jobVendor(q, tx, id)
-			if err != nil {
-				return err
-			}
-			neg, err := custodyNegative(q, tx, branch, *godown, cust, goods)
-			if err != nil {
-				return err
-			}
-			if neg {
-				return fieldErrors{"receivedQty": "More " + goods + " has gone out of that godown than this receipt leaves there."}
-			}
 		}
 		q.audit(tx, "truck_received", "handling_job", id.String(), map[string]any{"load": load, "receivedOn": in.ReceivedOn, "quantity": q3(qty), "short": q3(loadedQty - qty)})
 		return touch(q, tx, id)
@@ -220,7 +195,7 @@ func (h *Handler) addExtra(w http.ResponseWriter, r *http.Request) {
 		var active, rated bool
 		if err := tx.QueryRow(q.ctx, `SELECT s.kind, s.is_active, EXISTS (SELECT 1 FROM handling_contract_rates r JOIN handling_jobs j ON j.contract_id = r.contract_id
 			WHERE j.id = $2 AND r.service_id = s.id) FROM handling_services s WHERE s.id = $1 AND s.company_id = $3`, svc, id, q.company).Scan(&kind, &active, &rated); err != nil || !active || kind != "other" {
-			return fieldErrors{"serviceId": "Choose an active other service (not unloading, transport or storage)."}
+			return fieldErrors{"serviceId": "Choose an active other service (not unloading or transport)."}
 		}
 		if !rated {
 			return fieldErrors{"serviceId": "The vendor's contract has no rate for this service; add it to the contract first."}
