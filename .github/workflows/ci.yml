@@ -230,8 +230,10 @@ jobs:
           SPJ_REQUIRE_DB_TESTS: "1"
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/spj_test?sslmode=disable
         run: |
-          go test -count=1 -v -run '^TestGeo01IndiaGeography$' ./cmd/api/ | tee geo01.log
-          ../scripts/ci/require-ran.sh geo01.log TestGeo01IndiaGeography
+          go test -count=1 -v -run '^TestGeo01(IndiaGeography|ApplyReviewRows|ApplyTimeConflict|RepeatAddsNothing)$' ./cmd/api/ | tee geo01.log
+          ../scripts/ci/require-ran.sh geo01.log TestGeo01IndiaGeography TestGeo01ApplyReviewRows TestGeo01ApplyTimeConflict TestGeo01RepeatAddsNothing
+          go test -count=1 -v -run '^TestSplitAppliedCounts$' ./internal/masters/ | tee geo01split.log
+          ../scripts/ci/require-ran.sh geo01split.log TestSplitAppliedCounts
           go test -count=1 -v -run '^TestGeo01UpgradeKeepsMasters$' ./internal/db/ | tee geo01up.log
           ../scripts/ci/require-ran.sh geo01up.log TestGeo01UpgradeKeepsMasters
           go test -count=1 -v -run '^TestGeo01MigrationOrder$' ./internal/db/ | tee geo01ord.log

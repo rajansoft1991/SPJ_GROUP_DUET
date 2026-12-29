@@ -62,6 +62,9 @@ func scanGeoImport(row pgx.Row) (GeoImport, error) {
 	if err == nil {
 		err = json.Unmarshal(summary, &g.Summary)
 	}
+	if err == nil {
+		splitAppliedCounts(&g.Summary)
+	}
 	return g, err
 }
 
@@ -496,7 +499,10 @@ func recordApplied(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		FROM geography_import_rows WHERE import_id = $1`, id).Scan(&added, &kept, &skipped); err != nil {
 		return err
 	}
-	sum.Applied = &GeoApplied{Added: added, ExistingEnriched: kept, SkippedConflict: skipped + sum.Review}
+	sum.Applied = &GeoApplied{
+		Added: added, ExistingEnriched: kept,
+		SkippedConflict: skipped + sum.Review, SkippedConflicts: skipped, SkippedReview: sum.Review,
+	}
 	b, err := json.Marshal(sum)
 	if err != nil {
 		return err

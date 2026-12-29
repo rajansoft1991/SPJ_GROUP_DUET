@@ -6,6 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { useMasters, useMastersCall } from "@/lib/masters";
+import { appliedSkipCounts } from "@/lib/geography-applied";
 import { istDateTime } from "@/lib/refcat";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -22,7 +23,7 @@ import { useMasterScope } from "./scope";
  */
 type Count = { state: string; catalogue: string; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number };
 type Note = { file: string; line: number; catalogue: string; code: string; name: string; action: string; reason: string; source?: string; confidence?: string; linkBasis?: string; parent?: string; pin?: string };
-type Applied = { added: number; existingEnriched: number; skippedConflict: number };
+type Applied = { added: number; existingEnriched: number; skippedConflict: number; skippedConflicts?: number; skippedReview?: number };
 type Summary = { files: Record<string, number>; reports?: Record<string, number>; counts: Count[]; rows: number; additions: number; existing: number; enrichments: number; conflicts: number; review: number; coordinateLinks: number; notes: Note[]; coordinateNotes?: Note[]; applied?: Applied };
 
 function confidenceLabel(v?: string) {
@@ -179,7 +180,10 @@ function PreviewCard({ imp, canApply, applying, onApply }: { imp: GeoImport; can
       {s.conflicts > 0 && imp.status !== "APPLIED" && <Alert tone="error">Conflicts are not written. The saved values, ids and links stay as they are. Correct them, then preview again.</Alert>}
       {imp.status === "APPLIED" && s.applied && (
         <p className="text-sm" data-testid="geo-applied">
-          Applied: {s.applied.added} added, {s.applied.existingEnriched} already saved or filled, {s.applied.skippedConflict} skipped as conflicts or review rows.
+          {(() => {
+            const skip = appliedSkipCounts(s.applied, s.review);
+            return `Applied: ${s.applied.added} added, ${s.applied.existingEnriched} already saved or filled, ${skip.conflicts} skipped as ${skip.conflicts === 1 ? "conflict" : "conflicts"}, ${skip.review} skipped as ${skip.review === 1 ? "review row" : "review rows"}.`;
+          })()}
         </p>
       )}
       {s.review > 0 && <p className="text-sm text-muted-foreground">{s.review} review {s.review === 1 ? "row" : "rows"} counted and not staged.</p>}

@@ -227,11 +227,13 @@ func TestGeo01IndiaGeography(t *testing.T) {
 	}
 	var done struct {
 		Summary struct {
-			Applied *struct{ Added, ExistingEnriched, SkippedConflict int } `json:"applied"`
+			Applied *struct {
+				Added, ExistingEnriched, SkippedConflict, SkippedConflicts, SkippedReview int
+			} `json:"applied"`
 		} `json:"summary"`
 	}
 	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+imp.ID, nil), &done)
-	if done.Summary.Applied == nil || done.Summary.Applied.Added != 11 || done.Summary.Applied.ExistingEnriched != 5 || done.Summary.Applied.SkippedConflict != 5 {
+	if done.Summary.Applied == nil || done.Summary.Applied.Added != 11 || done.Summary.Applied.ExistingEnriched != 5 || done.Summary.Applied.SkippedConflict != 5 || done.Summary.Applied.SkippedConflicts != 4 || done.Summary.Applied.SkippedReview != 1 {
 		t.Fatalf("applied counts: %+v", done.Summary.Applied)
 	}
 	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'village' AND lgd_code = '4001'`) != 2 {
@@ -710,6 +712,196 @@ func TestGeo01PostalIdentity(t *testing.T) {
 	}
 	if st, body := w.call("POST", base+"/ref/post-offices", map[string]any{"code": "POMAN", "name": "Hussainabad", "parentId": pal.ID, "ref": "822121", "confirmLookalike": true}); st != http.StatusUnprocessableEntity || !strings.Contains(string(body), "already") {
 		t.Fatalf("manual post office duplicate: %d %s", st, body)
+	}
+}
+
+// TestGeo01ApplyReviewRows keeps review rows out of the masters and counts them apart from conflicts.
+func TestGeo01ApplyReviewRows(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	pkg := geoPackage(t, map[string]string{
+		"01-countries.csv": "code,name\nIN,India\n",
+		"review/notes.csv": "reason,detail\nno code column,left for review\nsecond note,also review\n",
+		"review/extra.csv": "reason\nthird review row\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string `json:"id"`
+		SHA256  string `json:"sha256"`
+		Summary struct {
+			Rows, Additions, Conflicts, Review int
+		} `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Rows != 1 || imp.Summary.Additions != 1 || imp.Summary.Conflicts != 0 || imp.Summary.Review != 3 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	if w.count(`SELECT count(*) FROM geography_import_rows`) != 1 {
+		t.Fatal("a review row was staged")
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+	var done struct {
+		Summary struct {
+			Applied *struct {
+				Added, ExistingEnriched, SkippedConflict, SkippedConflicts, SkippedReview int
+			} `json:"applied"`
+		} `json:"summary"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+imp.ID, nil), &done)
+	if done.Summary.Applied == nil || done.Summary.Applied.Added != 1 || done.Summary.Applied.SkippedConflicts != 0 || done.Summary.Applied.SkippedReview != 3 || done.Summary.Applied.SkippedConflict != 3 {
+		t.Fatalf("applied counts: %+v", done.Summary.Applied)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE catalogue = 'country' AND code = 'IN'`) != 1 {
+		t.Fatal("country was not written")
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE name ILIKE '%review%'`) != 0 {
+		t.Fatal("a review row was written")
+	}
+
+	// An older stored summary kept only the combined skip count. Reading it splits the counts.
+	w.run(`UPDATE geography_imports SET summary = jsonb_set(summary, '{applied}', (summary->'applied') - 'skippedConflicts' - 'skippedReview') WHERE id = $1`, imp.ID)
+	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+imp.ID, nil), &done)
+	if done.Summary.Applied == nil || done.Summary.Applied.SkippedConflict != 3 || done.Summary.Applied.SkippedConflicts != 0 || done.Summary.Applied.SkippedReview != 3 {
+		t.Fatalf("old summary: %+v", done.Summary.Applied)
+	}
+}
+
+// TestGeo01ApplyTimeConflict marks a staged addition as a conflict when the saved row changes after preview.
+func TestGeo01ApplyTimeConflict(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	type entry struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	create := func(key string, body map[string]any) entry {
+		t.Helper()
+		var e entry
+		decode(w.must(http.StatusCreated, "POST", base+"/ref/"+key, body), &e)
+		return e
+	}
+	in := create("countries", map[string]any{"code": "IN", "name": "India"})
+	jh := create("states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in.ID, "ref": "20", "stateKind": "STATE", "capital": "Ranchi", "capitalRole": "Capital"})
+	pal := create("districts", map[string]any{"code": "PALAMU", "name": "Palamu", "parentId": jh.ID, "shortCode": "JH-PAL", "lgdCode": "347"})
+	blk := create("blocks", map[string]any{"code": "BLK1", "name": "Chainpur", "parentId": pal.ID})
+	pkg := geoPackage(t, map[string]string{
+		"07-villages-panchayats.csv": "code,name,parent_code,lgd_code,record_type\nV-9001,Rampur,BLK1,9001,VILLAGE\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID      string                                     `json:"id"`
+		SHA256  string                                     `json:"sha256"`
+		Summary struct{ Additions, Conflicts, Review int } `json:"summary"`
+	}
+	decode(b, &imp)
+	if imp.Summary.Additions != 1 || imp.Summary.Conflicts != 0 || imp.Summary.Review != 0 {
+		t.Fatalf("preview: %+v", imp.Summary)
+	}
+	saved := create("villages", map[string]any{"code": "V-9001", "name": "Other village", "parentId": blk.ID, "lgdCode": "9001"})
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+	var done struct {
+		Summary struct {
+			Applied *struct {
+				Added, ExistingEnriched, SkippedConflict, SkippedConflicts, SkippedReview int
+			} `json:"applied"`
+		} `json:"summary"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+imp.ID, nil), &done)
+	if done.Summary.Applied == nil || done.Summary.Applied.Added != 0 || done.Summary.Applied.SkippedConflicts != 1 || done.Summary.Applied.SkippedReview != 0 || done.Summary.Applied.SkippedConflict != 1 {
+		t.Fatalf("applied counts: %+v", done.Summary.Applied)
+	}
+	var name string
+	if err := w.pool.QueryRow(t.Context(), `SELECT name FROM reference_entries WHERE id = $1`, saved.ID).Scan(&name); err != nil || name != "Other village" {
+		t.Fatalf("saved village changed: %s %v", name, err)
+	}
+	if w.count(`SELECT count(*) FROM geography_import_rows WHERE action = 'CONFLICT' AND applied`) != 1 {
+		t.Fatal("the apply-time conflict was not recorded")
+	}
+}
+
+// TestGeo01RepeatAddsNothing applies the same package twice and checks that no duplicate row is added.
+func TestGeo01RepeatAddsNothing(t *testing.T) {
+	w := newBillingWorld(t)
+	geoClient = geoLogin(t, w.baseURL)
+	base := w.base + "/masters"
+	decode := func(b []byte, v any) {
+		t.Helper()
+		if err := json.Unmarshal(b, v); err != nil {
+			t.Fatalf("%v: %s", err, b)
+		}
+	}
+	pkg := geoPackage(t, map[string]string{
+		"01-countries.csv":           "code,name\nIN,India\n",
+		"02-states.csv":              "code,name,parent_code,gst_code,state_type,capital,capital_role\nJH,Jharkhand,IN,20,STATE,Ranchi,Capital\n",
+		"03-districts.csv":           "code,name,parent_code,short_code,lgd_code\nPALAMU,Palamu,JH,JH-PAL,347\n",
+		"05-blocks.csv":              "code,name,parent_code\nBLK1,Chainpur,PALAMU\n",
+		"07-villages-panchayats.csv": "code,name,parent_code,lgd_code,record_type\nV-4001,Rampur,BLK1,4001,VILLAGE\nGP-4001,Rampur panchayat,BLK1,4001,PANCHAYAT\n",
+		"review/notes.csv":           "reason\nleft for review\n",
+	})
+	st, b := w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("preview: %d %s", st, b)
+	}
+	var imp struct {
+		ID     string `json:"id"`
+		SHA256 string `json:"sha256"`
+	}
+	decode(b, &imp)
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+imp.ID+"/apply", map[string]string{"sha256": imp.SHA256})
+	n := w.count(`SELECT count(*) FROM reference_entries WHERE deleted_at IS NULL`)
+	if w.count(`SELECT count(*) FROM (SELECT catalogue, upper(code) FROM reference_entries WHERE deleted_at IS NULL GROUP BY 1, 2 HAVING count(*) > 1) d`) != 0 {
+		t.Fatal("first apply wrote a duplicate code")
+	}
+	st, b = w.upload(base, pkg)
+	if st != http.StatusCreated {
+		t.Fatalf("repeat preview: %d %s", st, b)
+	}
+	var again struct {
+		ID      string                                                            `json:"id"`
+		SHA256  string                                                            `json:"sha256"`
+		Summary struct{ Additions, Enrichments, Existing, Conflicts, Review int } `json:"summary"`
+	}
+	decode(b, &again)
+	if again.Summary.Additions != 0 || again.Summary.Enrichments != 0 || again.Summary.Existing != 6 || again.Summary.Conflicts != 0 || again.Summary.Review != 1 {
+		t.Fatalf("repeat preview: %+v", again.Summary)
+	}
+	w.must(http.StatusOK, "POST", base+"/geography/imports/"+again.ID+"/apply", map[string]string{"sha256": again.SHA256})
+	var done struct {
+		Summary struct {
+			Applied *struct {
+				Added, ExistingEnriched, SkippedConflict, SkippedConflicts, SkippedReview int
+			} `json:"applied"`
+		} `json:"summary"`
+	}
+	decode(w.must(http.StatusOK, "GET", base+"/geography/imports/"+again.ID, nil), &done)
+	if done.Summary.Applied == nil || done.Summary.Applied.Added != 0 || done.Summary.Applied.ExistingEnriched != 6 || done.Summary.Applied.SkippedConflicts != 0 || done.Summary.Applied.SkippedReview != 1 {
+		t.Fatalf("repeat apply: %+v", done.Summary.Applied)
+	}
+	if w.count(`SELECT count(*) FROM reference_entries WHERE deleted_at IS NULL`) != n {
+		t.Fatal("repeat apply changed the masters")
+	}
+	if w.count(`SELECT count(*) FROM (SELECT catalogue, upper(code) FROM reference_entries WHERE deleted_at IS NULL GROUP BY 1, 2 HAVING count(*) > 1) d`) != 0 {
+		t.Fatal("repeat apply wrote a duplicate code")
 	}
 }
 

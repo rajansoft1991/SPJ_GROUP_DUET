@@ -90,7 +90,8 @@ Rules:
   is a conflict. An exact code match keeps the saved id.
 - Apply runs in batches of 2,000 rows and records progress. An interrupted apply resumes with Apply
   again. After apply the screen and the command show the rows actually added, already saved or
-  filled, and skipped as conflicts or review rows. A repeated preview and apply of an applied
+  filled, skipped as conflicts, and skipped as review rows. `skippedConflict` stays the combined
+  count for older summaries and API consumers. A repeated preview and apply of an applied
   package changes nothing.
 
 ## Migration order
@@ -112,15 +113,26 @@ confidence is already saved.
    preview additions. Review rows and conflicts are not in the counts.
 4. If the result is wrong, stop the API and restore the safety backup with the existing restore steps.
 
-## Real-file rehearsal (pending)
+## Real-file rehearsal (isolated, 29 December 2026)
 
 The real package `SPJ-GEOGRAPHY-INDIA-2026.zip`, SHA-256
-`347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, 1,114,600 data rows, was not
-available in this environment on 29 December 2026 either. Synthetic tests are not that proof.
-Final acceptance is preview, apply and repeat apply of that exact ZIP on an isolated database,
-with catalogue-wise counts. The expected real-file result is post offices 163,521, coordinate
-links 7,037 and data conflicts zero. Those counts were not measured here. Live import is not
-part of this check.
+`347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, 1,114,600 data rows, was
+previewed, applied and applied again on an isolated database. Live import was not run.
+
+First preview: 1,114,600 rows, 1,114,600 additions, 0 existing, 0 enrichments, 0 conflicts,
+22,809 review rows, 7,037 coordinate links. Catalogue rows: country 1, state 36, district 790,
+sub-district 7,112, block 7,375, town 5,012, village 919,603, police station 11,150, post office
+163,521.
+
+First apply added 1,114,600 records. Actual conflicts were 0. Review rows were 22,809. The
+combined `skippedConflict` on that run was 22,809, equal to the review count. Coordinate links
+stayed 7,037. Live counts matched the nine lists. Apply finished at 15:12 IST and took about
+2 hours 57 minutes.
+
+Repeat preview: additions 0, existing 1,114,600, enrichments 0, conflicts 0, review 22,809,
+coordinate links 7,037. Repeat apply added 0 records. All nine live counts stayed unchanged.
+
+UAT sign-off stays open. Live ERP was not queried or written.
 
 On an isolated server, with this build, `DATABASE_URL` pointing at a database that is not live, and
 the group code of that isolated group:
@@ -170,5 +182,5 @@ repeat apply leaves `liveCounts` unchanged. Sample shape only; the numbers are n
 }
 ```
 
-Record the printed counts from the real ZIP. Do not import that file into a live database from this
-note.
+The isolated rehearsal counts are recorded above. Do not import that file into a live database from
+this note.
