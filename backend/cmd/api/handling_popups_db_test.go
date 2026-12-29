@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
+	"spjerp/internal/auth"
 	"strings"
 	"testing"
 	"time"
@@ -207,7 +209,7 @@ func TestHandlingRackPopups(t *testing.T) {
 	refuse(409, "cancelled", "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh2, nil, nil))
 	// While L2 is cancelled, another challan takes W2's 92; activating L2 then finds its wagon taken.
 	l3 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
-	refuse(409, "matched to other challans", "POST", jb+"/challans/"+l2+"/activate", nil)
+	refuse(409, "matched to other challans: Wagon ", "POST", jb+"/challans/"+l2+"/activate", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
 	// The last challan, cancelled, cannot be deleted; the next challan takes a new number and the old row stays.
@@ -233,6 +235,39 @@ func TestHandlingRackPopups(t *testing.T) {
 	w.must(204, "PUT", jb+"/rack", upd)
 	if v := read(); len(v.Problems) != 0 {
 		t.Fatalf("problems before close: %v", v.Problems)
+	}
+	// The refusal checks the rake's branch first: a user who edits rakes only at another branch of the
+	// same company is denied without the challan number.
+	{
+		loc2, br2, role, uid := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		w.run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIB2', 'Second branch')`, loc2, w.g, w.co)
+		w.run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIB2', 'Second branch', 'branch', '{"state":"Maharashtra"}'::jsonb)`, br2, w.co, loc2)
+		w.run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) SELECT $1, $2, business_type_id FROM branch_business_types WHERE branch_id = $3`, br2, w.co, w.br)
+		w.run(`INSERT INTO plugin_branches (company_id, branch_id, code, enabled) VALUES ($1, $2, 'handling', true)`, w.co, br2)
+		w.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'HT_B2', 'Synthetic H&T clerk, branch 2')`, role, w.g)
+		w.run(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'handling.job' AND a.code IN ('VIEW', 'EDIT')`, role)
+		hash, err := auth.HashPassword("Synthetic-HT-Branch2-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.run(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, 'ht.branch2@example.invalid', 'Synthetic branch 2 clerk', $2)`, uid, hash)
+		w.run(`INSERT INTO role_assignments (id, user_id, role_id, branch_id, valid_from) VALUES ($1, $2, $3, $4, '2026-04-01')`, uuid.New(), uid, role, br2)
+		jar, _ := cookiejar.New(nil)
+		other := &http.Client{Jar: jar}
+		if st, b := call(t, other, w.baseURL, "POST", "/auth/login", map[string]string{"email": "ht.branch2@example.invalid", "password": "Synthetic-HT-Branch2-1"}, nil); st != 200 {
+			t.Fatalf("branch 2 login: %d %s", st, b)
+		}
+		// The rake is not the user's: answered as for any rake out of scope, the same as reading it.
+		if st, b := call(t, other, w.baseURL, "GET", jb, nil, nil); st != 403 && st != 404 {
+			t.Fatalf("other branch's read: %d %s", st, b)
+		}
+		st, b := call(t, other, w.baseURL, "DELETE", jb+"/challans/"+l3, nil, nil)
+		if (st != 403 && st != 404) || strings.Contains(string(b), "LMV") {
+			t.Fatalf("other branch's delete: %d %s", st, b)
+		}
+		if v := read(); v.Rack.Challans[2].ChallanNo != "LMV03" || v.Rack.Challans[2].Status != "cancelled" {
+			t.Fatalf("after the other branch's try: %+v", v.Rack.Challans[2])
+		}
 	}
 	// Export Local + Rack: both movements in one list, cancelled ones marked; ?format=xlsx is a real workbook.
 	if st, b := w.call("GET", jb+"/challans/export", nil); st != 200 || !strings.Contains(string(b), "Local Movement,LMV01") || !strings.Contains(string(b), "Rack Movement,RMV01") ||

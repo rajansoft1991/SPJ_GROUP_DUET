@@ -148,10 +148,6 @@ BEGIN
 END $$;
 -- +goose StatementEnd
 
--- An issued challan keeps its number for good: cancelled, it stays listed; the app may never delete one,
--- so a number is never freed for reuse (Rajan, 29 Dec).
-REVOKE DELETE ON handling_challans FROM erp_app;
-
 -- +goose Down
 DROP TABLE handling_challan_wagons, handling_challans, handling_parties, handling_distribution_godowns, handling_distributions, handling_admin_charges;
 ALTER TABLE handling_wagons DROP COLUMN product_id, DROP COLUMN unit_qty, DROP COLUMN shortage, DROP COLUMN excess, DROP COLUMN gang_id, DROP COLUMN remarks;

@@ -105,12 +105,63 @@ func TestHandlingRRUpgrade(t *testing.T) {
 	if err := plugin.Apply(ctx, w.dbURL, "handling"); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := plugin.SchemaVersion(ctx, w.pool, "handling"); err != nil || v != 6 { // through 00002 to the latest
+	if v, err := plugin.SchemaVersion(ctx, w.pool, "handling"); err != nil || v != 7 { // through 00002 to the latest
 		t.Fatalf("schema after the upgrade: %d %v", v, err)
 	}
 	// Now the same RR cannot be live at the other branch either.
 	if _, err := w.pool.Exec(ctx, `INSERT INTO handling_jobs (company_id, branch_id, job_no, contract_id, site_id, rr_no, placed_at) VALUES ($1, $2, 2, $3, $4, 'RR-SYN-DUP', now())`,
 		w.co, br2, con, rp2); err == nil || !strings.Contains(err.Error(), "handling_jobs_rr_key") {
 		t.Fatalf("same RR at another branch after the upgrade: %v", err)
+	}
+}
+
+// TestHandlingChallanKeepUpgrade: the application role may not delete a Delivery Challan, on a fresh
+// install and on an installation that was already at 00006 before the rule (00007 adds it on upgrade).
+func TestHandlingChallanKeepUpgrade(t *testing.T) {
+	w := newBillingWorld(t, "handling")
+	ctx := context.Background()
+	canDelete := func() bool {
+		t.Helper()
+		tx, err := w.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `SET LOCAL ROLE erp_app`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM handling_challans WHERE false`)
+		if err != nil && !strings.Contains(err.Error(), "permission denied") {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	if canDelete() {
+		t.Fatal("fresh install: the app role can delete a challan")
+	}
+	m, _ := plugin.Get("handling")
+	db, err := goose.OpenDBWithDriver("pgx", w.dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p, err := goose.NewProvider(goose.DialectPostgres, db, m.Migrations, goose.WithTableName("plugin_handling_db_version"), goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.DownTo(ctx, 6); err != nil {
+		t.Fatal(err)
+	}
+	if !canDelete() {
+		t.Fatal("at 00006 the app role should still hold DELETE (as installations made before the rule)")
+	}
+	if err := plugin.Apply(ctx, w.dbURL, "handling"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := plugin.SchemaVersion(ctx, w.pool, "handling"); err != nil || v != 7 {
+		t.Fatalf("schema after the upgrade: %d %v", v, err)
+	}
+	if canDelete() {
+		t.Fatal("after the upgrade the app role can still delete a challan")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -1437,7 +1438,16 @@ func (h *Handler) setChallanStatus(status string) http.HandlerFunc {
 				}
 				rows.Close()
 				if err := checkMatches(q, tx, id, line, product, ms); err != nil {
-					return problem(http.StatusConflict, "match_taken", "Its wagons are now matched to other challans: "+err.Error())
+					var fe fieldErrors
+					if !errors.As(err, &fe) {
+						return err
+					}
+					why := make([]string, 0, len(fe))
+					for _, m := range fe {
+						why = append(why, m)
+					}
+					sort.Strings(why)
+					return problem(http.StatusConflict, "match_taken", "Its wagons are now matched to other challans: "+strings.Join(why, " "))
 				}
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE handling_challans SET status = $2, version = version + 1 WHERE id = $1`, *line, status); err != nil {
@@ -1470,6 +1480,11 @@ func (h *Handler) deleteChallan(w http.ResponseWriter, r *http.Request) {
 	// An issued challan is never deleted (Rajan, 29 Dec): cancelled, it stays in the register under its
 	// number and counts for nothing; its number is never issued again.
 	err := h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
+		// The rake first, as every change does: its branch must be the user's to edit (the challan table's
+		// policy is company-wide), so another branch's challan number is never shown.
+		if _, _, err := lockJob(q, tx, id, ResJob, authz.Edit); err != nil {
+			return err
+		}
 		var no string
 		if err := tx.QueryRow(q.ctx, `SELECT challan_no FROM handling_challans WHERE id = $1 AND job_id = $2`, *line, id).Scan(&no); err != nil {
 			return err
