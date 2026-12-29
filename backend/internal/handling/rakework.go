@@ -1,6 +1,7 @@
 package handling
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -85,6 +86,13 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		}
 		if billed {
 			return problem(http.StatusConflict, "hire_billed", "This truck's hire is billed already; cancel that bill before changing its receipt.")
+		}
+		var claim *string
+		if err := tx.QueryRow(q.ctx, `SELECT claim_no FROM handling_claims WHERE load_id = $1 AND status <> 'cancelled'`, load).Scan(&claim); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if claim != nil {
+			return problem(http.StatusConflict, "claim_made", "Shortage claim "+*claim+" stands on this receipt; cancel it before changing the receipt.")
 		}
 		if day.Before(loaded) || day.After(istDate(time.Now())) {
 			return fieldErrors{"receivedOn": "Give a date from the loading day to today."}
@@ -269,11 +277,32 @@ func (h *Handler) addJobExpense(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
-	var in struct{ SupplierID, ItemID, ExpenseDate, Description, Quantity, Rate, PartyRef string }
+	var in struct{ SupplierID, ItemID, ExpenseDate, Description, Quantity, Rate, PartyRef, LoadID, CostKind string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	f := fieldErrors{}
+	// A trip cost of one of our own trucks (diesel, driver, toll, repair): linked to the load it
+	// carried, and shown under Own trucks in Rake Profit.
+	var load *uuid.UUID
+	var costKind *string
+	if strings.TrimSpace(in.LoadID) != "" {
+		l, err := uuid.Parse(in.LoadID)
+		if err != nil {
+			f["loadId"] = "Choose the trip (a truck load of this rake)."
+		} else {
+			load = &l
+		}
+		switch in.CostKind {
+		case "diesel", "driver", "toll", "repair", "other":
+			k := in.CostKind
+			costKind = &k
+		default:
+			f["costKind"] = "Choose the trip cost: diesel, driver, toll, repair or other."
+		}
+	} else if in.CostKind != "" {
+		f["loadId"] = "Choose the trip this cost is for."
+	}
 	sup, err := uuid.Parse(in.SupplierID)
 	if err != nil {
 		f["supplierId"] = "Choose the party the cost is owed to."
@@ -331,6 +360,27 @@ func (h *Handler) addJobExpense(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT kind, is_active, unit FROM items WHERE id = $1 AND company_id = $2`, item, q.company).Scan(&kind, &active, &unit); err != nil || kind != "service" || !active {
 			return fieldErrors{"itemId": "Choose an active service item."}
 		}
+		if load != nil {
+			var truck string
+			var vkind *string
+			var loadDay time.Time
+			if err := tx.QueryRow(q.ctx, `SELECT l.truck_no, v.kind, l.load_date FROM handling_loads l LEFT JOIN handling_vehicles v ON v.id = l.vehicle_id
+				WHERE l.id = $1 AND l.job_id = $2`, *load, id).Scan(&truck, &vkind, &loadDay); errors.Is(err, pgx.ErrNoRows) {
+				return fieldErrors{"loadId": "This trip is not a truck load of this rake."}
+			} else if err != nil {
+				return err
+			}
+			if vkind == nil || *vkind != "own" {
+				return fieldErrors{"loadId": "Truck " + truck + " is not one of our own trucks; a hired truck's cost is its hire bill."}
+			}
+			if day.Before(loadDay) {
+				return fieldErrors{"expenseDate": "A trip cost cannot be dated before the trip (" + loadDay.Format("02/01/2006") + ")."}
+			}
+			desc = fmt.Sprintf("%s, truck %s", desc, truck)
+			if len([]rune(desc)) > 120 {
+				desc = string([]rune(desc)[:120])
+			}
+		}
 		var seq int
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) + 1 FROM handling_job_expenses WHERE job_id = $1`, id).Scan(&seq); err != nil {
 			return err
@@ -345,8 +395,8 @@ func (h *Handler) addJobExpense(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Amount, out.BillNo = tax.Money(total), number
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_job_expenses (id, company_id, branch_id, job_id, supplier_id, item_id, expense_date, description, quantity, rate, amount,
-			entry_no, purchase_bill_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10::numeric, $11::numeric, $12, $13, $14)`,
-			out.ID, q.company, branch, id, sup, item, day, desc, q3(qty), tax.Money(rate), out.Amount, out.EntryNo, bill, q.p.UserID); err != nil {
+			entry_no, purchase_bill_id, created_by, load_id, cost_kind) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10::numeric, $11::numeric, $12, $13, $14, $15, $16)`,
+			out.ID, q.company, branch, id, sup, item, day, desc, q3(qty), tax.Money(rate), out.Amount, out.EntryNo, bill, q.p.UserID, load, costKind); err != nil {
 			return err
 		}
 		q.audit(tx, "rake_expense_posted", "handling_job", id.String(), map[string]any{"amount": out.Amount, "entry": out.EntryNo, "supplier": sup})

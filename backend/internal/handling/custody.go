@@ -1,6 +1,7 @@
 package handling
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"spjerp/internal/authz"
 	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
 )
 
 // Custody: the goods stay the vendor's. This register shows what of each vendor's goods the
@@ -131,6 +133,10 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		ExemptNote  *string   `json:"ewayExemptNote"`
 		PodOn       *string   `json:"podOn"`
 		PodBy       *string   `json:"podBy"`
+		WhLoading   bool      `json:"whLoading"`
+		WhTransport bool      `json:"whTransport"`
+		Km          *string   `json:"km"`
+		WhBills     *string   `json:"whBills"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -138,7 +144,9 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason,
-			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, ''), g.eway_exempt, g.eway_exempt_note, g.pod_on::text, g.pod_by
+			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, ''), g.eway_exempt, g.eway_exempt_note, g.pod_on::text, g.pod_by,
+			g.wh_loading, g.wh_transport, trim_scale(g.km)::text,
+			(SELECT string_agg(i.invoice_no, ', ' ORDER BY i.invoice_no) FROM handling_wh_bills b JOIN sales_invoices i ON i.id = b.invoice_id WHERE b.id IN (g.loading_bill_id, g.transport_bill_id))
 			FROM handling_godown_issues g JOIN handling_sites s ON s.id = g.godown_id JOIN customers cu ON cu.id = g.customer_id
 			WHERE g.branch_id = $1 ORDER BY g.issue_date DESC, g.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -146,7 +154,8 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN, &x.Exempt, &x.ExemptNote, &x.PodOn, &x.PodBy)
+			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN, &x.Exempt, &x.ExemptNote, &x.PodOn, &x.PodBy,
+				&x.WhLoading, &x.WhTransport, &x.Km, &x.WhBills)
 		})
 		return err
 	})
@@ -164,6 +173,10 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		BranchID, GodownID, CustomerID, Goods, IssueDate, Quantity, TruckNo, Party, VendorOrder string
 		GoodsValue, EwayBillNo, ConsigneeGstin, EwayExempt, EwayExemptNote                      string
 		Bags                                                                                    *int
+		// Warehouse services we did on it, billed where the vendor's contract rates them: we loaded the
+		// truck, and our transport carried it to the party (over Km).
+		WhLoading, WhTransport bool
+		Km                     string
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -208,6 +221,16 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 	}
 	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
 	ew := readEway(in.GoodsValue, in.EwayBillNo, in.EwayExempt, in.EwayExemptNote, f)
+	var km *string
+	if in.WhTransport {
+		k, err := tax.ParseFixed(strings.TrimSpace(in.Km), 1)
+		if err != nil || k <= 0 || k > 99999 {
+			f["km"] = "Give the km from the warehouse to the party: our transport is billed on it."
+		} else {
+			t := tax.FormatFixed(k, 1)
+			km = &t
+		}
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -232,9 +255,10 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_godown_issues (company_id, branch_id, godown_id, customer_id, goods, issue_date, quantity, bags, truck_no, party, vendor_order, created_by,
-			goods_value, eway_bill_no, consignee_gstin, eway_exempt, eway_exempt_note)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13::numeric / 100, $14, $15, $16, $17) RETURNING id`,
-			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID, ew.value, ew.number, consignee, ew.exempt, ew.note).Scan(&id); err != nil {
+			goods_value, eway_bill_no, consignee_gstin, eway_exempt, eway_exempt_note, wh_loading, wh_transport, km)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10, $11, $12, $13::numeric / 100, $14, $15, $16, $17, $18, $19, $20::numeric) RETURNING id`,
+			q.company, branch, godown, cust, goods, day, q3(qty), in.Bags, truck, party, order, q.p.UserID, ew.value, ew.number, consignee, ew.exempt, ew.note,
+			in.WhLoading, in.WhTransport, km).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "godown_issued", "handling_godown_issue", id.String(), map[string]any{"godown": godown, "vendor": cust, "goods": goods, "quantity": q3(qty), "truck": truck})
@@ -275,6 +299,15 @@ func (h *Handler) cancelIssue(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, issue_date, cancelled_at IS NOT NULL, pod_on, eway_bill_no, created_at FROM handling_godown_issues WHERE id = $1 FOR UPDATE`, id).
 			Scan(&branch, &cust, &day, &done, &pod, &eway, &made); err != nil {
 			return err
+		}
+		var whBill *string
+		if err := tx.QueryRow(q.ctx, `SELECT i.invoice_no FROM handling_godown_issues g JOIN handling_wh_bills b ON b.id IN (g.loading_bill_id, g.transport_bill_id)
+			JOIN sales_invoices i ON i.id = b.invoice_id WHERE g.id = $1 LIMIT 1`, id).
+			Scan(&whBill); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if whBill != nil {
+			return problem(http.StatusConflict, "wh_billed", "This delivery is billed on warehouse bill "+*whBill+"; correct that bill with a credit note, the delivery stays.")
 		}
 		if pod != nil {
 			return problem(http.StatusConflict, "delivered", "The party signed for these goods on "+pod.Format("02/01/2006")+"; a delivery made cannot be cancelled. Record a return as goods found in excess.")
@@ -450,6 +483,13 @@ func (h *Handler) cancelCustodyMove(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, to_godown_id, goods, move_date, cancelled_at IS NOT NULL, eway_bill_no, created_at FROM handling_custody_moves WHERE id = $1 FOR UPDATE`, id).
 			Scan(&branch, &cust, &to, &goods, &day, &done, &eway, &made); err != nil {
 			return err
+		}
+		var claim *string
+		if err := tx.QueryRow(q.ctx, `SELECT claim_no FROM handling_claims WHERE move_id = $1 AND status <> 'cancelled'`, id).Scan(&claim); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if claim != nil {
+			return problem(http.StatusConflict, "claim_made", "Shortage claim "+*claim+" stands on this shortage; cancel the claim first.")
 		}
 		note = ewayCancelNote(eway, made)
 		if !q.branchAllowed(ResJob, authz.Approve, branch) {

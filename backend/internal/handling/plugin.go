@@ -36,7 +36,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Handling & Transporting (H&T) package's version.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // Code is the module's code in the modules table.
 const Code = "handling"
@@ -124,11 +124,21 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage-bills", h.storageBills)
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage-due", h.storageDue)
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/storage-bills", h.billStorage)
+		r.With(authz.Require(ResBill, authz.View)).Get("/warehouse", h.warehousePreview)
+		r.With(authz.Require(ResBill, authz.View)).Get("/warehouse-bills", h.warehouseBills)
+		r.With(authz.Require(ResBill, authz.Approve)).Post("/warehouse-bills", h.billWarehouse)
+		// Shortage claims: in transit or in custody, the vendor's claim and the transporter's recovery apart
+		r.With(authz.Require(ResJob, authz.View)).Get("/claims", h.listClaims)
+		r.With(authz.Require(ResJob, authz.Create)).Post("/claims", h.createClaim)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/claims/{claimID}/approve", h.approveClaim)
+		r.With(authz.Require(ResJob, authz.Approve)).Post("/claims/{claimID}/cancel", h.cancelClaim)
+		r.With(authz.Require(ResJob, authz.Approve)).Put("/claims/{claimID}/recovered", h.recoverClaim)
 		// Gang wages and truck hire: purchase bills made when a rake closes
 		r.With(authz.Require(ResLabour, authz.View)).Get("/expense-bills", h.expenseBills)
 		r.With(authz.Require(ResLabour, authz.Approve)).Post("/jobs/{jobID}/expenses", h.rakeExpenses)
 		r.With(authz.Require(ResLabour, authz.Approve)).Post("/labour/bills/{billID}/cancel", h.cancelEntry("labour"))
 		r.With(authz.Require(ResLabour, authz.Approve)).Post("/hire/bills/{billID}/cancel", h.cancelEntry("hire"))
+		r.With(authz.Require(ResLabour, authz.View)).Get("/gang-settlement", h.gangSettlement)
 		// Reports
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/jobs", h.jobRegister)
 		r.With(authz.Require(ResBill, authz.View)).Get("/reports/clients", h.clientReport)
@@ -365,11 +375,13 @@ func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (str
 	var no int
 	err := tx.QueryRow(ctx, `SELECT job_no FROM handling_jobs WHERE invoice_id = $1 OR transport_invoice_id = $1`, id).Scan(&no)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var storage bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM handling_storage_bills WHERE invoice_id = $1)`, id).Scan(&storage); err != nil || !storage {
+		var what string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT 'storage of goods held by H&T' FROM handling_storage_bills WHERE invoice_id = $1),
+			(SELECT CASE kind WHEN 'wh_loading' THEN 'H&T warehouse loading of ' ELSE 'H&T warehouse-to-party transport of ' END || deliveries || ' deliveries'
+			   FROM handling_wh_bills WHERE invoice_id = $1), '')`, id).Scan(&what); err != nil || what == "" {
 			return "", err
 		}
-		return "This invoice bills storage of goods held by H&T, so it cannot be cancelled here. Correct it with a credit note.", nil
+		return "This invoice bills " + what + ", so it cannot be cancelled here (the deliveries would stay billed). Correct it with a credit note.", nil
 	}
 	if err != nil {
 		return "", err
@@ -412,6 +424,10 @@ func duplicateField(constraint string) fieldErrors {
 		return fieldErrors{"toSiteId": "This route is already in the Distance Master."}
 	case "handling_labour_rates_key":
 		return fieldErrors{"validFrom": "This gang type already has a rate for this work, place and date."}
+	case "handling_claims_load_key":
+		return fieldErrors{"loadId": "A shortage claim is already made on this truck; cancel it to make another."}
+	case "handling_claims_move_key":
+		return fieldErrors{"moveId": "A shortage claim is already made on this shortage; cancel it to make another."}
 	case "handling_wagons_job_id_wagon_no_key":
 		return fieldErrors{"wagonNo": "This wagon is already on the rake."}
 	}

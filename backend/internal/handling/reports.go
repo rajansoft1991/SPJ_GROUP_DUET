@@ -257,34 +257,44 @@ func (h *Handler) vehicleReport(w http.ResponseWriter, r *http.Request) {
 // other services) less gang wages, truck hire, railway charges and other costs, all before tax.
 func (h *Handler) profitReport(w http.ResponseWriter, r *http.Request) {
 	type row struct {
-		ID      uuid.UUID `json:"id"`
-		No      int       `json:"no"`
-		RRNo    string    `json:"rrNo"`
-		Vendor  string    `json:"vendor"`
-		Status  string    `json:"status"`
-		Billed  string    `json:"billed"`
-		Labour  string    `json:"labour"`
-		Hire    string    `json:"hire"`
-		Railway string    `json:"railway"`
-		Other   string    `json:"other"`
-		Profit  string    `json:"profit"`
+		ID        uuid.UUID `json:"id"`
+		No        int       `json:"no"`
+		RRNo      string    `json:"rrNo"`
+		Vendor    string    `json:"vendor"`
+		Status    string    `json:"status"`
+		Billed    string    `json:"billed"`
+		Labour    string    `json:"labour"`
+		Hire      string    `json:"hire"`
+		OwnTruck  string    `json:"ownTruck"`
+		Railway   string    `json:"railway"`
+		Demurrage string    `json:"demurrage"`
+		Other     string    `json:"other"`
+		Claims    string    `json:"claims"`
+		Profit    string    `json:"profit"`
 	}
+	// Own trucks: trip costs (diesel, driver, toll, repair) of loads carried by our own trucks. Railway:
+	// demurrage and wharfage paid to the railway (recovering demurrage from the vendor is not in scope).
+	// Claims: approved transit shortage claims of the rake, the vendor's claim less the transporter's recovery.
 	h.report(w, r, ResBill, `
 		WITH x AS (
 		  SELECT j.id, j.job_no, j.rr_no, cu.name AS vendor, j.status,
 		         COALESCE(i.subtotal, 0) + COALESCE(ti.subtotal, 0) AS billed,
 		         COALESCE((SELECT sum(p.subtotal) FROM handling_labour_bills b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL), 0) AS labour,
 		         COALESCE((SELECT sum(p.subtotal) FROM handling_hire_bills b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL), 0) AS hire,
+		         COALESCE((SELECT sum(p.subtotal) FROM handling_job_expenses b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL AND b.load_id IS NOT NULL), 0) AS own_truck,
 		         COALESCE((SELECT sum(p.subtotal) FROM handling_railway_charges b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL), 0) AS railway,
-		         COALESCE((SELECT sum(p.subtotal) FROM handling_job_expenses b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL), 0) AS other
+		         COALESCE((SELECT sum(p.subtotal) FROM handling_railway_charges b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL AND b.kind = 'demurrage'), 0) AS demurrage,
+		         COALESCE((SELECT sum(p.subtotal) FROM handling_job_expenses b JOIN purchase_bills p ON p.id = b.purchase_bill_id WHERE b.job_id = j.id AND b.cancelled_at IS NULL AND b.load_id IS NULL), 0) AS other,
+		         COALESCE((SELECT sum(c.vendor_amount - c.recovery_amount) FROM handling_claims c WHERE c.job_id = j.id AND c.status = 'approved'), 0) AS claims
 		    FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
 		    LEFT JOIN sales_invoices i ON i.id = j.invoice_id LEFT JOIN sales_invoices ti ON ti.id = j.transport_invoice_id
 		   WHERE j.branch_id = $1 AND (j.placed_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2 AND $3 AND j.status <> 'cancelled')
-		SELECT id, job_no, rr_no, vendor, status, billed::text, labour::text, hire::text, railway::text, other::text, (billed - labour - hire - railway - other)::text
+		SELECT id, job_no, rr_no, vendor, status, billed::text, labour::text, hire::text, own_truck::text, railway::text, demurrage::text, other::text, claims::text,
+		       (billed - labour - hire - own_truck - railway - other - claims)::text
 		  FROM x ORDER BY job_no`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Vendor, &x.Status, &x.Billed, &x.Labour, &x.Hire, &x.Railway, &x.Other, &x.Profit)
+			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Vendor, &x.Status, &x.Billed, &x.Labour, &x.Hire, &x.OwnTruck, &x.Railway, &x.Demurrage, &x.Other, &x.Claims, &x.Profit)
 		})
 	})
 }

@@ -379,7 +379,9 @@
   "handling_job_extras": "sales",
   "handling_storage_bills": "sales",
   "handling_custody_moves": "sales",
-  "handling_job_rates": "sales"
+  "handling_job_rates": "sales",
+  "handling_wh_bills": "sales",
+  "handling_claims": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -1619,6 +1621,7 @@
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
+    "accounts",
     "journal_entries"
    ]
   },
@@ -1918,6 +1921,15 @@
    "via": "H&T (local demo): the company's e-way bill limit for trucks and deliveries",
    "tables": [
     "ewaybill_settings"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "accounting",
+   "via": "H&T (local demo): gang weekly settlement lists the Common payments allocated to each gang wage bill",
+   "tables": [
+    "payment_allocations",
+    "payments"
    ]
   }
  ],

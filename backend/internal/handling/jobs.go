@@ -103,17 +103,19 @@ type extraView struct {
 }
 
 type expenseView struct {
-	ID          uuid.UUID `json:"id"`
-	Date        string    `json:"date"`
-	Party       string    `json:"party"`
-	Item        string    `json:"item"`
-	Description string    `json:"description"`
-	Quantity    string    `json:"quantity"`
-	Rate        string    `json:"rate"`
-	Amount      string    `json:"amount"`
-	BillNo      *string   `json:"purchaseBillNo"`
-	EntryNo     string    `json:"entryNo"`
-	Cancelled   *string   `json:"cancelReason"`
+	ID          uuid.UUID  `json:"id"`
+	Date        string     `json:"date"`
+	Party       string     `json:"party"`
+	Item        string     `json:"item"`
+	Description string     `json:"description"`
+	Quantity    string     `json:"quantity"`
+	Rate        string     `json:"rate"`
+	Amount      string     `json:"amount"`
+	BillNo      *string    `json:"purchaseBillNo"`
+	EntryNo     string     `json:"entryNo"`
+	Cancelled   *string    `json:"cancelReason"`
+	LoadID      *uuid.UUID `json:"loadId"`   // an own truck's trip cost
+	CostKind    *string    `json:"costKind"` // diesel, driver, toll, repair, other
 }
 
 // goodsPosition is where one kind of goods of the rake stands (MT).
@@ -502,7 +504,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	}
 	// Other costs of the rake, each a bill to its party.
 	rows, err = tx.Query(q.ctx, `SELECT e.id, e.expense_date::text, sp.code || ' ' || sp.name, i.name, e.description, trim_scale(e.quantity)::text, e.rate::text, e.amount::text,
-		p.bill_no, e.entry_no, e.cancel_reason, CASE WHEN e.cancelled_at IS NULL THEN (e.amount * 100)::bigint ELSE 0 END
+		p.bill_no, e.entry_no, e.cancel_reason, CASE WHEN e.cancelled_at IS NULL THEN (e.amount * 100)::bigint ELSE 0 END, e.load_id, e.cost_kind
 		FROM handling_job_expenses e JOIN suppliers sp ON sp.id = e.supplier_id JOIN items i ON i.id = e.item_id JOIN purchase_bills p ON p.id = e.purchase_bill_id
 		WHERE e.job_id = $1 ORDER BY e.expense_date, e.created_at`, id)
 	if err != nil {
@@ -512,7 +514,7 @@ func loadJob(q *req, tx pgx.Tx, id uuid.UUID) (*jobView, error) {
 	for rows.Next() {
 		var x expenseView
 		var p int64
-		if err := rows.Scan(&x.ID, &x.Date, &x.Party, &x.Item, &x.Description, &x.Quantity, &x.Rate, &x.Amount, &x.BillNo, &x.EntryNo, &x.Cancelled, &p); err != nil {
+		if err := rows.Scan(&x.ID, &x.Date, &x.Party, &x.Item, &x.Description, &x.Quantity, &x.Rate, &x.Amount, &x.BillNo, &x.EntryNo, &x.Cancelled, &p, &x.LoadID, &x.CostKind); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1285,6 +1287,14 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 				note = ewayCancelNote(eway, made)
 				if day == nil {
 					godown = nil
+				}
+				var linked string
+				if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT 'trip cost ' || entry_no FROM handling_job_expenses WHERE load_id = $1 AND cancelled_at IS NULL LIMIT 1),
+					(SELECT 'shortage claim ' || claim_no FROM handling_claims WHERE load_id = $1 AND status <> 'cancelled' LIMIT 1), '')`, eid).Scan(&linked); err != nil {
+					return err
+				}
+				if linked != "" {
+					return problem(http.StatusConflict, "load_linked", "This truck load has "+linked+"; cancel it first.")
 				}
 			}
 			tag, err := tx.Exec(q.ctx, sql, eid, id)

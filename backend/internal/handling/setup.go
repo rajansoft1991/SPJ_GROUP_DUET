@@ -362,9 +362,9 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 		f["name"] = "Give the service a name of up to 80 characters."
 	}
 	switch in.Kind {
-	case "direct", "indirect", "transport", "storage", "other":
+	case "direct", "indirect", "transport", "storage", "other", "wh_loading", "wh_transport":
 	default:
-		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport, storage in custody or another service."
+		f["kind"] = "Choose what it is billed on: direct unloading, indirect unloading, transport, storage in custody, warehouse loading, warehouse-to-party transport or another service."
 	}
 	item, err := uuid.Parse(in.ItemID)
 	if err != nil {
@@ -675,6 +675,10 @@ func saveRates(q *req, tx pgx.Tx, contract uuid.UUID, rates []rate) error {
 			return fieldErrors{"rates": "Transport is billed a tonne (MT), a tonne-km, a bag or a trip."}
 		case kind == "storage" && x.basis != "MTDAY" && x.basis != "MTMONTH":
 			return fieldErrors{"rates": "Storage is billed a tonne a day or a tonne a month."}
+		case kind == "wh_loading" && x.basis != "MT" && x.basis != "BAG":
+			return fieldErrors{"rates": "Warehouse loading is billed a tonne (MT) or a bag."}
+		case kind == "wh_transport" && x.basis != "MT" && x.basis != "MTKM" && x.basis != "BAG" && x.basis != "TRIP":
+			return fieldErrors{"rates": "Warehouse-to-party transport is billed a tonne (MT), a tonne-km, a bag or a trip."}
 		case kind == "other" && x.basis != "MT" && x.basis != "BAG" && x.basis != "TRIP" && x.basis != "NOS":
 			return fieldErrors{"rates": "Another service is billed a tonne (MT), a bag, a trip or a unit (NOS)."}
 		}
