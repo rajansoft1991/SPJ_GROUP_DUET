@@ -35,6 +35,8 @@ type Setup = {
   agreements: { id: string; branchId: string; principalId: string; validFrom: string; receiptRate: string; dispatchRate: string; itemName: string }[];
   customers: { id: string; code: string; name: string }[];
   serviceItems: { id: string; code: string; name: string; hsn: string | null }[];
+  staff?: { id: string; name: string; email: string }[];
+  godownStaff?: { godownId: string; userId: string }[];
 };
 type GatePass = {
   id: string; gpNo: string; gpDate: string; branchId: string; status: string; orderId: string; orderNo: string; principal: string; party: string; product: string;
@@ -87,6 +89,45 @@ function BranchPick({ value, onChange }: { value: string; onChange: (v: string) 
           {company.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </Select>
       </Field>
+    </div>
+  );
+}
+
+/** The four business defaults of this demo are Duet's, not approved: shown where they apply. */
+function DemoDefaults() {
+  return (
+    <p className="mb-2 rounded border border-dashed px-2 py-1 text-xs text-muted-foreground" data-demo-defaults>
+      Demo only, pending Rajan&apos;s approval: (1) the fee is a tonne received and a tonne dispatched, dispatch counted on lifting
+      certificates, no godown rent; (2) vouchers may be backdated to their order or gate pass date, with the stock checked on that
+      date and every later day; (3) a gate pass closes short only when its lifting certificates and packing slips are equal, the rest
+      going back to the order; (4) a book adjustment needs the same approve right as a count adjustment. Voucher codes WR, GP, LC, PK
+      and WA are demo codes.
+    </p>
+  );
+}
+
+/** Who works a godown: a manager (masters right) works every godown; anyone else only the godowns assigned here. */
+function GodownStaff({ godownId, staff, assigned, edit }: { godownId: string; staff: { id: string; name: string; email: string }[]; assigned: string[]; edit: boolean }) {
+  const { call, refresh } = useCNFCall();
+  const [open, setOpen] = useState(false);
+  const [pick, setPick] = useState<string[]>(assigned);
+  const save = useMutation({ mutationFn: () => call(`godowns/${godownId}/staff`, "PUT", { userIds: pick }), onSuccess: () => { setOpen(false); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  const names = staff.filter((u) => assigned.includes(u.id)).map((u) => u.name);
+  return (
+    <div className="ml-4 text-xs text-muted-foreground">
+      Staff: {names.length ? names.join(", ") : "none (managers only)"}
+      {edit && !open && <Button size="sm" variant="ghost" className="ml-1 h-6 px-2 text-xs" onClick={() => { setPick(assigned); setOpen(true); }}>Change</Button>}
+      {open && (
+        <div className="mt-1 space-y-1">
+          {staff.map((u) => (
+            <label key={u.id} className="flex items-center gap-2">
+              <input type="checkbox" checked={pick.includes(u.id)} onChange={(e) => setPick(e.target.checked ? [...pick, u.id] : pick.filter((x) => x !== u.id))} />
+              {u.name} <span>({u.email})</span>
+            </label>
+          ))}
+          <Button size="sm" className="h-7" loading={save.isPending} onClick={() => save.mutate()}>Save staff</Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -201,7 +242,8 @@ export function CNFSetupView() {
   const post = (path: string) => (body: Row) => call(path, "POST", body);
   return (
     <div className="space-y-4">
-      <PageHeader title="Warehouse masters" description="Principals whose goods we keep, our godowns, their products and parties, and our handling fee." />
+      <PageHeader title="Warehouse masters" description="Principals whose goods we keep, our godowns and who works each, their products and parties, and our handling fee." />
+      <DemoDefaults />
       <Loaded query={q}>
         {(d) => {
           const principals = d.principals.filter((p) => p.active).map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` }));
@@ -221,7 +263,9 @@ export function CNFSetupView() {
               </Card>
               <Card className="p-3" id="godowns">
                 <h2 className="mb-2 font-medium">Godowns</h2>
-                <ul className="space-y-1 text-sm">{d.godowns.map((g) => <li key={g.id}>{bname(g.branchId)} · {g.code} · {g.name}{g.capacityMt ? ` · ${g.capacityMt} MT` : ""}<ActiveToggle kind="godowns" id={g.id} active={g.active} edit={edit} /></li>)}</ul>
+                <p className="mb-2 text-xs text-muted-foreground">A gate or stock clerk sees and enters only the godowns they are assigned to; a warehouse manager works every godown of the branch.</p>
+                <ul className="space-y-1 text-sm">{d.godowns.map((g) => <li key={g.id}>{bname(g.branchId)} · {g.code} · {g.name}{g.capacityMt ? ` · ${g.capacityMt} MT` : ""}<ActiveToggle kind="godowns" id={g.id} active={g.active} edit={edit} />
+                  <GodownStaff godownId={g.id} staff={d.staff ?? []} assigned={(d.godownStaff ?? []).filter((x) => x.godownId === g.id).map((x) => x.userId)} edit={edit} /></li>)}</ul>
                 {create && <QuickForm id="cg" button="Add godown" submit={post("godowns")} onDone={refresh} fields={[
                   { name: "branchId", label: "Branch", type: "select", options: branches }, { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
                   { name: "capacityMt", label: "Capacity (MT, optional)", type: "number" },
@@ -585,7 +629,7 @@ export function CNFStockView() {
       </div>
       <Loaded query={q}>
         {(d) => <Rows rows={d.lines} empty="No stock on this day." cols={[["godown", "Godown"], ["principal", "Principal"], ["product", "Product"], ["received", "Received"], ["lifted", "LC out"],
-          ["packed", "Packing slips out"], ["bookAdj", "Book adj"], ["physAdj", "Count adj"], ["book", "Book stock"], ["physical", "Physical stock"], ["difference", "Difference"]]} />}
+          ["packed", "Packing slips out"], ["bookAdj", "Book adj"], ["physAdj", "Count adj"], ["book", "Book MT"], ["bookBags", "Book bags"], ["physical", "Physical MT"], ["physBags", "Physical bags"], ["difference", "Difference MT"]]} />}
       </Loaded>
     </div>
   );
@@ -650,7 +694,8 @@ export function CNFBillsView() {
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
-      <PageHeader title="Handling fee bills" description="Our fee to a principal for a period: receipts at the receipt fee, lifting certificates at the dispatch fee, as a GST sales invoice. Each entry is billed once." />
+      <PageHeader title="Handling fee bills" description="Our fee to a principal for a period: receipts at the receipt fee, lifting certificates at the dispatch fee, each at the fee in force on its own date, as a GST sales invoice. Each entry is billed once." />
+      <DemoDefaults />
       <div className="flex flex-wrap items-end gap-3">
         <BranchPick value={branch} onChange={setBranch} />
         <PrincipalPick value={principal} onChange={setPrincipal} options={ch.principals} />

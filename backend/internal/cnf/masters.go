@@ -306,9 +306,13 @@ func (h *Handler) masterLists(w http.ResponseWriter, r *http.Request, resources 
 				FROM cnf_agreements a JOIN items i ON i.id = a.item_id WHERE a.company_id = $1 ORDER BY a.valid_from DESC`},
 			{"customers", `SELECT id, code, name FROM customers WHERE company_id = $1 AND is_active ORDER BY name`},
 			{"serviceItems", `SELECT id, code, name, hsn_code AS hsn FROM items WHERE company_id = $1 AND kind = 'service' AND is_active ORDER BY name`},
+			{"staff", `SELECT DISTINCT u.id, u.full_name AS name, u.email FROM users u JOIN role_assignments ra ON ra.user_id = u.id
+				WHERE (ra.company_id = $1 OR ra.branch_id IN (SELECT id FROM branches WHERE company_id = $1)) AND u.is_super_admin = false ORDER BY u.full_name`},
+			{"godownStaff", `SELECT godown_id AS "godownId", user_id AS "userId" FROM cnf_godown_staff WHERE company_id = $1`},
 		}
 		if !full { // agreements, customers and service items are for the masters page only
 			lists = lists[:5]
+			lists[1].sql = `SELECT id, code, name, is_active AS active FROM cnf_principals WHERE company_id = $1 ORDER BY code`
 		}
 		for _, l := range lists {
 			rows, err := tx.Query(q.ctx, l.sql, q.company)
@@ -321,6 +325,19 @@ func (h *Handler) masterLists(w http.ResponseWriter, r *http.Request, resources 
 			}
 			if v == nil {
 				v = []map[string]any{}
+			}
+			if !full && l.key == "godowns" { // only the godowns the user works
+				vis, err := visible(q, tx)
+				if err != nil {
+					return err
+				}
+				keep := []map[string]any{}
+				for _, g := range v {
+					if id, err := uuid.Parse(fmtVal(g["id"])); err == nil && vis[id] {
+						keep = append(keep, g)
+					}
+				}
+				v = keep
 			}
 			out[l.key] = v
 		}

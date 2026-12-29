@@ -49,6 +49,19 @@ CREATE TABLE cnf_godowns (
 );
 CREATE UNIQUE INDEX cnf_godowns_code_key ON cnf_godowns (branch_id, upper(code));
 
+-- Staff assigned to a godown. A warehouse manager (the right to edit the masters at the branch) works every
+-- godown there; anyone else works only the godowns assigned to them.
+CREATE TABLE cnf_godown_staff (
+  godown_id  uuid NOT NULL REFERENCES cnf_godowns(id),
+  user_id    uuid NOT NULL REFERENCES users(id),
+  company_id uuid NOT NULL REFERENCES companies(id),
+  branch_id  uuid NOT NULL,
+  created_by uuid REFERENCES users(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (godown_id, user_id),
+  FOREIGN KEY (godown_id, branch_id) REFERENCES cnf_godowns (id, branch_id)
+);
+
 -- A principal's product as the principal names it, with its bag weight.
 CREATE TABLE cnf_products (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -277,7 +290,7 @@ CREATE UNIQUE INDEX cnf_adjustments_no_key ON cnf_adjustments (company_id, adj_n
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['cnf_principals', 'cnf_godowns', 'cnf_products', 'cnf_parties', 'cnf_agreements', 'cnf_bills', 'cnf_receipts', 'cnf_orders',
+  FOREACH t IN ARRAY ARRAY['cnf_principals', 'cnf_godowns', 'cnf_godown_staff', 'cnf_products', 'cnf_parties', 'cnf_agreements', 'cnf_bills', 'cnf_receipts', 'cnf_orders',
                            'cnf_gate_passes', 'cnf_liftings', 'cnf_packing_slips', 'cnf_adjustments'] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -286,7 +299,7 @@ BEGIN
       WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))$p$, t);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO erp_app', t);
   END LOOP;
-  FOREACH t IN ARRAY ARRAY['cnf_godowns', 'cnf_agreements', 'cnf_bills', 'cnf_receipts', 'cnf_orders', 'cnf_gate_passes', 'cnf_liftings', 'cnf_packing_slips', 'cnf_adjustments'] LOOP
+  FOREACH t IN ARRAY ARRAY['cnf_godowns', 'cnf_godown_staff', 'cnf_agreements', 'cnf_bills', 'cnf_receipts', 'cnf_orders', 'cnf_gate_passes', 'cnf_liftings', 'cnf_packing_slips', 'cnf_adjustments'] LOOP
     EXECUTE format($p$CREATE POLICY branch_limit ON %I AS RESTRICTIVE
       USING (NULLIF(current_setting('app.branch_ids', true), '') IS NULL OR branch_id = ANY (NULLIF(current_setting('app.branch_ids', true), '')::uuid[]))$p$, t);
   END LOOP;
@@ -294,7 +307,7 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
-DROP TABLE cnf_adjustments, cnf_packing_slips, cnf_liftings, cnf_gate_passes, cnf_orders, cnf_receipts, cnf_bills, cnf_agreements, cnf_parties, cnf_products, cnf_godowns, cnf_principals;
+DROP TABLE cnf_godown_staff, cnf_adjustments, cnf_packing_slips, cnf_liftings, cnf_gate_passes, cnf_orders, cnf_receipts, cnf_bills, cnf_agreements, cnf_parties, cnf_products, cnf_godowns, cnf_principals;
 DELETE FROM role_permissions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'cnf.%');
 DELETE FROM user_permission_overrides WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'cnf.%');
 DELETE FROM resource_actions WHERE resource_id IN (SELECT id FROM resources WHERE code LIKE 'cnf.%');

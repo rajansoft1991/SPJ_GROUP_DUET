@@ -27,8 +27,8 @@ import (
 // every unbilled entry up to its last day, and the preview counts the late ones.
 
 type feeLine struct {
-	Kind      string `json:"kind"` // receipt or dispatch
-	Agreement uuid.UUID
+	Kind      string    `json:"kind"` // receipt or dispatch
+	Agreement uuid.UUID `json:"-"`
 	item      uuid.UUID
 	ValidFrom string `json:"agreementFrom"`
 	Quantity  string `json:"quantity"`

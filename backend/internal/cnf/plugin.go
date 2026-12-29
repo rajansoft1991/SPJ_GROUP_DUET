@@ -83,6 +83,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/parties", h.createParty)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/agreements", h.createAgreement)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/masters/{kind}/{id}/active", h.setActive)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/godowns/{id}/staff", h.setStaff)
 		r.With(requireAny(ResSetup, ResOrder, ResStock, ResBill)).Get("/choices", h.choices)
 		// Stock in
 		r.With(authz.Require(ResStock, authz.View)).Get("/receipts", h.listReceipts)

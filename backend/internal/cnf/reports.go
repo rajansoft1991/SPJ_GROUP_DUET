@@ -83,6 +83,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, res, sql string, 
 	}
 	var out []map[string]any
 	err := h.tx(q, res, authz.View, func(tx pgx.Tx) error {
+		if col := alias["vis"]; col != "" { // only the godowns the user works
+			ids, err := visibleList(q, tx)
+			if err != nil {
+				return err
+			}
+			f.add(col+" = ANY(?)", ids)
+		}
 		rows, err := tx.Query(q.ctx, strings.Replace(sql, "/*where*/", f.where(), 1), f.args...)
 		if err != nil {
 			return err
@@ -107,16 +114,16 @@ func (h *Handler) listReceipts(w http.ResponseWriter, r *http.Request) {
 		x.cancelled_at IS NOT NULL AS cancelled, x.cancel_reason AS "cancelReason"
 		FROM cnf_receipts x JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_godowns g ON g.id = x.godown_id JOIN cnf_products pr ON pr.id = x.product_id
 		WHERE true /*where*/ ORDER BY x.receipt_date DESC, x.created_at DESC LIMIT 500`,
-		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "x.principal_id", "date": "x.receipt_date"}, nil)
+		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "x.principal_id", "date": "x.receipt_date", "vis": "x.godown_id"}, nil)
 }
 
 const orderCols = `x.id, x.order_no AS "orderNo", to_char(x.order_date, 'YYYY-MM-DD') AS "orderDate", x.branch_id AS "branchId", x.status,
 		x.principal_id AS "principalId", p.name AS principal, pa.name AS party, pa.place, x.product_id AS "productId", pr.name AS product,
 		x.quantity::text AS quantity, x.bags, to_char(x.valid_till, 'YYYY-MM-DD') AS "validTill", x.close_reason AS "closeReason",
 		(SELECT COALESCE(sum(CASE WHEN gp.status = 'short' THEN (SELECT COALESCE(sum(quantity), 0) FROM cnf_liftings WHERE gate_pass_id = gp.id AND cancelled_at IS NULL) ELSE gp.quantity END), 0)
-		   FROM cnf_gate_passes gp WHERE gp.order_id = x.id AND gp.status <> 'cancelled')::text AS issued,
-		(SELECT COALESCE(sum(l.quantity), 0) FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id WHERE gp.order_id = x.id AND l.cancelled_at IS NULL)::text AS lifted,
-		(SELECT COALESCE(sum(s.quantity), 0) FROM cnf_packing_slips s JOIN cnf_gate_passes gp ON gp.id = s.gate_pass_id WHERE gp.order_id = x.id AND s.cancelled_at IS NULL)::text AS packed
+		   FROM cnf_gate_passes gp WHERE gp.order_id = x.id AND gp.status <> 'cancelled')::numeric(16,3)::text AS issued,
+		(SELECT COALESCE(sum(l.quantity), 0) FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id WHERE gp.order_id = x.id AND l.cancelled_at IS NULL)::numeric(16,3)::text AS lifted,
+		(SELECT COALESCE(sum(s.quantity), 0) FROM cnf_packing_slips s JOIN cnf_gate_passes gp ON gp.id = s.gate_pass_id WHERE gp.order_id = x.id AND s.cancelled_at IS NULL)::numeric(16,3)::text AS packed
 		FROM cnf_orders x JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_parties pa ON pa.id = x.party_id JOIN cnf_products pr ON pr.id = x.product_id`
 
 func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
@@ -132,14 +139,14 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 const gpCols = `x.id, x.gp_no AS "gpNo", to_char(x.gp_date, 'YYYY-MM-DD') AS "gpDate", x.branch_id AS "branchId", x.status, x.order_id AS "orderId",
 		o.order_no AS "orderNo", p.name AS principal, pa.name AS party, pr.name AS product, g.name AS godown, x.godown_id AS "godownId",
 		x.truck_no AS "truckNo", x.driver, x.quantity::text AS quantity, x.bags, x.close_reason AS "closeReason",
-		(SELECT COALESCE(sum(quantity), 0) FROM cnf_liftings WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::text AS lifted,
-		(SELECT COALESCE(sum(quantity), 0) FROM cnf_packing_slips WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::text AS packed
+		(SELECT COALESCE(sum(quantity), 0) FROM cnf_liftings WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::numeric(16,3)::text AS lifted,
+		(SELECT COALESCE(sum(quantity), 0) FROM cnf_packing_slips WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::numeric(16,3)::text AS packed
 		FROM cnf_gate_passes x JOIN cnf_orders o ON o.id = x.order_id JOIN cnf_principals p ON p.id = o.principal_id
 		JOIN cnf_parties pa ON pa.id = o.party_id JOIN cnf_products pr ON pr.id = o.product_id JOIN cnf_godowns g ON g.id = x.godown_id`
 
 func (h *Handler) listGatePasses(w http.ResponseWriter, r *http.Request) {
 	h.list(w, r, ResOrder, `SELECT `+gpCols+` WHERE true /*where*/ ORDER BY x.gp_date DESC, x.created_at DESC LIMIT 500`,
-		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "o.principal_id", "date": "x.gp_date"}, func(f *filter) error {
+		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "o.principal_id", "date": "x.gp_date", "vis": "x.godown_id"}, func(f *filter) error {
 			if s := r.URL.Query().Get("status"); s != "" {
 				f.add("x.status = ?", s)
 			}
@@ -156,7 +163,11 @@ func (h *Handler) listGatePasses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 	h.detail(w, r, ResOrder, `SELECT `+orderCols+` WHERE x.id = $1`, func(q *req, tx pgx.Tx, id uuid.UUID, out map[string]any) error {
-		rows, err := tx.Query(q.ctx, `SELECT `+gpCols+` WHERE x.order_id = $1 ORDER BY x.gp_date, x.created_at`, id)
+		ids, err := visibleList(q, tx)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `SELECT `+gpCols+` WHERE x.order_id = $1 AND x.godown_id = ANY($2) ORDER BY x.gp_date, x.created_at`, id, ids)
 		if err != nil {
 			return err
 		}
@@ -167,6 +178,10 @@ func (h *Handler) getOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getGatePass(w http.ResponseWriter, r *http.Request) {
 	h.detail(w, r, ResOrder, `SELECT `+gpCols+` WHERE x.id = $1`, func(q *req, tx pgx.Tx, id uuid.UUID, out map[string]any) error {
+		g, _ := uuid.Parse(fmtVal(out["godownId"]))
+		if err := mayWork(q, tx, g); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT id, lc_no AS no, to_char(lc_date, 'YYYY-MM-DD') AS date, quantity::text AS quantity, bags, invoice_no AS "invoiceNo",
 			eway_bill_no AS "ewayBillNo", bill_id IS NOT NULL AS billed, cancelled_at IS NOT NULL AS cancelled, cancel_reason AS "cancelReason"
 			FROM cnf_liftings WHERE gate_pass_id = $1 ORDER BY lc_date, created_at`, id)
@@ -185,6 +200,13 @@ func (h *Handler) getGatePass(w http.ResponseWriter, r *http.Request) {
 		out["packingSlips"], err = collect(rows)
 		return err
 	})
+}
+
+func fmtVal(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }
 
 func collect(rows pgx.Rows) ([]map[string]any, error) {
@@ -251,7 +273,7 @@ func (h *Handler) listAdjustments(w http.ResponseWriter, r *http.Request) {
 		FROM cnf_adjustments x JOIN cnf_godowns g ON g.id = x.godown_id JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_products pr ON pr.id = x.product_id
 		LEFT JOIN users u ON u.id = x.created_by
 		WHERE true /*where*/ ORDER BY x.adj_date DESC, x.created_at DESC LIMIT 500`,
-		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "x.principal_id", "date": "x.adj_date"}, nil)
+		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "principal": "x.principal_id", "date": "x.adj_date", "vis": "x.godown_id"}, nil)
 }
 
 // stockStatement: each godown, principal and product as on a day: received, lifting certificates,
@@ -276,10 +298,15 @@ func (h *Handler) stockStatement(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []map[string]any
 	err := h.tx(q, ResStock, authz.View, func(tx pgx.Tx) error {
+		ids, err := visibleList(q, tx)
+		if err != nil {
+			return err
+		}
+		f.add("s.godown_id = ANY(?)", ids)
 		rows, err := tx.Query(q.ctx, `SELECT b.code AS branch, g.code AS "godownCode", g.name AS godown, p.name AS principal, pr.name AS product, pr.bag_kg::text AS "bagKg",
 			s.received::text AS received, s.lifted::text AS lifted, s.packed::text AS packed, s.book_adj::text AS "bookAdj", s.phys_adj::text AS "physAdj",
 			s.book::text AS book, s.physical::text AS physical, (s.physical - s.book)::text AS difference,
-			s.received_bags AS "receivedBags", s.lifted_bags AS "liftedBags", s.packed_bags AS "packedBags"
+			s.received_bags AS "receivedBags", s.lifted_bags AS "liftedBags", s.packed_bags AS "packedBags", s.book_bags AS "bookBags", s.phys_bags AS "physBags"
 			FROM (`+balanceUpTo("$2")+`) s JOIN branches b ON b.id = s.branch_id JOIN cnf_godowns g ON g.id = s.godown_id
 			JOIN cnf_principals p ON p.id = s.principal_id JOIN cnf_products pr ON pr.id = s.product_id
 			WHERE true`+f.where()+` ORDER BY b.code, g.code, p.code, pr.code`, f.args...)
@@ -311,6 +338,11 @@ func (h *Handler) reconciliation(w http.ResponseWriter, r *http.Request) {
 	pending := r.URL.Query().Get("pending") // "", "physical" or "lc"
 	out := map[string]any{}
 	err := h.tx(q, ResStock, authz.View, func(tx pgx.Tx) error {
+		ids, err := visibleList(q, tx)
+		if err != nil {
+			return err
+		}
+		f.add("x.godown_id = ANY(?)", ids)
 		cond := `(t.lifted <> t.packed)`
 		switch pending {
 		case "physical":
@@ -345,6 +377,7 @@ func (h *Handler) reconciliation(w http.ResponseWriter, r *http.Request) {
 		if err := common(r, g, map[string]string{"branch": "s.branch_id", "godown": "s.godown_id", "principal": "s.principal_id"}); err != nil {
 			return err
 		}
+		g.add("s.godown_id = ANY(?)", ids)
 		rows, err = tx.Query(q.ctx, `SELECT g.name AS godown, p.name AS principal, pr.name AS product,
 			s.book::text AS book, s.physical::text AS physical, (s.physical - s.book)::text AS difference,
 			(s.lifted - s.packed)::text AS "byGatePasses", (s.phys_adj - s.book_adj)::text AS "byAdjustments"
@@ -367,21 +400,21 @@ func (h *Handler) reconciliation(w http.ResponseWriter, r *http.Request) {
 // certificates, packing slips and adjustments, each with its number and quantity.
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	h.list(w, r, ResStock, `SELECT x.kind, x.id, x.no, to_char(x.day, 'YYYY-MM-DD') AS day, x.quantity, x.detail, x.cancelled FROM (
-		SELECT x.company_id, x.branch_id, 'Stock receipt' AS kind, x.id, x.receipt_no AS no, x.receipt_date AS day, x.quantity::text AS quantity,
+		SELECT x.company_id, x.branch_id, x.godown_id, 'Stock receipt' AS kind, x.id, x.receipt_no AS no, x.receipt_date AS day, x.quantity::text AS quantity,
 		       p.name || ' / ' || pr.name AS detail, x.cancelled_at IS NOT NULL AS cancelled
 		  FROM cnf_receipts x JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_products pr ON pr.id = x.product_id
 		UNION ALL
-		SELECT x.company_id, x.branch_id, 'Gate pass', x.id, x.gp_no, x.gp_date, x.quantity::text, o.order_no || ', truck ' || x.truck_no, x.status = 'cancelled'
+		SELECT x.company_id, x.branch_id, x.godown_id, 'Gate pass', x.id, x.gp_no, x.gp_date, x.quantity::text, o.order_no || ', truck ' || x.truck_no, x.status = 'cancelled'
 		  FROM cnf_gate_passes x JOIN cnf_orders o ON o.id = x.order_id
 		UNION ALL
-		SELECT x.company_id, x.branch_id, 'Lifting certificate', x.id, x.lc_no, x.lc_date, x.quantity::text, gp.gp_no, x.cancelled_at IS NOT NULL
+		SELECT x.company_id, x.branch_id, gp.godown_id, 'Lifting certificate', x.id, x.lc_no, x.lc_date, x.quantity::text, gp.gp_no, x.cancelled_at IS NOT NULL
 		  FROM cnf_liftings x JOIN cnf_gate_passes gp ON gp.id = x.gate_pass_id
 		UNION ALL
-		SELECT x.company_id, x.branch_id, 'Packing slip', x.id, x.ps_no, x.ps_date, x.quantity::text, gp.gp_no, x.cancelled_at IS NOT NULL
+		SELECT x.company_id, x.branch_id, gp.godown_id, 'Packing slip', x.id, x.ps_no, x.ps_date, x.quantity::text, gp.gp_no, x.cancelled_at IS NOT NULL
 		  FROM cnf_packing_slips x JOIN cnf_gate_passes gp ON gp.id = x.gate_pass_id
 		UNION ALL
-		SELECT x.company_id, x.branch_id, 'Stock adjustment', x.id, x.adj_no, x.adj_date, x.quantity::text, x.side || ' ' || x.kind || ': ' || x.reason, x.cancelled_at IS NOT NULL
+		SELECT x.company_id, x.branch_id, x.godown_id, 'Stock adjustment', x.id, x.adj_no, x.adj_date, x.quantity::text, x.side || ' ' || x.kind || ': ' || x.reason, x.cancelled_at IS NOT NULL
 		  FROM cnf_adjustments x
 	) x WHERE true /*where*/ ORDER BY x.day DESC, x.no DESC LIMIT 1000`,
-		map[string]string{"branch": "x.branch_id", "date": "x.day"}, nil)
+		map[string]string{"branch": "x.branch_id", "godown": "x.godown_id", "date": "x.day", "vis": "x.godown_id"}, nil)
 }

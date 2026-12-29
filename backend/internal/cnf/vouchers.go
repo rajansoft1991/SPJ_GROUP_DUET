@@ -108,6 +108,9 @@ func checkGodown(q *req, tx pgx.Tx, godown, branch uuid.UUID, field string) erro
 	if err := tx.QueryRow(q.ctx, `SELECT branch_id, is_active FROM cnf_godowns WHERE id = $1`, godown).Scan(&b, &active); err != nil || b != branch || !active {
 		return fieldErrors{field: "Choose an active godown of this branch."}
 	}
+	if err := mayWork(q, tx, godown); err != nil {
+		return fieldErrors{field: "Choose a godown you are assigned to."}
+	}
 	return nil
 }
 
@@ -156,12 +159,16 @@ func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
 		var cancelled *time.Time
 		var billed *uuid.UUID
 		var rday time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id, receipt_date FROM cnf_receipts WHERE id = $1`, id).
-			Scan(&branch, &godown, &product, &no, &qtyT, &cancelled, &billed, &rday); err != nil {
+		var rbags *int
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id, receipt_date, bags FROM cnf_receipts WHERE id = $1`, id).
+			Scan(&branch, &godown, &product, &no, &qtyT, &cancelled, &billed, &rday, &rbags); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Approve, branch) {
 			return errNoAccess
+		}
+		if err := mayWork(q, tx, godown); err != nil {
+			return err
 		}
 		if cancelled != nil {
 			return problem(http.StatusConflict, "already_cancelled", "This receipt is already cancelled.")
@@ -181,6 +188,19 @@ func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		qty := mustQty(qtyT)
+		if rbags != nil {
+			bb, err := minBagsFrom(q, tx, godown, product, "book", rday)
+			if err != nil {
+				return err
+			}
+			pb, err := minBagsFrom(q, tx, godown, product, "physical", rday)
+			if err != nil {
+				return err
+			}
+			if int64(*rbags) > bb || int64(*rbags) > pb {
+				return problem(http.StatusConflict, "stock_used", fmt.Sprintf("Part of this receipt's bags have already gone out (lowest since it: book %d, physical %d bags; receipt %d bags).", bb, pb, *rbags))
+			}
+		}
 		if book < qty || phys < qty {
 			return problem(http.StatusConflict, "stock_used",
 				"Part of this receipt has already gone out (lowest book stock since it "+q3(book)+" MT, physical "+q3(phys)+" MT, receipt "+q3(qty)+" MT). Cancel the lifting certificates or packing slips after it first, or record a stock adjustment.")
@@ -417,6 +437,9 @@ func lockGatePass(q *req, tx pgx.Tx, id uuid.UUID) (gpRow, error) {
 		FROM cnf_gate_passes gp JOIN cnf_orders o ON o.id = gp.order_id WHERE gp.id = $1 FOR UPDATE OF gp`, id).
 		Scan(&g.branch, &g.order, &g.godown, &g.product, &g.no, &g.status, &g.day, &qtyT)
 	g.qty = mustQty(qtyT)
+	if err == nil {
+		err = mayWork(q, tx, g.godown)
+	}
 	return g, err
 }
 
@@ -665,6 +688,13 @@ func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kin
 			if gpBags != nil && doneBags+*bags > *gpBags {
 				return fieldErrors{"bags": fmt.Sprintf("The gate pass has %d bags left for a %s.", *gpBags-doneBags, label)}
 			}
+			haveBags, err := minBagsFrom(q, tx, g.godown, g.product, stockName, day)
+			if err != nil {
+				return err
+			}
+			if int64(*bags) > haveBags {
+				return fieldErrors{"bags": fmt.Sprintf("The godown's %s stock of this product is %d bags on %s or a later day (receipts without bags count none).", stockName, haveBags, dmy(day))}
+			}
 		}
 		no, err := nextNo(q, tx, g.branch, code, table, col, day)
 		if err != nil {
@@ -812,6 +842,15 @@ func (h *Handler) createAdjustment(w http.ResponseWriter, r *http.Request) {
 			if qty > have {
 				return fieldErrors{"quantity": "The godown's " + in.Side + " stock of this product is " + q3(have) + " MT on " + dmy(day) + " or a later day."}
 			}
+			if bags != nil {
+				hb, err := minBagsFrom(q, tx, godown, product, in.Side, day)
+				if err != nil {
+					return err
+				}
+				if int64(*bags) > hb {
+					return fieldErrors{"bags": fmt.Sprintf("The godown's %s stock of this product is %d bags on %s or a later day.", in.Side, hb, dmy(day))}
+				}
+			}
 		}
 		no, err := nextNo(q, tx, branch, "WA", "cnf_adjustments", "adj_no", day)
 		if err != nil {
@@ -849,12 +888,16 @@ func (h *Handler) cancelAdjustment(w http.ResponseWriter, r *http.Request) {
 		var no, side, kind, qtyT string
 		var cancelled *time.Time
 		var aday time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, adj_no, side, kind, quantity::text, cancelled_at, adj_date FROM cnf_adjustments WHERE id = $1`, id).
-			Scan(&branch, &godown, &product, &no, &side, &kind, &qtyT, &cancelled, &aday); err != nil {
+		var abags *int
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, adj_no, side, kind, quantity::text, cancelled_at, adj_date, bags FROM cnf_adjustments WHERE id = $1`, id).
+			Scan(&branch, &godown, &product, &no, &side, &kind, &qtyT, &cancelled, &aday, &abags); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Approve, branch) {
 			return errNoAccess
+		}
+		if err := mayWork(q, tx, godown); err != nil {
+			return err
 		}
 		if cancelled != nil {
 			return problem(http.StatusConflict, "already_cancelled", "This adjustment is already cancelled.")
@@ -869,6 +912,15 @@ func (h *Handler) cancelAdjustment(w http.ResponseWriter, r *http.Request) {
 			}
 			if mustQty(qtyT) > have {
 				return problem(http.StatusConflict, "stock_used", "The "+side+" stock falls to "+q3(have)+" MT on or after "+dmy(aday)+", less than this excess; it has already gone out.")
+			}
+			if abags != nil {
+				hb, err := minBagsFrom(q, tx, godown, product, side, aday)
+				if err != nil {
+					return err
+				}
+				if int64(*abags) > hb {
+					return problem(http.StatusConflict, "stock_used", fmt.Sprintf("The %s stock falls to %d bags on or after %s, less than this excess; it has already gone out.", side, hb, dmy(aday)))
+				}
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE cnf_adjustments SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, why); err != nil {

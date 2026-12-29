@@ -147,6 +147,10 @@ func cnfPlay(ctx context.Context, e env) error {
 	if !ready {
 		return errors.New("first install Warehouse (CNF), run api -release, and switch it on for SPJ Warehouse (demo) and at WHR1")
 	}
+	var gateUser string
+	if err := conn.QueryRow(ctx, `SELECT id::text FROM users WHERE email = 'wh.gate@spj.local'`).Scan(&gateUser); err != nil {
+		return fmt.Errorf("the gate clerk is not staged (run petrodemo cnfstage): %w", err)
+	}
 	var played bool
 	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cnf_receipts WHERE company_id = $1)`, co).Scan(&played); err != nil {
 		return err
@@ -192,6 +196,8 @@ func cnfPlay(ctx context.Context, e env) error {
 		pr := adm.id(201, "POST", cb+"/principals", map[string]any{"code": "SFL", "name": "Synthetic Fertilisers Ltd", "customerId": cust})
 		g1 := adm.id(201, "POST", cb+"/godowns", map[string]any{"branchId": br, "code": "G1", "name": "Synthetic godown 1", "capacityMt": "3000"})
 		g2 := adm.id(201, "POST", cb+"/godowns", map[string]any{"branchId": br, "code": "G2", "name": "Synthetic godown 2", "capacityMt": "1500"})
+		// The gate clerk works godown 1 only; the in-charge (masters right) works both.
+		adm.must(204, "PUT", cb+"/godowns/"+g1+"/staff", map[string]any{"userIds": []string{gateUser}}, nil)
 		prod := func(code, name, bag string) string {
 			return adm.id(201, "POST", cb+"/products", map[string]any{"principalId": pr, "code": code, "name": name, "bagKg": bag})
 		}
@@ -201,7 +207,7 @@ func cnfPlay(ctx context.Context, e env) error {
 		}
 		p1, p2, p3 := party("DLR1", "Synthetic Krishi Kendra", "Synthetic town"), party("DLR2", "Synthetic Agro Traders", "Synthetic village"), party("DLR3", "Synthetic Kisan Store", "Synthetic block")
 		adm.must(201, "POST", cb+"/agreements", map[string]any{"branchId": br, "principalId": pr, "validFrom": d(-20), "receiptRate": "35", "dispatchRate": "55", "itemId": fee}, nil)
-		expect("principal SFL, godowns G1 and G2, fee Rs 35 a tonne received and Rs 55 a tonne dispatched")
+		expect("principal SFL, godowns G1 (gate clerk assigned) and G2, fee Rs 35 a tonne received and Rs 55 a tonne dispatched")
 
 		step(1, 2, "Stock in: what the H&T trucks and the principal's own trucks brought, counted and signed")
 		rc := func(g, p, day, qty string, bags int, src string) string {
@@ -228,7 +234,10 @@ func cnfPlay(ctx context.Context, e env) error {
 		if _, err := gate.do(403, "POST", cb+"/gate-passes/"+gpA+"/liftings", map[string]any{"lcDate": d(-5), "quantity": "30"}); err != nil {
 			fail(err)
 		}
-		expect("4 gate passes issued; the gate clerk cannot issue a lifting certificate (no stock right)")
+		if _, err := gate.do(422, "POST", cb+"/gate-passes", map[string]any{"orderId": o3, "godownId": g2, "gpDate": d(-6), "truckNo": "X", "quantity": "1"}); err != nil {
+			fail(err)
+		}
+		expect("4 gate passes issued; the gate clerk cannot issue a lifting certificate (no stock right) or a gate pass at G2 (not assigned)")
 
 		step(1, 4, "Lifting certificates and packing slips: two trucks complete, two left drifting on purpose")
 		lc := func(g, qty, inv string) {
@@ -273,7 +282,6 @@ func cnfPlay(ctx context.Context, e env) error {
 		var bill struct{ InvoiceNo, Total string }
 		in.must(201, "POST", cb+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": d(-20), "periodTo": d(0)}, &bill)
 		expect("fee invoice %s posted, total Rs %s; a second bill for the same days has nothing left to bill", bill.InvoiceNo, bill.Total)
-		_ = o3
 		fmt.Println("\nOpen the screens as wh.incharge@spj.local: Business operations > Warehouse reports > Book vs physical shows the two trucks to finish.")
 	})
 }

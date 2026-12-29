@@ -366,7 +366,8 @@
   "cnf_gate_passes": "inventory",
   "cnf_liftings": "inventory",
   "cnf_packing_slips": "inventory",
-  "cnf_adjustments": "inventory"
+  "cnf_adjustments": "inventory",
+  "cnf_godown_staff": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

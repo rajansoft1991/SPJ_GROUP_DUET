@@ -65,25 +65,41 @@ them to the principal's dealers. The stock is never the agent's; the agent earns
 - Independent of H&T: no shared table. A receipt can name where it came from (H&T rake and challan,
   the principal's transfer note) as text.
 
-## 4. Duet defaults (not Rajan's decisions; change on his word)
+## 4. Business defaults: demo only, pending Rajan's approval
 
-- Fee basis: receipt handling and dispatch handling a tonne, from an agreement with a start date; the
-  dispatch fee is on LC quantity (what the principal recognises). Storage rent is not billed yet.
-- Numbers: `<branch>/<tag>/<FY>/<n>`, a series per branch, tag and financial year: WR receipt, GP gate
-  pass, LC lifting certificate, PK packing slip, WA adjustment (PS and SA are Common's POS sale and
-  stock adjustment, so they are not used here).
-- Stock is checked day by day: a voucher, however backdated, cannot take either stock below zero on its
-  own date or any later day.
-- A receipt on a document (H&T challan, transfer note) already received for the principal is refused.
-- A fee bill takes every unbilled entry up to its last day, so an entry entered late into an already
-  billed period goes on the next bill (the preview counts these).
-- Products carry the bag weight (kg) of the principal; quantities are MT with bags beside them.
+1. Fee basis: receipt handling and dispatch handling a tonne, from an agreement with a start date; the
+   dispatch fee is on lifting certificate quantity (what the principal recognises). No godown rent.
+2. Backdating: vouchers may be dated back to their order or gate pass date; the stock (MT and bags) is
+   checked on that date and every later day.
+3. Short close: a gate pass closes short only when its lifting certificates and packing slips are equal;
+   the unused quantity goes back to the order.
+4. Book adjustments (the principal's own correction) need the same approve right as godown count
+   adjustments.
 
-## 5. Common dependencies (Cursor's side)
+## 5. Module rules built in (Duet's, change on Rajan's word)
+
+- Voucher numbers `<branch>/<code>/<FY>/<n>`, a series per branch, code and financial year. **Demo codes**:
+  WR stock receipt, GP gate pass, LC lifting certificate, PK packing slip, WA warehouse adjustment. PS and
+  SA are Common's POS sale and stock adjustment, so they are not used. The standard 16-character number
+  waits for Common (C-NUM-3 below).
+- Stock is kept per principal, godown and product, in MT and bags, from the vouchers themselves; no
+  voucher may take either stock below zero on its date or any later day. Goods received without bags give
+  no bags to take out.
+- One live receipt of a principal on one document (H&T challan, transfer note).
+- A fee bill takes every unbilled entry up to its last day, each at the fee in force on its own date, so
+  an entry entered late into a billed period goes on the next bill once; the posted bill is never changed
+  (a billed receipt or certificate cannot be cancelled; corrections go by credit note). One bill at a time
+  per branch and principal.
+- Godown staff: a warehouse manager (the right to edit the warehouse masters at the branch) works every
+  godown there; a gate or stock clerk works only the godowns assigned to them on the masters page: their
+  choice lists, lists, reports and vouchers cover those godowns only. Orders belong to the branch.
+
+## 6. Common dependencies (Cursor's side)
 
 - C-INV-1: the fee invoice repeats H&T's plug-in invoice helper (sales invoice insert, numbering, ledger
   post); a shared plug-in invoice helper in Common would serve both.
 - C-SRC-2: no journal source of its own is needed (the goods post nothing).
-- C-NUM-3: Common's voucher type registry (codes.VoucherTypes) has no WR, GP, LC, PK or WA; until it
-  lists them the module keeps its tagged numbers, which codes.RewriteLegacy can convert to the
-  16-character form after the cut-over.
+- C-NUM-3: standard 16-character numbering. Common's voucher type registry (codes.VoucherTypes) has no
+  WR, GP, LC, PK or WA. Cursor to register them (or the codes Rajan picks) so the module can issue
+  `<branch 4><code 2><FY 4><serial 6>` through codes.IssueNumber from the cut-over; until then the module
+  keeps its demo numbers, which codes.RewriteLegacy's tagged pattern can convert.
