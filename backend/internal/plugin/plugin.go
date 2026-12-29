@@ -192,6 +192,12 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 				}
 			}
 		}
+		var status string
+		err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1`, spec.Code).Scan(&status)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		already := err == nil && status == "installed"
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO plugin_installs (code, kind, version, status, installed_at, removed_at, changed_by)
 			VALUES ($1, 'business', $2, 'installed', now(), NULL, $3)
@@ -200,9 +206,13 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 			spec.Code, spec.Version, by); err != nil {
 			return err
 		}
-		// Keep the saved company rows and type lists, and leave every company off until an
-		// authorised admin turns the module on again. A previous ON must not come back by itself.
-		_, err := tx.Exec(ctx, `
+		if already {
+			// A repeated Install must not change any company's ON/OFF setting.
+			return nil
+		}
+		// First install, or a reinstall after Remove: keep the saved company rows and type lists,
+		// and leave every company off until an authorised admin turns the module on again.
+		_, err = tx.Exec(ctx, `
 			INSERT INTO company_modules (company_id, module_id, enabled, changed_by)
 			SELECT c.id, m.id, false, $2
 			  FROM companies c
@@ -212,6 +222,19 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 			   SET enabled = false, changed_by = EXCLUDED.changed_by, changed_at = now()`, spec.Code, by)
 		return err
 	})
+}
+
+// HoldNewCompanyOff writes an explicit OFF switch for every installed business module on a new
+// company. Common modules keep the existing type-list behaviour. Call after LockRegistry.
+func HoldNewCompanyOff(ctx context.Context, tx pgx.Tx, company uuid.UUID, by *uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO company_modules (company_id, module_id, enabled, changed_by)
+		SELECT $1, m.id, false, $2
+		  FROM plugin_installs pi
+		  JOIN modules m ON m.code = pi.code
+		 WHERE pi.kind = 'business' AND pi.status = 'installed'
+		ON CONFLICT (company_id, module_id) DO NOTHING`, company, by)
+	return err
 }
 
 // Remove takes a business module out of the project. Every company must already have it off.

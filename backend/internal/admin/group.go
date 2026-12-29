@@ -1025,6 +1025,9 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {
 			return err
 		}
+		if err := plugin.HoldNewCompanyOff(q.ctx, tx, id, &q.p.UserID); err != nil {
+			return err
+		}
 		if ho == nil {
 			q.audit(tx, "group.company_created", "company", id.String(), map[string]any{"code": in.Code, "company": in.ShortName, "headOffice": "none"})
 			return nil
