@@ -812,13 +812,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
-                <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
+                <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
+                <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -934,13 +934,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
-                <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
+                <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
+                <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -1056,13 +1056,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
-                {!challanId && <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>}
+                <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
+                <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
+                <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
+                <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
+                {!challanId && <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>}
               </tr>
             </thead>
             <tbody>
