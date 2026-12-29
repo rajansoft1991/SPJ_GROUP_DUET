@@ -85,6 +85,17 @@ func TestSealSecretRoundTrip(t *testing.T) {
 	if _, err := other.openSecret(sealed); err == nil {
 		t.Fatal("a different key must not open the secret")
 	}
+	channel, err := s.SealChannelSecret(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.openSecret(channel); err == nil {
+		t.Fatal("a channel secret must not open as an MFA secret")
+	}
+	gotChannel, err := s.OpenChannelSecret(channel)
+	if err != nil || !bytes.Equal(gotChannel, plain) {
+		t.Fatalf("channel open: %v %q", err, gotChannel)
+	}
 }
 
 func TestRecoveryCodes(t *testing.T) {

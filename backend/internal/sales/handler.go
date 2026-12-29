@@ -33,11 +33,14 @@ const (
 )
 
 type Handler struct {
-	pool *pgxpool.Pool
-	mail mail.Sender
+	pool       *pgxpool.Pool
+	mail       mail.Sender
+	openSecret func([]byte) ([]byte, error)
 }
 
-func NewHandler(pool *pgxpool.Pool, m mail.Sender) *Handler { return &Handler{pool: pool, mail: m} }
+func NewHandler(pool *pgxpool.Pool, m mail.Sender, openSecret func([]byte) ([]byte, error)) *Handler {
+	return &Handler{pool: pool, mail: m, openSecret: openSecret}
+}
 
 // Routes mounts /sales inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) {

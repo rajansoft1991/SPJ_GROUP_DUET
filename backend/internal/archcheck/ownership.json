@@ -188,6 +188,7 @@
   "business_types": "organisation",
   "companies": "organisation",
   "company_business_types": "organisation",
+  "company_channel_settings": "organisation",
   "company_financial_years": "accounting",
   "company_groups": "organisation",
   "company_modules": "organisation",
@@ -1597,6 +1598,7 @@
     "branches",
     "business_types",
     "companies",
+    "company_channel_settings",
     "voucher_number_rewrites"
    ]
   },

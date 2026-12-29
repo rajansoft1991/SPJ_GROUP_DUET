@@ -12,12 +12,12 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-622 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+626 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 72 | 0 | 64 |
+| c/admin | 76 | 0 | 68 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
@@ -64,6 +64,10 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/branches/{branchID}/negative-stock-allowed` | mfa-ready | company | yes | not yet | components/admin/negative-stock-switch.tsx |
 | PUT | `/c/{companyID}/admin/branches/{branchID}/voucher-category` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/catalogue` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| GET | `/c/{companyID}/admin/channels` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| PUT | `/c/{companyID}/admin/channels/email` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/channels.tsx |
+| PUT | `/c/{companyID}/admin/channels/sms` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/channels.tsx |
+| PUT | `/c/{companyID}/admin/channels/whatsapp` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx, components/admin/channels.tsx |
 | GET | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/organisation.tsx |
 | PUT | `/c/{companyID}/admin/company/billing` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |

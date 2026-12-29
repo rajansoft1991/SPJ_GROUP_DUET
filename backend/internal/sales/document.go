@@ -332,12 +332,17 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", f)
 		return
 	}
-	if !h.mail.Configured() {
-		httpx.Fail(w, http.StatusConflict, "email_not_set_up",
-			"Email is not set up on this server yet. The administrator needs to fill SMTP_HOST, SMTP_USER, SMTP_PASSWORD and MAIL_FROM.")
+	q := begin(r)
+	sender, err := h.mailFor(q)
+	if err != nil {
+		httpx.Internal(w, r, err)
 		return
 	}
-	q := begin(r)
+	if !sender.Configured() {
+		httpx.Fail(w, http.StatusConflict, "email_not_set_up",
+			"Email is not set up yet. Fill Email setup for this company, or SMTP_HOST, SMTP_USER, SMTP_PASSWORD and MAIL_FROM on the server.")
+		return
+	}
 	var d *printData
 	err = h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) (err error) {
 		if d, err = h.loadPrint(q, tx, id); err != nil {
@@ -441,7 +446,7 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(q.ctx, 40*time.Second)
 		defer cancel()
 		attempted = true
-		smtpErr = h.mail.Send(ctx, mail.Message{To: to, Cc: cc, ReplyTo: q.p.Email, Subject: subject, Body: message, Attachments: []mail.Attachment{{Name: d.fileName(), ContentType: "application/pdf", Data: out}}})
+		smtpErr = sender.Send(ctx, mail.Message{To: to, Cc: cc, ReplyTo: q.p.Email, Subject: subject, Body: message, Attachments: []mail.Attachment{{Name: d.fileName(), ContentType: "application/pdf", Data: out}}})
 		sent = smtpErr == nil
 		return smtpErr
 	})
@@ -485,6 +490,34 @@ func (h *Handler) emailInvoice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"sent": true, "to": to, "cc": cc})
+}
+
+// mailFor uses this company's saved SMTP account when Email setup is on; otherwise the server account.
+func (h *Handler) mailFor(q *req) (mail.Sender, error) {
+	var enabled bool
+	var host, user, from string
+	var port int
+	var sealed []byte
+	err := h.tx(q, resInvoice, authz.Print, func(tx pgx.Tx) error {
+		err := tx.QueryRow(q.ctx, `SELECT email_enabled, email_host, email_port, email_user, email_from, email_password_sealed
+			FROM company_channel_settings WHERE company_id=$1`, q.company).
+			Scan(&enabled, &host, &port, &user, &from, &sealed)
+		if err == pgx.ErrNoRows {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if enabled && host != "" && from != "" && len(sealed) > 0 && h.openSecret != nil {
+		pass, err := h.openSecret(sealed)
+		if err != nil {
+			return nil, err
+		}
+		return mail.NewSMTP(host, port, user, string(pass), from), nil
+	}
+	return h.mail, nil
 }
 
 func mustPaise(s string) int64 {
