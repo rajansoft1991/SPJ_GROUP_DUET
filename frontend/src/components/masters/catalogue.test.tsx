@@ -17,6 +17,7 @@ import {
 } from "@/lib/masters";
 import { MENU } from "@/lib/menu";
 import { resolveListDates } from "@/lib/list-dates";
+import { CATALOGUE_FIELDS, labelOf } from "@/lib/fields";
 import type { Action } from "@/lib/types";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -123,6 +124,9 @@ describe("Product groups", () => {
       `/c/c-sdfa/masters/product-groups?status=${status}&q=&page=${page}&pageSize=25&from=${dates.from}&to=${dates.to}`;
     expect(server.calls.at(-1)!.path).toBe(dated("active", 1));
     expect(screen.getByTestId("catalogue-count").textContent).toBe("30 entries · page 1 of 2");
+    expect(screen.getByRole("columnheader", { name: labelOf(CATALOGUE_FIELDS, "code") })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: labelOf(CATALOGUE_FIELDS, "name") })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: labelOf(CATALOGUE_FIELDS, "status") })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() => expect(server.calls.at(-1)!.path).toBe(dated("active", 2)));
     await userEvent.click(screen.getByRole("radio", { name: "Inactive" }));

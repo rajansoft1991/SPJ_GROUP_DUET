@@ -1,6 +1,8 @@
 "use client";
 
 import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { labelOf, liveFields, shows } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -302,146 +304,141 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         <Card>
           <CardHeader title="Supplier's invoice" description="As printed on the invoice you received." />
           <CardBody className="space-y-4">
-            {supplier ? (
-              <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
-                <div className="min-w-0 space-y-1 text-sm">
-                  <div className="font-medium">{supplier.name}</div>
-                  <div className="text-[0.8125rem] text-muted-foreground">
-                    {[supplier.address.line1, supplier.address.line2, supplier.address.city, supplier.address.postalCode].filter(Boolean).join(", ")}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[0.8125rem]">
-                    {supplier.gstin ? <code>{supplier.gstin}</code> : <Badge tone="neutral">{abroad ? "Foreign supplier" : "Unregistered"}</Badge>}
-                    <span className="text-muted-foreground">{supplierStateLabel(supplier.stateCode, supplier.state)}</span>
-                  </div>
-                </div>
-                <Button type="button" variant="ghost" size="sm" onClick={() => setSupplier(null)}>
-                  Change
-                </Button>
-              </div>
-            ) : (
-              <Field label="Supplier" htmlFor="pb-supplier" error={errors.supplierId}>
-                <Lookup<Supplier>
-                  module="purchase"
-                  id="pb-supplier"
-                  autoFocus
-                  placeholder="Search by name, code or GSTIN…"
-                  path={(q) => `bills/suppliers?q=${encodeURIComponent(q)}`}
-                  invalid={!!errors.supplierId}
-                  onPick={pickSupplier}
-                  render={(s) => (
-                    <>
-                      <div className="font-medium">{s.name}</div>
-                      <div className="text-[0.75rem] text-muted-foreground">
-                        {s.code} · {s.gstin || (s.stateCode === "96" ? "Foreign" : "Unregistered")} · {s.address.city ? `${s.address.city}, ` : ""}
-                        {s.state}
+            <OrderedFields
+              defs={liveFields("purchase-bills")}
+              only={["supplier", "supplierInvoiceNo", "supplierInvoiceDate", "supplierIrn", "supplierIrnDate", "supplierEwb", "supplierEwbDate"]}
+              wrapGroup={(group, children) => (group === "supplier" || group === "supplierTax" ? <div className="grid gap-4 sm:grid-cols-2">{children}</div> : <>{children}</>)}
+              render={{
+                supplier: () =>
+                  supplier ? (
+                    <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3 sm:col-span-2">
+                      <div className="min-w-0 space-y-1 text-sm">
+                        <div className="font-medium">{supplier.name}</div>
+                        <div className="text-[0.8125rem] text-muted-foreground">
+                          {[supplier.address.line1, supplier.address.line2, supplier.address.city, supplier.address.postalCode].filter(Boolean).join(", ")}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[0.8125rem]">
+                          {supplier.gstin ? <code>{supplier.gstin}</code> : <Badge tone="neutral">{abroad ? "Foreign supplier" : "Unregistered"}</Badge>}
+                          <span className="text-muted-foreground">{supplierStateLabel(supplier.stateCode, supplier.state)}</span>
+                        </div>
                       </div>
-                    </>
-                  )}
-                  footer={
-                    canAddSupplier
-                      ? (close) => (
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm text-primary hover:bg-hover"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              close();
-                              setNewSupplier(true);
-                            }}
-                          >
-                            <Plus className="size-4" />
-                            Add a new supplier
-                          </button>
-                        )
-                      : undefined
-                  }
-                  empty={
-                    <span className="flex items-center gap-2">
-                      <Truck className="size-4" />
-                      No active supplier matches.
-                    </span>
-                  }
-                />
-              </Field>
-            )}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Invoice number" htmlFor="pb-invno" error={errors.supplierInvoiceNo} hint="Each one can be booked once.">
-                <Input
-                  id="pb-invno"
-                  required
-                  maxLength={20}
-                  className="font-mono uppercase"
-                  placeholder="GC/2627/0457"
-                  value={invoiceNo}
-                  aria-invalid={!!errors.supplierInvoiceNo}
-                  onChange={(e) => setInvoiceNo(e.target.value.toUpperCase())}
-                />
-              </Field>
-              <Field label="Invoice date" htmlFor="pb-invdate" error={errors.supplierInvoiceDate}>
-                <Input
-                  id="pb-invdate"
-                  type="date"
-                  required
-                  max={options.today}
-                  value={invoiceDate}
-                  aria-invalid={!!errors.supplierInvoiceDate}
-                  onChange={(e) => {
-                    setInvoiceDate(e.target.value);
-                    dueFrom(e.target.value, supplier);
-                  }}
-                />
-              </Field>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Supplier IRN" htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
-                <Input
-                  id="pb-irn"
-                  maxLength={64}
-                  className="font-mono uppercase"
-                  value={supplierIrn}
-                  aria-invalid={!!errors.supplierIrn}
-                  onChange={(e) => {
-                    const next = e.target.value.toUpperCase();
-                    setSupplierIrn(next);
-                    if (!next.trim()) setSupplierIrnDate("");
-                  }}
-                />
-              </Field>
-              <Field label="IRN date" htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
-                <Input
-                  id="pb-irn-date"
-                  type="date"
-                  max={options.today}
-                  value={supplierIrnDate}
-                  aria-invalid={!!errors.supplierIrnDate}
-                  onChange={(e) => setSupplierIrnDate(e.target.value)}
-                />
-              </Field>
-              <Field label="Supplier e-way bill" htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
-                <Input
-                  id="pb-ewb"
-                  maxLength={12}
-                  className="font-mono"
-                  value={supplierEwbNo}
-                  aria-invalid={!!errors.supplierEwbNo}
-                  onChange={(e) => {
-                    const next = e.target.value.replace(/\D/g, "");
-                    setSupplierEwbNo(next);
-                    if (!next) setSupplierEwbDate("");
-                  }}
-                />
-              </Field>
-              <Field label="E-way bill date" htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
-                <Input
-                  id="pb-ewb-date"
-                  type="date"
-                  max={options.today}
-                  value={supplierEwbDate}
-                  aria-invalid={!!errors.supplierEwbDate}
-                  onChange={(e) => setSupplierEwbDate(e.target.value)}
-                />
-              </Field>
-            </div>
+                      <Button type="button" variant="ghost" size="sm" onClick={() => setSupplier(null)}>
+                        Change
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="sm:col-span-2">
+                      <Field label={labelOf(liveFields("purchase-bills"), "supplier")} htmlFor="pb-supplier" error={errors.supplierId}>
+                        <Lookup<Supplier>
+                          module="purchase"
+                          id="pb-supplier"
+                          autoFocus
+                          placeholder="Search by name, code or GSTIN…"
+                          path={(q) => `bills/suppliers?q=${encodeURIComponent(q)}`}
+                          invalid={!!errors.supplierId}
+                          onPick={pickSupplier}
+                          render={(s) => (
+                            <>
+                              <div className="font-medium">{s.name}</div>
+                              <div className="text-[0.75rem] text-muted-foreground">
+                                {s.code} · {s.gstin || (s.stateCode === "96" ? "Foreign" : "Unregistered")} · {s.address.city ? `${s.address.city}, ` : ""}
+                                {s.state}
+                              </div>
+                            </>
+                          )}
+                          footer={
+                            canAddSupplier
+                              ? (close) => (
+                                  <button
+                                    type="button"
+                                    className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm text-primary hover:bg-hover"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => {
+                                      close();
+                                      setNewSupplier(true);
+                                    }}
+                                  >
+                                    <Plus className="size-4" />
+                                    Add a new supplier
+                                  </button>
+                                )
+                              : undefined
+                          }
+                          empty={
+                            <span className="flex items-center gap-2">
+                              <Truck className="size-4" />
+                              No active supplier matches.
+                            </span>
+                          }
+                        />
+                      </Field>
+                    </div>
+                  ),
+                supplierInvoiceNo: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierInvoiceNo")} htmlFor="pb-invno" error={errors.supplierInvoiceNo} hint="Each one can be booked once.">
+                    <Input id="pb-invno" required maxLength={20} className="font-mono uppercase" placeholder="GC/2627/0457" value={invoiceNo} aria-invalid={!!errors.supplierInvoiceNo} onChange={(e) => setInvoiceNo(e.target.value.toUpperCase())} />
+                  </Field>
+                ),
+                supplierInvoiceDate: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierInvoiceDate")} htmlFor="pb-invdate" error={errors.supplierInvoiceDate}>
+                    <Input
+                      id="pb-invdate"
+                      type="date"
+                      required
+                      max={options.today}
+                      value={invoiceDate}
+                      aria-invalid={!!errors.supplierInvoiceDate}
+                      onChange={(e) => {
+                        setInvoiceDate(e.target.value);
+                        dueFrom(e.target.value, supplier);
+                      }}
+                    />
+                  </Field>
+                ),
+                supplierIrn: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierIrn")} htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
+                    <Input
+                      id="pb-irn"
+                      maxLength={64}
+                      className="font-mono uppercase"
+                      value={supplierIrn}
+                      aria-invalid={!!errors.supplierIrn}
+                      onChange={(e) => {
+                        const next = e.target.value.toUpperCase();
+                        setSupplierIrn(next);
+                        if (!next.trim()) setSupplierIrnDate("");
+                      }}
+                    />
+                  </Field>
+                ),
+                supplierIrnDate: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierIrnDate")} htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
+                    <Input id="pb-irn-date" type="date" max={options.today} value={supplierIrnDate} aria-invalid={!!errors.supplierIrnDate} onChange={(e) => setSupplierIrnDate(e.target.value)} />
+                  </Field>
+                ),
+                supplierEwb: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierEwb")} htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
+                    <Input
+                      id="pb-ewb"
+                      maxLength={12}
+                      className="font-mono"
+                      value={supplierEwbNo}
+                      aria-invalid={!!errors.supplierEwbNo}
+                      onChange={(e) => {
+                        const next = e.target.value.replace(/\D/g, "");
+                        setSupplierEwbNo(next);
+                        if (!next) setSupplierEwbDate("");
+                      }}
+                    />
+                  </Field>
+                ),
+                supplierEwbDate: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "supplierEwbDate")} htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
+                    <Input id="pb-ewb-date" type="date" max={options.today} value={supplierEwbDate} aria-invalid={!!errors.supplierEwbDate} onChange={(e) => setSupplierEwbDate(e.target.value)} />
+                  </Field>
+                ),
+              }}
+            />
             <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
               <div>
                 <label htmlFor="pb-rcm" className="text-sm font-medium">
@@ -465,31 +462,40 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         <Card>
           <CardHeader title="Bill" description={bill?.number ?? "Our bill number is given when the bill is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Received at branch" htmlFor="pb-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
-              <Select id="pb-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
-                {branches.length === 0 && <option value="">No branch available</option>}
-                {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            {entry.showType ? (
-              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
-                <Select id="pb-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
-                  {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
-                  {entry.typeChoices.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            ) : (
-              <div className="hidden sm:block" />
-            )}
+            <OrderedFields
+              defs={liveFields("purchase-bills")}
+              only={["branch", "businessType"]}
+              render={{
+                branch: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "branch")} htmlFor="pb-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+                    <Select id="pb-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+                      {branches.length === 0 && <option value="">No branch available</option>}
+                      {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                ),
+                businessType: () =>
+                  entry.showType ? (
+                    <Field label={labelOf(liveFields("purchase-bills"), "businessType")} htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+                      <Select id="pb-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
+                        {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
+                        {entry.typeChoices.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  ) : (
+                    <div className="hidden sm:block" />
+                  ),
+              }}
+            />
             {(entry.notReady || entry.noBranch) && (
               <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
                 {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
@@ -520,55 +526,69 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 {entry.differsText}
               </Alert>
             )}
-            <Field label="Bill date" htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
-              <Input
-                id="pb-date"
-                type="date"
-                required
-                min={invoiceDate && invoiceDate > yearDates.min ? invoiceDate : yearDates.min}
-                max={yearDates.max}
-                value={billDate}
-                aria-invalid={!!errors.billDate}
-                onChange={(e) => {
-                  setBillDate(e.target.value);
-                  if (!invoiceDate) dueFrom(e.target.value, supplier);
-                }}
-              />
-            </Field>
-            <Field
-              label="Due date"
-              htmlFor="pb-due"
-              error={errors.dueDate}
-              hint={!dueTouched && supplier?.creditDays ? `${supplier.creditDays} days of credit from the invoice date.` : undefined}
-            >
-              <Input
-                id="pb-due"
-                type="date"
-                required
-                min={invoiceDate || undefined}
-                value={dueDate}
-                aria-invalid={!!errors.dueDate}
-                onChange={(e) => {
-                  setDueDate(e.target.value);
-                  setDueTouched(true);
-                }}
-              />
-            </Field>
-            <Field label="Place of supply" htmlFor="pb-pos" error={errors.placeOfSupply} hint="Where the goods or service are received.">
-              <Select id="pb-pos" value={place} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
-                <option value="">—</option>
-                {options.states
-                  .filter((s) => s.code !== "96")
-                  .map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} · {s.name}
-                    </option>
-                  ))}
-              </Select>
-            </Field>
-            <Field label="Reference" htmlFor="pb-ref" error={errors.reference} hint="Our purchase order or goods receipt.">
-              <Input id="pb-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
-            </Field>
+            <OrderedFields
+              defs={liveFields("purchase-bills")}
+              only={["billDate", "dueDate", "placeOfSupply", "reference"]}
+              render={{
+                billDate: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "billDate")} htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
+                    <Input
+                      id="pb-date"
+                      type="date"
+                      required
+                      min={invoiceDate && invoiceDate > yearDates.min ? invoiceDate : yearDates.min}
+                      max={yearDates.max}
+                      value={billDate}
+                      aria-invalid={!!errors.billDate}
+                      onChange={(e) => {
+                        setBillDate(e.target.value);
+                        if (!invoiceDate) dueFrom(e.target.value, supplier);
+                      }}
+                    />
+                  </Field>
+                ),
+                dueDate: () => (
+                  <Field
+                    label={labelOf(liveFields("purchase-bills"), "dueDate")}
+                    htmlFor="pb-due"
+                    error={errors.dueDate}
+                    hint={!dueTouched && supplier?.creditDays ? `${supplier.creditDays} days of credit from the invoice date.` : undefined}
+                  >
+                    <Input
+                      id="pb-due"
+                      type="date"
+                      required
+                      min={invoiceDate || undefined}
+                      value={dueDate}
+                      aria-invalid={!!errors.dueDate}
+                      onChange={(e) => {
+                        setDueDate(e.target.value);
+                        setDueTouched(true);
+                      }}
+                    />
+                  </Field>
+                ),
+                placeOfSupply: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "placeOfSupply")} htmlFor="pb-pos" error={errors.placeOfSupply} hint="Where the goods or service are received.">
+                    <Select id="pb-pos" value={place} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
+                      <option value="">—</option>
+                      {options.states
+                        .filter((s) => s.code !== "96")
+                        .map((s) => (
+                          <option key={s.code} value={s.code}>
+                            {s.code} · {s.name}
+                          </option>
+                        ))}
+                    </Select>
+                  </Field>
+                ),
+                reference: () => (
+                  <Field label={labelOf(liveFields("purchase-bills"), "reference")} htmlFor="pb-ref" error={errors.reference} hint="Our purchase order or goods receipt.">
+                    <Input id="pb-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
+                  </Field>
+                ),
+              }}
+            />
             <div className="sm:col-span-2">
               {!branch?.stateCode ? (
                 <Alert tone="error" title="GST cannot be worked out yet">
@@ -775,13 +795,15 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        {shows(liveFields("purchase-bills"), "notes", "form") && (
         <Card>
-          <CardHeader title="Notes" description="For your team: delivery, quality checks, short supply. Printed on the purchase voucher." />
+          <CardHeader title={labelOf(liveFields("purchase-bills"), "notes")} description="For your team: delivery, quality checks, short supply. Printed on the purchase voucher." />
           <CardBody>
-            <Textarea aria-label="Notes" rows={5} maxLength={1000} value={notes} aria-invalid={!!errors.notes} onChange={(e) => setNotes(e.target.value)} />
+            <Textarea aria-label={labelOf(liveFields("purchase-bills"), "notes")} rows={5} maxLength={1000} value={notes} aria-invalid={!!errors.notes} onChange={(e) => setNotes(e.target.value)} />
             {errors.notes && <p className="mt-1 text-[0.8125rem] text-destructive">{errors.notes}</p>}
           </CardBody>
         </Card>
+        )}
         <Card>
           <CardBody className="space-y-2 text-sm">
             <TotalRow label="Taxable value" value={totals.subtotal} />
