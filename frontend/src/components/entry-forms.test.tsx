@@ -80,10 +80,16 @@ type Spec = {
 
 const addLine = (u: ReturnType<typeof userEvent.setup>) => u.click(screen.getByRole("button", { name: /add line/i }));
 async function saveInvoiceLine(u: ReturnType<typeof userEvent.setup>) {
+  if (screen.queryByRole("combobox", { name: /customer/i })) {
+    await u.click(screen.getByRole("combobox", { name: /customer/i }));
+    await u.type(screen.getByRole("combobox", { name: /customer/i }), "C1");
+    await u.click(await screen.findByRole("option", { name: /Test Customer/ }));
+  }
   const desc = await screen.findByLabelText("New line description");
   await u.click(desc);
   await u.type(desc, "ITM");
   await u.click(await screen.findByRole("option", { name: /Urea 45kg/ }));
+  await screen.findByLabelText("New line godown");
   await u.click(screen.getByRole("button", { name: "Add" }));
 }
 /** Stock documents add a line only by picking an item. */
@@ -97,7 +103,10 @@ const SPECS: Spec[] = [
     name: "sales invoice", options: /\/sales\/invoices\/options$/, resource: "sales.invoice", page: () => <InvoiceFormView />, text: "Notes", typed: true, create: /\/sales\/invoices$/, press: saveInvoiceLine,
     serve: (s, c, r, e) => {
       s.on("GET", /\/sales\/invoices\/options$/, docOptions(c, r, e));
+      s.on("GET", /\/sales\/invoices\/customers\?q=/, { items: [{ id: "cu1", code: "C1", name: "Test Customer", gstin: "", state: "Jharkhand", stateCode: "20", creditDays: 0, address: { line1: "", line2: "", city: "", postalCode: "" } }] });
       s.on("GET", /\/sales\/invoices\/items\?q=/, { items: [{ id: "i1", code: "ITM", name: "Urea 45kg", hsn: "3102", unit: "BAG", rate: "266.50", gstRate: "5.00" }] });
+      s.on("GET", /\/inventory\/godown-stock\?/, { rows: [{ itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "20", unassigned: false }] });
+      s.on("GET", /\/places\/godowns\?/, { godowns: [{ id: "g1", code: "MAIN", name: "Main godown", active: true }] });
       s.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
     },
   },
@@ -235,6 +244,8 @@ describe.each([
         expect(hasUnsavedChanges()).toBe(true);
         const removes = screen.getAllByRole("button", { name: /remove line|delete line/i });
         await u.click(removes[removes.length - 1]);
+        const change = screen.queryByRole("button", { name: "Change" });
+        if (change) await u.click(change);
         expect(hasUnsavedChanges()).toBe(false);
       });
     }

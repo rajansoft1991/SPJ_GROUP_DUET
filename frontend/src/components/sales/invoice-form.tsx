@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Boxes, Building2, Pencil, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
@@ -163,6 +163,7 @@ type LineDraft = {
   // Duet D2.5 and D2.4: kept as the server returns them, so a save after reopening keeps them.
   challanLineNo: number | null;
   godownId: string | null;
+  godownName: string;
   manufacturerId: string | null;
   packId: string | null;
   /** The challan line named its manufacturer and pack: the invoice line must keep them. */
@@ -173,7 +174,7 @@ let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
   key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "", gstRate: "",
-  challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
+  challanLineNo: null, godownId: null, godownName: "", manufacturerId: null, packId: null,
 });
 
 const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "lines"];
@@ -207,7 +208,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
           altUnit: l.altUnit ?? "", altFactor: l.altFactor ?? "", masterAltUnit: l.altUnit ?? "", masterAltFactor: l.altFactor ?? "", altQty: altFromBase(trimZeros(l.quantity), l.altFactor ?? "") ?? "",
           rate: l.rate, discountPct: shownDiscount(l.discountPct) === "—" ? "" : trimZeros(l.discountPct), gstRate: l.gstRate,
-          challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
+          challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, godownName: "", manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : seed
         ? seed.lines
@@ -233,10 +234,42 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null));
   const canApprove = !!branchId && can(perms, "sales.invoice", "APPROVE", branchId);
   const canAddCustomer = can(perms, "sales.customer", "CREATE");
+  const godownStock = useQuery({
+    queryKey: ["godown-stock", companyId, branchId, invoiceDate],
+    queryFn: ({ signal }) => api<{ rows: { itemId: string; godownId: string | null; godownCode: string | null; quantity: string; unassigned: boolean }[] }>(
+      `/c/${companyId}/inventory/godown-stock?branch=${branchId}&asOf=${invoiceDate}`,
+      { signal },
+    ),
+    enabled: !!branchId && !!customer && !!lineDraft.itemId,
+  });
+  const godownNames = useQuery({
+    queryKey: ["godowns", companyId, branchId],
+    queryFn: ({ signal }) => api<{ godowns: { id: string; code: string; name: string; active: boolean }[] }>(`/c/${companyId}/places/godowns?branch=${branchId}`, { signal }),
+    enabled: !!branchId && !!customer,
+  });
+  const itemStock = (godownStock.data?.rows ?? []).filter((r) => r.itemId === lineDraft.itemId);
+  const goodsItem = itemStock.length > 0;
+  const godownChoices = itemStock
+    .filter((r) => Number(r.quantity) > 0)
+    .map((r) => {
+      const named = godownNames.data?.godowns.find((g) => g.id === r.godownId);
+      return {
+        id: r.godownId ?? "unassigned",
+        godownId: r.godownId,
+        label: r.unassigned || !r.godownId ? "Not placed" : (named?.name ?? r.godownCode ?? "Godown"),
+        quantity: r.quantity,
+      };
+    });
+  const onlyGodown = godownChoices.length === 1 ? godownChoices[0] : null;
+  useEffect(() => {
+    if (!lineDraft.itemId || lineDraft.godownName || !onlyGodown) return;
+    setLineDraft((l) => (l.itemId === lineDraft.itemId && !l.godownName ? { ...l, godownId: onlyGodown.godownId, godownName: onlyGodown.label } : l));
+  }, [lineDraft.itemId, lineDraft.godownName, onlyGodown?.id, onlyGodown?.label, onlyGodown?.godownId]);
 
   const pickCustomer = (c: PickedCustomer) => {
     setCustomer(c);
     setPos(c.stateCode);
+    setEntryError("");
     if (!dueTouched) setDueDate(addDays(invoiceDate, c.creditDays));
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -248,8 +281,24 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     setEntryError("");
   };
   const saveEntry = () => {
+    if (!customer) {
+      setEntryError("Choose a customer first.");
+      return;
+    }
+    if (!branchId) {
+      setEntryError("Choose a branch first.");
+      return;
+    }
     if (!lineDraft.itemId) {
       setEntryError("Choose an item first.");
+      return;
+    }
+    if (godownChoices.length > 0 && !lineDraft.godownName) {
+      setEntryError("Choose a godown first.");
+      return;
+    }
+    if (lineDraft.itemId && godownStock.isSuccess && goodsItem && godownChoices.length === 0) {
+      setEntryError("This item has no stock in any godown.");
       return;
     }
     if (parseFixed(lineDraft.quantity, 3) === null || parseFixed(lineDraft.quantity, 3) === BigInt(0)) {
@@ -308,7 +357,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       if (!it) throw new Error("This item cannot be billed here.");
       setLineDraft({ ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
         altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
-        manufacturerId: p.manufacturerId, packId: p.packId });
+        manufacturerId: p.manufacturerId, packId: p.packId, godownId: null, godownName: "" });
       setEntryError("");
       setPicking(false);
     } catch (e) {
@@ -421,7 +470,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         </div>
                       </div>
                       {!invoice?.number && (
-                        <Button type="button" variant="ghost" size="sm" onClick={() => setCustomer(null)}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => { setCustomer(null); setPos(""); }}>
                           Change
                         </Button>
                       )}
@@ -631,10 +680,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       <Card className="overflow-visible">
         <CardHeader
           title="Lines"
-          description="Pick an item or type a description. Amounts are before tax; the totals below add it."
+          description={!customer ? "Choose a customer first, so GST can be worked out." : !branchId ? "Choose a branch first, so godown stock can be shown." : "Choose an item, then the godown that holds it. Amounts are before tax; the totals below add it."}
           action={
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!customer || !branchId || lines.length >= 200}>
                 <Boxes />
                 Pick from stock
               </Button>
@@ -665,7 +714,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 const l = lineDraft;
                 const cell = "h-9 px-2 text-[0.8125rem]";
                 const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
-                const a = qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
+                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
                 return (
                   <tr key={l.key} className="border-t align-top">
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{editing ? editing.index + 1 : lines.length + 1}</td>
@@ -675,15 +724,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         id={`line-${l.key}-desc`}
                         ariaLabel="New line description"
                         className={cell}
-                        placeholder="Search items or type a description"
+                        placeholder={!customer ? "Choose a customer first" : !branchId ? "Choose a branch first" : "Search items"}
+                        disabled={!customer || !branchId}
                         value={l.description}
-                        onValueChange={(v) => setEntryLine({ description: v })}
+                        onValueChange={(v) => setEntryLine({ description: v, itemId: null, godownId: null, godownName: "", hsn: "", unit: "", rate: "", gstRate: "", altUnit: "", altFactor: "", altQty: "" })}
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
-                        onPick={(it) =>
+                        onPick={(it) => {
+                          setEntryError("");
                           setEntryLine({ itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
                             altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
-                            manufacturerId: null, packId: null })
-                        }
+                            manufacturerId: null, packId: null, godownId: null, godownName: "" });
+                        }}
                         render={(it) => (
                           <>
                             <div className="font-medium">{it.name}</div>
@@ -696,6 +747,33 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       {l.itemId && (
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={false} label="New line"
                           onChange={(maker, pack) => setEntryLine({ manufacturerId: maker, packId: pack })} />
+                      )}
+                      {l.itemId && (
+                        <div className="mt-1">
+                          {godownStock.isError ? (
+                            <p className="text-[0.75rem] text-destructive">Godown stock could not be read.</p>
+                          ) : godownStock.isFetching && godownChoices.length === 0 ? (
+                            <p className="text-[0.75rem] text-muted-foreground">Checking godown stock…</p>
+                          ) : goodsItem && godownChoices.length === 0 ? (
+                            <p className="text-[0.75rem] text-destructive">This item has no stock in any godown.</p>
+                          ) : godownChoices.length > 0 ? (
+                            <Select
+                              aria-label="New line godown"
+                              className="mt-1"
+                              value={godownChoices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
+                              onChange={(e) => {
+                                const chosen = godownChoices.find((g) => g.id === e.target.value);
+                                setEntryError("");
+                                setEntryLine({ godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
+                              }}
+                            >
+                              <option value="">Choose godown</option>
+                              {godownChoices.map((g) => (
+                                <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
+                              ))}
+                            </Select>
+                          ) : null}
+                        </div>
                       )}
                     </td>
                     <td className="px-2 py-1.5">
@@ -794,6 +872,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-2.5">
                       <div className="font-medium">{l.description}</div>
+                      {l.godownName && <div className="text-[0.75rem] text-muted-foreground">{l.godownName}</div>}
                       <CellError text={lineError(i, "description")} />
                       {l.itemId && (
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={!!l.makerLocked} label={`Line ${i + 1}`}

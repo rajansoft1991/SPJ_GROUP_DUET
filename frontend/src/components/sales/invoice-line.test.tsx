@@ -40,6 +40,7 @@ const { InvoiceFormView } = await import("@/components/sales/invoice-form");
 
 const ALL = ["VIEW", "CREATE", "EDIT", "APPROVE"] as const;
 const item = { id: "i1", code: "ITM", name: "Synthetic cement", hsn: "2523", unit: "KGS", rate: "10.00", gstRate: "18.00", altUnit: "BAG", altFactor: "50" };
+const customer = { id: "cu1", code: "CU1", name: "Synthetic customer", gstin: "", stateCode: "20", state: "Jharkhand", address: { line1: "", line2: "", city: "", postalCode: "" }, email: "", phone: "", creditDays: 0, isActive: true, createdAt: "", updatedAt: null, invoices: 0 };
 
 function show() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -56,7 +57,10 @@ beforeEach(() => {
   h.perms = branchRights(w.sdfa, "sales.invoice", { "b-pl": [...ALL] }, { operationalScope: "enforce" });
   const server = installServer();
   server.on("GET", /\/sales\/invoices\/options$/, docOptions(w.sdfa, { "b-pl": [...ALL] }, true));
+  server.on("GET", /\/sales\/invoices\/customers\?q=/, { items: [customer] });
   server.on("GET", /\/sales\/invoices\/items\?q=/, { items: [item] });
+  server.on("GET", /\/inventory\/godown-stock\?/, { rows: [{ itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "200", unassigned: false }] });
+  server.on("GET", /\/places\/godowns\?/, { godowns: [{ id: "g1", code: "MAIN", name: "Main godown", active: true }] });
   server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "KGS", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }] });
   server.otherwise({ rows: [], items: [], total: 0 });
   saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
@@ -67,6 +71,15 @@ describe("sales invoice line master fields", () => {
     const u = userEvent.setup();
     show();
     const desc = await screen.findByLabelText("New line description");
+    expect((desc as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Pick from stock" }) as HTMLButtonElement).disabled).toBe(true);
+    await u.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.queryByTestId("saved-lines")).toBeNull();
+    expect(screen.getByText("Choose a customer first.")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("combobox", { name: /customer/i }));
+    await userEvent.setup().type(screen.getByRole("combobox", { name: /customer/i }), "CU1");
+    await userEvent.setup().click(await screen.findByRole("option", { name: /Synthetic customer/ }));
+    expect((screen.getByLabelText("New line description") as HTMLInputElement).disabled).toBe(false);
     expect(screen.getByRole("button", { name: "Pick from stock" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
     expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
@@ -81,6 +94,7 @@ describe("sales invoice line master fields", () => {
     await u.type(desc, "ITM");
     await u.click(await screen.findByText("Synthetic cement"));
     expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("10.00");
+    await waitFor(() => expect((screen.getByLabelText("New line godown") as HTMLSelectElement).value).toBe("g1"));
     const qty = screen.getByLabelText("New line quantity") as HTMLInputElement;
     await u.clear(qty);
     await u.type(qty, "100");
