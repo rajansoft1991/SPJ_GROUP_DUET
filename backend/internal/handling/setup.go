@@ -609,18 +609,8 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"transportGst": "Reverse charge (RCM) applies only to a vendor registered under GST; this vendor has no GSTIN."}
 		}
 		id = uuid.New()
-		// One contract in force for a vendor at a branch on any day, so a rake or a storage day has one rate.
-		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtext('handling.contract:' || $1::text || ':' || $2::text))`, branch, cust); err != nil {
+		if err := contractClash(q, tx, branch, cust, from, to, uuid.Nil, "validFrom"); err != nil {
 			return err
-		}
-		var clash *string
-		if err := tx.QueryRow(q.ctx, `SELECT code || ' (from ' || to_char(valid_from, 'DD/MM/YYYY') || COALESCE(' to ' || to_char(valid_to, 'DD/MM/YYYY'), '') || ')'
-			FROM handling_contracts WHERE branch_id = $1 AND customer_id = $2 AND is_active AND valid_from <= COALESCE($4::date, 'infinity') AND COALESCE(valid_to, 'infinity') >= $3
-			LIMIT 1`, branch, cust, from, to).Scan(&clash); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if clash != nil {
-			return fieldErrors{"validFrom": "Contract " + *clash + " is in force for this vendor on these dates; give it its last day first, or start this one after it."}
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by,
 			transport_exempt, handling_exempt, work_order_no)
@@ -858,13 +848,14 @@ func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 	}
 	q := begin(r)
 	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
-		var branch uuid.UUID
+		var branch, cust uuid.UUID
 		var from time.Time
 		var used *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, valid_from, GREATEST(
+		var active bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, is_active, valid_from, GREATEST(
 			(SELECT max((placed_at AT TIME ZONE 'Asia/Kolkata')::date) FROM handling_jobs WHERE contract_id = c.id AND status <> 'cancelled'),
 			(SELECT max(period_to) FROM handling_storage_bills WHERE contract_id = c.id))
-			FROM handling_contracts c WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &from, &used); err != nil {
+			FROM handling_contracts c WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &cust, &active, &from, &used); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResSetup, authz.Edit, branch) {
@@ -875,6 +866,12 @@ func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 		}
 		if used != nil && to.Before(*used) {
 			return fieldErrors{"validTo": "A rake or storage under this contract is dated " + used.Format("02/01/2006") + "; give that day or later."}
+		}
+		// Moving the last day later must not run into the renewal that follows.
+		if active {
+			if err := contractClash(q, tx, branch, cust, from, &to, id, "validTo"); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_contracts SET valid_to = $2 WHERE id = $1`, id, to); err != nil {
 			return err
@@ -887,4 +884,24 @@ func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// contractClash takes the vendor's contract lock at the branch, then refuses dates that overlap
+// another contract in force for the vendor there (self aside): one contract, one rate, on any day.
+// Creating, changing the last day and switching a contract back on all pass through it.
+func contractClash(q *req, tx pgx.Tx, branch, cust uuid.UUID, from time.Time, to *time.Time, self uuid.UUID, field string) error {
+	if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtext('handling.contract:' || $1::text || ':' || $2::text))`, branch, cust); err != nil {
+		return err
+	}
+	var clash *string
+	if err := tx.QueryRow(q.ctx, `SELECT code || ' (from ' || to_char(valid_from, 'DD/MM/YYYY') || COALESCE(' to ' || to_char(valid_to, 'DD/MM/YYYY'), '') || ')'
+		FROM handling_contracts WHERE branch_id = $1 AND customer_id = $2 AND is_active AND id <> $5
+		  AND valid_from <= COALESCE($4::date, 'infinity') AND COALESCE(valid_to, 'infinity') >= $3
+		ORDER BY valid_from LIMIT 1`, branch, cust, from, to, self).Scan(&clash); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if clash != nil {
+		return fieldErrors{field: "Contract " + *clash + " is in force for this vendor on these dates; one contract is in force on any day. Give it its last day first, or keep the dates apart."}
+	}
+	return nil
 }

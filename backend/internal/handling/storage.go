@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,45 +27,119 @@ const storageMTDaysSQL = `
 	days AS (SELECT generate_series($3::date, $4::date, interval '1 day')::date AS d)
 	SELECT (COALESCE(sum(GREATEST((SELECT COALESCE(sum(q), 0) FROM mv WHERE mv.d <= days.d), 0)), 0) * 1000)::bigint FROM days`
 
+// storagePart is the stretch of a storage period under one contract: its own rate and basis.
+type storagePart struct {
+	from, to time.Time
+	contract uuid.UUID
+	code     string
+	service  uuid.UUID
+	name     string
+	basis    string
+	rate     int64
+	mtDays   int64 // x1000
+	qty      int64 // what the bill counts (x1000): tonne-days, or tonne-months
+	amount   int64 // paise
+	exempt   bool
+	wo       *string
+}
+
 type storageCalc struct {
-	contract   uuid.UUID
-	service    uuid.UUID
-	name       string
-	basis      string
-	rate       int64
-	mtDays     int64 // x1000
-	qty        int64 // what the bill counts (x1000): tonne-days, or tonne-months
-	amount     int64 // paise
+	parts      []storagePart // in date order; a period across a rate change has one part a contract
+	mtDays     int64         // x1000, all parts
+	amount     int64         // paise, all parts
 	vendorName string
 }
 
+// last is the part the bill's contract, reference and headline follow.
+func (c *storageCalc) last() storagePart { return c.parts[len(c.parts)-1] }
+
+// calcStorage works out a vendor's storage for a period, each day at the storage rate of the contract
+// in force that day (a contract that has since ended, or been switched off, still prices the days it
+// covered; on a day two would cover, the one in force wins). Days held with no contract rate refuse.
 func calcStorage(q *req, tx pgx.Tx, branch, vendor uuid.UUID, from, to time.Time) (*storageCalc, error) {
 	c := &storageCalc{}
-	var since time.Time
-	err := tx.QueryRow(q.ctx, `SELECT hc.id, s.id, s.name, r.basis, (r.client_rate * 100)::bigint, cu.name, hc.valid_from
-		FROM handling_contracts hc JOIN handling_contract_rates r ON r.contract_id = hc.id JOIN handling_services s ON s.id = r.service_id AND s.kind = 'storage'
-		JOIN customers cu ON cu.id = hc.customer_id
-		WHERE hc.branch_id = $1 AND hc.customer_id = $2 AND hc.is_active AND hc.valid_from <= $3 AND (hc.valid_to IS NULL OR hc.valid_to >= $3)
-		ORDER BY hc.valid_from DESC LIMIT 1`, branch, vendor, to).Scan(&c.contract, &c.service, &c.name, &c.basis, &c.rate, &c.vendorName, &since)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, fieldErrors{"customerId": "The vendor's contract at this branch has no storage rate for these dates; add one first."}
+	if err := tx.QueryRow(q.ctx, `SELECT name FROM customers WHERE id = $1`, vendor).Scan(&c.vendorName); err != nil {
+		return nil, err
 	}
+	type contract struct {
+		storagePart
+		validFrom time.Time
+		validTo   *time.Time
+		active    bool
+	}
+	rows, err := tx.Query(q.ctx, `SELECT hc.id, hc.code, s.id, s.name, r.basis, (r.client_rate * 100)::bigint, hc.handling_exempt, hc.work_order_no, hc.valid_from, hc.valid_to, hc.is_active
+		FROM handling_contracts hc JOIN handling_contract_rates r ON r.contract_id = hc.id JOIN handling_services s ON s.id = r.service_id AND s.kind = 'storage'
+		WHERE hc.branch_id = $1 AND hc.customer_id = $2 AND hc.valid_from <= $4 AND (hc.valid_to IS NULL OR hc.valid_to >= $3)
+		ORDER BY hc.is_active DESC, hc.valid_from DESC`, branch, vendor, from, to)
 	if err != nil {
 		return nil, err
 	}
-	// One bill, one rate: a period that crosses the start of the contract now in force is billed in two parts.
-	if since.After(from) {
-		return nil, fieldErrors{"from": "The storage rate in force starts on " + since.Format("02/01/2006") + ": bill the days up to " +
-			since.AddDate(0, 0, -1).Format("02/01/2006") + " separately, under the contract then in force, and from " + since.Format("02/01/2006") + " on its own."}
-	}
-	if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, vendor, from, to).Scan(&c.mtDays); err != nil {
+	cs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (contract, error) {
+		var x contract
+		return x, r.Scan(&x.contract, &x.code, &x.service, &x.name, &x.basis, &x.rate, &x.exempt, &x.wo, &x.validFrom, &x.validTo, &x.active)
+	})
+	if err != nil {
 		return nil, err
 	}
-	c.qty = c.mtDays
-	if c.basis == "MTMONTH" {
-		c.qty = tax.MulDiv(c.mtDays, 1, 1, 30)
+	// Each day to the contract in force: an active one first, then the latest start.
+	var parts []storagePart
+	var gaps [][2]time.Time
+	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+		var pick *contract
+		for i := range cs {
+			if !cs[i].validFrom.After(d) && (cs[i].validTo == nil || !cs[i].validTo.Before(d)) {
+				pick = &cs[i]
+				break
+			}
+		}
+		if pick == nil {
+			if n := len(gaps); n > 0 && gaps[n-1][1].AddDate(0, 0, 1).Equal(d) {
+				gaps[n-1][1] = d
+			} else {
+				gaps = append(gaps, [2]time.Time{d, d})
+			}
+			continue
+		}
+		if n := len(parts); n > 0 && parts[n-1].contract == pick.contract && parts[n-1].to.AddDate(0, 0, 1).Equal(d) {
+			parts[n-1].to = d
+			continue
+		}
+		p := pick.storagePart
+		p.from, p.to = d, d
+		parts = append(parts, p)
 	}
-	c.amount = tax.MulDiv(c.qty, c.rate, 1, 1000)
+	for _, g := range gaps {
+		var n int64
+		if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, vendor, g[0], g[1]).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			return nil, fieldErrors{"from": "No contract with a storage rate covers " + g[0].Format("02/01/2006") + " to " + g[1].Format("02/01/2006") +
+				" for this vendor, while goods were held; add the rate to the contract of those days first."}
+		}
+	}
+	for _, p := range parts {
+		if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, vendor, p.from, p.to).Scan(&p.mtDays); err != nil {
+			return nil, err
+		}
+		if p.mtDays == 0 {
+			continue
+		}
+		p.qty = p.mtDays
+		if p.basis == "MTMONTH" {
+			p.qty = tax.MulDiv(p.mtDays, 1, 1, 30)
+		}
+		p.amount = tax.MulDiv(p.qty, p.rate, 1, 1000)
+		c.parts = append(c.parts, p)
+		c.mtDays += p.mtDays
+		c.amount += p.amount
+	}
+	if len(c.parts) == 0 {
+		if len(parts) == 0 {
+			return nil, fieldErrors{"customerId": "The vendor's contract at this branch has no storage rate for these dates; add one first."}
+		}
+		c.parts = []storagePart{parts[len(parts)-1]}
+	}
 	return c, nil
 }
 
@@ -107,6 +182,30 @@ type storageOut struct {
 	Total      string     `json:"total,omitempty"`
 	PeriodFrom string     `json:"from"`
 	PeriodTo   string     `json:"to"`
+	Parts      []partOut  `json:"parts"` // one a contract, when the rate changed inside the period
+}
+
+type partOut struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Contract string `json:"contract"`
+	Basis    string `json:"basis"`
+	MTDays   string `json:"mtDays"`
+	Quantity string `json:"quantity"`
+	Rate     string `json:"rate"`
+	Amount   string `json:"amount"`
+}
+
+// out answers the calculation for the screen.
+func (c *storageCalc) out(from, to time.Time) storageOut {
+	l := c.last()
+	o := storageOut{Vendor: c.vendorName, Service: l.name, Basis: l.basis, MTDays: q3(c.mtDays), Quantity: q3(l.qty), Rate: tax.Money(l.rate), Amount: tax.Money(c.amount),
+		PeriodFrom: from.Format("2006-01-02"), PeriodTo: to.Format("2006-01-02"), Parts: []partOut{}}
+	for _, p := range c.parts {
+		o.Parts = append(o.Parts, partOut{From: p.from.Format("2006-01-02"), To: p.to.Format("2006-01-02"), Contract: p.code, Basis: p.basis, MTDays: q3(p.mtDays),
+			Quantity: q3(p.qty), Rate: tax.Money(p.rate), Amount: tax.Money(p.amount)})
+	}
+	return o
 }
 
 // storagePreview works out a vendor's storage for a period without billing it.
@@ -127,8 +226,7 @@ func (h *Handler) storagePreview(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out = storageOut{Vendor: c.vendorName, Service: c.name, Basis: c.basis, MTDays: q3(c.mtDays), Quantity: q3(c.qty), Rate: tax.Money(c.rate), Amount: tax.Money(c.amount),
-			PeriodFrom: from.Format("2006-01-02"), PeriodTo: to.Format("2006-01-02")}
+		out = c.out(from, to)
 		return nil
 	})
 	if err != nil {
@@ -178,27 +276,37 @@ func (h *Handler) billStorage(w http.ResponseWriter, r *http.Request) {
 		id := uuid.New()
 		period := from.Format("02/01/2006") + " to " + to.Format("02/01/2006")
 		day := istDate(time.Now())
-		var exempt bool
-		var wo *string
-		if err := tx.QueryRow(q.ctx, `SELECT handling_exempt, work_order_no FROM handling_contracts WHERE id = $1`, c.contract).Scan(&exempt, &wo); err != nil {
-			return err
-		}
+		l := c.last()
 		ref := "Storage " + period
-		if wo != nil {
-			ref += ", WO " + *wo
+		if l.wo != nil {
+			ref += ", WO " + *l.wo
 		}
-		bill := []billLine{{Kind: "storage", Service: c.name, Basis: c.basis, Quantity: q3(c.qty), Rate: tax.Money(c.rate), Amount: tax.Money(c.amount), Exempt: exempt, svc: c.service, rate: c.rate}}
-		inv, num, total, err := postJobInvoice(q, tx, jobInvoice{job: id, part: "storage", branch: branch, contract: c.contract, customer: vendor, day: day,
-			reference: ref, notes: fmt.Sprintf("Storage of goods held in custody, %s: %s tonne-days", period, q3(c.mtDays)) + exemptNote(bill), bill: bill})
+		// A line a contract: each stretch at the rate in force then.
+		var bill []billLine
+		var parts []string
+		for _, p := range c.parts {
+			name := p.name
+			if len(c.parts) > 1 {
+				name += " (" + p.from.Format("02/01/2006") + " to " + p.to.Format("02/01/2006") + ")"
+			}
+			bill = append(bill, billLine{Kind: "storage", Service: name, Basis: p.basis, Quantity: q3(p.qty), Rate: tax.Money(p.rate), Amount: tax.Money(p.amount), Exempt: p.exempt, svc: p.service, rate: p.rate})
+			parts = append(parts, fmt.Sprintf("%s to %s: %s tonne-days at Rs %s (%s)", p.from.Format("02/01/2006"), p.to.Format("02/01/2006"), q3(p.mtDays), tax.Money(p.rate), p.code))
+		}
+		notes := fmt.Sprintf("Storage of goods held in custody, %s: %s tonne-days", period, q3(c.mtDays))
+		if len(c.parts) > 1 {
+			notes += " (" + strings.Join(parts, "; ") + ")"
+		}
+		inv, num, total, err := postJobInvoice(q, tx, jobInvoice{job: id, part: "storage", branch: branch, contract: l.contract, customer: vendor, day: day,
+			reference: ref, notes: notes + exemptNote(bill), bill: bill})
 		if err != nil {
 			return postErr(err)
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_storage_bills (id, company_id, branch_id, customer_id, contract_id, period_from, period_to, mt_days, amount, invoice_id, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10, $11)`, id, q.company, branch, vendor, c.contract, from, to, q3(c.mtDays), tax.Money(c.amount), inv, q.p.UserID); err != nil {
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10, $11)`, id, q.company, branch, vendor, l.contract, from, to, q3(c.mtDays), tax.Money(c.amount), inv, q.p.UserID); err != nil {
 			return err
 		}
-		out = storageOut{ID: &id, Vendor: c.vendorName, Service: c.name, Basis: c.basis, MTDays: q3(c.mtDays), Quantity: q3(c.qty), Rate: tax.Money(c.rate), Amount: tax.Money(c.amount),
-			InvoiceID: &inv, InvoiceNo: num, Total: total, PeriodFrom: from.Format("2006-01-02"), PeriodTo: to.Format("2006-01-02")}
+		out = c.out(from, to)
+		out.ID, out.InvoiceID, out.InvoiceNo, out.Total = &id, &inv, num, total
 		q.audit(tx, "storage_billed", "handling_storage_bill", id.String(), map[string]any{"vendor": vendor, "from": out.PeriodFrom, "to": out.PeriodTo, "invoice": num, "amount": out.Amount})
 		return nil
 	})
@@ -255,9 +363,10 @@ func (h *Handler) storageBills(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"bills": out})
 }
 
-// storageDue lists, for each vendor with goods in custody at a branch, the storage not yet billed:
-// from the day after its last storage bill (or its first goods in) to today, in tonne-days and at its
-// contract's rate, so no month's storage is forgotten.
+// storageDue lists every stretch of storage not yet billed, for each vendor with goods in custody at
+// a branch: from its first goods in to today, less the periods its storage bills cover, so an earlier
+// gap shows even when a later period was billed first. Each stretch is priced day by day at the
+// contract rate then in force; bills already made are not touched.
 func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
@@ -268,12 +377,13 @@ func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 	type row struct {
 		CustomerID uuid.UUID `json:"customerId"`
 		Vendor     string    `json:"vendor"`
-		BilledUpto *string   `json:"billedUpto"`
+		BilledUpto *string   `json:"billedUpto"` // the latest storage bill's last day
 		From       string    `json:"from"`
 		To         string    `json:"to"`
 		MTDays     string    `json:"mtDays"`
 		Amount     *string   `json:"amount"` // nil: see note
 		Note       string    `json:"note,omitempty"`
+		Parts      []partOut `json:"parts"`
 	}
 	out := []row{}
 	err = h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
@@ -284,56 +394,86 @@ func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 			id    uuid.UUID
 			name  string
 			first time.Time
-			upto  *time.Time
 		}
 		rows, err := tx.Query(q.ctx, `WITH `+custodyMovesCTE+`
-			SELECT cm.customer_id, cu.name, min(cm.d), (SELECT max(period_to) FROM handling_storage_bills b WHERE b.branch_id = $1 AND b.customer_id = cm.customer_id)
-			  FROM cm JOIN customers cu ON cu.id = cm.customer_id GROUP BY cm.customer_id, cu.name ORDER BY cu.name`, branch)
+			SELECT cm.customer_id, cu.name, min(cm.d) FROM cm JOIN customers cu ON cu.id = cm.customer_id GROUP BY cm.customer_id, cu.name ORDER BY cu.name`, branch)
 		if err != nil {
 			return err
 		}
 		vs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (vendor, error) {
 			var v vendor
-			return v, r.Scan(&v.id, &v.name, &v.first, &v.upto)
+			return v, r.Scan(&v.id, &v.name, &v.first)
 		})
 		if err != nil {
 			return err
 		}
 		today := istDate(time.Now())
 		for _, v := range vs {
-			from := v.first
-			if v.upto != nil {
-				from = v.upto.AddDate(0, 0, 1)
-			}
-			if from.After(today) {
-				continue
-			}
-			x := row{CustomerID: v.id, Vendor: v.name, From: from.Format("2006-01-02"), To: today.Format("2006-01-02")}
-			if v.upto != nil {
-				u := v.upto.Format("2006-01-02")
-				x.BilledUpto = &u
-			}
-			c, err := calcStorage(q, tx, branch, v.id, from, today)
-			var fe fieldErrors
-			switch {
-			case errors.As(err, &fe):
-				for _, m := range fe {
-					x.Note = m
-				}
-				var n int64
-				if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, v.id, from, today).Scan(&n); err != nil {
-					return err
-				}
-				x.MTDays = q3(n)
-			case err != nil:
+			type period struct{ from, to time.Time }
+			brows, err := tx.Query(q.ctx, `SELECT period_from, period_to FROM handling_storage_bills WHERE branch_id = $1 AND customer_id = $2 ORDER BY period_from`, branch, v.id)
+			if err != nil {
 				return err
-			default:
-				x.MTDays = q3(c.mtDays)
-				a := tax.Money(c.amount)
-				x.Amount = &a
 			}
-			if x.MTDays != "0.000" {
-				out = append(out, x)
+			billed, err := pgx.CollectRows(brows, func(r pgx.CollectableRow) (period, error) {
+				var p period
+				return p, r.Scan(&p.from, &p.to)
+			})
+			if err != nil {
+				return err
+			}
+			var upto *string
+			if n := len(billed); n > 0 {
+				last := billed[0].to
+				for _, b := range billed {
+					if b.to.After(last) {
+						last = b.to
+					}
+				}
+				u := last.Format("2006-01-02")
+				upto = &u
+			}
+			// The unbilled stretches between the first goods in and today.
+			var gaps []period
+			cur := v.first
+			for _, b := range billed {
+				if b.from.After(cur) {
+					gaps = append(gaps, period{cur, minDate(b.from.AddDate(0, 0, -1), today)})
+				}
+				if next := b.to.AddDate(0, 0, 1); next.After(cur) {
+					cur = next
+				}
+			}
+			if !cur.After(today) {
+				gaps = append(gaps, period{cur, today})
+			}
+			for _, g := range gaps {
+				if g.to.Before(g.from) {
+					continue
+				}
+				x := row{CustomerID: v.id, Vendor: v.name, BilledUpto: upto, From: g.from.Format("2006-01-02"), To: g.to.Format("2006-01-02"), Parts: []partOut{}}
+				c, err := calcStorage(q, tx, branch, v.id, g.from, g.to)
+				var fe fieldErrors
+				switch {
+				case errors.As(err, &fe):
+					for _, m := range fe {
+						x.Note = m
+					}
+					var n int64
+					if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, v.id, g.from, g.to).Scan(&n); err != nil {
+						return err
+					}
+					x.MTDays = q3(n)
+				case err != nil:
+					return err
+				default:
+					x.MTDays = q3(c.mtDays)
+					a := tax.Money(c.amount)
+					x.Amount = &a
+					x.Parts = c.out(g.from, g.to).Parts
+				}
+				if x.MTDays != "0.000" {
+					out = append(out, x)
+				}
 			}
 		}
 		return nil
@@ -343,4 +483,11 @@ func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"due": out})
+}
+
+func minDate(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

@@ -127,8 +127,6 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	if len(stmt.Rows) != 1 || stmt.Rows[0].Closing != "0" || stmt.Rows[0].InTransit != "60" {
 		t.Fatalf("custody statement in transit: %+v", stmt)
 	}
-	// A storage period crossing the start of the rate in force is billed in parts.
-	refuse(422, "separately", "GET", base+"/storage?branch="+br+"&customer="+w.cust+"&from="+time.Now().In(ist).AddDate(0, 0, -4).Format("2006-01-02")+"&to="+today, nil)
 	refuse(422, "held nothing in custody", "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today})
 	deliver := func(qty string, bags any, eway string) (int, []byte) {
 		body := map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today, "quantity": qty, "truckNo": "BR01CF1",

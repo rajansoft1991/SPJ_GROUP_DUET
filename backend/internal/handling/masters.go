@@ -326,6 +326,18 @@ func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
 			if !q.branchAllowed(ResSetup, authz.Edit, branch) {
 				return errNoAccess
 			}
+			// A contract switched back on must not overlap the one in force since.
+			if kind == "contracts" && *in.Active {
+				var cust uuid.UUID
+				var from time.Time
+				var to *time.Time
+				if err := tx.QueryRow(q.ctx, `SELECT customer_id, valid_from, valid_to FROM handling_contracts WHERE id = $1`, id).Scan(&cust, &from, &to); err != nil {
+					return err
+				}
+				if err := contractClash(q, tx, branch, cust, from, to, id, "active"); err != nil {
+					return err
+				}
+			}
 			tag, err = tx.Exec(q.ctx, updateSQL, id, *in.Active)
 		} else {
 			tag, err = tx.Exec(q.ctx, updateSQL, id, *in.Active, q.company)

@@ -1110,6 +1110,8 @@ export function HandlingDeliveryChallanRoute() {
   return <HandlingDeliveryChallanView issueId={issueId} />;
 }
 
+type StoragePart = { from: string; to: string; contract: string; basis: string; mtDays: string; quantity: string; rate: string; amount: string };
+const partsText = (parts?: StoragePart[]) => (parts && parts.length > 1 ? ` (${parts.map((p) => `${dmy(p.from)} to ${dmy(p.to)} at ₹${p.rate} under ${p.contract}: ₹${p.amount}`).join("; ")})` : "");
 type StorageRow = { id: string; vendor: string; from: string; to: string; mtDays: string; amount: string; invoiceId: string; invoiceNo: string | null; total: string };
 
 // Storage charges for goods held in custody: tonne-days in the period at the contract's storage rate.
@@ -1121,8 +1123,8 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
   const { call, refresh } = useHandlingCall();
   const first = today().slice(0, 8) + "01";
   const [f, setF] = useState({ customerId: "", from: first, to: today() });
-  const due = useHandling<{ due: { customerId: string; vendor: string; billedUpto: string | null; from: string; to: string; mtDays: string; amount: string | null; note?: string }[] }>(`storage-due?branch=${branch}`, canView && !!branch);
-  const preview = useHandling<{ mtDays: string; quantity: string; basis: string; rate: string; amount: string }>(
+  const due = useHandling<{ due: { customerId: string; vendor: string; billedUpto: string | null; from: string; to: string; mtDays: string; amount: string | null; note?: string; parts?: StoragePart[] }[] }>(`storage-due?branch=${branch}`, canView && !!branch);
+  const preview = useHandling<{ mtDays: string; quantity: string; basis: string; rate: string; amount: string; parts?: StoragePart[] }>(
     `storage?branch=${branch}&customer=${f.customerId}&from=${f.from}&to=${f.to}`, canView && !!f.customerId && !!f.from && !!f.to);
   const bill = useMutation({
     mutationFn: () => call<{ invoiceNo: string; total: string }>("storage-bills", "POST", { branchId: branch, ...f }),
@@ -1133,12 +1135,12 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
   return (
     <Card className="overflow-x-auto p-3" id="storage-bills">
       <h2 className="mb-2 font-medium">Storage charges</h2>
-      <p className="mb-2 text-xs text-muted-foreground">Tonnes held at the end of each day in our warehouses and godowns, added up for the period (tonne-days), at the vendor&apos;s contract storage rate. One period per vendor is billed once.</p>
+      <p className="mb-2 text-xs text-muted-foreground">Tonnes held at the end of each day in our warehouses and godowns, added up for the period (tonne-days), at the vendor&apos;s contract storage rate. One period per vendor is billed once. Each day is priced at the contract rate in force that day, so a period across a renewal bills each part at its own rate.</p>
       {due.data && due.data.due.length > 0 && (
         <div className="mb-3 rounded border border-dashed p-2 text-sm" data-storage-due>
           <p className="font-medium">Storage not billed yet</p>
           {due.data.due.map((x) => (
-            <p key={x.customerId}>{x.vendor}: {dmy(x.from)} to {dmy(x.to)}, {x.mtDays} tonne-days{x.amount ? `, ₹${x.amount} before GST` : `. ${x.note ?? "No storage rate on the contract."}`}{x.billedUpto ? ` (billed up to ${dmy(x.billedUpto)})` : " (never billed)"}</p>
+            <p key={x.customerId + x.from}>{x.vendor}: {dmy(x.from)} to {dmy(x.to)}, {x.mtDays} tonne-days{x.amount ? `, ₹${x.amount} before GST${partsText(x.parts)}` : `. ${x.note ?? "No storage rate on the contract."}`}{x.billedUpto ? ` (billed up to ${dmy(x.billedUpto)})` : " (never billed)"}</p>
           ))}
         </div>
       )}
@@ -1153,7 +1155,7 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
           <Field label="To" htmlFor="st-to"><Input id="st-to" type="date" value={f.to} min={f.from} max={today()} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>
           <div className="flex items-end"><Button size="sm" loading={bill.isPending} disabled={!preview.data} onClick={() => bill.mutate()}>Bill storage</Button></div>
           {f.customerId && (preview.data
-            ? <p className="text-sm sm:col-span-4" data-storage-preview>{preview.data.mtDays} tonne-days · {preview.data.quantity} {UNIT[preview.data.basis]} at ₹{preview.data.rate} {BASIS[preview.data.basis]} = ₹{preview.data.amount} before GST</p>
+            ? <p className="text-sm sm:col-span-4" data-storage-preview>{preview.data.mtDays} tonne-days · {preview.data.quantity} {UNIT[preview.data.basis]} at ₹{preview.data.rate} {BASIS[preview.data.basis]} = ₹{preview.data.amount} before GST{partsText(preview.data.parts)}</p>
             : preview.error ? <p className="text-sm text-destructive sm:col-span-4">{errorMessage(preview.error)}</p> : null)}
         </div>
       )}

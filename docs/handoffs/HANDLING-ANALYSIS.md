@@ -156,7 +156,17 @@ Duet defaults in this review: proof of delivery is needed only to stop a cancel 
 | Z3 | Two contracts for one vendor at one branch could overlap, so which rate applies was a guess; and a contract could not be given an end, so a renewal was impossible without overlap. | An overlapping contract is refused. A contract can be given its last day (not before a rake placed or storage billed under it); the renewal then starts after it. |
 | Z4 | The same railway receipt (RR) could be entered as a rake at two branches. | One RR is one rake in the company. |
 
-## 11. Out of this round (open points for Rajan)
+## 11. Rajan's three fixes (29 Dec)
+
+| # | Asked | Done |
+| --- | --- | --- |
+| R1 | One vendor/branch overlap rule and transaction lock on contract create, last-day change and reactivation; extending the old contract after a renewal must not create an overlap. | One check (`contractClash`) with the vendor-and-branch lock on all three; moving the old contract's last day into the renewal's days is refused, and so is switching on a contract whose dates overlap the one in force. |
+| R2 | Old unbilled days billed at the rate of the contract then in force, even after it ended; every unbilled stretch in Storage Due, even if a later period was billed first; correct date and rate on a rate change; bills already made safe. | Storage is priced day by day at the contract in force that day (an ended or switched-off contract still prices the days it covered); a period across a renewal bills one line per contract. Storage Due lists each unbilled stretch between the first goods in and today, less billed periods. Existing bills are not touched. |
+| R3 | A new numbered migration for one RR per rake company-wide; upgrade from an old demo checked; duplicate RRs listed and the upgrade stopped. | `00002_rr_company_unique.sql` (H&T schema 2, package 0.2.0); 00001 keeps its branch-wide index as applied. With the same live RR at two branches the upgrade stops, lists each RR with its rakes and branches, and changes nothing. An old demo (built at 8fffa58, schema 1) upgraded to schema 2 with its data intact. |
+
+Tests: `TestHandlingStorageRates` (renewal guard, rates by day, later-first billing, ended and switched-off contract, bills unchanged) and `TestHandlingRRUpgrade` (stop with the list, then upgrade after one rake is cancelled), with `TestHandlingRake` and `TestHandlingCustodyFlow`.
+
+## 12. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.
