@@ -69,23 +69,20 @@ beforeEach(() => {
   server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "KGS", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }] });
   server.otherwise({ rows: [], items: [], total: 0 });
   saveContext("u1", { view: "company", companyId: "c-sdfa", branchId: "b-pl", typeId: T.mfms.typeId });
+  localStorage.removeItem("spj-invoice-line-mode:u1");
 });
 
 describe("sales invoice line master fields", () => {
   it("hides HSN, unit, alt unit and GST on the form and converts quantity both ways", async () => {
     const u = userEvent.setup();
     show();
-    expect(await screen.findByRole("button", { name: "Add line" })).toBeTruthy();
-    const rowDesc = await screen.findByLabelText("Line 1 description");
-    expect((rowDesc as HTMLInputElement).disabled).toBe(true);
+    expect(await screen.findByRole("button", { name: "Data line" })).toBeTruthy();
+    const desc = await screen.findByLabelText("New line description");
+    expect((desc as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Pick from stock" }) as HTMLButtonElement).disabled).toBe(true);
     await u.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.queryByTestId("saved-lines")).toBeNull();
     expect(screen.getByText("Choose a customer first.")).toBeTruthy();
-    await u.click(screen.getByRole("button", { name: "Add line" }));
-    const desc = await screen.findByLabelText("New line description");
-    expect((desc as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Data line" })).toBeTruthy();
     await userEvent.setup().click(screen.getByRole("combobox", { name: /customer/i }));
     await userEvent.setup().type(screen.getByRole("combobox", { name: /customer/i }), "CU1");
     await userEvent.setup().click(await screen.findByRole("option", { name: /Synthetic customer/ }));
@@ -121,15 +118,17 @@ describe("sales invoice line master fields", () => {
     expect(saved.textContent).toContain("Synthetic cement");
     expect(saved.textContent).toContain("150");
     expect(saved.textContent).toContain("Grand total");
-    expect(saved.textContent).toContain("Tax amount");
+    expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).not.toContain("Tax amount");
+    expect(saved.querySelector("[aria-label='Tax details']")).toBeTruthy();
     const savedRow = saved.querySelector("tbody tr");
     expect(savedRow?.children[5]?.textContent).toBe("—");
     const foot = saved.querySelector("tfoot");
     expect(foot?.textContent).toContain("150");
     expect(foot?.textContent).toContain("3");
     expect(foot?.textContent).toContain("1,500.00");
-    expect(foot?.textContent).toContain("270.00");
-    expect(foot?.textContent).toContain("1,770.00");
+    await u.click(saved.querySelector("[aria-label='Tax details']") as HTMLElement);
+    expect((await screen.findAllByText("Tax amount: 270.00")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("With GST: 1,770.00").length).toBeGreaterThan(0);
     expect(saved.textContent).not.toContain("HSN/SAC");
     expect(saved.textContent).not.toContain("Alt unit");
     expect((screen.getByLabelText("New line description") as HTMLInputElement).value).toBe("");
@@ -153,7 +152,7 @@ describe("sales invoice line master fields", () => {
     await userEvent.setup().click(await screen.findByRole("combobox", { name: /customer/i }));
     await userEvent.setup().type(screen.getByRole("combobox", { name: /customer/i }), "CU1");
     await userEvent.setup().click(await screen.findByRole("option", { name: /Synthetic customer/ }));
-    const desc = await screen.findByLabelText("Line 1 description");
+    const desc = await screen.findByLabelText("New line description");
     await u.click(desc);
     expect(await screen.findByRole("option", { name: /Synthetic cement/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /Site service/ })).toBeTruthy();
@@ -162,13 +161,14 @@ describe("sales invoice line master fields", () => {
     const blocked = await screen.findByRole("option", { name: /No stock cement/ });
     expect(blocked.getAttribute("aria-disabled")).toBe("true");
     await u.click(blocked);
-    expect((screen.getByLabelText("Line 1 rate") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("");
     await u.clear(desc);
     await u.click(desc);
     await u.click(await screen.findByRole("option", { name: /Site service/ }));
-    expect((screen.getByLabelText("Line 1 rate") as HTMLInputElement).value).toBe("500.00");
-    expect(screen.queryByLabelText("Line 1 godown")).toBeNull();
-    await u.click(screen.getByRole("button", { name: "Add line" }));
-    expect(screen.getByRole("button", { name: "Data line" }).className).toContain("animate-mode-flip");
+    expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("500.00");
+    expect(screen.queryByLabelText("New line godown")).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Data line" }));
+    expect(screen.getByRole("button", { name: "Add line" }).className).toContain("animate-mode-flip");
+    expect(localStorage.getItem("spj-invoice-line-mode:u1")).toBe("rows");
   });
 });

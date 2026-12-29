@@ -84,6 +84,7 @@ const notes = () => screen.getByLabelText("Notes") as HTMLTextAreaElement;
 const lineRows = () => screen.queryAllByRole("button", { name: /delete line/i, hidden: true }).length;
 
 beforeEach(() => {
+  localStorage.removeItem("spj-invoice-line-mode:u1");
   h.push.mockReset();
   h.replace.mockReset();
   h.layout = "vertical";
@@ -108,8 +109,8 @@ describe.each([
 
     const field = await screen.findByLabelText("Notes");
     await u.type(field, "Deliver after 5 PM");
-    expect(screen.getByRole("button", { name: "Add line" })).toBeTruthy();
-    expect(screen.getByLabelText("Line 1 description")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Data line" })).toBeTruthy();
+    expect(screen.getByLabelText("New line description")).toBeTruthy();
     const lines = lineRows();
     await u.click(field); // focus back in the notes
 

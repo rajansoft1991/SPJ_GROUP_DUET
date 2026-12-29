@@ -176,6 +176,7 @@ function setup(spec: Spec, rights: Rights, opts: { wide?: boolean; enforced?: bo
   spec.serve(server, c, rights, opts.enforced ?? true);
   server.on("POST", spec.create, { id: "new-1" });
   server.otherwise({ rows: [], items: [], total: 0 }); // lists and lookups: nothing
+  localStorage.removeItem("spj-invoice-line-mode:u1");
   return { server, c, w };
 }
 
