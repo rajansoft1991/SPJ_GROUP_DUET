@@ -81,7 +81,7 @@ const choose = (u: ReturnType<typeof userEvent.setup>, style: "Business" | "Modu
 const checked = (root?: HTMLElement) => switchIn(root).getByRole("radio", { checked: true }).textContent;
 const notes = () => screen.getByLabelText("Notes") as HTMLTextAreaElement;
 // hidden: true, because the open mobile drawer hides the page from the accessibility tree.
-const lineRows = () => screen.getAllByRole("button", { name: /remove line/i, hidden: true }).length;
+const lineRows = () => screen.queryAllByRole("button", { name: /remove line/i, hidden: true }).length;
 
 beforeEach(() => {
   h.push.mockReset();
@@ -108,7 +108,8 @@ describe.each([
 
     const field = await screen.findByLabelText("Notes");
     await u.type(field, "Deliver after 5 PM");
-    await u.click(screen.getByRole("button", { name: /add line/i }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(screen.getByLabelText("New line description")).toBeTruthy();
     const lines = lineRows();
     await u.click(field); // focus back in the notes
 

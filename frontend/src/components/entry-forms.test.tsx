@@ -79,6 +79,13 @@ type Spec = {
 };
 
 const addLine = (u: ReturnType<typeof userEvent.setup>) => u.click(screen.getByRole("button", { name: /add line/i }));
+async function saveInvoiceLine(u: ReturnType<typeof userEvent.setup>) {
+  const desc = await screen.findByLabelText("New line description");
+  await u.click(desc);
+  await u.type(desc, "ITM");
+  await u.click(await screen.findByRole("option", { name: /Urea 45kg/ }));
+  await u.click(screen.getByRole("button", { name: "Save" }));
+}
 /** Stock documents add a line only by picking an item. */
 async function pickItem(u: ReturnType<typeof userEvent.setup>) {
   await u.type(screen.getByRole("combobox", { name: /add an item/i }), "Ur");
@@ -87,8 +94,12 @@ async function pickItem(u: ReturnType<typeof userEvent.setup>) {
 
 const SPECS: Spec[] = [
   {
-    name: "sales invoice", options: /\/sales\/invoices\/options$/, resource: "sales.invoice", page: () => <InvoiceFormView />, text: "Notes", typed: true, create: /\/sales\/invoices$/, press: addLine,
-    serve: (s, c, r, e) => s.on("GET", /\/sales\/invoices\/options$/, docOptions(c, r, e)),
+    name: "sales invoice", options: /\/sales\/invoices\/options$/, resource: "sales.invoice", page: () => <InvoiceFormView />, text: "Notes", typed: true, create: /\/sales\/invoices$/, press: saveInvoiceLine,
+    serve: (s, c, r, e) => {
+      s.on("GET", /\/sales\/invoices\/options$/, docOptions(c, r, e));
+      s.on("GET", /\/sales\/invoices\/items\?q=/, { items: [{ id: "i1", code: "ITM", name: "Urea 45kg", hsn: "3102", unit: "BAG", rate: "266.50", gstRate: "5.00" }] });
+      s.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
+    },
   },
   {
     name: "purchase bill", options: /\/purchase\/bills\/options$/, resource: "purchase.bill", page: () => <BillFormView />, text: "Notes", typed: true, create: /\/purchase\/bills$/, press: addLine,
@@ -276,7 +287,7 @@ describe("item 1: changes without typing", () => {
     );
     expect((await findField("Notes")).value).toBe("Existing");
     expect(hasUnsavedChanges()).toBe(false);
-    await addLine(u);
+    await saveInvoiceLine(u);
     expect(hasUnsavedChanges()).toBe(true);
     await u.click(screen.getByRole("button", { name: /remove line 2/i }));
     expect(hasUnsavedChanges()).toBe(false);

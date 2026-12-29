@@ -92,8 +92,9 @@ describe("invoice from a delivery challan", () => {
     const u = userEvent.setup();
     show(<InvoiceFormView challanId="dc1" />);
     expect((await screen.findByTestId("from-challan")).textContent).toContain("OVPLDC2627000001");
-    expect((screen.getByLabelText("Line 1 description") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).toBe("3");
+    expect(screen.getByTestId("saved-lines").textContent).toContain("Synthetic cement");
+    expect(screen.getByTestId("saved-lines").textContent).toContain("3");
+    expect(screen.queryByLabelText("New line description")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
     expect((await screen.findByTestId("maker-locked")).textContent).toContain("Maker A, Bag");
     await u.click(screen.getByRole("button", { name: /save draft/i }));
