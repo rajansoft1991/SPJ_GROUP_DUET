@@ -136,7 +136,18 @@ Common dependency: receipts in Finance have no TDS field, so TDS the vendor dedu
 
 Duet defaults in this review: the GST mode list on transporters; the 194C rates and limits as the guide uses them; "Bill by" counted from closing.
 
-## 9. Out of this round (open points for Rajan)
+## 9. Eighth review (29 Dec): closing custody and the godown
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| Y1 | A delivery from custody had no proof that the party received it, and could be cancelled at any time. | Proof of delivery on each delivery: the day the party signed and who signed. The deliveries list shows "awaited" until then; after it the delivery cannot be cancelled (a return is entered as goods found in excess). |
+| Y2 | Cancelling a truck, a delivery or a shift left its e-way bill live on the portal unnoticed. | The cancel answers with a reminder to cancel the e-way bill on the portal within 24 hours of making it (Rule 138(9)), or says it is too old to cancel there. |
+| Y3 | A month's storage could be forgotten. | "Storage not billed yet" on the custody screen: each vendor with goods held, from the day after its last storage bill (or its first goods in) to today, in tonne-days and rupees at its contract rate. |
+| Y4 | Trucks and shifts could be sent to a godown beyond its room. | Room in MT on a warehouse or godown (optional). A truck or shift to it is refused when goods held there and on their way, plus this lot, pass the room; the site is locked so two at once cannot both take the last room. A shortage or excess found at a check is not stopped. |
+
+Duet defaults in this review: proof of delivery is needed only to stop a cancel (not to bill); the e-way bill reminder counts 24 hours from when the dispatch was saved here.
+
+## 10. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

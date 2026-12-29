@@ -216,3 +216,27 @@ func goodsValue(s string, f fieldErrors) *int64 {
 	v := parseMoney(s, f, "goodsValue", false)
 	return &v
 }
+
+// checkRoom refuses sending more goods to a warehouse or godown than its room in MT (where given):
+// all vendors' goods held there now, plus what is on its way, plus this lot. The site's row is locked
+// so two trucks sent at once cannot both take the last room.
+func checkRoom(q *req, tx pgx.Tx, branch, godown uuid.UUID, qty int64, field string) error {
+	var capacity *int64
+	var name string
+	if err := tx.QueryRow(q.ctx, `SELECT (capacity_mt * 1000)::bigint, code || ' ' || name FROM handling_sites WHERE id = $1 FOR UPDATE`, godown).Scan(&capacity, &name); err != nil {
+		return err
+	}
+	if capacity == nil {
+		return nil
+	}
+	var used int64
+	if err := tx.QueryRow(q.ctx, `WITH `+custodyMovesCTE+`
+		SELECT ((COALESCE((SELECT sum(q) FROM cm WHERE godown_id = $2), 0) + COALESCE((SELECT sum(q) FROM (`+inTransitSQL+`) t WHERE godown_id = $2), 0)) * 1000)::bigint`,
+		branch, godown).Scan(&used); err != nil {
+		return err
+	}
+	if used+qty > *capacity {
+		return fieldErrors{field: name + " holds " + q3(*capacity) + " MT; " + q3(used) + " MT is there or on its way, so only " + q3(max(*capacity-used, 0)) + " MT more can go."}
+	}
+	return nil
+}

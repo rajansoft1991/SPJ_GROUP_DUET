@@ -46,6 +46,7 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		return w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": code, "name": "Synthetic " + code, "kind": kind}), "id")
 	}
 	rp, wh, gd := site("RP", "rake_point"), site("WH", "warehouse"), site("GD", "godown")
+	small := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "SM", "name": "Synthetic SM", "kind": "godown", "capacityMt": "10"}), "id")
 	supplier := func(code string) string {
 		return w.field(w.must(201, "POST", w.base+"/purchase/suppliers", map[string]any{"code": code, "name": "Synthetic " + code, "stateCode": "27"}), "id")
 	}
@@ -172,6 +173,20 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		t.Fatalf("after both receipts and a delivery: %+v", g)
 	}
 
+	// A godown's room: no more is sent there than it can hold.
+	refuse(422, "only 10.000 MT more can go", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Rice", "kind": "transfer",
+		"moveDate": today, "fromGodownId": wh, "toGodownId": small, "quantity": "11", "bags": 220, "truckNo": "JH01CF0001", "reason": "Synthetic shift", "ewayExempt": "annexure"})
+	// A cancelled delivery reminds that its e-way bill is cancelled on the portal within 24 hours.
+	var cx struct{ ID string }
+	if st, b := deliver("1", 20, "666666666666"); st != 201 {
+		t.Fatalf("delivery to cancel: %d %s", st, b)
+	} else {
+		decode(b, &cx)
+	}
+	if b := w.must(200, "POST", base+"/godown-issues/"+cx.ID+"/cancel", map[string]any{"reason": "Synthetic wrong party"}); !strings.Contains(string(b), "e-way bill portal") {
+		t.Fatalf("e-way bill note: %s", b)
+	}
+
 	// Two dispatches saved at the same moment with one e-way bill: only one gets it.
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
@@ -190,6 +205,14 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		t.Fatalf("one e-way bill on two dispatches at once: %v", codes)
 	}
 
+	// Storage not yet billed is listed, so a month is not forgotten.
+	var due struct {
+		Due []struct{ MTDays, From, To string }
+	}
+	decode(w.must(200, "GET", base+"/storage-due?branch="+br, nil), &due)
+	if len(due.Due) != 1 || due.Due[0].From != today || due.Due[0].MTDays == "0.000" {
+		t.Fatalf("storage due: %+v", due)
+	}
 	// A storage bill and a delivery saved at the same moment: the bill's tonne-days match what is held.
 	var bill struct{ MTDays, Amount string }
 	var billBody, issueBody []byte
@@ -219,9 +242,29 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		t.Fatalf("storage bill %s tonne-days, custody holds %s MT", bill.MTDays, heldMT)
 	}
 	// After the bill, today's custody is fixed: a delivery cancelled now is refused.
-	var issues struct{ Issues []struct{ ID string } }
+	var issues struct {
+		Issues []struct {
+			ID           string
+			CancelReason *string
+		}
+	}
 	decode(w.must(200, "GET", base+"/godown-issues?branch="+br, nil), &issues)
+	live := issues.Issues[:0]
+	for _, i := range issues.Issues {
+		if i.CancelReason == nil {
+			live = append(live, i)
+		}
+	}
+	issues.Issues = live
 	refuse(409, "billed up to", "POST", base+"/godown-issues/"+issues.Issues[0].ID+"/cancel", map[string]any{"reason": "Synthetic late cancel"})
+	decode(w.must(200, "GET", base+"/storage-due?branch="+br, nil), &due)
+	if len(due.Due) != 0 {
+		t.Fatalf("storage due after the bill: %+v", due)
+	}
+	// The party's signed challan back closes our custody of that delivery: it can no longer be cancelled.
+	refuse(422, "who signed", "PUT", base+"/godown-issues/"+issues.Issues[0].ID+"/pod", map[string]any{"podOn": today})
+	w.must(204, "PUT", base+"/godown-issues/"+issues.Issues[0].ID+"/pod", map[string]any{"podOn": today, "podBy": "Synthetic mill clerk"})
+	refuse(409, "signed for these goods", "POST", base+"/godown-issues/"+issues.Issues[0].ID+"/cancel", map[string]any{"reason": "Synthetic late cancel"})
 
 	// The rake closes and is billed; the gang's wage bill is posted to the sardar's ledger.
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})

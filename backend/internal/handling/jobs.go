@@ -1078,6 +1078,9 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, is_active FROM handling_sites WHERE id = $1`, *godown).Scan(&gb, &kind, &active); err != nil || gb != branch || kind == "rake_point" || !active {
 				return fieldErrors{"godownId": "Choose an active warehouse or godown of the same branch."}
 			}
+			if err := checkRoom(q, tx, branch, *godown, qty, "quantity"); err != nil {
+				return err
+			}
 		}
 		var vehicleKind string
 		var vehicleTransporter *uuid.UUID
@@ -1237,6 +1240,7 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			return
 		}
 		q := begin(r)
+		var note string
 		err := h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
 			if _, _, err := lockJob(q, tx, id, ResJob, authz.Edit); err != nil {
 				return err
@@ -1251,9 +1255,13 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			var goods string
 			var day *time.Time
 			if table == "loads" {
-				if err := tx.QueryRow(q.ctx, `SELECT godown_id, goods, received_on FROM handling_loads WHERE id = $1 AND job_id = $2`, eid, id).Scan(&godown, &goods, &day); err != nil {
+				var eway *string
+				var made time.Time
+				if err := tx.QueryRow(q.ctx, `SELECT godown_id, goods, received_on, eway_bill_no, created_at FROM handling_loads WHERE id = $1 AND job_id = $2`, eid, id).
+					Scan(&godown, &goods, &day, &eway, &made); err != nil {
 					return err
 				}
+				note = ewayCancelNote(eway, made)
 				if day == nil {
 					godown = nil
 				}
@@ -1288,7 +1296,7 @@ func (h *Handler) deleteEntry(table string) http.HandlerFunc {
 			reply(w, r, err)
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		cancelled(w, note)
 	}
 }
 

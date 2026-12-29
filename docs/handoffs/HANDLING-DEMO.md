@@ -81,6 +81,8 @@ Screen checks for the sixth batch (all synthetic):
 4. Add a truck with no goods value and no reason: refused; pick a reason from the e-way bill list instead, or give the value (above ₹50,000 the e-way bill number is needed); reuse an e-way bill number: refused.
 6. Gang and truck bills: the local transporter LT1 is a GTA under reverse charge: its ₹6,000 hire bill carries ₹300 GST payable by us; the transporter is owed ₹6,000. Reports > TDS 194C guide shows each party's total and rate (LT1 nil: its 194C(6) declaration).
 7. Rakes to bill: a closed rake shows "Bill by", 30 days from closing.
+8. Custody: the WH1 delivery shows the retailer's signature (proof of delivery) and has no Cancel; "Storage not billed yet" is empty after today's storage bill. WH1 and GD1 have a 500 MT room each.
+9. Cancel a delivery or remove a truck that has an e-way bill: the message reminds to cancel it on the portal within 24 hours.
 5. Purchase > bills: cancel a gang or truck bill made by H&T: refused with the H&T screen to use; cancel it in Gang and truck bills: the rake profit and the party's payable follow.
 
 ## 5. Proof

@@ -47,6 +47,8 @@ CREATE TABLE handling_sites (
   -- past it are what demurrage is charged on.
   railway_free_hours int CHECK (railway_free_hours IS NULL OR railway_free_hours BETWEEN 0 AND 240),
   CHECK (railway_free_hours IS NULL OR kind = 'rake_point'),
+  -- A warehouse's or godown's room in MT: trucks are not sent to it beyond what it can hold.
+  capacity_mt numeric(14,3) CHECK (capacity_mt IS NULL OR (capacity_mt > 0 AND kind <> 'rake_point')),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -566,6 +568,11 @@ CREATE TABLE handling_godown_issues (
   eway_exempt  text CHECK (eway_exempt IS NULL OR eway_exempt IN ('annexure', 'non_motorised', 'customs', 'other')),
   eway_exempt_note text CHECK (eway_exempt_note IS NULL OR char_length(btrim(eway_exempt_note)) BETWEEN 3 AND 200),
   CHECK (eway_exempt IS DISTINCT FROM 'other' OR eway_exempt_note IS NOT NULL),
+  -- Proof of delivery: the party's signed challan back. Our custody of these goods ends with it.
+  pod_on       date,
+  pod_by       text CHECK (pod_by IS NULL OR char_length(btrim(pod_by)) BETWEEN 2 AND 80),
+  pod_note     text CHECK (pod_note IS NULL OR char_length(btrim(pod_note)) BETWEEN 1 AND 200),
+  CHECK ((pod_on IS NULL) = (pod_by IS NULL)),
   created_by   uuid REFERENCES users(id),
   created_at   timestamptz NOT NULL DEFAULT now(),
   -- A wrong delivery is cancelled with a reason, never edited or deleted.

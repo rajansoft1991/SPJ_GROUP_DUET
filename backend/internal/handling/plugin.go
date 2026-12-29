@@ -112,6 +112,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/godown-issues", h.listIssues)
 		r.With(authz.Require(ResJob, authz.Create)).Post("/godown-issues", h.issueFromGodown)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/godown-issues/{issueID}/cancel", h.cancelIssue)
+		r.With(authz.Require(ResJob, authz.Edit)).Put("/godown-issues/{issueID}/pod", h.recordPOD)
 		r.With(authz.Require(ResJob, authz.View)).Get("/custody-moves", h.custodyMoves)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves", h.addCustodyMove)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/custody-moves/{moveID}/cancel", h.cancelCustodyMove)
@@ -120,6 +121,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/jobs/{jobID}/bill", h.billJob)
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage", h.storagePreview)
 		r.With(authz.Require(ResBill, authz.View)).Get("/storage-bills", h.storageBills)
+		r.With(authz.Require(ResBill, authz.View)).Get("/storage-due", h.storageDue)
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/storage-bills", h.billStorage)
 		// Gang wages and truck hire: purchase bills made when a rake closes
 		r.With(authz.Require(ResLabour, authz.View)).Get("/expense-bills", h.expenseBills)

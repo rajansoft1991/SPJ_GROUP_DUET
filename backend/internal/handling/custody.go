@@ -129,6 +129,8 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		VendorGSTIN string    `json:"vendorGstin"`
 		Exempt      *string   `json:"ewayExempt"`
 		ExemptNote  *string   `json:"ewayExemptNote"`
+		PodOn       *string   `json:"podOn"`
+		PodBy       *string   `json:"podBy"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -136,7 +138,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		rows, err := tx.Query(q.ctx, `SELECT g.id, g.issue_date::text, s.code || ' ' || s.name, cu.name, g.goods, trim_scale(g.quantity)::text, g.bags, g.truck_no, g.party, g.vendor_order, g.cancel_reason,
-			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, ''), g.eway_exempt, g.eway_exempt_note
+			g.goods_value::text, g.eway_bill_no, g.consignee_gstin, COALESCE(cu.gstin, ''), g.eway_exempt, g.eway_exempt_note, g.pod_on::text, g.pod_by
 			FROM handling_godown_issues g JOIN handling_sites s ON s.id = g.godown_id JOIN customers cu ON cu.id = g.customer_id
 			WHERE g.branch_id = $1 ORDER BY g.issue_date DESC, g.created_at DESC LIMIT 200`, branch)
 		if err != nil {
@@ -144,7 +146,7 @@ func (h *Handler) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN, &x.Exempt, &x.ExemptNote)
+			return x, r.Scan(&x.ID, &x.Date, &x.Godown, &x.Vendor, &x.Goods, &x.Qty, &x.Bags, &x.TruckNo, &x.Party, &x.VendorOrder, &x.Cancelled, &x.Value, &x.Eway, &x.Consignee, &x.VendorGSTIN, &x.Exempt, &x.ExemptNote, &x.PodOn, &x.PodBy)
 		})
 		return err
 	})
@@ -262,13 +264,22 @@ func (h *Handler) cancelIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var note string
 	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
 		var branch, cust uuid.UUID
 		var day time.Time
 		var done bool
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, issue_date, cancelled_at IS NOT NULL FROM handling_godown_issues WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &cust, &day, &done); err != nil {
+		var pod *time.Time
+		var eway *string
+		var made time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, issue_date, cancelled_at IS NOT NULL, pod_on, eway_bill_no, created_at FROM handling_godown_issues WHERE id = $1 FOR UPDATE`, id).
+			Scan(&branch, &cust, &day, &done, &pod, &eway, &made); err != nil {
 			return err
 		}
+		if pod != nil {
+			return problem(http.StatusConflict, "delivered", "The party signed for these goods on "+pod.Format("02/01/2006")+"; a delivery made cannot be cancelled. Record a return as goods found in excess.")
+		}
+		note = ewayCancelNote(eway, made)
 		if !q.branchAllowed(ResJob, authz.Approve, branch) {
 			return errNoAccess
 		}
@@ -288,7 +299,7 @@ func (h *Handler) cancelIssue(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	cancelled(w, note)
 }
 
 // addCustodyMove shifts a vendor's goods between our warehouses and godowns, or records a shortage
@@ -390,6 +401,11 @@ func (h *Handler) addCustodyMove(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		if to != nil && in.Kind == "transfer" {
+			if err := checkRoom(q, tx, branch, *to, qty, "quantity"); err != nil {
+				return err
+			}
+		}
 		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_custody_moves (company_id, branch_id, customer_id, goods, kind, move_date, from_godown_id, to_godown_id, quantity, bags, truck_no, reason, created_by,
 			goods_value, eway_bill_no, eway_exempt, eway_exempt_note)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13, $14::numeric / 100, $15, $16, $17) RETURNING id`,
@@ -423,16 +439,19 @@ func (h *Handler) cancelCustodyMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var note string
 	err = h.tx(q, ResJob, authz.Approve, func(tx pgx.Tx) error {
 		var branch, cust uuid.UUID
 		var to *uuid.UUID
 		var goods string
-		var day time.Time
+		var day, made time.Time
 		var done bool
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, to_godown_id, goods, move_date, cancelled_at IS NOT NULL FROM handling_custody_moves WHERE id = $1 FOR UPDATE`, id).
-			Scan(&branch, &cust, &to, &goods, &day, &done); err != nil {
+		var eway *string
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, customer_id, to_godown_id, goods, move_date, cancelled_at IS NOT NULL, eway_bill_no, created_at FROM handling_custody_moves WHERE id = $1 FOR UPDATE`, id).
+			Scan(&branch, &cust, &to, &goods, &day, &done, &eway, &made); err != nil {
 			return err
 		}
+		note = ewayCancelNote(eway, made)
 		if !q.branchAllowed(ResJob, authz.Approve, branch) {
 			return errNoAccess
 		}
@@ -462,7 +481,7 @@ func (h *Handler) cancelCustodyMove(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	cancelled(w, note)
 }
 
 // custodyMoves lists the shifts, shortages and excesses of a branch, newest first.
@@ -606,6 +625,86 @@ func (h *Handler) receiveMove(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"receivedQty": "More " + goods + " has gone out of that godown than this receipt leaves there."}
 		}
 		q.audit(tx, "custody_transfer_received", "handling_custody_move", id.String(), map[string]any{"receivedOn": in.ReceivedOn, "quantity": q3(qty), "short": q3(sent - qty), "by": *by})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ewayCancelNote reminds that a cancelled dispatch's e-way bill is cancelled on the portal too, within
+// 24 hours of making it (Rule 138(9)); after that it cannot be, and stays live.
+func ewayCancelNote(eway *string, made time.Time) string {
+	if eway == nil {
+		return ""
+	}
+	if time.Since(made) < 24*time.Hour {
+		return "Cancel e-way bill " + *eway + " on the e-way bill portal too, by " + made.Add(24*time.Hour).In(ist).Format("02/01/2006 15:04") + " (24 hours from when it was made)."
+	}
+	return "E-way bill " + *eway + " is more than 24 hours old, so the portal no longer cancels it; keep this entry's reason with the e-way bill record."
+}
+
+// cancelled answers a cancel: with the e-way bill note when there is one, else no content.
+func cancelled(w http.ResponseWriter, note string) {
+	if note == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"ewayNote": note})
+}
+
+// recordPOD records the party's signed delivery challan coming back: the day and who signed. Our
+// custody of the goods ends with it, and the delivery can no longer be cancelled.
+func (h *Handler) recordPOD(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "issueID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ PodOn, PodBy, Note string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	day, err := time.Parse("2006-01-02", in.PodOn)
+	if err != nil || day.After(istDate(time.Now())) {
+		f["podOn"] = "Give the day the party signed; not in the future."
+	}
+	by := optText(in.PodBy)
+	if by == nil || len([]rune(*by)) < 2 || len([]rune(*by)) > 80 {
+		f["podBy"] = "Give who signed for the goods at the party."
+	}
+	note := optText(in.Note)
+	if note != nil && len([]rune(*note)) > 200 {
+		f["note"] = "Keep the note to 200 characters."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		var issued time.Time
+		var done bool
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, issue_date, cancelled_at IS NOT NULL FROM handling_godown_issues WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &issued, &done); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResJob, authz.Edit, branch) {
+			return errNoAccess
+		}
+		if done {
+			return problem(http.StatusConflict, "already_cancelled", "This delivery is cancelled.")
+		}
+		if day.Before(issued) {
+			return fieldErrors{"podOn": "Give a day from the delivery date to today."}
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_godown_issues SET pod_on = $2, pod_by = $3, pod_note = $4 WHERE id = $1`, id, day, by, note); err != nil {
+			return err
+		}
+		q.audit(tx, "godown_issue_pod", "handling_godown_issue", id.String(), map[string]any{"podOn": in.PodOn, "by": *by})
 		return nil
 	})
 	if err != nil {

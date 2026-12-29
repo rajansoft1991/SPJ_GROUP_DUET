@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-739 routes are registered under /api/v1; 21 are in the contract. 57 frontend call sites name a path whose module could not be worked out and are not checked.
+741 routes are registered under /api/v1; 21 are in the contract. 58 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 60 | 0 | 27 |
+| c/handling | 62 | 0 | 28 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -196,6 +196,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/handling/godown-issues` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/godown-issues` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/godown-issues/{issueID}/cancel` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/handling/godown-issues/{issueID}/pod` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/hire/bills/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/jobs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/jobs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
@@ -237,6 +238,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/handling/storage` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/storage-bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/storage-bills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| GET | `/c/{companyID}/handling/storage-due` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/transporters` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/truck-rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/vehicles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |

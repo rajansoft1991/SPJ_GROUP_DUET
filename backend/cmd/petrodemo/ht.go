@@ -195,7 +195,11 @@ func htPlay(ctx context.Context, e env) error {
 		storItem := svcItem("HSTO", "Warehousing of goods")
 		sStitch, sStor := svc("STITCH", "Bag stitching", "other", unlItem), svc("STOR", "Storage in custody", "storage", storItem)
 		site := func(code, name, kind string) string {
-			return adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": code, "name": name, "kind": kind})
+			body := map[string]any{"branchId": br, "code": code, "name": name, "kind": kind}
+			if kind != "rake_point" {
+				body["capacityMt"] = "500" // synthetic room, so trucks are not sent beyond it
+			}
+			return adm.id(201, "POST", hb+"/sites", body)
 		}
 		// The railway's free time to unload: 9 hours at the goods shed, 7 at the private siding.
 		rpt := func(code, name string, free int) string {
@@ -335,8 +339,10 @@ func htPlay(ctx context.Context, e env) error {
 			Bills []struct{ PurchaseBillNo, Kind, Party, Amount string }
 		}
 		sup.must(200, "GET", hb+"/expense-bills?branch="+br, nil, &eb)
-		sup.must(201, "POST", hb+"/godown-issues", map[string]any{"branchId": br, "godownId": wh1, "customerId": v1, "goods": "Urea", "issueDate": day,
-			"quantity": "10", "bags": 200, "truckNo": "JH01ZZ0001", "party": "Synthetic retailer", "vendorOrder": "DO-SYN-55", "goodsValue": "58000", "ewayBillNo": "100000000003"}, nil)
+		issue := sup.id(201, "POST", hb+"/godown-issues", map[string]any{"branchId": br, "godownId": wh1, "customerId": v1, "goods": "Urea", "issueDate": day,
+			"quantity": "10", "bags": 200, "truckNo": "JH01ZZ0001", "party": "Synthetic retailer", "vendorOrder": "DO-SYN-55", "goodsValue": "58000", "ewayBillNo": "100000000003"})
+		// The retailer's signed challan came back: the delivery is closed.
+		sup.must(204, "PUT", hb+"/godown-issues/"+issue+"/pod", map[string]any{"podOn": day, "podBy": "Synthetic retailer's clerk"}, nil)
 		_ = g3
 		fmt.Printf("H&T played for %s at %s:\n", htCompany, htBranch)
 		fmt.Printf("  Rake 1 (RR-SYN-1001, fertiliser, goods shed): closed and billed, invoice %s, ₹%s with GST.\n", bill1.InvoiceNo, bill1.Total)

@@ -248,3 +248,89 @@ func (h *Handler) storageBills(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"bills": out})
 }
+
+// storageDue lists, for each vendor with goods in custody at a branch, the storage not yet billed:
+// from the day after its last storage bill (or its first goods in) to today, in tonne-days and at its
+// contract's rate, so no month's storage is forgotten.
+func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
+	if err != nil {
+		reply(w, r, fieldErrors{"branch": "Choose a branch."})
+		return
+	}
+	type row struct {
+		CustomerID uuid.UUID `json:"customerId"`
+		Vendor     string    `json:"vendor"`
+		BilledUpto *string   `json:"billedUpto"`
+		From       string    `json:"from"`
+		To         string    `json:"to"`
+		MTDays     string    `json:"mtDays"`
+		Amount     *string   `json:"amount"` // nil: the contract has no storage rate
+	}
+	out := []row{}
+	err = h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
+		if !q.branchAllowed(ResBill, authz.View, branch) {
+			return errNoAccess
+		}
+		type vendor struct {
+			id    uuid.UUID
+			name  string
+			first time.Time
+			upto  *time.Time
+		}
+		rows, err := tx.Query(q.ctx, `WITH `+custodyMovesCTE+`
+			SELECT cm.customer_id, cu.name, min(cm.d), (SELECT max(period_to) FROM handling_storage_bills b WHERE b.branch_id = $1 AND b.customer_id = cm.customer_id)
+			  FROM cm JOIN customers cu ON cu.id = cm.customer_id GROUP BY cm.customer_id, cu.name ORDER BY cu.name`, branch)
+		if err != nil {
+			return err
+		}
+		vs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (vendor, error) {
+			var v vendor
+			return v, r.Scan(&v.id, &v.name, &v.first, &v.upto)
+		})
+		if err != nil {
+			return err
+		}
+		today := istDate(time.Now())
+		for _, v := range vs {
+			from := v.first
+			if v.upto != nil {
+				from = v.upto.AddDate(0, 0, 1)
+			}
+			if from.After(today) {
+				continue
+			}
+			x := row{CustomerID: v.id, Vendor: v.name, From: from.Format("2006-01-02"), To: today.Format("2006-01-02")}
+			if v.upto != nil {
+				u := v.upto.Format("2006-01-02")
+				x.BilledUpto = &u
+			}
+			c, err := calcStorage(q, tx, branch, v.id, from, today)
+			var fe fieldErrors
+			switch {
+			case errors.As(err, &fe):
+				var n int64
+				if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, v.id, from, today).Scan(&n); err != nil {
+					return err
+				}
+				x.MTDays = q3(n)
+			case err != nil:
+				return err
+			default:
+				x.MTDays = q3(c.mtDays)
+				a := tax.Money(c.amount)
+				x.Amount = &a
+			}
+			if x.MTDays != "0.000" {
+				out = append(out, x)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"due": out})
+}

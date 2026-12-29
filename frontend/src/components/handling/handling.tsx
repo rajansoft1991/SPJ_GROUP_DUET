@@ -27,7 +27,7 @@ import { can } from "@/lib/permissions";
  */
 
 type Opt = { id: string; name: string };
-type Site = { id: string; code: string; name: string; kind: "rake_point" | "warehouse" | "godown"; active: boolean; railwayFreeHours?: number | null };
+type Site = { id: string; code: string; name: string; kind: "rake_point" | "warehouse" | "godown"; active: boolean; railwayFreeHours?: number | null; capacityMt?: string | null };
 type Setup = {
   services: { id: string; code: string; name: string; kind: string; itemId: string; item: string; sac: string; gstRate: string; active: boolean }[];
   sites: Site[];
@@ -220,12 +220,13 @@ export function HandlingSetupView() {
               <Card className="p-3" id="sites" data-master="sites">
                 <h2 className="mb-2 font-medium">Rake points, warehouses and godowns</h2>
                 {d.sites.length === 0 ? <p className="text-sm text-muted-foreground">No place yet.</p> : d.sites.map((s) => (
-                  <div key={s.id} className="text-sm" data-site={s.code}><code>{s.code}</code> · {s.name} <Badge tone="outline">{KIND[s.kind]}</Badge>{s.railwayFreeHours != null ? ` · railway free time ${s.railwayFreeHours} h` : ""}<ActiveToggle kind="sites" id={s.id} active={s.active} edit={change} /></div>
+                  <div key={s.id} className="text-sm" data-site={s.code}><code>{s.code}</code> · {s.name} <Badge tone="outline">{KIND[s.kind]}</Badge>{s.railwayFreeHours != null ? ` · railway free time ${s.railwayFreeHours} h` : ""}{s.capacityMt ? ` · room ${s.capacityMt} MT` : ""}<ActiveToggle kind="sites" id={s.id} active={s.active} edit={change} /></div>
                 ))}
                 {edit && <QuickForm id="hs-site" button="Add place" extra={{ branchId: branch }} submit={post("sites")} onDone={refresh} fields={[
                   { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
                   { name: "kind", label: "Kind", type: "select", options: [{ value: "rake_point", label: "Rake point" }, { value: "warehouse", label: "Warehouse" }, { value: "godown", label: "Godown" }] },
                   { name: "railwayFreeHours", label: "Railway free hours (rake point)", type: "number", int: true },
+                  { name: "capacityMt", label: "Room in MT (warehouse or godown)" },
                 ]} />}
               </Card>
               <Card className="p-3" id="gang-types" data-master="gang-types">
@@ -594,8 +595,9 @@ export function HandlingRakeView({ jobId }: { jobId: string }) {
   const q = useHandling<Job>(`jobs/${jobId}`, allowed);
   const { call, refresh } = useHandlingCall();
   const act = useMutation({
-    mutationFn: ({ path, body, method = "POST" }: { path: string; body?: unknown; method?: "POST" | "DELETE" }) => call<{ invoiceNo?: string; transportInvoiceNo?: string; bills?: string[] }>(`jobs/${jobId}/${path}`, method, body),
+    mutationFn: ({ path, body, method = "POST" }: { path: string; body?: unknown; method?: "POST" | "DELETE" }) => call<{ invoiceNo?: string; transportInvoiceNo?: string; bills?: string[]; ewayNote?: string }>(`jobs/${jobId}/${path}`, method, body),
     onSuccess: (r) => {
+      if (r && r.ewayNote) toast.info(r.ewayNote, { duration: 15000 });
       if (r && r.invoiceNo) toast.success(`Invoice ${r.invoiceNo}${r.transportInvoiceNo ? ` and transport bill ${r.transportInvoiceNo}` : ""} posted.`);
       if (r && r.bills) toast.success(r.bills.length ? `${r.bills.length} expense bill(s) posted.` : "No gang or truck work left to bill.");
       refresh();
@@ -761,8 +763,8 @@ function RailwayCharges({ jobId, job: j }: { jobId: string; job: Job }) {
 function CancelBill({ path, done = "Bill cancelled and reversed." }: { path: string; done?: string }) {
   const { call, refresh } = useHandlingCall();
   const cancel = useMutation({
-    mutationFn: (reason: string) => call(path, "POST", { reason }),
-    onSuccess: () => { toast.success(done); refresh(); },
+    mutationFn: (reason: string) => call<{ ewayNote?: string } | undefined>(path, "POST", { reason }),
+    onSuccess: (r) => { toast.success(done); if (r?.ewayNote) toast.info(r.ewayNote, { duration: 15000 }); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   return <Button size="sm" variant="ghost" loading={cancel.isPending} onClick={() => { const r = window.prompt("Why cancel it?"); if (r) cancel.mutate(r); }}>Cancel</Button>;
@@ -924,7 +926,7 @@ type Custody = {
   godowns: { godownId: string; godown: string; customerId: string; vendor: string; goods: string; received: string; delivered: string; balance: string; bags?: number | null; inTransit?: string }[];
 };
 type Issue = { id: string; date: string; godown: string; vendor: string; goods: string; quantity: string; bags: number | null; truckNo: string; party: string; vendorOrder: string | null; cancelReason?: string | null;
-  goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string };
+  goodsValue?: string | null; ewayBillNo?: string | null; consigneeGstin?: string | null; vendorGstin?: string; podOn?: string | null; podBy?: string | null };
 type Move = { id: string; date: string; kind: "transfer" | "shortage" | "excess"; vendor: string; goods: string; from: string | null; to: string | null; quantity: string; bags: number | null; truckNo: string | null; reason: string; cancelReason: string | null;
   ewayBillNo?: string | null; receivedOn?: string | null; receivedQty?: string | null; receivedBags?: number | null; receivedBy?: string | null };
 const MOVE: Record<string, string> = { transfer: "Shifted", shortage: "Found short", excess: "Found in excess" };
@@ -982,13 +984,24 @@ export function HandlingCustodyView() {
           <Card className="overflow-x-auto p-3">
             <h2 className="mb-2 font-medium">Deliveries from custody</h2>
             <Table>
-              <THead><tr><TH>Date</TH><TH>From</TH><TH>Vendor</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>Truck</TH><TH>Party</TH><TH>Vendor order</TH><TH>Challan</TH><TH /></tr></THead>
-              <tbody>{d.issues.length === 0 ? <TR><TD colSpan={11} className="text-muted-foreground">No delivery yet.</TD></TR> : d.issues.map((i) => (
+              <THead><tr><TH>Date</TH><TH>From</TH><TH>Vendor</TH><TH>Goods</TH><TH>MT</TH><TH>Bags</TH><TH>Truck</TH><TH>Party</TH><TH>Vendor order</TH><TH>Signed by party</TH><TH>Challan</TH><TH /></tr></THead>
+              <tbody>{d.issues.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">No delivery yet.</TD></TR> : d.issues.map((i) => (
                 <TR key={i.id} data-issue={i.truckNo}><TD>{dmy(i.date)}</TD><TD>{i.godown}</TD><TD>{i.vendor}</TD><TD>{i.goods}</TD><TD className="tabular-nums">{i.quantity}</TD><TD className="tabular-nums">{i.bags ?? "—"}</TD><TD>{i.truckNo}</TD><TD>{i.party}</TD><TD>{i.vendorOrder ?? "—"}</TD>
+                  <TD>{i.cancelReason ? "—" : i.podOn ? `${i.podBy} on ${dmy(i.podOn)}` : <span className="text-muted-foreground">awaited</span>}</TD>
                   <TD><Link className="underline" href={href(`handling/custody/delivery/${i.id}`)}>Print</Link></TD>
-                  <TD>{i.cancelReason ? <Badge tone="outline">Cancelled</Badge> : can(perms, "handling.job", "APPROVE") && <CancelBill path={`godown-issues/${i.id}/cancel`} done="Delivery cancelled." />}</TD></TR>
+                  <TD>{i.cancelReason ? <Badge tone="outline">Cancelled</Badge> : can(perms, "handling.job", "APPROVE") && !i.podOn && <CancelBill path={`godown-issues/${i.id}/cancel`} done="Delivery cancelled." />}</TD></TR>
               ))}</tbody>
             </Table>
+            {can(perms, "handling.job", "EDIT") && d.issues.some((i) => !i.cancelReason && !i.podOn) && (
+              <div className="mt-3 border-t pt-3">
+                <h3 className="text-sm font-medium">Proof of delivery (the party&apos;s signed challan back)</h3>
+                <QuickForm id="gi-pod" button="Save proof of delivery" submit={({ issueId, ...b }) => call(`godown-issues/${String(issueId)}/pod`, "PUT", b)} onDone={refresh} fields={[
+                  { name: "issueId", label: "Delivery", type: "select", options: d.issues.filter((i) => !i.cancelReason && !i.podOn).map((i) => ({ value: i.id, label: `${dmy(i.date)} · ${i.truckNo} · ${i.goods} ${i.quantity} MT to ${i.party}` })) },
+                  { name: "podOn", label: "Signed on", type: "date", initial: today() }, { name: "podBy", label: "Signed by (at the party)" }, { name: "note", label: "Note (shortage, damage)" },
+                ]} />
+                <p className="mt-1 text-xs text-muted-foreground">Our custody of a delivery ends with the party&apos;s signature; after it the delivery cannot be cancelled.</p>
+              </div>
+            )}
           </Card>
         )}
       </Loaded>
@@ -1098,6 +1111,7 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
   const { call, refresh } = useHandlingCall();
   const first = today().slice(0, 8) + "01";
   const [f, setF] = useState({ customerId: "", from: first, to: today() });
+  const due = useHandling<{ due: { customerId: string; vendor: string; billedUpto: string | null; from: string; to: string; mtDays: string; amount: string | null }[] }>(`storage-due?branch=${branch}`, canView && !!branch);
   const preview = useHandling<{ mtDays: string; quantity: string; basis: string; rate: string; amount: string }>(
     `storage?branch=${branch}&customer=${f.customerId}&from=${f.from}&to=${f.to}`, canView && !!f.customerId && !!f.from && !!f.to);
   const bill = useMutation({
@@ -1110,6 +1124,14 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
     <Card className="overflow-x-auto p-3" id="storage-bills">
       <h2 className="mb-2 font-medium">Storage charges</h2>
       <p className="mb-2 text-xs text-muted-foreground">Tonnes held at the end of each day in our warehouses and godowns, added up for the period (tonne-days), at the vendor&apos;s contract storage rate. One period per vendor is billed once.</p>
+      {due.data && due.data.due.length > 0 && (
+        <div className="mb-3 rounded border border-dashed p-2 text-sm" data-storage-due>
+          <p className="font-medium">Storage not billed yet</p>
+          {due.data.due.map((x) => (
+            <p key={x.customerId}>{x.vendor}: {dmy(x.from)} to {dmy(x.to)}, {x.mtDays} tonne-days{x.amount ? `, ₹${x.amount} before GST` : ", no storage rate on the contract"}{x.billedUpto ? ` (billed up to ${dmy(x.billedUpto)})` : " (never billed)"}</p>
+          ))}
+        </div>
+      )}
       {canBill && (
         <div className="mb-3 grid gap-2 sm:grid-cols-4">
           <Field label="Vendor" htmlFor="st-vendor">
