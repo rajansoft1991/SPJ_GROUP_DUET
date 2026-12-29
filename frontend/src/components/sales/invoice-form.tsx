@@ -230,7 +230,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const amounts = useMemo(
     () =>
       lines.map((l): LineAmounts | null => {
-        const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+        const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
         if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
         return computeLineOn(invoiceDate, qty, rate, disc, gst, intra);
       }),
@@ -270,7 +270,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     };
   };
   const { goodsItem, choices: godownChoices } = choicesFor(lineDraft.itemId);
-  const onlyGodown = godownChoices.length === 1 ? godownChoices[0] : null;
+  const onlyGodown = godownChoices[0] ?? null;
   useEffect(() => {
     if (!lineDraft.itemId || lineDraft.godownName || !onlyGodown) return;
     setLineDraft((l) => (l.itemId === lineDraft.itemId && !l.godownName ? { ...l, godownId: onlyGodown.godownId, godownName: onlyGodown.label } : l));
@@ -282,13 +282,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       const next = ls.map((l) => {
         if (!l.itemId || l.godownName) return l;
         const only = choicesFor(l.itemId).choices;
-        if (only.length !== 1) return l;
+        if (only.length === 0) return l;
         changed = true;
         return { ...l, godownId: only[0].godownId, godownName: only[0].label };
       });
       return changed ? next : ls;
     });
-  }, [lineMode, godownStock.isSuccess, godownStock.data, godownNames.data]);
+  }, [lineMode, godownStock.isSuccess, godownStock.data, godownNames.data, lines]);
 
   const pickCustomer = (c: PickedCustomer) => {
     setCustomer(c);
@@ -329,7 +329,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       setEntryError("Enter a quantity above 0.");
       return;
     }
-    if (lineDraft.rate === "" || parseFixed(lineDraft.rate, 2) === null) {
+    if (lineDraft.rate === "" || rateMoney(lineDraft.rate) === null) {
       setEntryError("Enter a rate.");
       return;
     }
@@ -408,7 +408,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       setEntryError("Enter a quantity above 0.");
       return;
     }
-    if (row.rate === "" || parseFixed(row.rate, 2) === null) {
+    if (row.rate === "" || rateMoney(row.rate) === null) {
       setEntryError("Enter a rate.");
       return;
     }
@@ -479,10 +479,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     version: invoice?.version ?? 0,
     challanId,
     lines: (lineMode === "rows" ? lines.filter(lineFilled) : lines).map((l) => ({
-      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct || "0", gstRate: l.gstRate,
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: rateText(l.rate), discountPct: l.discountPct || "0", gstRate: l.gstRate,
       challanLineNo: l.challanLineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
     })),
-    lineDraft: challanId || lineMode === "rows" || !entryFilled ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: lineDraft.rate, discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
+    lineDraft: challanId || lineMode === "rows" || !entryFilled ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: rateText(lineDraft.rate), discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
   };
 
   const save = useMutation({
@@ -808,10 +808,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {lineMode === "card" && (
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[80rem] text-sm">
-            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+            <thead className="text-left text-[0.75rem] text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
-                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="px-2 py-2 font-medium normal-case">Item or description</th>
                 <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
                 <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
@@ -826,7 +826,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               {(() => {
                 const l = lineDraft;
                 const cell = "h-9 px-2 text-[0.8125rem]";
-                const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+                const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
                 const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
                 return (
                   <tr key={l.key} className="border-t align-top">
@@ -865,32 +865,11 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       )}
                     </td>
                     <WarehouseCell label="New line warehouse" name={branch?.name ?? ""} />
-                    <td className="px-2 py-1.5">
-                      {l.itemId && godownStock.isError ? (
-                        <p className="text-[0.75rem] text-destructive">Godown stock could not be read.</p>
-                      ) : l.itemId && godownStock.isFetching && godownChoices.length === 0 ? (
-                        <p className="text-[0.75rem] text-muted-foreground">Checking godown stock…</p>
-                      ) : l.itemId && goodsItem && godownChoices.length === 0 ? (
-                        <p className="text-[0.75rem] text-destructive">This item has no stock in any godown.</p>
-                      ) : l.itemId && godownChoices.length > 0 ? (
-                        <Select
-                          aria-label="New line godown"
-                          value={godownChoices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
-                          onChange={(e) => {
-                            const chosen = godownChoices.find((g) => g.id === e.target.value);
-                            setEntryError("");
-                            setEntryLine({ godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
-                          }}
-                        >
-                          <option value="">Choose godown</option>
-                          {godownChoices.map((g) => (
-                            <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
-                          ))}
-                        </Select>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
+                    <GodownCell
+                      label="New line godown"
+                      name={l.godownName}
+                      note={!l.itemId ? "" : godownStock.isError ? "Godown stock could not be read." : godownStock.isFetching && godownChoices.length === 0 ? "Checking godown stock…" : goodsItem && godownChoices.length === 0 ? "This item has no stock in any godown." : ""}
+                    />
                     <QtyAltFields
                       line={l}
                       cell={cell}
@@ -912,7 +891,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         }}
                       />
                     </td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <TaxableCell
+                      label="New line taxable"
+                      cell={cell}
+                      line={l}
+                      shown={a ? formatFixed(a.taxable, 2) : ""}
+                      onRate={(rate) => setEntryLine({ rate })}
+                    />
                     <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
@@ -928,10 +913,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       {!challanId && lineMode === "rows" && (
         <div className="overflow-x-auto px-2 pb-2 pt-3" data-testid="line-rows">
           <table className="w-full min-w-[80rem] text-sm">
-            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+            <thead className="text-left text-[0.75rem] text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
-                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="px-2 py-2 font-medium normal-case">Item or description</th>
                 <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
                 <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
@@ -945,7 +930,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
             <tbody>
               {lines.map((l, i) => {
                 const cell = "h-9 px-2 text-[0.8125rem]";
-                const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+                const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
                 const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
                 const stock = choicesFor(l.itemId);
                 return (
@@ -965,9 +950,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         itemState={itemLookupState}
                         onPick={(it) => {
                           setEntryError("");
+                          const godown = choicesFor(it.id).choices[0];
                           setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
                             altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
-                            manufacturerId: null, packId: null, godownId: null, godownName: "" });
+                            manufacturerId: null, packId: null, godownId: godown?.godownId ?? null, godownName: godown?.label ?? "" });
                         }}
                         render={(it) => (
                           <>
@@ -985,26 +971,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       )}
                     </td>
                     <WarehouseCell label={`Line ${i + 1} warehouse`} name={branch?.name ?? ""} />
-                    <td className="px-2 py-1.5">
-                      {l.itemId && stock.choices.length > 0 ? (
-                        <Select
-                          aria-label={`Line ${i + 1} godown`}
-                          value={stock.choices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
-                          onChange={(e) => {
-                            const chosen = stock.choices.find((g) => g.id === e.target.value);
-                            setEntryError("");
-                            setLine(l.key, { godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
-                          }}
-                        >
-                          <option value="">Choose godown</option>
-                          {stock.choices.map((g) => (
-                            <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
-                          ))}
-                        </Select>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
+                    <GodownCell label={`Line ${i + 1} godown`} name={l.godownName} note="" />
                     <QtyAltFields
                       line={l}
                       cell={cell}
@@ -1020,7 +987,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
                         }} />
                     </td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <TaxableCell
+                      label={`Line ${i + 1} taxable`}
+                      cell={cell}
+                      line={l}
+                      shown={a ? formatFixed(a.taxable, 2) : ""}
+                      onRate={(rate) => setLine(l.key, { rate })}
+                    />
                     <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <div className="flex justify-end gap-1">
@@ -1052,10 +1025,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[80rem] text-sm">
-            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+            <thead className="text-left text-[0.75rem] text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
-                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="px-2 py-2 font-medium normal-case">Item or description</th>
                 <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
                 <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
@@ -1082,12 +1055,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       <CellError text={lineError(i, "manufacturerId")} />
                       <CellError text={lineError(i, "hsn") || lineError(i, "unit") || lineError(i, "gstRate")} />
                     </td>
-                    <td className="px-2 py-2.5 text-center">{branch?.name || "—"}</td>
-                    <td className="px-2 py-2.5 text-center">{l.godownName || "—"}</td>
+                    <td className="px-2 py-1.5"><Input aria-label={`Saved line ${i + 1} warehouse`} className={cn("h-9 px-2 text-[0.8125rem]", lockedField)} value={branch?.name ?? ""} readOnly tabIndex={-1} aria-disabled="true" /></td>
+                    <td className="px-2 py-1.5"><Input aria-label={`Saved line ${i + 1} godown`} className={cn("h-9 px-2 text-[0.8125rem]", lockedField)} value={l.godownName} readOnly tabIndex={-1} aria-disabled="true" /></td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.quantity)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <td className="px-2 py-1.5"><Input aria-label={`Saved line ${i + 1} taxable`} className={cn("h-9 px-2 text-right text-[0.8125rem] tabular-nums", lockedField)} value={a ? formatAmount(a.taxable) : ""} readOnly tabIndex={-1} aria-disabled="true" /></td>
                     <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} /></td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
@@ -1295,6 +1268,83 @@ function WarehouseCell({ label, name }: { label: string; name: string }) {
   return (
     <td className="px-2 py-1.5">
       <Input aria-label={label} className={cn("h-9 px-2 text-[0.8125rem]", lockedField)} value={name} readOnly tabIndex={-1} aria-disabled="true" />
+    </td>
+  );
+}
+
+function GodownCell({ label, name, note }: { label: string; name: string; note: string }) {
+  return (
+    <td className="px-2 py-1.5">
+      <Input aria-label={label} className={cn("h-9 px-2 text-[0.8125rem]", lockedField)} value={name} readOnly tabIndex={-1} aria-disabled="true" />
+      {note && <p className="mt-1 text-[0.75rem] text-destructive">{note}</p>}
+    </td>
+  );
+}
+
+/** Amount divided by quantity, kept to at most 3 decimals. */
+/** Invoice rates are stored with 2 decimals. A third decimal is rounded for the amount and the save. */
+function rateMoney(rate: string) {
+  const three = parseFixed(rate, 3);
+  if (three !== null) return (three + BigInt(5)) / BigInt(10);
+  return parseFixed(rate, 2);
+}
+
+function rateText(rate: string) {
+  const money = rateMoney(rate);
+  return money === null ? rate : formatFixed(money, 2);
+}
+
+function rateFromTaxable(amount: string, quantity: string) {
+  const taxable = parseFixed(amount, 2);
+  const qty = parseFixed(quantity, 3);
+  if (taxable === null || qty === null || qty === BigInt(0)) return null;
+  const scaled = (taxable * BigInt(10000) + qty / BigInt(2)) / qty;
+  const text = formatFixed(scaled, 3).replace(/0$/, "").replace(/\.$/, "");
+  return text.includes(".") && text.split(".")[1].length < 2 ? formatFixed(scaled, 2) : text;
+}
+
+function TaxableCell({
+  label,
+  cell,
+  line,
+  shown,
+  onRate,
+}: {
+  label: string;
+  cell: string;
+  line: LineDraft;
+  shown: string;
+  onRate: (rate: string) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(shown);
+  const value = open ? draft : shown;
+  return (
+    <td className="px-2 py-1.5">
+      <Input
+        ref={ref}
+        aria-label={label}
+        className={cn(cell, "text-right tabular-nums", !open && lockedField)}
+        inputMode="decimal"
+        value={value}
+        readOnly={!open}
+        aria-disabled={!open}
+        tabIndex={open ? 0 : -1}
+        onMouseDown={() => {
+          if (open) return;
+          setDraft(shown);
+          setOpen(true);
+          queueMicrotask(() => ref.current?.focus());
+        }}
+        onChange={(e) => {
+          const amount = e.target.value;
+          setDraft(amount);
+          const rate = rateFromTaxable(amount, line.quantity);
+          if (rate) onRate(rate);
+        }}
+        onBlur={() => setOpen(false)}
+      />
     </td>
   );
 }

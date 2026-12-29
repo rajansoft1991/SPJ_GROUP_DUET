@@ -106,7 +106,9 @@ describe("sales invoice line master fields", () => {
     await u.type(desc, "ITM");
     await u.click(await screen.findByText("Synthetic cement"));
     expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("10.00");
-    await waitFor(() => expect((screen.getByLabelText("New line godown") as HTMLSelectElement).value).toBe("g1"));
+    await waitFor(() => expect((screen.getByLabelText("New line godown") as HTMLInputElement).value).toBe("Main godown"));
+    expect((screen.getByLabelText("New line godown") as HTMLInputElement).readOnly).toBe(true);
+    expect((screen.getByLabelText("New line warehouse") as HTMLInputElement).readOnly).toBe(true);
     const qty = screen.getByLabelText("New line quantity") as HTMLInputElement;
     await u.clear(qty);
     await u.type(qty, "100");
@@ -118,6 +120,13 @@ describe("sales invoice line master fields", () => {
     await u.clear(alt);
     await u.type(alt, "3");
     await waitFor(() => expect((screen.getByLabelText("New line quantity") as HTMLInputElement).value).toBe("150"));
+    const taxable = screen.getByLabelText("New line taxable") as HTMLInputElement;
+    expect(taxable.readOnly).toBe(true);
+    await u.click(taxable);
+    expect((screen.getByLabelText("New line taxable") as HTMLInputElement).readOnly).toBe(false);
+    await u.clear(screen.getByLabelText("New line taxable"));
+    await u.type(screen.getByLabelText("New line taxable"), "1500");
+    await waitFor(() => expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("10.00"));
     expect(screen.queryByTestId("saved-lines")).toBeNull();
     await u.click(screen.getByRole("button", { name: "Add" }));
     const saved = await screen.findByTestId("saved-lines");
@@ -132,7 +141,7 @@ describe("sales invoice line master fields", () => {
     expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).toContain("Godown");
     expect(saved.querySelector("[aria-label='Info']")).toBeTruthy();
     const savedRow = saved.querySelector("tbody tr");
-    expect(savedRow?.textContent).toContain("Main godown");
+    expect((saved.querySelector("[aria-label='Saved line 1 godown']") as HTMLInputElement).value).toBe("Main godown");
     const foot = saved.querySelector("tfoot");
     expect(foot?.textContent).toContain("150");
     expect(foot?.textContent).toContain("3");
@@ -180,7 +189,7 @@ describe("sales invoice line master fields", () => {
     await u.click(desc);
     await u.click(await screen.findByRole("option", { name: /Site service/ }));
     expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("500.00");
-    expect(screen.queryByLabelText("New line godown")).toBeNull();
+    expect((screen.getByLabelText("New line godown") as HTMLInputElement).value).toBe("");
     await u.click(screen.getByRole("button", { name: "Data line" }));
     expect(screen.getByRole("button", { name: "Add line" }).className).toContain("animate-mode-flip");
     expect(localStorage.getItem("spj-invoice-line-mode:u1")).toBe("rows");

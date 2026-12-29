@@ -90,7 +90,7 @@ async function saveInvoiceLine(u: ReturnType<typeof userEvent.setup>) {
   await u.click(desc);
   await u.type(desc, "ITM");
   await u.click(await screen.findByRole("option", { name: /Urea 45kg/ }));
-  await screen.findByLabelText("New line godown");
+  await waitFor(() => expect((screen.getByLabelText("New line godown") as HTMLInputElement).value).not.toBe(""));
   await u.click(screen.getByRole("button", { name: "Add" }));
 }
 /** Stock documents add a line only by picking an item. */
