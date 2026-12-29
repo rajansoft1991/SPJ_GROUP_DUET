@@ -17,7 +17,8 @@ import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
-import { SUPPLIER_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -107,7 +108,7 @@ export function SuppliersView() {
                 <Table>
                   <THead>
                     <tr>
-                      {fieldsOn(SUPPLIER_FIELDS, "list").map((f) => (
+                      {fieldsOn(liveFields("suppliers"), "list").map((f) => (
                         <TH key={f.key} data-field={f.key} className={f.key === "credit" || f.key === "approvedBills" ? "text-right" : undefined}>
                           {f.label}
                         </TH>
@@ -121,7 +122,7 @@ export function SuppliersView() {
                   <tbody>
                     {data.items.map((s) => (
                       <TR key={s.id} className={cn(!s.isActive && "text-muted-foreground")}>
-                        {fieldsOn(SUPPLIER_FIELDS, "list").map((f) => {
+                        {fieldsOn(liveFields("suppliers"), "list").map((f) => {
                           if (f.key === "supplier") {
                             return (
                               <TD key={f.key}>
@@ -172,7 +173,7 @@ export function SuppliersView() {
                               </TD>
                             );
                           }
-                          return <TD key={f.key}>—</TD>;
+                          throw new Error(`missing renderer ${f.key}`);
                         })}
                         <ChangedCell by={s.updatedBy} at={s.updatedAt} createdBy={s.createdBy} createdAt={s.createdAt} />
                         <TD>
@@ -279,112 +280,92 @@ export function SupplierDialog({
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
-        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label={labelOf(SUPPLIER_FIELDS, "code")} htmlFor="su-code" error={errors.code} hint={supplier ? "Fixed" : "Blank for the next number"}>
-            <Input
-              id="su-code"
-              className="font-mono uppercase"
-              maxLength={20}
-              disabled={!!supplier}
-              placeholder="S0008"
-              value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-            />
-          </Field>
-          <Field label={labelOf(SUPPLIER_FIELDS, "name")} htmlFor="su-name" error={errors.name}>
-            <Input id="su-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={labelOf(SUPPLIER_FIELDS, "gstin")} htmlFor="su-gstin" error={errors.gstin} hint="Blank for an unregistered or foreign supplier.">
-            <Input
-              id="su-gstin"
-              className="font-mono uppercase"
-              maxLength={15}
-              placeholder="27AABCS1234F1ZR"
-              value={gstin}
-              aria-invalid={!!errors.gstin}
-              onChange={(e) => {
-                const v = e.target.value.toUpperCase().replace(/\s/g, "");
-                setGstin(v);
-                if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
-              }}
-            />
-          </Field>
-          <Field
-            label="PAN"
-            htmlFor="su-pan"
-            error={errors.pan}
-            hint={gstinState ? "Taken from the GSTIN." : "Needed for TDS on payments to this supplier."}
-          >
-            <Input
-              id="su-pan"
-              className="font-mono uppercase"
-              maxLength={10}
-              placeholder="AABCS1234F"
-              value={gstinState ? gstin.slice(2, 12) : pan}
-              disabled={!!gstinState}
-              aria-invalid={!!errors.pan}
-              onChange={(e) => setPan(e.target.value.toUpperCase().replace(/\s/g, ""))}
-            />
-          </Field>
-          <Field
-            label={labelOf(SUPPLIER_FIELDS, "state")}
-            htmlFor="su-state"
-            error={errors.stateCode}
-            hint={gstinState ? "Taken from the GSTIN." : "Where the supplier bills from."}
-          >
-            <Select
-              id="su-state"
-              required
-              value={stateCode}
-              disabled={!!gstinState}
-              aria-invalid={!!errors.stateCode}
-              onChange={(e) => setStateCode(e.target.value)}
-            >
-              <option value="" disabled>
-                Choose…
-              </option>
-              {STATES.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} · {supplierStateLabel(s.code, s.name)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label={labelOf(SUPPLIER_FIELDS, "address")} htmlFor="su-line1" error={errors["address.line1"]}>
-          <Input id="su-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
-        </Field>
-        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={labelOf(SUPPLIER_FIELDS, "city")} htmlFor="su-city" error={errors["address.city"]}>
-            <Input id="su-city" maxLength={120} value={address.city} onChange={addr("city")} />
-          </Field>
-          <Field label={labelOf(SUPPLIER_FIELDS, "pin")} htmlFor="su-pin" error={errors["address.postalCode"]}>
-            <Input id="su-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">
-          <Field label={labelOf(SUPPLIER_FIELDS, "email")} htmlFor="su-email" error={errors.email}>
-            <Input id="su-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
-          </Field>
-          <Field label={labelOf(SUPPLIER_FIELDS, "phone")} htmlFor="su-phone" error={errors.phone}>
-            <Input id="su-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
-          </Field>
-          <Field label={labelOf(SUPPLIER_FIELDS, "creditDays")} htmlFor="su-credit" error={errors.creditDays} hint="Sets the due date.">
-            <Input
-              id="su-credit"
-              type="number"
-              min={0}
-              max={365}
-              value={creditDays}
-              aria-invalid={!!errors.creditDays}
-              onChange={(e) => setCreditDays(e.target.value)}
-            />
-          </Field>
-        </div>
+        <OrderedFields
+          defs={liveFields("suppliers")}
+          wrapGroup={(group, children) => {
+            if (group === "identity") return <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">{children}</div>;
+            if (group === "tax" || group === "place") return <div className="grid gap-4 sm:grid-cols-2">{children}</div>;
+            if (group === "contact") return <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">{children}</div>;
+            return <>{children}</>;
+          }}
+          render={{
+            code: () => (
+              <Field label={labelOf(liveFields("suppliers"), "code")} htmlFor="su-code" error={errors.code} hint={supplier ? "Fixed" : "Blank for the next number"}>
+                <Input id="su-code" className="font-mono uppercase" maxLength={20} disabled={!!supplier} placeholder="S0008" value={code} aria-invalid={!!errors.code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+              </Field>
+            ),
+            name: () => (
+              <Field label={labelOf(liveFields("suppliers"), "name")} htmlFor="su-name" error={errors.name}>
+                <Input id="su-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+            ),
+            gstin: () => (
+              <Field label={labelOf(liveFields("suppliers"), "gstin")} htmlFor="su-gstin" error={errors.gstin} hint="Blank for an unregistered or foreign supplier.">
+                <Input
+                  id="su-gstin"
+                  className="font-mono uppercase"
+                  maxLength={15}
+                  placeholder="27AABCS1234F1ZR"
+                  value={gstin}
+                  aria-invalid={!!errors.gstin}
+                  onChange={(e) => {
+                    const v = e.target.value.toUpperCase().replace(/\s/g, "");
+                    setGstin(v);
+                    if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
+                  }}
+                />
+              </Field>
+            ),
+            pan: () => (
+              <Field label={labelOf(liveFields("suppliers"), "pan")} htmlFor="su-pan" error={errors.pan} hint={gstinState ? "Taken from the GSTIN." : "Needed for TDS on payments to this supplier."}>
+                <Input id="su-pan" className="font-mono uppercase" maxLength={10} placeholder="AABCS1234F" value={gstinState ? gstin.slice(2, 12) : pan} disabled={!!gstinState} aria-invalid={!!errors.pan} onChange={(e) => setPan(e.target.value.toUpperCase().replace(/\s/g, ""))} />
+              </Field>
+            ),
+            state: () => (
+              <Field label={labelOf(liveFields("suppliers"), "state")} htmlFor="su-state" error={errors.stateCode} hint={gstinState ? "Taken from the GSTIN." : "Where the supplier bills from."}>
+                <Select id="su-state" required value={stateCode} disabled={!!gstinState} aria-invalid={!!errors.stateCode} onChange={(e) => setStateCode(e.target.value)}>
+                  <option value="" disabled>Choose…</option>
+                  {STATES.map((s) => (
+                    <option key={s.code} value={s.code}>{s.code} · {supplierStateLabel(s.code, s.name)}</option>
+                  ))}
+                </Select>
+              </Field>
+            ),
+            address: () => (
+              <>
+                <Field label={labelOf(liveFields("suppliers"), "address")} htmlFor="su-line1" error={errors["address.line1"]}>
+                  <Input id="su-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
+                </Field>
+                <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
+              </>
+            ),
+            city: () => (
+              <Field label={labelOf(liveFields("suppliers"), "city")} htmlFor="su-city" error={errors["address.city"]}>
+                <Input id="su-city" maxLength={120} value={address.city} onChange={addr("city")} />
+              </Field>
+            ),
+            pin: () => (
+              <Field label={labelOf(liveFields("suppliers"), "pin")} htmlFor="su-pin" error={errors["address.postalCode"]}>
+                <Input id="su-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
+              </Field>
+            ),
+            email: () => (
+              <Field label={labelOf(liveFields("suppliers"), "email")} htmlFor="su-email" error={errors.email}>
+                <Input id="su-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
+              </Field>
+            ),
+            phone: () => (
+              <Field label={labelOf(liveFields("suppliers"), "phone")} htmlFor="su-phone" error={errors.phone}>
+                <Input id="su-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
+              </Field>
+            ),
+            creditDays: () => (
+              <Field label={labelOf(liveFields("suppliers"), "creditDays")} htmlFor="su-credit" error={errors.creditDays} hint="Sets the due date.">
+                <Input id="su-credit" type="number" min={0} max={365} value={creditDays} aria-invalid={!!errors.creditDays} onChange={(e) => setCreditDays(e.target.value)} />
+              </Field>
+            ),
+          }}
+        />
         {supplier && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>

@@ -20,7 +20,8 @@ import { ListDateFilter } from "@/components/documents/list-dates";
 import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { MasterPage } from "./frame";
 import { useMasterScope } from "./scope";
-import { REF_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 
 /**
  * One reference catalogue of the group (Duet D2.2): the same list in every company and from the
@@ -195,22 +196,15 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                       <tr>
                         <TH className="w-40">Actions</TH>
                         <TH className="w-12">Sr</TH>
-                        {fieldsOn(REF_FIELDS, "list")
-                          .filter((f) => f.key !== "parent" || spec.parent)
-                          .flatMap((f) => {
-                            const head = (
-                              <TH key={f.key} className={f.key === "code" ? "w-32" : undefined} data-field={f.key}>
-                                {f.label}
-                              </TH>
-                            );
-                            if (f.key !== "name") return [head];
-                            return [
-                              head,
-                              spec.refLabel ? <TH key="ref">{spec.refLabel}</TH> : null,
-                              spec.key === "states" ? <TH key="state-extra">Type and capital</TH> : null,
-                              spec.key === "districts" ? <TH key="district-extra">Short code and LGD</TH> : null,
-                            ];
-                          })}
+                        {fieldsOn(liveFields("reference-catalogues"), "list", { parent: !!spec.parent, catalogue: spec.key }).flatMap((f) => {
+                          const head = (
+                            <TH key={f.key} className={f.key === "code" ? "w-32" : undefined} data-field={f.key}>
+                              {f.label}
+                            </TH>
+                          );
+                          if (f.key !== "name") return [head];
+                          return [head, spec.refLabel ? <TH key="ref">{spec.refLabel}</TH> : null];
+                        })}
                         <TH>Entry by and at</TH>
                         <TH>Updated by and at</TH>
                       </tr>
@@ -247,71 +241,73 @@ function RefBody({ spec }: { spec: RefListResponse["catalogue"] }) {
                             </div>
                           </TD>
                           <TD className="tabular-nums text-muted-foreground">{(d.page - 1) * d.pageSize + i + 1}</TD>
-                          {fieldsOn(REF_FIELDS, "list")
-                            .filter((f) => f.key !== "parent" || spec.parent)
-                            .flatMap((f) => {
-                              if (f.key === "code") return [<TD key={f.key} className="font-mono font-medium">{e.code}</TD>];
-                              if (f.key === "name") {
-                                return [
-                                  <TD key={f.key}>
-                                    {e.name}
-                                    {e.aliases.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also: {e.aliases.join(", ")}</div>}
-                                    {e.source && (
-                                      <div className="text-[0.75rem] text-muted-foreground">
-                                        Source: {e.source}
-                                        {e.confidence ? ` · confidence ${/^[0-9]/.test(e.confidence) ? e.confidence : e.confidence.toLowerCase()}` : ""}
-                                      </div>
-                                    )}
-                                    {e.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Placed under its district by coordinates</div>}
-                                  </TD>,
-                                  spec.refLabel ? <TD key="ref" className="font-mono">{e.ref ?? "—"}</TD> : null,
-                                  spec.key === "states" ? (
-                                    <TD key="state-extra">
-                                      {e.stateKind === "UNION_TERRITORY" ? "Union territory" : e.stateKind === "STATE" ? "State" : "—"}
-                                      {e.capital && (
-                                        <div className="text-[0.75rem] text-muted-foreground">
-                                          {e.capital}
-                                          {e.capitalRole ? ` (${e.capitalRole})` : ""}
-                                          {e.additionalCapital ? `; ${e.additionalCapital}${e.additionalCapitalRole ? ` (${e.additionalCapitalRole})` : ""}` : ""}
-                                        </div>
-                                      )}
-                                    </TD>
-                                  ) : null,
-                                  spec.key === "districts" ? (
-                                    <TD key="district-extra" className="font-mono">
-                                      {e.shortCode ?? "—"}
-                                      <div className="text-[0.75rem] text-muted-foreground">LGD {e.lgdCode ?? "—"}</div>
-                                    </TD>
-                                  ) : null,
-                                ];
-                              }
-                              if (f.key === "parent") {
-                                return [
-                                  <TD key={f.key}>
-                                    {e.parent ? `${e.parent.code} · ${e.parent.name}` : "—"}
-                                    {e.parent && !e.parent.active && <span className="text-muted-foreground"> (inactive)</span>}
-                                  </TD>,
-                                ];
-                              }
-                              if (f.key === "status") {
-                                return [
-                                  <TD key={f.key}>
-                                    {e.deleted ? (
-                                      <Badge tone="neutral">In recycle bin</Badge>
-                                    ) : !e.active ? (
-                                      <Badge tone="neutral">Inactive</Badge>
-                                    ) : e.available ? (
-                                      <Badge tone="success">Active</Badge>
-                                    ) : (
-                                      <span title={e.blockedReason}>
-                                        <Badge tone="warning">Not available</Badge>
-                                      </span>
-                                    )}
-                                  </TD>,
-                                ];
-                              }
-                              return [<TD key={f.key}>—</TD>];
-                            })}
+                          {fieldsOn(liveFields("reference-catalogues"), "list", { parent: !!spec.parent, catalogue: spec.key }).flatMap((f) => {
+                            if (f.key === "code") return [<TD key={f.key} className="font-mono font-medium">{e.code}</TD>];
+                            if (f.key === "name") {
+                              return [
+                                <TD key={f.key}>
+                                  {e.name}
+                                  {e.aliases.length > 0 && <div className="text-[0.75rem] text-muted-foreground">Also: {e.aliases.join(", ")}</div>}
+                                  {e.source && (
+                                    <div className="text-[0.75rem] text-muted-foreground">
+                                      Source: {e.source}
+                                      {e.confidence ? ` · confidence ${/^[0-9]/.test(e.confidence) ? e.confidence : e.confidence.toLowerCase()}` : ""}
+                                    </div>
+                                  )}
+                                  {e.linkBasis === "COORDINATE" && <div className="text-[0.75rem] text-muted-foreground">Placed under its district by coordinates</div>}
+                                </TD>,
+                                spec.refLabel ? <TD key="ref" className="font-mono">{e.ref ?? "—"}</TD> : null,
+                              ];
+                            }
+                            if (f.key === "parent") {
+                              return [
+                                <TD key={f.key}>
+                                  {e.parent ? `${e.parent.code} · ${e.parent.name}` : "—"}
+                                  {e.parent && !e.parent.active && <span className="text-muted-foreground"> (inactive)</span>}
+                                </TD>,
+                              ];
+                            }
+                            if (f.key === "stateExtra") {
+                              return [
+                                <TD key={f.key}>
+                                  {e.stateKind === "UNION_TERRITORY" ? "Union territory" : e.stateKind === "STATE" ? "State" : "—"}
+                                  {e.capital && (
+                                    <div className="text-[0.75rem] text-muted-foreground">
+                                      {e.capital}
+                                      {e.capitalRole ? ` (${e.capitalRole})` : ""}
+                                      {e.additionalCapital ? `; ${e.additionalCapital}${e.additionalCapitalRole ? ` (${e.additionalCapitalRole})` : ""}` : ""}
+                                    </div>
+                                  )}
+                                </TD>,
+                              ];
+                            }
+                            if (f.key === "districtExtra") {
+                              return [
+                                <TD key={f.key} className="font-mono">
+                                  {e.shortCode ?? "—"}
+                                  <div className="text-[0.75rem] text-muted-foreground">LGD {e.lgdCode ?? "—"}</div>
+                                </TD>,
+                              ];
+                            }
+                            if (f.key === "status") {
+                              return [
+                                <TD key={f.key}>
+                                  {e.deleted ? (
+                                    <Badge tone="neutral">In recycle bin</Badge>
+                                  ) : !e.active ? (
+                                    <Badge tone="neutral">Inactive</Badge>
+                                  ) : e.available ? (
+                                    <Badge tone="success">Active</Badge>
+                                  ) : (
+                                    <span title={e.blockedReason}>
+                                      <Badge tone="warning">Not available</Badge>
+                                    </span>
+                                  )}
+                                </TD>,
+                              ];
+                            }
+                            throw new Error(`missing renderer ${f.key}`);
+                          })}
                           <TD className="whitespace-nowrap text-[0.8125rem]">
                             {e.createdBy ?? "—"}
                             <div className="text-muted-foreground tabular-nums">{formatIST(e.createdAt)}</div>
@@ -479,29 +475,41 @@ function RefDialog({ spec, entry, parents, onClose }: { spec: RefListResponse["c
             {similar.map((s) => `${s.code} · ${s.name}${s.parent ? ` (under ${s.parent.code})` : ""}`).join("; ")}. Save anyway only if this is a different {spec.noun}.
           </Alert>
         )}
-        <Field label={labelOf(REF_FIELDS, "code")} htmlFor="ref-code" error={fe.code} hint={entry ? "The code cannot change." : spec.codeHint}>
-          <Input id="ref-code" value={f.code} disabled={!!entry} maxLength={30} className="font-mono uppercase" onChange={(e) => setF({ ...f, code: e.target.value })} />
-        </Field>
-        <Field label={labelOf(REF_FIELDS, "name")} htmlFor="ref-name" error={fe.name}>
-          <Input id="ref-name" value={f.name} maxLength={120} onChange={(e) => { setF({ ...f, name: e.target.value }); setSimilar(null); }} />
-        </Field>
-        {spec.refLabel && (
-          <Field label={spec.refLabel} htmlFor="ref-ref" error={fe.ref} hint={spec.refHint}>
-            <Input id="ref-ref" value={f.ref} maxLength={40} onChange={(e) => setF({ ...f, ref: e.target.value })} />
-          </Field>
-        )}
-        {spec.parent && (
-          <Field label={labelOf(REF_FIELDS, "parent")} htmlFor="ref-parent" error={fe.parentId} hint={entry ? "The parent cannot change." : spec.parentRequired ? "Required." : "Optional."}>
-            <Select id="ref-parent" value={f.parentId} disabled={!!entry} onChange={(e) => setF({ ...f, parentId: e.target.value })}>
-              <option value="">{entry?.parent ? `${entry.parent.code} · ${entry.parent.name}` : "Choose…"}</option>
-              {parents.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.code} · {p.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
+        <OrderedFields
+          defs={liveFields("reference-catalogues")}
+          opts={{ parent: !!spec.parent, catalogue: spec.key }}
+          render={{
+            code: () => (
+              <Field label={labelOf(liveFields("reference-catalogues"), "code")} htmlFor="ref-code" error={fe.code} hint={entry ? "The code cannot change." : spec.codeHint}>
+                <Input id="ref-code" value={f.code} disabled={!!entry} maxLength={30} className="font-mono uppercase" onChange={(e) => setF({ ...f, code: e.target.value })} />
+              </Field>
+            ),
+            name: () => (
+              <>
+                <Field label={labelOf(liveFields("reference-catalogues"), "name")} htmlFor="ref-name" error={fe.name}>
+                  <Input id="ref-name" value={f.name} maxLength={120} onChange={(e) => { setF({ ...f, name: e.target.value }); setSimilar(null); }} />
+                </Field>
+                {spec.refLabel && (
+                  <Field label={spec.refLabel} htmlFor="ref-ref" error={fe.ref} hint={spec.refHint}>
+                    <Input id="ref-ref" value={f.ref} maxLength={40} onChange={(e) => setF({ ...f, ref: e.target.value })} />
+                  </Field>
+                )}
+              </>
+            ),
+            parent: () => (
+              <Field label={labelOf(liveFields("reference-catalogues"), "parent")} htmlFor="ref-parent" error={fe.parentId} hint={entry ? "The parent cannot change." : spec.parentRequired ? "Required." : "Optional."}>
+                <Select id="ref-parent" value={f.parentId} disabled={!!entry} onChange={(e) => setF({ ...f, parentId: e.target.value })}>
+                  <option value="">{entry?.parent ? `${entry.parent.code} · ${entry.parent.name}` : "Choose…"}</option>
+                  {parents.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} · {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ),
+          }}
+        />
         {spec.key === "states" && (
           <>
             <Field label="State type" htmlFor="ref-state-kind" error={fe.stateKind}>

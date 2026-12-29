@@ -32,7 +32,8 @@ import { ItemImportButton } from "./item-import";
 import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
-import { ITEM_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 
 type StatusFilter = "active" | "inactive" | "all";
@@ -159,7 +160,7 @@ export function ItemsView() {
                 <Table>
                   <THead>
                     <tr>
-                      {fieldsOn(ITEM_FIELDS, "list", { cost }).map((f) => (
+                      {fieldsOn(liveFields("items"), "list", { cost }).map((f) => (
                         <TH
                           key={f.key}
                           data-field={f.key}
@@ -180,7 +181,7 @@ export function ItemsView() {
                   <tbody>
                     {data.items.map((it) => (
                       <TR key={it.id} className={cn(!it.isActive && "text-muted-foreground")}>
-                        {fieldsOn(ITEM_FIELDS, "list", { cost }).map((f) => {
+                        {fieldsOn(liveFields("items"), "list", { cost }).map((f) => {
                           if (f.key === "item") {
                             return (
                               <TD key={f.key}>
@@ -250,7 +251,7 @@ export function ItemsView() {
                               </TD>
                             );
                           }
-                          return <TD key={f.key}>—</TD>;
+                          throw new Error(`missing renderer ${f.key}`);
                         })}
                         <ChangedCell by={it.updatedBy} at={it.updatedAt} createdBy={it.createdBy} createdAt={it.createdAt} />
                         <TD>
@@ -400,142 +401,86 @@ function ItemDialog({
             and status are this company&apos;s.
           </Alert>
         )}
-        <Field
-          label={labelOf(ITEM_FIELDS, "kind")}
-          htmlFor="it-kind"
-          error={errors.kind}
-          hint={lockedHint ?? (fixed ? "Fixed: this item has stock movements." : undefined)}
-        >
-          <Segmented
-            label="Kind"
-            value={kind}
-            onChange={(v) => {
-              if (fixed || linked) return;
-              setKind(v);
-              if (v === "service" && unit === "NOS") setUnit("JOB");
-              if (v === "goods" && unit === "JOB") setUnit("NOS");
-            }}
-            className={cn((fixed || linked) && "pointer-events-none opacity-60")}
-            options={[
-              { value: "goods", label: "Goods — carries stock" },
-              { value: "service", label: "Service" },
-            ]}
-          />
-        </Field>
-        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label={labelOf(ITEM_FIELDS, "code")} htmlFor="it-code" error={errors.code} hint={item ? "Fixed" : "Blank for the next number"}>
-            <Input
-              id="it-code"
-              className="font-mono uppercase"
-              maxLength={20}
-              disabled={!!item}
-              placeholder={kind === "goods" ? "ITM009" : "SRV002"}
-              value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-            />
-          </Field>
-          <Field label={labelOf(ITEM_FIELDS, "name")} htmlFor="it-name" error={errors.name} hint={lockedHint}>
-            <Input
-              id="it-name"
-              required
-              maxLength={120}
-              autoFocus={!linked}
-              disabled={!!linked}
-              value={name}
-              aria-invalid={!!errors.name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field
-            label={kind === "service" ? "SAC code" : "HSN code"}
-            htmlFor="it-hsn"
-            error={errors.hsn}
-            hint={lockedHint ?? (kind === "service" ? "Starts with 99." : "4, 6 or 8 digits.")}
-          >
-            <Input
-              id="it-hsn"
-              required
-              disabled={!!linked}
-              inputMode="numeric"
-              className="font-mono"
-              maxLength={8}
-              placeholder={kind === "service" ? "9965" : "7306"}
-              value={hsn}
-              aria-invalid={!!errors.hsn}
-              onChange={(e) => setHsn(e.target.value.replace(/\D/g, ""))}
-            />
-          </Field>
-          <Field label={labelOf(ITEM_FIELDS, "unit")} htmlFor="it-unit" error={errors.unit} hint={lockedHint ?? (fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH.")}>
-            <Input
-              id="it-unit"
-              required
-              list="it-units"
-              className="uppercase"
-              maxLength={8}
-              disabled={fixed || !!linked}
-              value={unit}
-              aria-invalid={!!errors.unit}
-              onChange={(e) => setUnit(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
-            />
-            <datalist id="it-units">
-              {units.map((u) => (
-                <option key={u.code} value={u.code}>
-                  {u.name}
-                </option>
-              ))}
-            </datalist>
-          </Field>
-          <Field label={labelOf(ITEM_FIELDS, "gstRate")} htmlFor="it-gst" error={errors.gstRate} hint={lockedHint}>
-            <Select id="it-gst" disabled={!!linked} value={gstRate} aria-invalid={!!errors.gstRate} onChange={(e) => setGstRate(e.target.value)}>
-              {gstRates.map((r) => (
-                <option key={r} value={r}>
-                  {trimZeros(r)}%
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <div className={cn("grid gap-4", kind === "goods" ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-          <Field label={labelOf(ITEM_FIELDS, "salePrice")} htmlFor="it-sale" error={errors.salePrice} hint="Before GST.">
-            <Input
-              id="it-sale"
-              inputMode="decimal"
-              className="text-right tabular-nums"
-              placeholder="0.00"
-              value={salePrice}
-              aria-invalid={!!errors.salePrice}
-              onChange={(e) => setSalePrice(e.target.value)}
-            />
-          </Field>
-          {cost && (
-            <Field label={labelOf(ITEM_FIELDS, "purchasePrice")} htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
-              <Input
-                id="it-buy"
-                inputMode="decimal"
-                className="text-right tabular-nums"
-                placeholder="0.00"
-                value={purchasePrice}
-                aria-invalid={!!errors.purchasePrice}
-                onChange={(e) => setPurchasePrice(e.target.value)}
-              />
-            </Field>
-          )}
-          {kind === "goods" && (
-            <Field label={labelOf(ITEM_FIELDS, "reorder")} htmlFor="it-reorder" error={errors.reorderLevel} hint={`In ${unit || "units"}; 0 for none.`}>
-              <Input
-                id="it-reorder"
-                inputMode="decimal"
-                className="text-right tabular-nums"
-                value={reorderLevel}
-                aria-invalid={!!errors.reorderLevel}
-                onChange={(e) => setReorderLevel(e.target.value)}
-              />
-            </Field>
-          )}
-        </div>
+        <OrderedFields
+          defs={liveFields("items")}
+          opts={{ cost, kind, goods: kind === "goods" }}
+          wrapGroup={(group, children) => {
+            if (group === "identity") return <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">{children}</div>;
+            if (group === "tax") return <div className="grid gap-4 sm:grid-cols-3">{children}</div>;
+            if (group === "price") return <div className={cn("grid gap-4", kind === "goods" ? "sm:grid-cols-3" : "sm:grid-cols-2")}>{children}</div>;
+            return <>{children}</>;
+          }}
+          render={{
+            kind: () => (
+              <Field label={labelOf(liveFields("items"), "kind")} htmlFor="it-kind" error={errors.kind} hint={lockedHint ?? (fixed ? "Fixed: this item has stock movements." : undefined)}>
+                <Segmented
+                  label="Kind"
+                  value={kind}
+                  onChange={(v) => {
+                    if (fixed || linked) return;
+                    setKind(v);
+                    if (v === "service" && unit === "NOS") setUnit("JOB");
+                    if (v === "goods" && unit === "JOB") setUnit("NOS");
+                  }}
+                  className={cn((fixed || linked) && "pointer-events-none opacity-60")}
+                  options={[
+                    { value: "goods", label: "Goods — carries stock" },
+                    { value: "service", label: "Service" },
+                  ]}
+                />
+              </Field>
+            ),
+            code: () => (
+              <Field label={labelOf(liveFields("items"), "code")} htmlFor="it-code" error={errors.code} hint={item ? "Fixed" : "Blank for the next number"}>
+                <Input id="it-code" className="font-mono uppercase" maxLength={20} disabled={!!item} placeholder={kind === "goods" ? "ITM009" : "SRV002"} value={code} aria-invalid={!!errors.code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+              </Field>
+            ),
+            name: () => (
+              <Field label={labelOf(liveFields("items"), "name")} htmlFor="it-name" error={errors.name} hint={lockedHint}>
+                <Input id="it-name" required maxLength={120} autoFocus={!linked} disabled={!!linked} value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+            ),
+            hsn: () => (
+              <Field label={kind === "service" ? "SAC code" : labelOf(liveFields("items"), "hsn")} htmlFor="it-hsn" error={errors.hsn} hint={lockedHint ?? (kind === "service" ? "Starts with 99." : "4, 6 or 8 digits.")}>
+                <Input id="it-hsn" required disabled={!!linked} inputMode="numeric" className="font-mono" maxLength={8} placeholder={kind === "service" ? "9965" : "7306"} value={hsn} aria-invalid={!!errors.hsn} onChange={(e) => setHsn(e.target.value.replace(/\D/g, ""))} />
+              </Field>
+            ),
+            unit: () => (
+              <Field label={labelOf(liveFields("items"), "unit")} htmlFor="it-unit" error={errors.unit} hint={lockedHint ?? (fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH.")}>
+                <Input id="it-unit" required list="it-units" className="uppercase" maxLength={8} disabled={fixed || !!linked} value={unit} aria-invalid={!!errors.unit} onChange={(e) => setUnit(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))} />
+                <datalist id="it-units">
+                  {units.map((u) => (
+                    <option key={u.code} value={u.code}>{u.name}</option>
+                  ))}
+                </datalist>
+              </Field>
+            ),
+            gstRate: () => (
+              <Field label={labelOf(liveFields("items"), "gstRate")} htmlFor="it-gst" error={errors.gstRate} hint={lockedHint}>
+                <Select id="it-gst" disabled={!!linked} value={gstRate} aria-invalid={!!errors.gstRate} onChange={(e) => setGstRate(e.target.value)}>
+                  {gstRates.map((r) => (
+                    <option key={r} value={r}>{trimZeros(r)}%</option>
+                  ))}
+                </Select>
+              </Field>
+            ),
+            salePrice: () => (
+              <Field label={labelOf(liveFields("items"), "salePrice")} htmlFor="it-sale" error={errors.salePrice} hint="Before GST.">
+                <Input id="it-sale" inputMode="decimal" className="text-right tabular-nums" placeholder="0.00" value={salePrice} aria-invalid={!!errors.salePrice} onChange={(e) => setSalePrice(e.target.value)} />
+              </Field>
+            ),
+            purchasePrice: () => (
+              <Field label={labelOf(liveFields("items"), "purchasePrice")} htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
+                <Input id="it-buy" inputMode="decimal" className="text-right tabular-nums" placeholder="0.00" value={purchasePrice} aria-invalid={!!errors.purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} />
+              </Field>
+            ),
+            reorder: () => (
+              <Field label={labelOf(liveFields("items"), "reorder")} htmlFor="it-reorder" error={errors.reorderLevel} hint={`In ${unit || "units"}; 0 for none.`}>
+                <Input id="it-reorder" inputMode="decimal" className="text-right tabular-nums" value={reorderLevel} aria-invalid={!!errors.reorderLevel} onChange={(e) => setReorderLevel(e.target.value)} />
+              </Field>
+            ),
+          }}
+        />
         {kind === "goods" && branches.length > 1 && (
           <fieldset className="space-y-3 rounded-lg border p-3">
             <legend className="px-1 text-sm font-medium">Reorder level by branch</legend>

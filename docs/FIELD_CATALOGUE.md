@@ -16,11 +16,11 @@ sales invoices and purchase bills.
 | Items | Item, Kind, Sale price, Purchase price (cost right only), GST, On hand, Status |
 | Units of measure | Code, Name, Measures, Items here, Status |
 | Product catalogues | Code, Name, Product group or Pack where the catalogue has one, Status |
-| Reference catalogues | Code, Name, Under where the catalogue has a parent, Status | The export is the server's own: CSV by default, XLSX with
-`?format=xlsx` (the same rows, permission check, audit and file name), and Print prints the screen
-as it stands. Rows: 5, 10, 15, 20, 25, 50, 100, 500, Custom (1 to 500) and All. All answers every
-row on one page, up to 10,000, and the screen says when a list is longer. Lists default to the
-current quarter; dates of a list never pass today.
+| Reference catalogues | Code, Name, Under where the catalogue has a parent, Type and capital for a state, Short code and LGD for a district, Status |
+| Sales invoices | Number, Date, Customer, Branch, Taxable, GST, Total, Status |
+| Purchase bills | Bill no., Booked, Supplier, Branch, Taxable, GST, Payable, Due, Status |
+
+The export is the server's own: CSV by default, XLSX with `?format=xlsx` (the same rows, permission check, audit and file name), and Print prints the screen as it stands. Rows: 5, 10, 15, 20, 25, 50, 100, 500, Custom (1 to 500) and All. All answers every row on one page, up to 10,000, and the screen says when a list is longer. Lists default to the current quarter; dates of a list never pass today.
 
 ## Common to every register
 

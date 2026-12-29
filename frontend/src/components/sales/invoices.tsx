@@ -20,15 +20,10 @@ import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { ImportButton } from "./invoice-import";
 import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
 import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
-import { INVOICE_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
 
 type Tab = "" | InvoiceStatus;
-const SORTABLE = {
-  number: labelOf(INVOICE_FIELDS, "number"),
-  date: labelOf(INVOICE_FIELDS, "date"),
-  customer: labelOf(INVOICE_FIELDS, "customer"),
-  total: labelOf(INVOICE_FIELDS, "total"),
-} as const;
+type SortField = "number" | "date" | "customer" | "total";
 
 export function InvoicesView() {
   const { companyId, company, branchId, href } = useCompany();
@@ -199,7 +194,7 @@ export function InvoicesView() {
                 <Table>
                   <THead>
                     <tr>
-                      {fieldsOn(INVOICE_FIELDS, "list").map((f) =>
+                      {fieldsOn(liveFields("sales-invoices"), "list").map((f) =>
                         f.key === "number" || f.key === "date" || f.key === "customer" || f.key === "total" ? (
                           <SortTH
                             key={f.key}
@@ -229,7 +224,7 @@ export function InvoicesView() {
                             if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
-                          {fieldsOn(INVOICE_FIELDS, "list").map((f) => {
+                          {fieldsOn(liveFields("sales-invoices"), "list").map((f) => {
                             if (f.key === "number") {
                               return (
                                 <TD key={f.key} className="whitespace-nowrap">
@@ -278,7 +273,7 @@ export function InvoicesView() {
                                 </TD>
                               );
                             }
-                            return <TD key={f.key}>—</TD>;
+                            throw new Error(`missing renderer ${f.key}`);
                           })}
                           <QtyCell quantity={i.quantity} />
                           <ChangedCell by={i.updatedBy} at={i.updatedAt} />
@@ -304,7 +299,7 @@ function SortTH({
   onSort,
   className,
 }: {
-  field: keyof typeof SORTABLE;
+  field: SortField;
   sort: string;
   onSort: (s: string) => void;
   className?: string;
@@ -319,7 +314,7 @@ function SortTH({
         className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
-        {SORTABLE[field]}
+        {labelOf(liveFields("sales-invoices"), field)}
         <Icon className={cn("size-3", !active && "opacity-50")} />
       </button>
     </TH>

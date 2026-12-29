@@ -3,6 +3,9 @@
  * Synthetic definitions only.
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BILL_FIELDS,
   CATALOGUE_FIELDS,
@@ -10,11 +13,14 @@ import {
   FIELD_SETS,
   INVOICE_FIELDS,
   ITEM_FIELDS,
+  REF_FIELDS,
   addField,
   catalogueLines,
+  coveredCatalogueTable,
   fieldsOn,
   formFields,
   labelOf,
+  missingRenderers,
   moveField,
   removeField,
   surfacesAgree,
@@ -25,7 +31,8 @@ describe("shared field definitions", () => {
     for (const set of FIELD_SETS) {
       expect(surfacesAgree(set.fields), set.id).toBe(true);
       for (const field of set.fields.filter((f) => f.required)) {
-        expect(formFields(set.fields).some((f) => f.key === field.key), `${set.id}.${field.key}`).toBe(true);
+        const opts = field.when === "sub" ? { kind: "sub" } : field.when === "pack" ? { kind: "pack" } : field.when === "goods" ? { goods: true } : undefined;
+        expect(formFields(set.fields, opts).some((f) => f.key === field.key), `${set.id}.${field.key}`).toBe(true);
       }
     }
   });
@@ -89,5 +96,26 @@ describe("shared field definitions", () => {
       "Due",
       "Status",
     ]);
+  });
+
+  it("names a declared field that has no renderer", () => {
+    expect(missingRenderers(CUSTOMER_FIELDS, "list", ["customer", "gstin", "state", "credit", "approvedInvoices", "status"])).toEqual([]);
+    expect(missingRenderers(CUSTOMER_FIELDS, "list", ["customer"])).toContain("gstin");
+  });
+
+  it("keeps a required catalogue field off a kind that does not use it", () => {
+    expect(formFields(CATALOGUE_FIELDS, { kind: "group" }).some((f) => f.key === "productGroup")).toBe(false);
+    expect(formFields(CATALOGUE_FIELDS, { kind: "sub" }).some((f) => f.key === "productGroup")).toBe(true);
+  });
+
+  it("matches the covered Field Catalogue columns, including state and district extras", () => {
+    const doc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../docs/FIELD_CATALOGUE.md"), "utf8");
+    expect(doc).toContain(coveredCatalogueTable());
+    expect(doc).toContain(labelOf(REF_FIELDS, "stateExtra"));
+    expect(doc).toContain(labelOf(REF_FIELDS, "districtExtra"));
+    expect(doc).toMatch(/\nThe export is the server's own:/);
+    expect(doc).not.toMatch(/\| Status \| The export/);
+    expect(doc).toContain(`| Screen columns | ${fieldsOn(INVOICE_FIELDS, "list").map((f) => f.label).join(", ")} |`);
+    expect(doc).toContain(`| Screen columns | ${fieldsOn(BILL_FIELDS, "list").map((f) => f.label).join(", ")} |`);
   });
 });
