@@ -75,7 +75,7 @@ describe("stock picker", () => {
     await userEvent.type(screen.getByLabelText("Packs"), "3");
     expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 150 KGS");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));
-    expect(onPick).toHaveBeenCalledWith({ row, quantity: "150", note: "IFFCO, 3 × Bag 50 kg", manufacturerId: "m1", packId: "k50" });
+    expect(onPick).toHaveBeenCalledWith({ row, quantity: "150", note: "IFFCO, 3 × Bag 50 kg", manufacturerId: "m1", packId: "k50", godownId: null, godownName: "Not placed" });
   });
 
   it("converts 500 g to 0.5 kg exactly and refuses what does not fit 3 decimals", async () => {
@@ -155,6 +155,63 @@ describe("stock picker", () => {
     await userEvent.click(within(document.querySelector('[data-item="UREA"]') as HTMLElement).getByRole("button", { name: "Choose" }));
     await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
     expect((screen.getByLabelText("Pack") as HTMLSelectElement).value).toBe("k50");
+  });
+
+  it("hides goods with no godown stock, shows them disabled while searching, lists services, and offers only stocked godowns", async () => {
+    const rice = { itemId: "i3", itemCode: "RICE", itemName: "Basmati rice", unit: "BAG", productId: null, productCode: null, manufacturerId: null, linked: false,
+      quantity: "0", negativeOpen: false, packedPacks: "0", looseQty: "0", allowLooseSale: true };
+    server.on("GET", /\/inventory\/product-stock\?/, (call: Call) => {
+      const purpose = new URL(call.path, "http://local").searchParams.get("purpose");
+      return { branchId: "b-rn", asOf: "2026-06-15", purpose, rows: purpose === "inward" ? [row, rice] : [row] };
+    });
+    server.on("GET", /\/inventory\/maker-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", rows: [
+      { itemId: "i1", manufacturerId: "m1", packId: "k50", godownId: "g1", quantity: "900", unassigned: false },
+    ] });
+    server.on("GET", /\/inventory\/godown-stock\?/, { rows: [
+      { itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "900", unassigned: false },
+      { itemId: "i1", godownId: "g2", godownCode: "YARD", quantity: "0", unassigned: false },
+      { itemId: "i3", godownId: "g1", godownCode: "MAIN", quantity: "0", unassigned: false },
+    ] });
+    server.on("GET", /\/places\/godowns\?/, { godowns: [
+      { id: "g1", code: "MAIN", name: "Main godown", active: true },
+      { id: "g2", code: "YARD", name: "Back yard", active: true },
+    ] });
+    server.on("GET", /\/sales\/invoices\/items\?q=/, (call: Call) => {
+      const q = new URL(call.path, "http://local").searchParams.get("q") ?? "";
+      const items = [
+        { id: "i1", code: "UREA", name: "Synthetic urea", unit: "KGS", hsn: "3102", kind: "goods" },
+        { id: "i3", code: "RICE", name: "Basmati rice", unit: "BAG", hsn: "1006", kind: "goods" },
+        { id: "s1", code: "SRV", name: "Freight and handling", unit: "JOB", hsn: "9965", kind: "service" },
+      ];
+      return { items: items.filter((it) => !q || `${it.code} ${it.name}`.toLowerCase().includes(q.toLowerCase())) };
+    });
+    server.on("GET", /\/pick-options\/i1$/, options);
+    server.on("GET", /\/pick-options\/i3$/, { itemId: "i3", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [{ id: "m9", code: "NONE", name: "No stock mills", packs: [] }], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });
+    server.on("GET", /\/pick-options\/s1$/, { itemId: "s1", unit: "JOB", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "JOB", name: "JOB", factor: "1", source: "item" }] });
+    const onPick = vi.fn();
+    wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={onPick} onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    expect(document.querySelector('[data-item="RICE"]')).toBeNull();
+    expect(await screen.findByText("Freight and handling")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Search stock"), "Basmati");
+    const riceRow = await waitFor(() => {
+      const found = document.querySelector('[data-item="RICE"]') as HTMLElement | null;
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(riceRow.textContent).toContain("No godown stock");
+    expect((within(riceRow).getByRole("button", { name: "Choose" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.clear(screen.getByLabelText("Search stock"));
+    await userEvent.click(within(document.querySelector('[data-item="UREA"]') as HTMLElement).getByRole("button", { name: "Choose" }));
+    const godown = await screen.findByLabelText("Godown");
+    expect(godown.textContent).toContain("Main godown · 900 KGS");
+    expect(godown.textContent).not.toContain("Back yard");
+    await userEvent.click(screen.getByRole("button", { name: "Manufacturer first" }));
+    expect(await screen.findByRole("button", { name: /IFFCO · 900/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /No stock mills/ })).toBeNull();
+    await userEvent.type(screen.getByLabelText("Search stock"), "No stock");
+    expect((await screen.findByRole("button", { name: "No stock mills" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("This manufacturer has no item with godown stock.")).toBeTruthy();
   });
 });
 

@@ -445,7 +445,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       if (!it) throw new Error("This item cannot be billed here.");
       const picked = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
         altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
-        manufacturerId: p.manufacturerId, packId: p.packId, godownId: null, godownName: "" };
+        manufacturerId: p.manufacturerId, packId: p.packId, godownId: p.godownId ?? null, godownName: p.godownName ?? "" };
       if (lineMode === "rows") {
         setLines((ls) => {
           const blankAt = ls.findIndex((l) => !lineFilled(l));

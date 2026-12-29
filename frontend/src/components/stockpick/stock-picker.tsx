@@ -39,7 +39,14 @@ export type MakerStockRow = {
 };
 type MakerStockResponse = { branchId: string; asOf: string; rows: MakerStockRow[] };
 
-export type Picked = { row: StockRow; quantity: string; note: string; manufacturerId: string | null; packId: string | null };
+export type Picked = { row: StockRow; quantity: string; note: string; manufacturerId: string | null; packId: string | null; godownId?: string | null; godownName?: string };
+type SaleItem = { id: string; code: string; name: string; unit: string; hsn?: string; kind?: "goods" | "service" };
+type GodownStockRow = { itemId: string; godownId: string | null; godownCode: string | null; quantity: string; unassigned: boolean };
+const isServiceItem = (it: { kind?: string; hsn?: string }) => it.kind === "service" || (!it.kind && !!it.hsn?.startsWith("99"));
+const asServiceRow = (it: SaleItem): StockRow => ({
+  itemId: it.id, itemCode: it.code, itemName: it.name, unit: it.unit, productId: null, productCode: null, manufacturerId: null, linked: false,
+  quantity: "0", negativeOpen: false, packedPacks: "0", looseQty: "0", allowLooseSale: true,
+});
 
 const positive = (q: string) => Number(q) > 0;
 
@@ -288,25 +295,56 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
   branchId: string; asOf?: string; purpose: "sale" | "transfer" | "inward"; godownId?: string; onPick: (p: Picked) => void; onClose: () => void;
 }) {
   const { companyId } = useCompany();
+  const sale = purpose === "sale";
   const stock = useStock(branchId, purpose, asOf);
   const makers = useMakerStock(branchId, asOf, godownId, purpose !== "inward");
-  const balances = makers.data?.rows ?? [];
+  const allGoods = useStock(branchId, "inward", asOf, sale);
+  const godownStock = useQuery({
+    queryKey: ["godown-stock", companyId, branchId, asOf ?? ""],
+    queryFn: ({ signal }) => api<{ rows: GodownStockRow[] }>(`/c/${companyId}/inventory/godown-stock?branch=${branchId}${asOf ? `&asOf=${asOf}` : ""}`, { signal }),
+    enabled: sale && !!branchId,
+  });
+  const godownNames = useQuery({
+    queryKey: ["godowns", companyId, branchId],
+    queryFn: ({ signal }) => api<{ godowns: { id: string; code: string; name: string; active: boolean }[] }>(`/c/${companyId}/places/godowns?branch=${branchId}`, { signal }),
+    enabled: sale && !!branchId,
+  });
   const [search, setSearch] = useState("");
   const [order, setOrder] = useState<"item" | "maker">("item");
   const [makerFilter, setMakerFilter] = useState<string | "unassigned" | "">("");
   const [row, setRow] = useState<StockRow | null>(null);
   const [choice, setChoice] = useState<LineChoice | null>(null);
+  const [godownPick, setGodownPick] = useState("");
+  const saleItems = useQuery({
+    queryKey: ["sale-pick-items", companyId, search],
+    queryFn: ({ signal }) => api<{ items: SaleItem[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(search)}`, { signal }),
+    enabled: sale && !!branchId,
+  });
+  const balances = makers.data?.rows ?? [];
   const outward = purpose !== "inward";
   const heldItems = new Set(balances.filter((b) => positive(b.quantity)).map((b) => b.itemId));
-  const itemRows = (stock.data?.rows ?? []).filter((r) => {
-    if (search && !`${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase())) return false;
-    if (!outward) return true;
-    if (godownId && !heldItems.has(r.itemId) && !(purpose === "sale" && r.negativeOpen)) return false;
-    if (makerFilter === "unassigned") return balances.some((b) => b.itemId === r.itemId && (b.unassigned || b.manufacturerId === null) && positive(b.quantity));
-    if (makerFilter) return balances.some((b) => b.itemId === r.itemId && b.manufacturerId === makerFilter && positive(b.quantity));
-    return true;
-  });
-  const itemIds = [...new Set((stock.data?.rows ?? []).map((r) => r.itemId))];
+  const godownHeld = new Set((godownStock.data?.rows ?? []).filter((r) => positive(r.quantity)).map((r) => r.itemId));
+  const stockedGoods = (id: string, negativeOpen = false) => negativeOpen || godownHeld.has(id) || heldItems.has(id) || (!godownStock.isSuccess && (stock.data?.rows ?? []).some((r) => r.itemId === id && (positive(r.quantity) || r.negativeOpen)));
+  const serviceRows = (saleItems.data?.items ?? []).filter(isServiceItem).map(asServiceRow);
+  const blockedGoods = sale && search
+    ? (allGoods.data?.rows ?? []).filter((r) => !stockedGoods(r.itemId, r.negativeOpen) && `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase()))
+    : [];
+  const blockedIds = new Set(blockedGoods.map((r) => r.itemId));
+  const serviceIds = new Set(serviceRows.map((r) => r.itemId));
+  const itemRows = [
+    ...(stock.data?.rows ?? []).filter((r) => {
+      if (search && !`${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase())) return false;
+      if (!outward) return true;
+      if (sale && !stockedGoods(r.itemId, r.negativeOpen)) return false;
+      if (godownId && !heldItems.has(r.itemId) && !(purpose === "sale" && r.negativeOpen)) return false;
+      if (makerFilter === "unassigned") return balances.some((b) => b.itemId === r.itemId && (b.unassigned || b.manufacturerId === null) && positive(b.quantity));
+      if (makerFilter) return balances.some((b) => b.itemId === r.itemId && b.manufacturerId === makerFilter && positive(b.quantity));
+      return true;
+    }),
+    ...(sale && order === "item" && !makerFilter ? serviceRows.filter((r) => !search || `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase())) : []),
+    ...blockedGoods,
+  ];
+  const itemIds = [...new Set([...(stock.data?.rows ?? []).map((r) => r.itemId), ...(sale ? (allGoods.data?.rows ?? []).map((r) => r.itemId) : [])])];
   const optionQueries = useQueries({
     queries: itemIds.map((id) => ({
       queryKey: ["pick-options", companyId, id],
@@ -323,17 +361,41 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
     }
   }
   const makerChoices = [...new Set(balances.filter((b) => b.manufacturerId && positive(b.quantity)).map((b) => b.manufacturerId as string))];
+  const idleMakers = sale && search
+    ? [...makerNames.keys()].filter((id) => !makerChoices.includes(id) && (makerNames.get(id) ?? "").toLowerCase().includes(search.toLowerCase()))
+    : [];
+  const shownMakers = makerChoices.filter((id) => !search || (makerNames.get(id) ?? "Manufacturer").toLowerCase().includes(search.toLowerCase()) || order !== "maker");
   const hasUnassigned = balances.some((b) => (b.unassigned || b.manufacturerId === null) && positive(b.quantity));
+  const godownChoicesFor = (itemId: string) => {
+    const rows = (godownStock.data?.rows ?? []).filter((r) => r.itemId === itemId && positive(r.quantity));
+    const source = rows.length ? rows : balances.filter((b) => b.itemId === itemId && positive(b.quantity)).map((b) => ({ itemId: b.itemId, godownId: b.godownId, godownCode: null as string | null, quantity: b.quantity, unassigned: b.unassigned || !b.godownId }));
+    const grouped = new Map<string, { id: string; godownId: string | null; label: string; quantity: string }>();
+    for (const r of source) {
+      const id = r.godownId ?? "unassigned";
+      const named = godownNames.data?.godowns.find((g) => g.id === r.godownId);
+      const prev = grouped.get(id);
+      const quantity = prev ? sumQty([{ quantity: prev.quantity } as MakerStockRow, { quantity: r.quantity } as MakerStockRow]) : r.quantity;
+      grouped.set(id, { id, godownId: r.godownId, label: r.unassigned || !r.godownId ? "Not placed" : (named?.name ?? r.godownCode ?? "Godown"), quantity });
+    }
+    return [...grouped.values()];
+  };
+  const rowIsService = !!row && serviceIds.has(row.itemId);
+  const godownChoices = sale && row && !rowIsService && !godownId ? godownChoicesFor(row.itemId) : [];
+  const onlyGodown = godownChoices.length === 1 ? godownChoices[0] : null;
+  const chosenGodown = godownChoices.find((g) => g.id === godownPick) ?? onlyGodown;
+  const lineBalances = chosenGodown ? balances.filter((b) => (b.godownId ?? "unassigned") === chosenGodown.id) : balances;
   if (outward && !row) {
     if (order === "maker" && !makerFilter && makerChoices.length === 1 && !hasUnassigned) setMakerFilter(makerChoices[0]);
     else if (order === "maker" && !makerFilter && makerChoices.length === 0 && hasUnassigned) setMakerFilter("unassigned");
-    else if (order === "item" && itemRows.length === 1) setRow(itemRows[0]);
-    else if (order === "maker" && makerFilter && itemRows.length === 1) setRow(itemRows[0]);
+    else if (order === "item" && itemRows.length === 1 && !blockedIds.has(itemRows[0].itemId)) setRow(itemRows[0]);
+    else if (order === "maker" && makerFilter && itemRows.length === 1 && !blockedIds.has(itemRows[0].itemId)) setRow(itemRows[0]);
   }
   const ready = stock.isSuccess && (purpose === "inward" || makers.isSuccess);
   const title = purpose === "sale" ? "Pick from stock to sell" : purpose === "transfer" ? "Pick from stock to transfer" : "Pick an item to receive";
   const unassignedOnly = makerFilter === "unassigned";
   const presetMaker = makerFilter && makerFilter !== "unassigned" ? makerFilter : undefined;
+  const needsGodown = sale && !!row && !rowIsService && !godownId && godownChoices.length > 0;
+  const canAdd = !!row && !!choice && !blockedIds.has(row.itemId) && (!needsGodown || !!chosenGodown);
   return (
     <FormDialog open onOpenChange={(o) => !o && onClose()} title={title} className="max-w-3xl"
       description={purpose === "inward"
@@ -341,7 +403,7 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
         : `Manufacturer and pack stock of the branch${godownId ? " godown" : ""}${stock.data ? ` on ${stock.data.asOf.split("-").reverse().join("/")}` : ""}. The voucher still checks stock when it is approved.`}
       footer={<>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button disabled={!row || !choice} onClick={() => row && choice && onPick({ row, ...choice })}>Add line</Button>
+        <Button disabled={!canAdd} onClick={() => row && choice && canAdd && onPick(sale ? { row, ...choice, godownId: chosenGodown?.godownId ?? godownId ?? null, godownName: chosenGodown?.label ?? "" } : { row, ...choice })}>Add line</Button>
       </>}>
       <div className="space-y-3">
         {(stock.isError || makers.isError) && <Alert tone="error">{errorMessage(stock.error ?? makers.error)}</Alert>}
@@ -353,11 +415,19 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
         )}
         {outward && order === "maker" && (
           <div className="space-y-1" data-testid="maker-first">
-            {makerChoices.map((id) => (
+            {shownMakers.map((id) => (
               <Button key={id} type="button" size="sm" variant={makerFilter === id ? "primary" : "outline"} className="mr-2"
-                onClick={() => { setMakerFilter(id); setRow(null); setChoice(null); }}>
+                onClick={() => { setMakerFilter(id); setRow(null); setChoice(null); setGodownPick(""); }}>
                 {makerNames.get(id) ?? "Manufacturer"} · {sumQty(balances.filter((b) => b.manufacturerId === id))}
               </Button>
+            ))}
+            {idleMakers.map((id) => (
+              <span key={id} className="mr-2 inline-flex flex-col">
+                <Button type="button" size="sm" variant="outline" disabled className="opacity-50">
+                  {makerNames.get(id) ?? "Manufacturer"}
+                </Button>
+                <span className="text-[0.75rem] text-muted-foreground">This manufacturer has no item with godown stock.</span>
+              </span>
             ))}
             {hasUnassigned && (
               <Button type="button" size="sm" variant={makerFilter === "unassigned" ? "primary" : "outline"}
@@ -378,23 +448,25 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
               <THead><tr><TH>Item</TH><TH className="text-right">Stock</TH><TH className="text-right">Packed</TH><TH className="text-right">Loose</TH><TH /></tr></THead>
               <tbody>
                 {itemRows.map((r) => {
+                  const blocked = blockedIds.has(r.itemId);
+                  const service = serviceIds.has(r.itemId);
                   const held = balances.filter((b) => b.itemId === r.itemId && positive(b.quantity));
                   const shown = outward && godownId ? sumQty(held) : r.quantity;
                   return (
-                    <TR key={r.itemId} data-item={r.itemCode} className={row?.itemId === r.itemId ? "bg-muted" : ""}>
+                    <TR key={r.itemId} data-item={r.itemCode} className={`${row?.itemId === r.itemId ? "bg-muted" : ""} ${blocked ? "opacity-50" : ""}`}>
                       <TD>
                         <div className="font-medium">{r.itemName}</div>
-                        <div className="text-[0.75rem] text-muted-foreground">{r.itemCode}{r.linked ? ` · ${r.productCode}` : " · not linked to a product"}</div>
+                        <div className="text-[0.75rem] text-muted-foreground">{r.itemCode}{service ? " · Service" : r.linked ? ` · ${r.productCode}` : " · not linked to a product"}{blocked ? " · No godown stock" : ""}</div>
                         {outward && held.length > 0 && (
                           <div className="text-[0.75rem] text-muted-foreground" data-testid={`balances-${r.itemCode}`}>
                             {held.map((b) => `${b.unassigned || !b.manufacturerId ? "Unassigned" : (makerNames.get(b.manufacturerId) ?? "Manufacturer")}${b.packId ? ` ${packNames.get(b.packId) ?? "pack"}` : ""} ${b.quantity}`).join(" · ")}
                           </div>
                         )}
                       </TD>
-                      <TD className="text-right tabular-nums">{shown} {r.unit}{purpose === "sale" && r.negativeOpen && <Badge tone="warning" className="ml-1">May go below zero</Badge>}</TD>
-                      <TD className="text-right tabular-nums">{r.packedPacks}</TD>
-                      <TD className="text-right tabular-nums">{r.looseQty}{purpose !== "inward" && !r.allowLooseSale && <Badge tone="neutral" className="ml-1">Whole packs only</Badge>}</TD>
-                      <TD><Button variant="ghost" size="sm" onClick={() => { setRow(r); setChoice(null); }}>Choose</Button></TD>
+                      <TD className="text-right tabular-nums">{service ? "—" : `${shown} ${r.unit}`}{purpose === "sale" && r.negativeOpen && <Badge tone="warning" className="ml-1">May go below zero</Badge>}</TD>
+                      <TD className="text-right tabular-nums">{service ? "—" : r.packedPacks}</TD>
+                      <TD className="text-right tabular-nums">{service ? "—" : r.looseQty}{purpose !== "inward" && !service && !r.allowLooseSale && <Badge tone="neutral" className="ml-1">Whole packs only</Badge>}</TD>
+                      <TD><Button variant="ghost" size="sm" disabled={blocked} onClick={() => { if (blocked) return; setRow(r); setChoice(null); setGodownPick(""); }}>Choose</Button></TD>
                     </TR>
                   );
                 })}
@@ -405,8 +477,18 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
         {row && (
           <Card className="space-y-2 p-3">
             <div className="text-sm font-medium">{row.itemName}</div>
-            <LineChooser key={`${row.itemId}:${makerFilter}`} itemId={row.itemId} balances={balances} outward={outward} negativeOpen={purpose === "sale" && row.negativeOpen}
-              presetMaker={presetMaker} unassignedOnly={unassignedOnly} onChange={(c) => setChoice(c)} />
+            {needsGodown && (
+              <Field label="Godown" htmlFor="pick-godown">
+                <Select id="pick-godown" aria-label="Godown" value={chosenGodown?.id ?? ""} onChange={(e) => { setGodownPick(e.target.value); setChoice(null); }}>
+                  <option value="">Choose godown</option>
+                  {godownChoices.map((g) => <option key={g.id} value={g.id}>{g.label} · {g.quantity} {row.unit}</option>)}
+                </Select>
+              </Field>
+            )}
+            {(!needsGodown || chosenGodown) && (
+              <LineChooser key={`${row.itemId}:${makerFilter}:${chosenGodown?.id ?? ""}`} itemId={row.itemId} balances={lineBalances} outward={outward && !rowIsService} negativeOpen={purpose === "sale" && row.negativeOpen}
+                presetMaker={presetMaker} unassignedOnly={unassignedOnly} onChange={(c) => setChoice(c)} />
+            )}
           </Card>
         )}
       </div>

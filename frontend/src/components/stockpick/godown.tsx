@@ -111,7 +111,7 @@ export function DeliveryChallansView({ fresh = false }: { fresh?: boolean }) {
   const fe = fieldErrors(create.error);
   const branchName = (id: string) => company.branches.find((b) => b.id === id)?.name ?? id;
   const onPick = (p: Picked) => {
-    setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: "", manufacturerId: p.manufacturerId, packId: p.packId }]);
+    setLines([...lines, { itemId: p.row.itemId, label: `${p.row.itemCode} · ${p.row.itemName}${p.note ? ` (${p.note})` : ""}`, quantity: p.quantity, godownId: p.godownId ?? "", manufacturerId: p.manufacturerId, packId: p.packId }]);
     setPicking(false);
   };
   return (
