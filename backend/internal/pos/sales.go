@@ -128,8 +128,8 @@ func (h *Handler) listSales(w http.ResponseWriter, r *http.Request) {
 	var amount string
 	counts := map[string]int{}
 	err := h.tx(q, resSale, authz.View, func(tx pgx.Tx) error {
-		where := ` WHERE ($1 = '' OR d.sale_no ILIKE '%' || $1 || '%' OR d.customer_name ILIKE '%' || $1 || '%' OR d.customer_phone LIKE '%' || $1 || '%'
-			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.sale_no AND r.old_no ILIKE '%' || $1 || '%'))
+		where := ` WHERE ($1 = '' OR search_match($1, d.sale_no, d.customer_name, d.customer_phone)
+			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.sale_no AND search_match($1, r.old_no, '')))
 			AND ($2 = '' OR d.sale_date >= $2::date) AND ($3 = '' OR d.sale_date <= $3::date) AND ($4::uuid IS NULL OR d.branch_id = $4)
 			AND ($5::uuid IS NULL OR d.session_id = $5)`
 		args := []any{search, from, to, q.pickBranch(v.Get("branch")), sessionID}
@@ -262,7 +262,7 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT id, code, name, hsn_code, unit, kind, gst_rate::text, round(sale_price * (100 + gst_rate) / 100, 2)::text
 			  FROM items
-			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%')
+			 WHERE is_active AND ($1 = '' OR search_match($1, code, name))
 			 ORDER BY lower(code) = lower($1) DESC, name LIMIT 20`, search)
 		if err != nil {
 			return err

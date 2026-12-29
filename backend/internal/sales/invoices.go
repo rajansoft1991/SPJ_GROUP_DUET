@@ -1127,9 +1127,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 
 // where builds the filter; $1..$5 are search, from, to, branch, status.
 const listWhere = `i.deleted_at IS NULL
-	AND ($1 = '' OR i.invoice_no ILIKE '%' || $1 || '%' OR i.customer->>'name' ILIKE '%' || $1 || '%'
-	     OR i.reference ILIKE '%' || $1 || '%' OR i.customer->>'gstin' ILIKE $1 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = i.company_id AND r.new_no = i.invoice_no AND r.old_no ILIKE '%' || $1 || '%'))
+	AND ($1 = '' OR search_match($1, i.invoice_no, i.customer->>'name', coalesce(i.customer->>'gstin', ''), i.reference)
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = i.company_id AND r.new_no = i.invoice_no AND search_match($1, r.old_no, '')))
 	AND ($2 = '' OR i.invoice_date >= $2::date)
 	AND ($3 = '' OR i.invoice_date <= $3::date)
 	AND ($4::uuid IS NULL OR i.branch_id = $4)`
@@ -1331,7 +1330,7 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT id, code, name, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''), sale_price::text, gst_rate::text, kind FROM items
-			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
+			 WHERE is_active AND ($1 = '' OR search_match($1, code, name, hsn_code))
 			 ORDER BY name LIMIT 20`, search)
 		if err != nil {
 			return err

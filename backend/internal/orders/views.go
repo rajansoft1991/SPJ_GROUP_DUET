@@ -358,9 +358,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 
 // listWhere: $1..$5 are kind, search, from, to, branch.
 const listWhere = `o.kind = $1 AND o.deleted_at IS NULL
-	AND ($2 = '' OR o.order_no ILIKE '%' || $2 || '%' OR o.party->>'name' ILIKE '%' || $2 || '%'
-	     OR o.reference ILIKE '%' || $2 || '%' OR o.party->>'gstin' ILIKE $2 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = o.company_id AND r.new_no = o.order_no AND r.old_no ILIKE '%' || $2 || '%'))
+	AND ($2 = '' OR search_match($2, o.order_no, o.party->>'name', coalesce(o.party->>'gstin', ''), o.reference)
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = o.company_id AND r.new_no = o.order_no AND search_match($2, r.old_no, '')))
 	AND ($3 = '' OR o.order_date >= $3::date)
 	AND ($4 = '' OR o.order_date <= $4::date)
 	AND ($5::uuid IS NULL OR o.branch_id = $5)`
@@ -667,7 +666,7 @@ func (h *Handler) lookupParties(k *kind) http.HandlerFunc {
 		err := h.tx(q, k.resource, formAction(q, k), func(tx pgx.Tx) error {
 			rows, err := tx.Query(q.ctx, `
 				SELECT `+partyCols+` FROM `+partyTable(k)+` p
-				 WHERE p.is_active AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.code ILIKE $1 || '%' OR p.gstin ILIKE '%' || $1 || '%' OR party_alias_matches(p.party_id, p.company_id, $1))
+				 WHERE p.is_active AND ($1 = '' OR search_match($1, p.code, p.name, p.gstin, p.gstin) OR (NOT search_digits_only($1) AND party_alias_matches(p.party_id, p.company_id, $1)))
 				 ORDER BY p.name LIMIT 20`, search)
 			if err != nil {
 				return err
@@ -705,7 +704,7 @@ func (h *Handler) lookupItems(k *kind) http.HandlerFunc {
 		err := h.tx(q, k.resource, formAction(q, k), func(tx pgx.Tx) error {
 			rows, err := tx.Query(q.ctx, `
 				SELECT id, code, name, hsn_code, unit, `+price+`::text, gst_rate::text FROM items
-				 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
+				 WHERE is_active AND ($1 = '' OR search_match($1, code, name, hsn_code))
 				 ORDER BY name LIMIT 20`, search)
 			if err != nil {
 				return err

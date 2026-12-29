@@ -548,7 +548,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			          WHERE (e_status IS NOT NULL OR doc_status = 'posted')
 			            AND ($1::date IS NULL OR dt >= $1)
 			            AND ($2::uuid IS NULL OR branch_id = $2)
-			            AND ($3 = '' OR no ILIKE '%' || $3 || '%' OR customer ILIKE '%' || $3 || '%' OR gstin ILIKE '%' || $3 || '%' OR irn ILIKE '%' || $3 || '%'))`
+			            AND ($3 = '' OR search_match($3, no, customer, coalesce(gstin, '') || ' ' || coalesce(irn, ''), coalesce(gstin, '') || ' ' || coalesce(irn, ''))))`
 		var from *string
 		if s.AppliesFrom != nil {
 			from = s.AppliesFrom

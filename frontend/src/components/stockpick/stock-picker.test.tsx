@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer, type Call } from "@/test/server";
+import { matchesSearch } from "@/lib/search";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const { PackOpeningView, StockPicker, convertQuantity, packQuantity } = await import("./stock-picker");
@@ -183,7 +184,7 @@ describe("stock picker", () => {
         { id: "i3", code: "RICE", name: "Basmati rice", unit: "BAG", hsn: "1006", kind: "goods" },
         { id: "s1", code: "SRV", name: "Freight and handling", unit: "JOB", hsn: "9965", kind: "service" },
       ];
-      return { items: items.filter((it) => !q || `${it.code} ${it.name}`.toLowerCase().includes(q.toLowerCase())) };
+      return { items: items.filter((it) => matchesSearch(q, { code: it.code, name: it.name, digits: it.hsn })) };
     });
     server.on("GET", /\/pick-options\/i1$/, options);
     server.on("GET", /\/pick-options\/i3$/, { itemId: "i3", unit: "BAG", productId: null, manufacturerRequired: false, manufacturers: [{ id: "m9", code: "NONE", name: "No stock mills", packs: [] }], units: [{ code: "BAG", name: "BAG", factor: "1", source: "item" }] });

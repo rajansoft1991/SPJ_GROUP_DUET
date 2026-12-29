@@ -271,9 +271,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 // listWhere: $1..$6 are kind, search, from, to, branch, document.
 func listWhere(k *kind) string {
 	return `n.kind = $1 AND n.deleted_at IS NULL
-	AND ($2 = '' OR n.note_no ILIKE '%' || $2 || '%' OR n.party->>'name' ILIKE '%' || $2 || '%'
-	     OR d.` + k.docNo + ` ILIKE '%' || $2 || '%' OR n.party->>'gstin' ILIKE $2 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = n.company_id AND r.new_no = n.note_no AND r.old_no ILIKE '%' || $2 || '%'))
+	AND ($2 = '' OR search_match($2, n.note_no, n.party->>'name', coalesce(d.` + k.docNo + `, '') || ' ' || coalesce(n.party->>'gstin', ''))
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = n.company_id AND r.new_no = n.note_no AND search_match($2, r.old_no, '')))
 	AND ($3 = '' OR n.note_date >= $3::date)
 	AND ($4 = '' OR n.note_date <= $4::date)
 	AND ($5::uuid IS NULL OR n.branch_id = $5)
@@ -506,7 +505,7 @@ func (h *Handler) lookupDocs(k *kind) http.HandlerFunc {
 				       d.total::text, d.branch_id
 				  FROM `+k.docTable+` d JOIN branches b ON b.id = d.branch_id
 				 WHERE d.status = 'posted' AND d.deleted_at IS NULL
-				   AND ($1 = '' OR d.`+k.docNo+` ILIKE '%' || $1 || '%' OR d.`+k.partyJSON+`->>'name' ILIKE '%' || $1 || '%')
+				   AND ($1 = '' OR search_match($1, d.`+k.docNo+`, d.`+k.partyJSON+`->>'name'))
 				 ORDER BY d.`+k.docDate+` DESC, d.`+k.docNo+` DESC LIMIT 20`, search)
 			if err != nil {
 				return err

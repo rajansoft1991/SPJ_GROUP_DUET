@@ -6,6 +6,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { Boxes, PackageOpen } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { matchesSearch } from "@/lib/search";
 import { Button } from "@/components/ui/button";
 import { EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
@@ -327,13 +328,13 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
   const stockedGoods = (id: string, negativeOpen = false) => negativeOpen || godownHeld.has(id) || heldItems.has(id) || (!godownStock.isSuccess && (stock.data?.rows ?? []).some((r) => r.itemId === id && (positive(r.quantity) || r.negativeOpen)));
   const serviceRows = (saleItems.data?.items ?? []).filter(isServiceItem).map(asServiceRow);
   const blockedGoods = sale && search
-    ? (allGoods.data?.rows ?? []).filter((r) => !stockedGoods(r.itemId, r.negativeOpen) && `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase()))
+    ? (allGoods.data?.rows ?? []).filter((r) => !stockedGoods(r.itemId, r.negativeOpen) && matchesSearch(search, { code: r.itemCode, name: r.itemName }))
     : [];
   const blockedIds = new Set(blockedGoods.map((r) => r.itemId));
   const serviceIds = new Set(serviceRows.map((r) => r.itemId));
   const itemRows = [
     ...(stock.data?.rows ?? []).filter((r) => {
-      if (search && !`${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase())) return false;
+      if (search && !matchesSearch(search, { code: r.itemCode, name: r.itemName })) return false;
       if (!outward) return true;
       if (sale && !stockedGoods(r.itemId, r.negativeOpen)) return false;
       if (godownId && !heldItems.has(r.itemId) && !(purpose === "sale" && r.negativeOpen)) return false;
@@ -341,7 +342,7 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
       if (makerFilter) return balances.some((b) => b.itemId === r.itemId && b.manufacturerId === makerFilter && positive(b.quantity));
       return true;
     }),
-    ...(sale && order === "item" && !makerFilter ? serviceRows.filter((r) => !search || `${r.itemCode} ${r.itemName}`.toLowerCase().includes(search.toLowerCase())) : []),
+    ...(sale && order === "item" && !makerFilter ? serviceRows.filter((r) => !search || matchesSearch(search, { code: r.itemCode, name: r.itemName })) : []),
     ...blockedGoods,
   ];
   const itemIds = [...new Set([...(stock.data?.rows ?? []).map((r) => r.itemId), ...(sale ? (allGoods.data?.rows ?? []).map((r) => r.itemId) : [])])];
@@ -362,9 +363,9 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
   }
   const makerChoices = [...new Set(balances.filter((b) => b.manufacturerId && positive(b.quantity)).map((b) => b.manufacturerId as string))];
   const idleMakers = sale && search
-    ? [...makerNames.keys()].filter((id) => !makerChoices.includes(id) && (makerNames.get(id) ?? "").toLowerCase().includes(search.toLowerCase()))
+    ? [...makerNames.keys()].filter((id) => !makerChoices.includes(id) && matchesSearch(search, { name: makerNames.get(id) ?? "" }))
     : [];
-  const shownMakers = makerChoices.filter((id) => !search || (makerNames.get(id) ?? "Manufacturer").toLowerCase().includes(search.toLowerCase()) || order !== "maker");
+  const shownMakers = makerChoices.filter((id) => !search || matchesSearch(search, { name: makerNames.get(id) ?? "Manufacturer" }) || order !== "maker");
   const hasUnassigned = balances.some((b) => (b.unassigned || b.manufacturerId === null) && positive(b.quantity));
   const godownChoicesFor = (itemId: string) => {
     const rows = (godownStock.data?.rows ?? []).filter((r) => r.itemId === itemId && positive(r.quantity));

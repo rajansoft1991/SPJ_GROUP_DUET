@@ -199,9 +199,9 @@ func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	}
 	from, to := httpx.ListDates(r)
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
-	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.legal_name ILIKE '%' || $3 || '%' OR p.trade_name ILIKE '%' || $3 || '%'
-	        OR p.pan = upper($3) OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND g.gstin = upper($3))
-	        OR party_alias_matches(p.id, $7, $3))
+	   AND ($3 = '' OR search_match($3, p.code, p.legal_name || ' ' || coalesce(p.trade_name, ''), p.pan, p.trade_name)
+	        OR EXISTS (SELECT 1 FROM party_gstins g WHERE g.party_id = p.id AND search_match($3, g.gstin, '', g.gstin, g.gstin))
+	        OR (NOT search_digits_only($3) AND party_alias_matches(p.id, $7, $3)))
 	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
 	   AND ($6 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
 	var list []Party

@@ -94,7 +94,7 @@ var itemFrom = `
 	LEFT JOIN users uu ON uu.id = i.updated_by
 	LEFT JOIN LATERAL (SELECT sum(m.qty) AS q, count(*) AS n FROM stock_moves m
 	                    WHERE m.item_id = i.id AND ($4::uuid IS NULL OR m.branch_id = $4)) s ON true
-	WHERE ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
+	WHERE ($1 = '' OR search_match($1, i.code, i.name, i.hsn_code))
 	  AND ($2 = '' OR i.kind = $2)
 	  AND ($3 = 'all' OR i.is_active = ($3 <> 'inactive'))
 	  AND (NOT $5 OR ` + itemLow + `)
@@ -803,7 +803,7 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 			  FROM products p JOIN companies c ON c.group_id = p.group_id
 			 WHERE c.id = $1 AND p.is_active AND p.approval_status = 'approved' AND p.unit_code IS NOT NULL
 			   AND NOT EXISTS (SELECT 1 FROM items i WHERE i.company_id = $1 AND i.product_id = p.id)
-			   AND ($2 = '' OR p.code ILIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
+			   AND ($2 = '' OR search_match($2, p.code, p.name))
 			 ORDER BY p.name LIMIT 50`, q.company, search)
 		if err != nil {
 			return err

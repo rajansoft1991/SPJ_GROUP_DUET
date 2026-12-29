@@ -95,7 +95,7 @@ func (h *Handler) listBOMs(w http.ResponseWriter, r *http.Request) {
 	var total int
 	err := h.companyTx(q, resBOM, authz.View, func(tx pgx.Tx) error {
 		where := bomFrom + `
-			WHERE ($1 = '' OR b.code ILIKE '%' || $1 || '%' OR b.name ILIKE '%' || $1 || '%' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE '%' || $1 || '%')
+			WHERE ($1 = '' OR search_match($1, b.code, b.name) OR search_match($1, i.code, i.name))
 			  AND ($2 = 'all' OR ($2 = 'inactive') = NOT b.is_active)
 			  AND ($3 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
 			  AND ($4 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
@@ -192,7 +192,7 @@ func (h *Handler) lookupBOMItems(w http.ResponseWriter, r *http.Request) {
 func findGoods(q *req, tx pgx.Tx, search string) ([]itemRef, error) {
 	search = strings.TrimSpace(search)
 	rows, err := tx.Query(q.ctx, `SELECT i.id, i.code, i.name, i.unit, `+itemRate+` FROM items i
-		WHERE i.is_active AND i.kind = 'goods' AND ($1 = '' OR i.code ILIKE '%' || $1 || '%' OR i.name ILIKE '%' || $1 || '%')
+		WHERE i.is_active AND i.kind = 'goods' AND ($1 = '' OR search_match($1, i.code, i.name))
 		ORDER BY (i.code ILIKE $1 || '%') DESC, i.name LIMIT 20`, search)
 	if err != nil {
 		return nil, err

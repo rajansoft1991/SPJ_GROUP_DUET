@@ -108,8 +108,7 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	var total int
 	counts := map[string]int{}
 	err := h.tx(q, resOrder, authz.View, func(tx pgx.Tx) error {
-		where := ` WHERE ($1 = '' OR o.order_no ILIKE '%' || $1 || '%' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE '%' || $1 || '%'
-			  OR o.reference ILIKE '%' || $1 || '%')
+		where := ` WHERE ($1 = '' OR search_match($1, o.order_no, i.name, o.order_no, o.reference) OR search_match($1, i.code, i.name))
 			AND ($2 = '' OR o.order_date >= $2::date) AND ($3 = '' OR o.order_date <= $3::date) AND ($4::uuid IS NULL OR o.branch_id = $4)`
 		args := []any{search, from, to, q.pickBranch(v.Get("branch"))}
 		rows, err := tx.Query(q.ctx, `SELECT o.status, count(*)::int`+orderFrom+where+` GROUP BY o.status`, args...)

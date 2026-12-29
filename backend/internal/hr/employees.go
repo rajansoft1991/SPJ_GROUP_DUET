@@ -102,8 +102,7 @@ func scanEmployee(sees func(branch uuid.UUID) bool) func(pgx.CollectableRow) (em
 // employeeFilter: $1 search, $2 status (active | left | all), $3 branch or null.
 const employeeFrom = `
 	FROM employees e JOIN branches b ON b.id = e.branch_id
-	WHERE ($1 = '' OR e.name ILIKE '%' || $1 || '%' OR e.code ILIKE $1 || '%' OR e.designation ILIKE '%' || $1 || '%'
-	       OR e.department ILIKE '%' || $1 || '%' OR e.phone LIKE '%' || $1 || '%')
+	WHERE ($1 = '' OR search_match($1, e.code, e.name, e.phone, coalesce(e.designation, '') || ' ' || coalesce(e.department, '')))
 	  AND ($2 = 'all' OR (e.leaving_date IS NULL OR e.leaving_date >= current_date) = ($2 = 'active'))
 	  AND ($3::uuid IS NULL OR e.branch_id = $3)
 	  AND ($4 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)

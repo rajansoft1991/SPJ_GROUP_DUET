@@ -347,10 +347,10 @@ func (d *docs) readFilter(r *http.Request, q *req) (docFilter, map[string]string
 
 // docWhere: $1 kind, $2 search, $3 from, $4 to, $5 branch (either end), $6 reason.
 const docWhere = `x.kind = $1 AND x.deleted_at IS NULL
-	AND ($2 = '' OR x.doc_no ILIKE '%' || $2 || '%' OR x.reference ILIKE '%' || $2 || '%' OR x.notes ILIKE '%' || $2 || '%'
+	AND ($2 = '' OR search_match($2, x.doc_no, x.notes, x.doc_no, x.reference)
 	     OR EXISTS (SELECT 1 FROM stock_doc_lines l JOIN items i ON i.id = l.item_id
-	                 WHERE l.doc_id = x.id AND (i.name ILIKE '%' || $2 || '%' OR i.code ILIKE $2 || '%'))
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = x.company_id AND r.new_no = x.doc_no AND r.old_no ILIKE '%' || $2 || '%'))
+	                 WHERE l.doc_id = x.id AND search_match($2, i.code, i.name))
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = x.company_id AND r.new_no = x.doc_no AND search_match($2, r.old_no, '')))
 	AND ($3 = '' OR x.doc_date >= $3::date)
 	AND ($4 = '' OR x.doc_date <= $4::date)
 	AND ($5::uuid IS NULL OR x.branch_id = $5 OR x.to_branch_id = $5)
@@ -557,7 +557,7 @@ func (d *docs) lookupItems(w http.ResponseWriter, r *http.Request) {
 			       COALESCE((SELECT sum(m.qty) FROM stock_moves m WHERE m.item_id = i.id AND m.branch_id = $2), 0)::text
 			  FROM items i
 			 WHERE i.is_active AND i.kind = 'goods'
-			   AND ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
+			   AND ($1 = '' OR search_match($1, i.code, i.name, i.hsn_code))
 			 ORDER BY i.name LIMIT 20`, search, branch)
 		if err != nil {
 			return err

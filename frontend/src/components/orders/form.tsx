@@ -513,7 +513,7 @@ function OrderForm({ k, options, order, onReload }: { k: OrderKind; options: Ord
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-8 px-2 py-2 font-medium">#</th>
-                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="px-2 py-2 font-medium">Item Or Description</th>
                 <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
                 <th className="w-20 px-2 py-2 font-medium">Unit</th>

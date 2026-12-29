@@ -59,8 +59,7 @@ CASE WHEN l.result<>'success' THEN l.result
 		        OR (l.company_id IS NULL AND l.action LIKE 'auth.%' AND l.user_id IN (SELECT user_id FROM members)))
 		   AND ($2 = 0 OR l.id < $2)
 		   AND ($4 = '' OR l.action LIKE $4 || '%')
-		   AND ($3 = '' OR l.action ILIKE '%' || $3 || '%' OR u.full_name ILIKE '%' || $3 || '%'
-		        OR u.email ILIKE '%' || $3 || '%' OR l.details::text ILIKE '%' || $3 || '%')
+		   AND ($3 = '' OR search_match($3, l.action, coalesce(u.full_name, ''), coalesce(l.details::text, ''), coalesce(u.email, '') || ' ' || coalesce(l.details::text, '')))
 		 ORDER BY l.id DESC
 		 LIMIT `+strconv.Itoa(auditPage+1), args...)
 	if err != nil {
