@@ -2,7 +2,7 @@
 
 | Field | Entry |
 |---|---|
-| Assignment, ID, original branch → main, PR and permitted paths | T24 shared fields. Branch `cursor/t24-shared-fields-9bfb` → `main`. One draft PR after the assignment is complete. Paths: frontend field registry and the Common master and voucher screens that read it, `docs/FIELD_CATALOGUE.md`, this handoff, ownership. |
+| Assignment, ID, original branch → main, PR and permitted paths | T24 shared fields. Branch `cursor-t24-shared-fields-9bfb` → `main`. The remote already has a branch named `cursor`, so the slash name cannot be pushed. One draft PR after the assignment is complete. Paths: frontend field registry and the Common master and voucher screens that read it, `docs/FIELD_CATALOGUE.md`, this handoff, ownership. |
 | Reserved files, schema objects, migration numbers, API routes and named registrations | No migration. No API route change. |
 | Peer branch and head checked, overlap decision, upstream owner and next safe integration point | Base `origin/main` `16c513ffaa51edc36c73c9b3de3ea23b0be95cd2`. |
 | Queue state, prerequisites, waiting reason, next independent item | Assignment complete. Draft PR for Rajan to review and merge. |
