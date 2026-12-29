@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-714 routes are registered under /api/v1; 21 are in the contract. 47 frontend call sites name a path whose module could not be worked out and are not checked.
+714 routes are registered under /api/v1; 21 are in the contract. 48 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
