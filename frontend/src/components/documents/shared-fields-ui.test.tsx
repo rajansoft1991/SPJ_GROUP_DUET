@@ -140,6 +140,17 @@ function headers() {
   return screen.getAllByRole("columnheader").map((h) => h.textContent?.replace(/\s+/g, " ").trim() ?? "");
 }
 
+function firstDataCells() {
+  const row = screen.getAllByRole("row")[1]!;
+  return within(row).getAllByRole("cell").map((c) => c.textContent?.replace(/\s+/g, " ").trim() ?? "");
+}
+
+function cellUnder(header: string) {
+  const cols = headers();
+  const at = cols.findIndex((h) => h === header || h.startsWith(header));
+  return firstDataCells()[at] ?? "";
+}
+
 function formLabels(root: HTMLElement) {
   return [...root.querySelectorAll("label")].map((el) => el.textContent?.trim() ?? "").filter(Boolean);
 }
@@ -166,7 +177,9 @@ describe("T24 shared fields on the screens", () => {
     const cols = headers();
     expect(cols).not.toContain("GSTIN");
     expect(cols.indexOf("State")).toBeLessThan(cols.indexOf("Customer"));
-    expect(screen.getByText("Jharkhand")).toBeTruthy();
+    expect(firstDataCells()).toHaveLength(cols.length);
+    expect(cellUnder("State")).toBe("Jharkhand");
+    expect(cellUnder("Customer")).toContain("Synthetic buyer");
     expect(screen.queryByText("20AABCS1234F1Z5")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: /Add customer/ }));
@@ -209,6 +222,9 @@ describe("T24 shared fields on the screens", () => {
     const cols = headers();
     expect(cols.some((c) => c.includes("GST") && !c.includes("Customer"))).toBe(false);
     expect(cols.findIndex((c) => c.includes("Total"))).toBeLessThan(cols.findIndex((c) => c.includes("Customer")));
+    expect(firstDataCells()).toHaveLength(cols.length);
+    expect(cellUnder("Total")).toContain("118.00");
+    expect(cellUnder("Customer")).toContain("Synthetic buyer");
     expect(screen.getByText("₹118.00")).toBeTruthy();
 
     const catalogue = fieldsOn(liveFields("sales-invoices"), "catalogue").map((f) => f.label);
@@ -245,6 +261,58 @@ describe("T24 shared fields on the screens", () => {
     expect(within(dialog).getByLabelText("Sale price")).toBeTruthy();
     expect(within(dialog).queryByLabelText("Purchase price")).toBeNull();
     expect(fieldsOn(ITEM_FIELDS, "list").some((f) => f.key === "purchasePrice")).toBe(false);
+  });
+
+  it("keeps an existing customer GSTIN when that field is hidden and the draft is saved", async () => {
+    setLiveFields("customers", removeField(CUSTOMER_FIELDS, "gstin"));
+    server.on("GET", /\/sales\/customers\?/, { items: [customer], total: 1, page: 1, pageSize: 50, canCreate: true, canEdit: true });
+    server.on("PUT", /\/sales\/customers\/cu1$/, {}, 204);
+    showCustomers();
+    await screen.findByText("Synthetic buyer");
+    await userEvent.click(screen.getByRole("button", { name: "Edit Synthetic buyer" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByLabelText("GSTIN")).toBeNull();
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Synthetic buyer");
+    await userEvent.clear(within(dialog).getByLabelText("Name"));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Synthetic buyer edited");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ name: "Synthetic buyer edited", gstin: "20AABCS1234F1Z5", stateCode: "20" });
+  });
+
+  it("keeps an existing invoice draft reference when that field is hidden and the draft is saved", async () => {
+    setLiveFields("sales-invoices", removeField(INVOICE_FIELDS, "reference"));
+    const w = world();
+    const draft = {
+      id: "inv-1", number: null, status: "draft", branch: { id: "b-pl", code: "OVPL", name: "Palamu" },
+      businessType: { id: "t-mfms", name: "Fertilizer Wholesale MFMS" }, linked: false, customerId: "cu1",
+      customer: { name: "Synthetic buyer", gstin: "", stateCode: "20", state: "Jharkhand", address: customer.address },
+      invoiceDate: "2026-12-10", dueDate: "2026-12-10", placeOfSupply: "20", placeOfSupplyName: "Jharkhand", supplyType: "intra",
+      reference: "PO-9", notes: "Existing draft note",
+      lines: [{ itemId: null, description: "Urea 45kg", hsn: "3102", quantity: "1", unit: "BAG", rate: "266.50", discountPct: "0", taxable: "266.50", gstRate: "5.00", cgst: "6.66", sgst: "6.66", igst: "0", total: "279.82" }],
+      subtotal: "266.50", cgst: "6.66", sgst: "6.66", igst: "0", roundOff: "0.18", total: "280.00", amountPaid: "0", amountCredited: "0", balance: "280.00",
+      paymentStatus: "", payments: [], printCount: 0, version: 3, createdBy: "Test", createdAt: "", updatedBy: null, updatedAt: null,
+      can: { edit: true, delete: true, approve: true, cancel: false, print: true, email: false, receive: false, note: false },
+    };
+    server.on("GET", /\/sales\/invoices\/inv-1$/, draft);
+    server.on("GET", /\/sales\/invoices\/options$/, docOptions(w.sdfa, { "b-pl": ["VIEW", "CREATE", "EDIT", "APPROVE"] }, true));
+    server.on("PUT", /\/sales\/invoices\/inv-1$/, { id: "inv-1" });
+    server.otherwise({ rows: [], items: [], total: 0 });
+    const { InvoiceFormView: EditInvoice } = await import("@/components/sales/invoice-form");
+    render(
+      <QueryClientProvider client={client()}>
+        <Harness m={me([w.sdfa])} companyId={w.sdfa.id} initial={{ view: "company", companyId: w.sdfa.id, branchId: "b-pl", typeId: "t-mfms" }}
+          extra={{ perms: branchRights(w.sdfa, "sales.invoice", { "b-pl": ["VIEW", "CREATE", "EDIT", "APPROVE"] }, { operationalScope: "enforce" }) }}>
+          <EditInvoice invoiceId="inv-1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByDisplayValue("Existing draft note")).toBeTruthy();
+    expect(screen.queryByLabelText("Reference")).toBeNull();
+    expect(screen.getByText("Synthetic buyer")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(server.mutations()).toHaveLength(1));
+    expect(server.mutations()[0].body).toMatchObject({ reference: "PO-9", notes: "Existing draft note", customerId: "cu1" });
   });
 
   it("refuses a list header whose cell renderer is missing", async () => {
