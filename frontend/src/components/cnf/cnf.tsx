@@ -29,9 +29,14 @@ type Row = Record<string, unknown>;
 type Setup = {
   branches: { id: string; code: string; name: string }[];
   principals: { id: string; code: string; name: string; customerId: string; customerName: string; active: boolean }[];
-  godowns: { id: string; branchId: string; code: string; name: string; capacityMt: string | null; active: boolean }[];
+  godowns: { id: string; branchId: string; code: string; name: string; capacityMt: string | null; active: boolean; cashAccount?: string | null; creditAccount?: string | null }[];
   products: { id: string; principalId: string; code: string; name: string; bagKg: string | null; active: boolean }[];
-  parties: { id: string; principalId: string; code: string; name: string; gstin: string | null; place: string | null; active: boolean }[];
+  parties: { id: string; principalId: string; code: string; name: string; gstin: string | null; place: string | null; active: boolean; partyType?: string; address?: string | null;
+    state?: string | null; district?: string | null; block?: string | null; foArea?: string | null; mobile?: string | null; email?: string | null }[];
+  transporters?: { id: string; branchId: string; code: string; name: string; mobile: string | null; active: boolean }[];
+  trucks?: { id: string; transporterId: string; truckNo: string; active: boolean }[];
+  gpRates?: { id: string; godownId: string; productId: string; validFrom: string; rate: string }[];
+  accounts?: { id: string; code: string; name: string; group: string }[];
   agreements: { id: string; branchId: string; principalId: string; validFrom: string; receiptRate: string; dispatchRate: string; itemName: string }[];
   customers: { id: string; code: string; name: string }[];
   serviceItems: { id: string; code: string; name: string; hsn: string | null }[];
@@ -43,19 +48,15 @@ type GatePass = {
   godown: string; truckNo: string; driver: string | null; quantity: string; bags: number | null; closeReason: string | null; lifted: string; packed: string;
 };
 type Voucher = { id: string; no: string; date: string; quantity: string; bags: number | null; cancelled: boolean; cancelReason: string | null; billed?: boolean; invoiceNo?: string | null; ewayBillNo?: string | null; loadedBy?: string };
-type Order = {
-  id: string; orderNo: string; orderDate: string; branchId: string; status: string; principalId: string; principal: string; party: string; place: string | null; productId: string;
-  product: string; quantity: string; bags: number | null; validTill: string | null; closeReason: string | null; issued: string; lifted: string; packed: string;
-};
 
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 const dmy = (v: unknown) => (typeof v === "string" && v ? v.split("-").reverse().join("/") : "—");
 const num = (v: string | null | undefined) => Number(v ?? 0);
 const mt = (v: number) => v.toFixed(3);
+const PARTY_TYPE: Record<string, string> = { registered_firm: "Registered Firm", warehouse_party: "Warehouse Party", distribution_party: "Distribution Party" };
 const GP_STATUS: Record<string, { label: string; tone: "warning" | "success" | "outline" | "neutral" }> = {
   open: { label: "Open", tone: "warning" }, done: { label: "Complete", tone: "success" }, short: { label: "Closed short", tone: "outline" }, cancelled: { label: "Cancelled", tone: "neutral" },
 };
-const ORDER_STATUS: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
 
 function useCNF<T>(path: string, enabled = true) {
   const { companyId } = useCompany();
@@ -266,6 +267,11 @@ export function CNFSetupView() {
                 <p className="mb-2 text-xs text-muted-foreground">A gate or stock clerk sees and enters only the godowns they are assigned to; a warehouse manager works every godown of the branch.</p>
                 <ul className="space-y-1 text-sm">{d.godowns.map((g) => <li key={g.id}>{bname(g.branchId)} · {g.code} · {g.name}{g.capacityMt ? ` · ${g.capacityMt} MT` : ""}<ActiveToggle kind="godowns" id={g.id} active={g.active} edit={edit} />
                   <GodownStaff godownId={g.id} staff={d.staff ?? []} assigned={(d.godownStaff ?? []).filter((x) => x.godownId === g.id).map((x) => x.userId)} edit={edit} /></li>)}</ul>
+                {edit && <QuickForm id="cgl" button="Set issue ledgers" submit={(b) => call(`godowns/${b.godownId}/issue-ledgers`, "PUT", b)} onDone={refresh} fields={[
+                  { name: "godownId", label: "Godown (gate pass Issue Mode ledgers)", type: "select", options: d.godowns.map((g) => ({ value: g.id, label: `${g.code} · ${g.name} (Cash: ${g.cashAccount ?? "none"}, Credit: ${g.creditAccount ?? "none"})` })) },
+                  { name: "cashAccountId", label: "Cash ledger", type: "select", options: (d.accounts ?? []).filter((a) => a.group === "cash_bank").map((a) => ({ value: a.id, label: `${a.code} · ${a.name}` })) },
+                  { name: "creditAccountId", label: "Credit ledger", type: "select", options: (d.accounts ?? []).filter((a) => a.group === "receivables").map((a) => ({ value: a.id, label: `${a.code} · ${a.name}` })) },
+                ]} />}
                 {create && <QuickForm id="cg" button="Add godown" submit={post("godowns")} onDone={refresh} fields={[
                   { name: "branchId", label: "Branch", type: "select", options: branches }, { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
                   { name: "capacityMt", label: "Capacity (MT, optional)", type: "number" },
@@ -282,10 +288,37 @@ export function CNFSetupView() {
               <Card className="p-3" id="parties">
                 <h2 className="mb-2 font-medium">Principals&apos; parties</h2>
                 <p className="mb-2 text-xs text-muted-foreground">The dealers the principal sells to; its sale orders name them.</p>
-                <ul className="space-y-1 text-sm">{d.parties.map((p) => <li key={p.id}>{pname(p.principalId)} · {p.code} · {p.name}{p.place ? `, ${p.place}` : ""}<ActiveToggle kind="parties" id={p.id} active={p.active} edit={edit} /></li>)}</ul>
+                <ul className="space-y-1 text-sm">{d.parties.map((p) => <li key={p.id}>{pname(p.principalId)} · {p.code} · {p.name}{p.place ? `, ${p.place}` : ""}{p.partyType ? ` · ${PARTY_TYPE[p.partyType] ?? p.partyType}` : ""}{p.district ? ` · ${p.district}` : ""}<ActiveToggle kind="parties" id={p.id} active={p.active} edit={edit} /></li>)}</ul>
                 {create && <QuickForm id="cpa" button="Add party" submit={post("parties")} onDone={refresh} fields={[
                   { name: "principalId", label: "Principal", type: "select", options: principals }, { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
                   { name: "gstin", label: "GSTIN (optional)", upper: true }, { name: "place", label: "Place" },
+                  { name: "partyType", label: "Party type", type: "select", options: Object.entries(PARTY_TYPE).map(([value, label]) => ({ value, label })) },
+                  { name: "address", label: "Address" }, { name: "email", label: "Email" }, { name: "mobile", label: "Mobile No." },
+                  { name: "foArea", label: "FO Area" }, { name: "state", label: "State" }, { name: "district", label: "District" }, { name: "block", label: "Block" },
+                ]} />}
+              </Card>
+              <Card className="p-3" id="transporters">
+                <h2 className="mb-2 font-medium">Transporters and trucks</h2>
+                <p className="mb-2 text-xs text-muted-foreground">The Warehouse Transport choices on GP, LC and DC Info. Warehouse (CNF) keeps its own list, apart from H&amp;T.</p>
+                <ul className="space-y-1 text-sm">{(d.transporters ?? []).map((t) => <li key={t.id}>{bname(t.branchId)} · {t.code} · {t.name}{t.mobile ? ` · ${t.mobile}` : ""}<ActiveToggle kind="transporters" id={t.id} active={t.active} edit={edit} />
+                  <span className="text-muted-foreground"> Trucks: {(d.trucks ?? []).filter((x) => x.transporterId === t.id).map((x) => x.truckNo + (x.active ? "" : " (closed)")).join(", ") || "none"}</span></li>)}</ul>
+                {create && <QuickForm id="ct" button="Add transporter" submit={post("transporters")} onDone={refresh} fields={[
+                  { name: "branchId", label: "Branch", type: "select", options: branches }, { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" }, { name: "mobile", label: "Mobile No." },
+                ]} />}
+                {create && <QuickForm id="ctk" button="Add truck" submit={post("trucks")} onDone={refresh} fields={[
+                  { name: "transporterId", label: "Transporter", type: "select", options: (d.transporters ?? []).filter((t) => t.active).map((t) => ({ value: t.id, label: `${t.code} · ${t.name}` })) },
+                  { name: "truckNo", label: "Truck No.", upper: true },
+                ]} />}
+              </Card>
+              <Card className="p-3" id="gp-rates">
+                <h2 className="mb-2 font-medium">Gate pass issue rates</h2>
+                <p className="mb-2 text-xs text-muted-foreground">The rate a unit (bag, or tonne without a bag weight) the Issue Charge uses, by godown and product, from a date. Recorded on the gate pass; nothing posts.</p>
+                <Rows cols={[["godown", "Godown"], ["product", "Product"], ["validFrom", "From"], ["rate", "Rate ₹"]]} empty="No issue rate set."
+                  rows={(d.gpRates ?? []).map((r) => ({ ...r, godown: d.godowns.find((g) => g.id === r.godownId)?.code ?? "—", product: d.products.find((p) => p.id === r.productId)?.name ?? "—" }))} />
+                {create && <QuickForm id="cr" button="Add rate" submit={post("gp-rates")} onDone={refresh} fields={[
+                  { name: "godownId", label: "Godown", type: "select", options: d.godowns.filter((g) => g.active).map((g) => ({ value: g.id, label: `${g.code} · ${g.name}` })) },
+                  { name: "productId", label: "Product", type: "select", options: d.products.filter((p) => p.active).map((p) => ({ value: p.id, label: `${p.code} · ${p.name}` })) },
+                  { name: "validFrom", label: "From", type: "date" }, { name: "rate", label: "Rate ₹ a unit", type: "number" },
                 ]} />}
               </Card>
               <Card className="p-3 lg:col-span-2" id="agreements">
@@ -374,102 +407,12 @@ export function CNFReceiptsView() {
 
 // ---------- Orders ----------
 
-export function CNFOrdersView() {
-  const { perms, href } = useCompany();
-  const allowed = useAllowed("cnf.order");
-  const [branch, setBranch] = useBranch();
-  const [principal, setPrincipal] = useState("");
-  const [status, setStatus] = useState("open");
-  const ch = useChoices(branch);
-  const q = useCNF<Order[]>(`orders?branch=${branch}&status=${status}`, allowed && !!branch);
-  const { call, refresh } = useCNFCall();
-  if (!allowed) return <NoAccess />;
-  return (
-    <div className="space-y-4">
-      <PageHeader title="Principal's sale orders" description="The principal's order to send its goods to a party. Gate passes are issued against it, up to its balance." />
-      <div className="flex flex-wrap items-end gap-3">
-        <BranchPick value={branch} onChange={setBranch} />
-        <PrincipalPick value={principal} onChange={setPrincipal} options={ch.principals} />
-        <Field label="Status" htmlFor="co-status"><Select id="co-status" value={status} onChange={(e) => setStatus(e.target.value)}><option value="open">Open</option><option value="closed">Closed</option><option value="">All</option></Select></Field>
-      </div>
-      {can(perms, "cnf.order", "CREATE") && principal && (
-        <Card className="p-3">
-          <h2 className="font-medium">Enter the principal&apos;s order</h2>
-          <QuickForm key={principal} id="co" button="Save order" extra={{ branchId: branch, principalId: principal }} submit={(b) => call("orders", "POST", b)} onDone={refresh} fields={[
-            { name: "orderNo", label: "Principal's order no" }, { name: "orderDate", label: "Order date", type: "date", initial: today() },
-            { name: "partyId", label: "Party", type: "select", options: ch.parties(principal) }, { name: "productId", label: "Product", type: "select", options: ch.products(principal) },
-            { name: "quantity", label: "Quantity (MT)", type: "number" }, { name: "bags", label: "Bags", type: "number", int: true },
-            { name: "validTill", label: "Valid till (optional)", type: "date" },
-          ]} />
-        </Card>
-      )}
-      <Loaded query={q}>
-        {(rows) => <Rows rows={rows} empty="No orders here." cols={[["orderNo", "Order"], ["orderDate", "Date"], ["principal", "Principal"], ["party", "Party"], ["product", "Product"],
-          ["quantity", "MT"], ["issued", "Gate passes"], ["lifted", "LC"], ["packed", "Packing slips"], ["balance", "Balance"], ["status", "Status"]]}
-          cell={(row, k) => {
-            if (k === "orderNo") return <Link className="underline" href={href(`cnf/orders/${row.id}`)}>{String(row.orderNo)}</Link>;
-            if (k === "balance") return mt(num(row.quantity as string) - num(row.issued as string));
-            if (k === "status") return ORDER_STATUS[String(row.status)] ?? String(row.status);
-            return undefined;
-          }} />}
-      </Loaded>
-    </div>
-  );
-}
-
-export function CNFOrderView({ orderId }: { orderId: string }) {
-  const { perms, href } = useCompany();
-  const allowed = useAllowed("cnf.order");
-  const q = useCNF<Order & { gatePasses: GatePass[] }>(`orders/${orderId}`, allowed);
-  const { call, refresh } = useCNFCall();
-  const ch = useChoices(q.data?.branchId ?? "");
-  if (!allowed) return <NoAccess />;
-  return (
-    <Loaded query={q}>
-      {(o) => {
-        const balance = num(o.quantity) - num(o.issued);
-        return (
-          <div className="space-y-4">
-            <PageHeader title={`Order ${o.orderNo}`} description={`${o.principal} to ${o.party}${o.place ? `, ${o.place}` : ""}: ${o.product}, ${o.quantity} MT, dated ${dmy(o.orderDate)}${o.validTill ? `, valid till ${dmy(o.validTill)}` : ""}.`} />
-            <div className="flex flex-wrap gap-2 text-sm">
-              <Badge tone={o.status === "open" ? "warning" : "outline"}>{ORDER_STATUS[o.status]}</Badge>
-              <span>Gate passes {o.issued} MT · LC {o.lifted} MT · Packing slips {o.packed} MT · Balance {mt(balance)} MT</span>
-              {o.closeReason && <span className="text-muted-foreground">({o.closeReason})</span>}
-            </div>
-            {o.status === "open" && can(perms, "cnf.order", "APPROVE") && (
-              <div className="flex gap-2"><ReasonButton label="Close order short" path={`orders/${o.id}/close`} /><ReasonButton label="Cancel order" path={`orders/${o.id}/cancel`} /></div>
-            )}
-            {o.status === "open" && balance > 0 && can(perms, "cnf.order", "CREATE") && (
-              <Card className="p-3">
-                <h2 className="font-medium">Issue a gate pass</h2>
-                <p className="text-xs text-muted-foreground">Lets the party&apos;s truck into the godown. It moves no stock.</p>
-                <QuickForm id="cgp" button="Issue gate pass" extra={{ orderId: o.id }} submit={(b) => call("gate-passes", "POST", b)}
-                  onDone={(r) => { toast.success(`Gate pass ${(r as { gpNo: string }).gpNo} issued.`); refresh(); }} fields={[
-                    { name: "godownId", label: "Godown", type: "select", options: ch.godowns }, { name: "gpDate", label: "Date", type: "date", initial: today() },
-                    { name: "truckNo", label: "Truck no", upper: true }, { name: "driver", label: "Driver" },
-                    { name: "quantity", label: "Quantity (MT)", type: "number", initial: mt(balance) }, { name: "bags", label: "Bags", type: "number", int: true },
-                  ]} />
-              </Card>
-            )}
-            <GatePassRows rows={o.gatePasses} href={href} />
-          </div>
-        );
-      }}
-    </Loaded>
-  );
-}
-
-export function CNFOrderRoute() {
-  const { orderId } = useParams<{ orderId: string }>();
-  return <CNFOrderView orderId={orderId} />;
-}
-
 function GatePassRows({ rows, href }: { rows: GatePass[]; href: (p: string) => string }) {
   return <Rows rows={rows} empty="No gate passes yet." cols={[["gpNo", "Gate pass"], ["gpDate", "Date"], ["orderNo", "Order"], ["party", "Party"], ["product", "Product"], ["godown", "Godown"],
     ["truckNo", "Truck"], ["quantity", "MT"], ["lifted", "LC"], ["packed", "Packing slip"], ["status", "Status"]]}
     cell={(row, k) => {
       if (k === "gpNo") return <Link className="underline" href={href(`cnf/gate-passes/${row.id}`)}>{String(row.gpNo)}</Link>;
-      if (k === "orderNo") return <Link className="underline" href={href(`cnf/orders/${row.orderId}`)}>{String(row.orderNo)}</Link>;
+      if (k === "orderNo") return <Link className="underline" href={href(`cnf/sale-orders/${row.orderId}`)}>{String(row.orderNo)}</Link>;
       if (k === "status") { const s = GP_STATUS[String(row.status)]; return <Badge tone={s?.tone}>{s?.label ?? String(row.status)}</Badge>; }
       return undefined;
     }} />;
@@ -517,7 +460,7 @@ export function CNFGatePassView({ gpId }: { gpId: string }) {
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <Badge tone={s?.tone}>{s?.label}</Badge>
               <span>Lifting certificates {g.lifted} MT · Packing slips {g.packed} MT of {g.quantity} MT</span>
-              <Link className="underline" href={href(`cnf/orders/${g.orderId}`)}>Order {g.orderNo}</Link>
+              <Link className="underline" href={href(`cnf/sale-orders/${g.orderId}`)}>Order {g.orderNo}</Link>
               <Button size="sm" variant="ghost" onClick={() => window.print()}>Print gate pass</Button>
             </div>
             {lifted !== packed && (

@@ -263,12 +263,33 @@ func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
 		}
 		var pp uuid.UUID
 		var active bool
-		if err := tx.QueryRow(q.ctx, `SELECT principal_id, is_active FROM cnf_parties WHERE id = $1`, party).Scan(&pp, &active); err != nil || pp != principal || !active {
+		var pname string
+		var paddr *string
+		if err := tx.QueryRow(q.ctx, `SELECT principal_id, is_active, name, address FROM cnf_parties WHERE id = $1`, party).Scan(&pp, &active, &pname, &paddr); err != nil || pp != principal || !active {
 			return fieldErrors{"partyId": "Choose an active party of this principal."}
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_orders (company_id, branch_id, principal_id, order_no, order_date, party_id, product_id, quantity, bags, valid_till, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11) RETURNING id`,
-			q.company, branch, principal, strings.TrimSpace(in.OrderNo), day, party, product, q3(qty), bags, till, q.p.UserID).Scan(&id); err != nil {
+		// The short entry (one product, no warehouse): received on its order date as a delivery order;
+		// its one line has no godown, so each gate pass picks it.
+		no, err := nextNo(q, tx, branch, "WO", "cnf_orders", "receipt_no", day)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-ref:' || $1::text, 0))`, q.company); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) + 1 FROM cnf_orders WHERE company_id = $1`, q.company).Scan(&n); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_orders (company_id, branch_id, principal_id, order_no, order_date, party_id, product_id, quantity, bags, valid_till, created_by,
+			ref_no, receipt_no, received_date, order_type, recon_applicable, party_name, party_address)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10, $11, $12, $13, $5, 'delivery_order', true, $14, $15) RETURNING id`,
+			q.company, branch, principal, strings.TrimSpace(in.OrderNo), day, party, product, q3(qty), bags, till, q.p.UserID,
+			fmt.Sprintf("SOR%08d", n), no, pname, paddr).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_order_lines (company_id, branch_id, order_id, product_id, batch_date, quantity, bags, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8)`, q.company, branch, id, product, day, q3(qty), bags, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "order_created", "cnf_order", id.String(), map[string]any{"orderNo": in.OrderNo, "quantity": q3(qty)})
@@ -396,6 +417,17 @@ func (h *Handler) createGatePass(w http.ResponseWriter, r *http.Request) {
 		if err := checkGodown(q, tx, godown, branch, "godownId"); err != nil {
 			return err
 		}
+		// The short entry works on an order of one line; an order of several lines picks its line on
+		// the Sale Order's Gate Pass screen.
+		var line uuid.UUID
+		var lgodown *uuid.UUID
+		var nlines int
+		if err := tx.QueryRow(q.ctx, `SELECT (array_agg(id))[1], (array_agg(godown_id))[1], count(*) FROM cnf_order_lines WHERE order_id = $1`, order).Scan(&line, &lgodown, &nlines); err != nil || nlines != 1 {
+			return fieldErrors{"orderId": "This order has several product lines; issue its gate pass on the Sale Order's Gate Pass screen."}
+		}
+		if lgodown != nil && *lgodown != godown {
+			return fieldErrors{"godownId": "This order's line goes from another warehouse."}
+		}
 		used, err := orderUsed(q, tx, order)
 		if err != nil {
 			return err
@@ -408,9 +440,9 @@ func (h *Handler) createGatePass(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.No = no
-		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_gate_passes (company_id, branch_id, gp_no, order_id, godown_id, gp_date, truck_no, driver, quantity, bags, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11) RETURNING id`,
-			q.company, branch, no, order, godown, day, strings.ToUpper(strings.TrimSpace(in.TruckNo)), optText(in.Driver), q3(qty), bags, q.p.UserID).Scan(&out.ID); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_gate_passes (company_id, branch_id, gp_no, order_id, godown_id, gp_date, truck_no, driver, quantity, bags, created_by, line_id, product_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, $13) RETURNING id`,
+			q.company, branch, no, order, godown, day, strings.ToUpper(strings.TrimSpace(in.TruckNo)), optText(in.Driver), q3(qty), bags, q.p.UserID, line, product).Scan(&out.ID); err != nil {
 			return err
 		}
 		q.audit(tx, "gate_pass_created", "cnf_gate_pass", out.ID.String(), map[string]any{"no": no, "quantity": q3(qty), "truck": in.TruckNo})
@@ -433,8 +465,8 @@ type gpRow struct {
 func lockGatePass(q *req, tx pgx.Tx, id uuid.UUID) (gpRow, error) {
 	var g gpRow
 	var qtyT string
-	err := tx.QueryRow(q.ctx, `SELECT gp.branch_id, gp.order_id, gp.godown_id, o.product_id, gp.gp_no, gp.status, gp.gp_date, gp.quantity::text
-		FROM cnf_gate_passes gp JOIN cnf_orders o ON o.id = gp.order_id WHERE gp.id = $1 FOR UPDATE OF gp`, id).
+	err := tx.QueryRow(q.ctx, `SELECT gp.branch_id, gp.order_id, gp.godown_id, gp.product_id, gp.gp_no, gp.status, gp.gp_date, gp.quantity::text
+		FROM cnf_gate_passes gp WHERE gp.id = $1 FOR UPDATE`, id).
 		Scan(&g.branch, &g.order, &g.godown, &g.product, &g.no, &g.status, &g.day, &qtyT)
 	g.qty = mustQty(qtyT)
 	if err == nil {
@@ -569,16 +601,27 @@ func gpStatusText(s string) string {
 
 func (h *Handler) createLifting(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		LCDate, Quantity, InvoiceNo, EwayBillNo string
-		Bags                                    *int
+		LCDate, Quantity, InvoiceNo, EwayBillNo, DocNo, Remarks, UnitQuantity string
+		Bags                                                                  *int
+		Transport                                                             *transportIn `json:"transport"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	f := fieldErrors{}
 	day := parseDay(in.LCDate, f, "lcDate")
-	qty := parseQty(in.Quantity, f, "quantity")
-	bags := parseBags(in.Bags, f, "bags")
+	var qty int64
+	var bags *int
+	if in.UnitQuantity == "" { // the gate pass screen gives tonnes and bags; the Sale Order screen the product's unit
+		qty = parseQty(in.Quantity, f, "quantity")
+		bags = parseBags(in.Bags, f, "bags")
+	}
+	if in.DocNo != "" && !textLen(in.DocNo, 1, 40) {
+		f["docNo"] = "Enter LC Number, up to 40 characters."
+	}
+	if in.Remarks != "" && !textLen(in.Remarks, 1, 200) {
+		f["remarks"] = "Up to 200 characters."
+	}
 	eway := strings.TrimSpace(in.EwayBillNo)
 	if eway != "" && (len(eway) != 12 || strings.Trim(eway, "0123456789") != "") {
 		f["ewayBillNo"] = "An e-way bill number has 12 digits."
@@ -586,11 +629,15 @@ func (h *Handler) createLifting(w http.ResponseWriter, r *http.Request) {
 	if in.InvoiceNo != "" && !textLen(in.InvoiceNo, 1, 40) {
 		f["invoiceNo"] = "Up to 40 characters."
 	}
-	h.out(w, r, f, "lifting", day, qty, bags, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
+	h.out(w, r, f, "lifting", day, qty, bags, in.UnitQuantity, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string, qty int64, bags *int) (uuid.UUID, error) {
+		tp, err := transport(q, tx, in.Transport, g.branch, false, "transport.")
+		if err != nil {
+			return uuid.Nil, err
+		}
 		var id uuid.UUID
-		err := tx.QueryRow(q.ctx, `INSERT INTO cnf_liftings (company_id, branch_id, lc_no, gate_pass_id, lc_date, quantity, bags, invoice_no, eway_bill_no, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10) RETURNING id`,
-			q.company, g.branch, no, gp, day, q3(qty), bags, optText(in.InvoiceNo), optText(eway), q.p.UserID).Scan(&id)
+		err = tx.QueryRow(q.ctx, `INSERT INTO cnf_liftings (company_id, branch_id, lc_no, gate_pass_id, lc_date, quantity, bags, invoice_no, eway_bill_no, created_by, doc_no, remarks, transport)
+			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, $10, $11, $12, $13::jsonb) RETURNING id`,
+			q.company, g.branch, no, gp, day, q3(qty), bags, optText(in.InvoiceNo), optText(eway), q.p.UserID, optText(in.DocNo), optText(in.Remarks), jsonOrNil(tp)).Scan(&id)
 		return id, err
 	})
 }
@@ -610,7 +657,7 @@ func (h *Handler) createPackingSlip(w http.ResponseWriter, r *http.Request) {
 	if !textLen(in.LoadedBy, 2, 80) {
 		f["loadedBy"] = "Give the name of who loaded the truck (gang or godown staff)."
 	}
-	h.out(w, r, f, "packing", day, qty, bags, func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string) (uuid.UUID, error) {
+	h.out(w, r, f, "packing", day, qty, bags, "", func(q *req, tx pgx.Tx, gp uuid.UUID, g gpRow, no string, qty int64, bags *int) (uuid.UUID, error) {
 		var id uuid.UUID
 		err := tx.QueryRow(q.ctx, `INSERT INTO cnf_packing_slips (company_id, branch_id, ps_no, gate_pass_id, ps_date, quantity, bags, loaded_by, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9) RETURNING id`,
@@ -621,8 +668,8 @@ func (h *Handler) createPackingSlip(w http.ResponseWriter, r *http.Request) {
 
 // out takes goods out against a gate pass: a lifting certificate from the book stock, a packing slip
 // from the physical stock. Neither goes past the gate pass's quantity or below zero on its own stock.
-func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kind string, day time.Time, qty int64, bags *int,
-	insert func(*req, pgx.Tx, uuid.UUID, gpRow, string) (uuid.UUID, error)) {
+func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kind string, day time.Time, qty int64, bags *int, unit string,
+	insert func(*req, pgx.Tx, uuid.UUID, gpRow, string, int64, *int) (uuid.UUID, error)) {
 	gp, err := urlID(r)
 	if err != nil {
 		reply(w, r, pgx.ErrNoRows)
@@ -652,6 +699,17 @@ func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kin
 		}
 		if g.status != "open" {
 			return problem(http.StatusConflict, "gate_pass_not_open", "This gate pass is "+gpStatusText(g.status)+"; nothing more can be lifted on it.")
+		}
+		if unit != "" {
+			bag, _, err := productBag(q, tx, g.product)
+			if err != nil {
+				return err
+			}
+			uf := fieldErrors{}
+			qty, bags = unitQty(unit, bag, uf, "quantity")
+			if len(uf) > 0 {
+				return uf
+			}
 		}
 		if day.Before(g.day) {
 			return fieldErrors{dateField: "Give a day on or after the gate pass, " + dmy(g.day) + "."}
@@ -700,7 +758,7 @@ func (h *Handler) out(w http.ResponseWriter, r *http.Request, f fieldErrors, kin
 		if err != nil {
 			return err
 		}
-		id, err := insert(q, tx, gp, g, no)
+		id, err := insert(q, tx, gp, g, no, qty, bags)
 		if err != nil {
 			return err
 		}
@@ -768,6 +826,18 @@ func (h *Handler) cancelOut(kind string) http.HandlerFunc {
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE `+table+` SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1`, id, q.p.UserID, why); err != nil {
 				return err
+			}
+			// Delivery challans stay within what is both lifted and loaded on the gate pass.
+			lifted, packed, err := gpDone(q, tx, gp)
+			if err != nil {
+				return err
+			}
+			var dc int64
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE((sum(quantity) * 1000)::bigint, 0) FROM cnf_challans WHERE gate_pass_id = $1 AND cancelled_at IS NULL`, gp).Scan(&dc); err != nil {
+				return err
+			}
+			if dc > lifted || dc > packed {
+				return problem(http.StatusConflict, "challan_depends", "Delivery challans of "+q3(dc)+" MT stand on this gate pass; cancel them first, so they stay within what was lifted and loaded.")
 			}
 			if err := settle(q, tx, gp, g); err != nil {
 				return err

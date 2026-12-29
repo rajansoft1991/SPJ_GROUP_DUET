@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -282,6 +283,45 @@ func cnfPlay(ctx context.Context, e env) error {
 		var bill struct{ InvoiceNo, Total string }
 		in.must(201, "POST", cb+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": d(-20), "periodTo": d(0)}, &bill)
 		expect("fee invoice %s posted, total Rs %s; a second bill for the same days has nothing left to bill", bill.InvoiceNo, bill.Total)
+
+		step(1, 8, "Warehouse Sale Order: three order types, two bag sizes on one order, a charged partial gate pass, then LC, packing slip and delivery challan with different balances")
+		cash := adm.id(201, "POST", base+"/finance/accounts", map[string]any{"code": "GPCASH", "name": "Gate pass cash (synthetic)", "group": "cash_bank"})
+		adm.must(204, "PUT", cb+"/godowns/"+g1+"/issue-ledgers", map[string]any{"cashAccountId": cash}, nil)
+		adm.must(201, "POST", cb+"/gp-rates", map[string]any{"godownId": g1, "productId": urea, "validFrom": d(-20), "rate": "2.50"}, nil)
+		tr := adm.id(201, "POST", cb+"/transporters", map[string]any{"branchId": br, "code": "SWT", "name": "Synthetic Warehouse Transport", "mobile": "9123456780"})
+		adm.must(201, "POST", cb+"/trucks", map[string]any{"transporterId": tr, "truckNo": "JH02SW1234"}, nil)
+		off := adm.id(201, "POST", cb+"/transporters", map[string]any{"branchId": br, "code": "OLD", "name": "Synthetic closed carrier"})
+		adm.must(204, "PUT", cb+"/masters/transporters/"+off+"/active", map[string]any{"active": false}, nil)
+		typed := func(code, name, typ, state, district, block, fo string) string {
+			return adm.id(201, "POST", cb+"/parties", map[string]any{"principalId": pr, "code": code, "name": name, "partyType": typ, "address": "1 Synthetic Road, " + district,
+				"email": strings.ToLower(code) + "@example.invalid", "mobile": "9000000101", "state": state, "district": district, "block": block, "foArea": fo})
+		}
+		firm := typed("RF1", "Synthetic Ranchi Agro Firm", "registered_firm", "Jharkhand", "Ranchi", "Kanke", "Ranchi FO")
+		whp := typed("WP1", "Synthetic Daltonganj Warehouse", "warehouse_party", "Jharkhand", "Palamu", "Daltonganj", "Palamu FO")
+		typed("WP2", "Synthetic Gaya Warehouse", "warehouse_party", "Bihar", "Gaya", "Bodh Gaya", "Gaya FO")
+		dist := typed("DP1", "Synthetic Garhwa Distributor", "distribution_party", "Jharkhand", "Garhwa", "Garhwa", "Palamu FO")
+		closed := typed("RF9", "Synthetic Closed Firm", "registered_firm", "Jharkhand", "Ranchi", "Ratu", "Ranchi FO")
+		adm.must(204, "PUT", cb+"/masters/parties/"+closed+"/active", map[string]any{"active": false}, nil)
+		so := func(typ string, recon bool, no string) string {
+			return in.id(201, "POST", cb+"/sale-orders", map[string]any{"branchId": br, "principalId": pr, "godownId": g1, "receivedDate": d(-2), "orderType": typ,
+				"reconApplicable": recon, "orderNo": no, "orderDate": d(-3), "invoiceNo": "SFL-CI-" + no, "invoiceDate": d(-3), "partyId": firm})
+		}
+		do1 := so("delivery_order", true, "DO-SYN-301")
+		so("manual_release", false, "MR-SYN-302")
+		so("stock_transfer", true, "STO-SYN-303")
+		lu := in.id(201, "POST", cb+"/sale-orders/"+do1+"/lines", map[string]any{"productId": urea, "batchDate": d(-2), "godownId": g1, "quantity": "400"})
+		in.must(201, "POST", cb+"/sale-orders/"+do1+"/lines", map[string]any{"productId": dap, "batchDate": d(-2), "godownId": g1, "quantity": "100"}, nil)
+		tp := map[string]any{"source": "warehouse", "transporterId": tr, "truckMode": "manual", "truckNo": "JH02SW5678", "driverName": "Synthetic driver", "driverMobile": "9876543210",
+			"receivedBy": "Synthetic receiver", "receiverMobile": "9876501234"}
+		gpS := in.id(201, "POST", cb+"/sale-orders/"+do1+"/gate-passes", map[string]any{"lineId": lu, "docNo": "GP-SYN-301", "gpDate": d(-1), "quantity": "250", "remarks": "First truck",
+			"transport": tp, "charge": map[string]any{"issueMode": "cash", "mailReceipt": "20", "ewayReceipt": "30", "discount": "10", "remarks": "Synthetic receipt"}})
+		in.must(201, "POST", cb+"/gate-passes/"+gpS+"/liftings", map[string]any{"lcDate": d(0), "unitQuantity": "150", "docNo": "LC-SYN-301", "transport": tp}, nil)
+		in.must(201, "POST", cb+"/gate-passes/"+gpS+"/packing-slips", map[string]any{"psDate": d(0), "quantity": "4.5", "bags": 100, "loadedBy": "Synthetic loading gang"}, nil)
+		in.must(201, "POST", cb+"/gate-passes/"+gpS+"/challans", map[string]any{"docNo": "DC-SYN-301", "dcDate": d(0), "quantity": "60", "consigneeId": whp, "consignorId": dist,
+			"remarks": "Part load", "transport": tp}, nil)
+		expect("DO-SYN-301: urea 400 Bag + DAP 100 Bag; GP-SYN-301 250 Bag (charge Rs 665), LC 150 Bag, packing slip 100 Bag, DC 60 Bag; MR-SYN-302 and STO-SYN-303 waiting for lines")
+
 		fmt.Println("\nOpen the screens as wh.incharge@spj.local: Business operations > Warehouse reports > Book vs physical shows the two trucks to finish.")
+		fmt.Println("Business operations > Warehousing Sale Order > Sale Order Records: open DO-SYN-301 for its Gate Pass, Lift Certificate, Delivery Challan and Reconciliation.")
 	})
 }

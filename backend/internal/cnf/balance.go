@@ -38,11 +38,11 @@ func balanceUpTo(upto string) string {
 		       0::numeric AS book_adj, 0::numeric AS phys_adj, COALESCE(bags, 0) AS rbags, 0 AS lbags, 0 AS pbags, 0 AS babags, 0 AS pabags
 		  FROM cnf_receipts WHERE cancelled_at IS NULL` + c("receipt_date") + `
 		UNION ALL
-		SELECT gp.godown_id, o.principal_id, o.product_id, -l.quantity, 0, 0, l.quantity, 0, 0, 0, 0, COALESCE(l.bags, 0), 0, 0, 0
+		SELECT gp.godown_id, o.principal_id, gp.product_id, -l.quantity, 0, 0, l.quantity, 0, 0, 0, 0, COALESCE(l.bags, 0), 0, 0, 0
 		  FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
 		 WHERE l.cancelled_at IS NULL` + c("l.lc_date") + `
 		UNION ALL
-		SELECT gp.godown_id, o.principal_id, o.product_id, 0, -p.quantity, 0, 0, p.quantity, 0, 0, 0, 0, COALESCE(p.bags, 0), 0, 0
+		SELECT gp.godown_id, o.principal_id, gp.product_id, 0, -p.quantity, 0, 0, p.quantity, 0, 0, 0, 0, COALESCE(p.bags, 0), 0, 0
 		  FROM cnf_packing_slips p JOIN cnf_gate_passes gp ON gp.id = p.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
 		 WHERE p.cancelled_at IS NULL` + c("p.ps_date") + `
 		UNION ALL
@@ -118,11 +118,11 @@ func lowest(q *req, tx pgx.Tx, godown, product uuid.UUID, side string, from time
 	if bags {
 		scale = "1"
 	}
-	out := `SELECT gp.godown_id, o.product_id, l.lc_date AS day, -` + qty("l.") + ` AS delta FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id
-		JOIN cnf_orders o ON o.id = gp.order_id WHERE l.cancelled_at IS NULL`
+	out := `SELECT gp.godown_id, gp.product_id, l.lc_date AS day, -` + qty("l.") + ` AS delta FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id
+		WHERE l.cancelled_at IS NULL`
 	if side == "physical" {
-		out = `SELECT gp.godown_id, o.product_id, p.ps_date, -` + qty("p.") + ` FROM cnf_packing_slips p JOIN cnf_gate_passes gp ON gp.id = p.gate_pass_id
-		JOIN cnf_orders o ON o.id = gp.order_id WHERE p.cancelled_at IS NULL`
+		out = `SELECT gp.godown_id, gp.product_id, p.ps_date, -` + qty("p.") + ` FROM cnf_packing_slips p JOIN cnf_gate_passes gp ON gp.id = p.gate_pass_id
+		WHERE p.cancelled_at IS NULL`
 	}
 	var v int64
 	err := tx.QueryRow(q.ctx, `WITH m AS (

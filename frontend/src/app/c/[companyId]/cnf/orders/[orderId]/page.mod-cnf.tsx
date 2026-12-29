@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { CNFOrderRoute } from "@/components/cnf/cnf";
+import { CNFSaleOrderRoute } from "@/components/cnf/sale-order";
 
 export const metadata: Metadata = { title: "Sale order" };
 
@@ -7,5 +7,5 @@ export const metadata: Metadata = { title: "Sale order" };
 export const instant = false;
 
 export default function Page() {
-  return <CNFOrderRoute />;
+  return <CNFSaleOrderRoute />;
 }

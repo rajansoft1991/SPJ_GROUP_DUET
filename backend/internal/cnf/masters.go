@@ -132,12 +132,32 @@ func (h *Handler) createProduct(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
-	var in struct{ PrincipalID, Code, Name, GSTIN, Place string }
+	var in struct{ PrincipalID, Code, Name, GSTIN, Place, PartyType, Address, Email, Mobile, State, District, Block, FOArea string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	f := fieldErrors{}
 	code, name := codeName{in.Code, in.Name}.check(f, "party")
+	if in.PartyType == "" {
+		in.PartyType = "registered_firm"
+	}
+	if in.PartyType != "registered_firm" && in.PartyType != "warehouse_party" && in.PartyType != "distribution_party" {
+		f["partyType"] = "Choose Registered Firm, Warehouse Party or Distribution Party."
+	}
+	if in.Address != "" && !textLen(in.Address, 1, 200) {
+		f["address"] = "Up to 200 characters."
+	}
+	if in.Email != "" && !emailPattern.MatchString(strings.TrimSpace(in.Email)) {
+		f["email"] = "Give an email address like name@example.com."
+	}
+	if in.Mobile != "" && !mobilePattern.MatchString(in.Mobile) {
+		f["mobile"] = "Give a 10-digit mobile number starting 6 to 9."
+	}
+	for k, v := range map[string]string{"state": in.State, "district": in.District, "block": in.Block, "foArea": in.FOArea} {
+		if v != "" && !textLen(v, 1, 60) {
+			f[k] = "Up to 60 characters."
+		}
+	}
 	principal := parseID(in.PrincipalID, f, "principalId", "Choose the principal whose party it is.")
 	gstin := strings.ToUpper(strings.TrimSpace(in.GSTIN))
 	if gstin != "" && !gstinPattern.MatchString(gstin) {
@@ -151,8 +171,10 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 			return uuid.Nil, err
 		}
 		var id uuid.UUID
-		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_parties (company_id, principal_id, code, name, gstin, place, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-			q.company, principal, code, name, optText(gstin), optText(in.Place), q.p.UserID).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO cnf_parties (company_id, principal_id, code, name, gstin, place, created_by, party_type, address, email, mobile, state, district, block, fo_area)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+			q.company, principal, code, name, optText(gstin), optText(in.Place), q.p.UserID, in.PartyType, optText(in.Address), optText(strings.ToLower(in.Email)), optText(in.Mobile),
+			optText(in.State), optText(in.District), optText(in.Block), optText(in.FOArea)).Scan(&id); err != nil {
 			return id, err
 		}
 		q.audit(tx, "party_created", "cnf_party", id.String(), map[string]any{"code": code})
@@ -238,7 +260,8 @@ func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := chi.URLParam(r, "kind")
-	table := map[string]string{"principals": "cnf_principals", "godowns": "cnf_godowns", "products": "cnf_products", "parties": "cnf_parties"}[kind]
+	table := map[string]string{"principals": "cnf_principals", "godowns": "cnf_godowns", "products": "cnf_products", "parties": "cnf_parties",
+		"transporters": "cnf_transporters", "trucks": "cnf_trucks"}[kind]
 	if table == "" {
 		reply(w, r, pgx.ErrNoRows)
 		return
@@ -298,9 +321,16 @@ func (h *Handler) masterLists(w http.ResponseWriter, r *http.Request, resources 
 		lists := []struct{ key, sql string }{
 			{"branches", `SELECT b.id, b.code, b.name FROM branches b JOIN plugin_branches p ON p.branch_id = b.id AND p.code = 'cnf' AND p.enabled WHERE b.company_id = $1 ORDER BY b.code`},
 			{"principals", `SELECT p.id, p.code, p.name, p.customer_id AS "customerId", c.name AS "customerName", p.is_active AS active FROM cnf_principals p JOIN customers c ON c.id = p.customer_id WHERE p.company_id = $1 ORDER BY p.code`},
-			{"godowns", `SELECT g.id, g.branch_id AS "branchId", g.code, g.name, g.capacity_mt::text AS "capacityMt", g.is_active AS active FROM cnf_godowns g WHERE g.company_id = $1 ORDER BY g.code`},
+			{"godowns", `SELECT g.id, g.branch_id AS "branchId", g.code, g.name, g.capacity_mt::text AS "capacityMt", g.is_active AS active,
+				g.cash_account_id AS "cashAccountId", ca.name AS "cashAccount", g.credit_account_id AS "creditAccountId", cr.name AS "creditAccount"
+				FROM cnf_godowns g LEFT JOIN accounts ca ON ca.id = g.cash_account_id LEFT JOIN accounts cr ON cr.id = g.credit_account_id WHERE g.company_id = $1 ORDER BY g.code`},
 			{"products", `SELECT id, principal_id AS "principalId", code, name, bag_kg::text AS "bagKg", is_active AS active FROM cnf_products WHERE company_id = $1 ORDER BY code`},
-			{"parties", `SELECT id, principal_id AS "principalId", code, name, gstin, place, is_active AS active FROM cnf_parties WHERE company_id = $1 ORDER BY code`},
+			{"parties", `SELECT id, principal_id AS "principalId", code, name, gstin, place, is_active AS active, party_type AS "partyType", address, email, mobile,
+				state, district, block, fo_area AS "foArea" FROM cnf_parties WHERE company_id = $1 ORDER BY code`},
+			{"transporters", `SELECT id, branch_id AS "branchId", code, name, mobile, is_active AS active FROM cnf_transporters WHERE company_id = $1 ORDER BY code`},
+			{"trucks", `SELECT t.id, t.branch_id AS "branchId", t.transporter_id AS "transporterId", t.truck_no AS "truckNo", t.is_active AS active FROM cnf_trucks t WHERE t.company_id = $1 ORDER BY t.truck_no`},
+			{"gpRates", `SELECT r.id, r.godown_id AS "godownId", r.product_id AS "productId", to_char(r.valid_from, 'YYYY-MM-DD') AS "validFrom", r.rate::text AS rate
+				FROM cnf_gp_rates r WHERE r.company_id = $1 ORDER BY r.valid_from DESC`},
 			{"agreements", `SELECT a.id, a.branch_id AS "branchId", a.principal_id AS "principalId", to_char(a.valid_from, 'YYYY-MM-DD') AS "validFrom",
 				a.receipt_rate::text AS "receiptRate", a.dispatch_rate::text AS "dispatchRate", a.item_id AS "itemId", i.name AS "itemName"
 				FROM cnf_agreements a JOIN items i ON i.id = a.item_id WHERE a.company_id = $1 ORDER BY a.valid_from DESC`},
@@ -309,9 +339,10 @@ func (h *Handler) masterLists(w http.ResponseWriter, r *http.Request, resources 
 			{"staff", `SELECT DISTINCT u.id, u.full_name AS name, u.email FROM users u JOIN role_assignments ra ON ra.user_id = u.id
 				WHERE (ra.company_id = $1 OR ra.branch_id IN (SELECT id FROM branches WHERE company_id = $1)) AND u.is_super_admin = false ORDER BY u.full_name`},
 			{"godownStaff", `SELECT godown_id AS "godownId", user_id AS "userId" FROM cnf_godown_staff WHERE company_id = $1`},
+			{"accounts", `SELECT id, code, name, group_code AS "group" FROM accounts WHERE company_id = $1 AND is_active AND group_code IN ('cash_bank', 'receivables') ORDER BY name`},
 		}
-		if !full { // agreements, customers and service items are for the masters page only
-			lists = lists[:5]
+		if !full { // agreements, customers, service items, staff and ledgers are for the masters page only
+			lists = lists[:8]
 			lists[1].sql = `SELECT id, code, name, is_active AS active FROM cnf_principals WHERE company_id = $1 ORDER BY code`
 		}
 		for _, l := range lists {

@@ -39,7 +39,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Warehouse (CNF) package's version.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Code is the module's code in the modules table.
 const Code = "cnf"
@@ -117,6 +117,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/stock", h.stockStatement)
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/reconciliation", h.reconciliation)
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/register", h.register)
+		// The Warehouse Sale Order screens (saleorder.go)
+		h.saleOrderRoutes(r)
 	})
 }
 
@@ -443,7 +445,17 @@ func duplicateField(constraint string) fieldErrors {
 		return fieldErrors{"orderNo": "This principal's order number is already entered."}
 	case "cnf_agreements_branch_id_principal_id_valid_from_key":
 		return fieldErrors{"validFrom": "This principal already has a fee agreement here from this date."}
-	case "cnf_godowns_code_key", "cnf_principals_code_key", "cnf_products_code_key", "cnf_parties_code_key":
+	case "cnf_gate_passes_doc_key":
+		return fieldErrors{"docNo": "This GP Number is already on another gate pass."}
+	case "cnf_liftings_doc_key":
+		return fieldErrors{"docNo": "This LC Number is already on another lift certificate."}
+	case "cnf_challans_doc_key":
+		return fieldErrors{"docNo": "This DC Number is already on another delivery challan."}
+	case "cnf_trucks_no_key":
+		return fieldErrors{"truckNo": "This truck is already in the master."}
+	case "cnf_gp_rates_godown_id_product_id_valid_from_key":
+		return fieldErrors{"validFrom": "This product already has a rate at this godown from this date."}
+	case "cnf_godowns_code_key", "cnf_principals_code_key", "cnf_products_code_key", "cnf_parties_code_key", "cnf_transporters_code_key":
 		return fieldErrors{"code": "This code already exists here."}
 	}
 	return fieldErrors{"code": "This entry repeats one already saved."}

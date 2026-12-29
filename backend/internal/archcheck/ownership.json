@@ -367,7 +367,12 @@
   "cnf_liftings": "inventory",
   "cnf_packing_slips": "inventory",
   "cnf_adjustments": "inventory",
-  "cnf_godown_staff": "inventory"
+  "cnf_godown_staff": "inventory",
+  "cnf_order_lines": "inventory",
+  "cnf_challans": "inventory",
+  "cnf_gp_rates": "inventory",
+  "cnf_transporters": "inventory",
+  "cnf_trucks": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

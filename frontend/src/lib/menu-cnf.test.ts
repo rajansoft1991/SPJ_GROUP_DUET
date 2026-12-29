@@ -30,8 +30,12 @@ describe("Warehouse (CNF) menus", () => {
       permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
     const menu = m.businessMenu(p, { branchId: "b-pl" });
     const ops = m.navSections(menu).find((s) => s.id === "operations")!;
-    expect(ops.groups.map((g) => g.title)).toEqual(["Warehouse Stock", "C&F Dispatch", "C&F Billing", "Warehouse reports"]);
-    expect(ops.groups.find((g) => g.title === "C&F Dispatch")!.items.map((i) => i.key)).toEqual(["cnf.orders", "cnf.gate-passes"]);
+    expect(ops.groups.map((g) => g.title)).toEqual(["Warehouse Stock", "Warehousing Sale Order", "C&F Dispatch", "C&F Billing", "Warehouse reports"]);
+    // Sale Order: Records, then the four children in this order, each opening Records to choose an order.
+    const sale = ops.groups.find((g) => g.title === "Warehousing Sale Order")!.items;
+    expect(sale.map((i) => i.title)).toEqual(["Sale Order Records", "Gate Pass", "Lift Certificate", "Delivery Challan", "Reconciliation"]);
+    expect(sale.slice(1).map((i) => i.path)).toEqual(["cnf/sale-orders?popup=gp", "cnf/sale-orders?popup=lc", "cnf/sale-orders?popup=dc", "cnf/sale-orders?popup=recon"]);
+    expect(ops.groups.find((g) => g.title === "C&F Dispatch")!.items.map((i) => i.key)).toEqual(["cnf.gate-passes"]);
     expect(ops.groups.find((g) => g.title === "Warehouse reports")!.items.map((i) => i.title)).toEqual(["Book vs physical", "Warehouse stock", "Warehouse vouchers"]);
     // Apart from H&T: no H&T page comes with the warehouse.
     expect(m.DESTINATIONS.filter((x) => x.path.startsWith("handling/"))).toEqual([]);
@@ -42,7 +46,7 @@ describe("Warehouse (CNF) menus", () => {
     // A gate clerk with orders only sees the dispatch pages and no stock vouchers or masters.
     const clerk = perms(sdfa, { modules: ["cnf"], operationalScope: "off", permissions: { "cnf.order": ["VIEW", "CREATE"] }, scopedPermissions: {} });
     const shown = m.businessMenu(clerk, { branchId: "b-pl" }).flatMap((g) => g.items.map((i) => i.key));
-    expect(shown).toEqual(expect.arrayContaining(["cnf.orders", "cnf.gate-passes"]));
+    expect(shown).toEqual(expect.arrayContaining(["cnf.sale-orders", "cnf.sale-gp", "cnf.gate-passes"]));
     expect(shown).not.toContain("cnf.receipts");
     expect(shown).not.toContain("cnf.setup");
   });

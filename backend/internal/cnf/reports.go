@@ -124,7 +124,7 @@ const orderCols = `x.id, x.order_no AS "orderNo", to_char(x.order_date, 'YYYY-MM
 		   FROM cnf_gate_passes gp WHERE gp.order_id = x.id AND gp.status <> 'cancelled')::numeric(16,3)::text AS issued,
 		(SELECT COALESCE(sum(l.quantity), 0) FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id WHERE gp.order_id = x.id AND l.cancelled_at IS NULL)::numeric(16,3)::text AS lifted,
 		(SELECT COALESCE(sum(s.quantity), 0) FROM cnf_packing_slips s JOIN cnf_gate_passes gp ON gp.id = s.gate_pass_id WHERE gp.order_id = x.id AND s.cancelled_at IS NULL)::numeric(16,3)::text AS packed
-		FROM cnf_orders x JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_parties pa ON pa.id = x.party_id JOIN cnf_products pr ON pr.id = x.product_id`
+		FROM cnf_orders x JOIN cnf_principals p ON p.id = x.principal_id JOIN cnf_parties pa ON pa.id = x.party_id LEFT JOIN cnf_products pr ON pr.id = x.product_id`
 
 func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 	h.list(w, r, ResOrder, `SELECT `+orderCols+` WHERE true /*where*/ ORDER BY x.order_date DESC, x.created_at DESC LIMIT 500`,
@@ -142,7 +142,7 @@ const gpCols = `x.id, x.gp_no AS "gpNo", to_char(x.gp_date, 'YYYY-MM-DD') AS "gp
 		(SELECT COALESCE(sum(quantity), 0) FROM cnf_liftings WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::numeric(16,3)::text AS lifted,
 		(SELECT COALESCE(sum(quantity), 0) FROM cnf_packing_slips WHERE gate_pass_id = x.id AND cancelled_at IS NULL)::numeric(16,3)::text AS packed
 		FROM cnf_gate_passes x JOIN cnf_orders o ON o.id = x.order_id JOIN cnf_principals p ON p.id = o.principal_id
-		JOIN cnf_parties pa ON pa.id = o.party_id JOIN cnf_products pr ON pr.id = o.product_id JOIN cnf_godowns g ON g.id = x.godown_id`
+		JOIN cnf_parties pa ON pa.id = o.party_id JOIN cnf_products pr ON pr.id = x.product_id JOIN cnf_godowns g ON g.id = x.godown_id`
 
 func (h *Handler) listGatePasses(w http.ResponseWriter, r *http.Request) {
 	h.list(w, r, ResOrder, `SELECT `+gpCols+` WHERE true /*where*/ ORDER BY x.gp_date DESC, x.created_at DESC LIMIT 500`,
@@ -363,7 +363,7 @@ func (h *Handler) reconciliation(w http.ResponseWriter, r *http.Request) {
 			        (SELECT max(lc_no) FROM cnf_liftings WHERE gate_pass_id = x.id AND cancelled_at IS NULL) AS "lastLc",
 			        (SELECT max(ps_no) FROM cnf_packing_slips WHERE gate_pass_id = x.id AND cancelled_at IS NULL) AS "lastPs"
 			      FROM cnf_gate_passes x JOIN cnf_orders o ON o.id = x.order_id JOIN cnf_principals p ON p.id = o.principal_id
-			      JOIN cnf_parties pa ON pa.id = o.party_id JOIN cnf_products pr ON pr.id = o.product_id JOIN cnf_godowns g ON g.id = x.godown_id
+			      JOIN cnf_parties pa ON pa.id = o.party_id JOIN cnf_products pr ON pr.id = x.product_id JOIN cnf_godowns g ON g.id = x.godown_id
 			      WHERE x.status <> 'cancelled'`+f.where()+`) t
 			WHERE `+cond+` ORDER BY t.gp_date, t."gpNo"`, f.args...)
 		if err != nil {

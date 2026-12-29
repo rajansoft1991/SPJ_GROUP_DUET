@@ -91,3 +91,65 @@ screens should show; every date is today.
     a stock clerk seeing, choosing and entering only godown 1, and nothing once taken off it.
 - `frontend/src/lib/menu-cnf.test.ts`: menus with and without the module, and for a gate clerk.
 - Common-only build: no Warehouse route, screen or menu entry.
+
+## 5. Warehouse Sale Order and its child screens (Rajan's acceptance list, 29 Dec)
+
+Package 0.2.0, migration 00002 (local, not pushed). Menu: Business operations > **Warehousing Sale Order** >
+Sale Order Records, Gate Pass, Lift Certificate, Delivery Challan, Reconciliation. Records is the entry
+point; each child opens Records ("Select a sale order below to open its …") and then the chosen order with
+the child open. Packing slips and loading stay where they were (C&F Dispatch > Gate passes and packing slips).
+
+- **Records:** Warehousing Details with New Sale Order at the right; Export (the filtered set, CSV), Reset,
+  Show 10/25/50/100/All Records/Custom No. (1 to 500), Search; sortable columns in the reference order; the
+  range and pages. Product shows "Multiple" for an order of several products; Quantity (A. Unit) is the MT total.
+- **Receiving form:** Sale Order Reference No. (system, `SOR` + 8 digits), Principal (kept: CNF orders are a
+  principal's, see below), Warehouse (godowns the user works), Order Received No. (preview, given on save,
+  `<branch>/WO/<FY>/<n>`), Received Date, Type Of Order (Manual Release default, Recon No; Delivery or Stock
+  Transfer, Recon Yes; a hand-set Recon is kept unless the user agrees to reset it), Order No./Date (blank on a
+  new order, not after the received date), Com. Invoice No./Date (together or neither), consignee lookup with a
+  saved name and address snapshot, Attach Order Copy (PDF, 100 KB, checked on the server; the saved copy stays
+  until a new one replaces it). Order Receive / Close; on a saved order Clear / Update Order. Principal,
+  warehouse and consignee lock once a gate pass is issued, and the received date stays on or before it.
+- **Sale Order Products:** Product (principal's, with its bag), Batch No. (date, defaults to the received date),
+  Warehouse (default the order's), Qty (Unit) in whole bags or MT, Qty (A. Unit) in MT; a line cannot go below
+  what its gate passes hold, change product or warehouse once used, or be removed after a gate pass.
+- **Gate Pass:** GP Number (the principal's, unique among live gate passes; the system number WHR1/GP/… stays),
+  GP Date (not before the order was received), Product (order line with what is left), Qty with its Max, Qty
+  (A. Unit), Remarks; Issue Charge and GP Info open once a valid line (and quantity) is chosen. Editable while
+  nothing was lifted, packed or dispatched on it (its own quantity given back); after that only the number,
+  remarks, transport and charge. Cancel as before. Totals: Release Order Total / Issued / Remaining.
+- **Issue Charge:** Issue Mode from the warehouse's Cash and Credit ledgers (Warehouse masters, godown issue
+  ledgers), Issue Date, GP Quantity, GP Rate (gate pass issue rate of the product at the godown on that date,
+  Warehouse masters), Amount = quantity × rate, Total = amount + mail + e-way − discount (discount not above
+  the charge). Recorded on the gate pass only: nothing posts; the handling fee bill is unchanged.
+- **Lift Certificate:** pending gate pass (what is left), LC No., LC Date, product from the gate pass, Qty, LC
+  Info (starts from the gate pass's transport), Remarks. A saved certificate's number, remarks and transport may
+  change; its quantity and date took the book stock out, so a wrong one is cancelled and entered again.
+- **Delivery Challan (new, `WD` system number):** pending gate pass with what is ready, DC No., DC Date, Qty,
+  DC Info, Remarks, Warehousing Party (the order's, read only), Consignee and Consignor (each its own lookup:
+  Warehouse Party first, FO Area, State, District, Block narrowing each other). It moves no stock and stays
+  within what was both lifted and loaded on its gate pass; a lift certificate or packing slip it stands on
+  cannot be cancelled until it is.
+- **Reconciliation:** the six fields, Save & Close (refused if the order was saved since it was opened) and
+  Close; balances by product (ordered, gate passes, LC, packing slip, DC, left); close short as before (only with
+  no open gate pass).
+- **Transport (GP, LC, DC Info):** Warehouse Transport (Warehouse (CNF)'s own transporter and truck masters,
+  truck from the master or typed) or Self Party Transport (name and typed truck); mobiles 10 digits from 6 to 9,
+  truck like JH01AB1234; only the active truck input is saved; each line keeps its own snapshot.
+- **Repeated requests:** a create sent again with the same request key (double press, retry) gives the first
+  answer; GP, LC and DC numbers are unique among live papers.
+
+**Kept from the approved CNF rules (differences from the reference):** the principal stays on the order (the
+reference header has none); bags are whole numbers; the gate pass and delivery challan move no stock, the lift
+certificate takes the book stock and the packing slip the physical stock, as before; the system voucher
+numbers stay beside the principal's GP, LC and DC numbers; H&T's transporter master is not read (Warehouse
+(CNF) shares no table with H&T), so it keeps its own; stock is not batch-wise (the batch date is on the line).
+
+**Not built / still open:** posting of the issue charge receipt (kept as a record); a searchable truck picker
+(a list); batch-wise stock; a party's Company Code beyond the master code; no "All" party type is stored.
+
+Proof (29 Dec): `go test ./cmd/api -run TestCNFSaleOrder` (types, numbers, copy, lines, charge, transport,
+LC, DC caps, parties, repeated requests, header locks, reconciliation stamp, a viewer refused); TestCNFWarehouse
+and TestCNFFocused unchanged; `frontend/src/components/cnf/sale-order.test.tsx` (9) and the menu test; the
+demo walkthrough on the API (27 checks) and an upgrade from 46995861 with old orders (4 checks). A browser
+walkthrough could not run in the build environment (no browser; the cloud browser does not open localhost).
