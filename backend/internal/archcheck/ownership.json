@@ -668,6 +668,11 @@
   },
   {
    "from": "operations",
+   "to": "organisation",
+   "via": "first setup holds installed business modules off for the new company"
+  },
+  {
+   "from": "operations",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
   },

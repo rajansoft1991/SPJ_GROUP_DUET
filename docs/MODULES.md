@@ -190,6 +190,7 @@ flowchart TD
   operations --> identity
   operations --> ledger_engine
   operations --> masters
+  operations --> organisation
   operations --> platform
   operations --> shared_libraries
   operations --> stock_engine
@@ -387,6 +388,7 @@ flowchart TD
 | operations | identity | backup handlers' permission checks and demo users |
 | operations | ledger-engine | release backfill and demo chart of accounts |
 | operations | masters | demo seed data |
+| operations | organisation | first setup holds installed business modules off for the new company |
 | operations | platform | database, HTTP, configuration and audit helpers |
 | operations | shared-libraries | money and GST maths, PDF and CSV helpers |
 | operations | stock-engine | release backfill and demo stock adjustments |
