@@ -20,6 +20,7 @@ import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/sh
 import { rightsLabel } from "./dashboard";
 import { MasterPage } from "./frame";
 import { useMasterScope } from "./scope";
+import { CATALOGUE_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
 
 /**
  * One UM-01 master (Product Group, Product Sub-Group, Product Category, Manufacturer or Packing
@@ -151,11 +152,13 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
                   <Table>
                     <THead>
                       <tr>
-                        <TH className="w-36">Code</TH>
-                        <TH>Name</TH>
-                        {spec.kind === "sub" && <TH>Product group</TH>}
-                        {spec.kind === "pack" && <TH>Pack</TH>}
-                        <TH>Status</TH>
+                        {fieldsOn(CATALOGUE_FIELDS, "list")
+                          .filter((f) => (f.key !== "productGroup" || spec.kind === "sub") && (f.key !== "pack" || spec.kind === "pack"))
+                          .map((f) => (
+                            <TH key={f.key} className={f.key === "code" ? "w-36" : undefined} data-field={f.key}>
+                              {f.label}
+                            </TH>
+                          ))}
                         <TH className="w-64">
                           <span className="sr-only">Actions</span>
                         </TH>
@@ -164,24 +167,37 @@ function CatalogueBody({ spec }: { spec: CatalogueSpec }) {
                     <tbody>
                       {d.entries.map((e) => (
                         <TR key={e.id} data-entry={e.code}>
-                          <TD className="font-mono font-medium">{e.code}</TD>
-                          <TD>{e.name}</TD>
-                          {spec.kind === "sub" && (
-                            <TD>
-                              {e.productGroup?.code} · {e.productGroup?.name}
-                              {e.productGroup && !e.productGroup.active && <span className="text-muted-foreground"> (inactive)</span>}
-                            </TD>
-                          )}
-                          {spec.kind === "pack" && (
-                            <TD className="tabular-nums">
-                              {e.packKind} of {e.quantity} {e.unit}
-                              {e.unitActive === false && <span className="text-muted-foreground"> (unit inactive)</span>}
-                              <PackBase entry={e} />
-                            </TD>
-                          )}
-                          <TD>
-                            <EntryStatus entry={e} />
-                          </TD>
+                          {fieldsOn(CATALOGUE_FIELDS, "list")
+                            .filter((f) => (f.key !== "productGroup" || spec.kind === "sub") && (f.key !== "pack" || spec.kind === "pack"))
+                            .map((f) => {
+                              if (f.key === "code") return <TD key={f.key} className="font-mono font-medium">{e.code}</TD>;
+                              if (f.key === "name") return <TD key={f.key}>{e.name}</TD>;
+                              if (f.key === "productGroup") {
+                                return (
+                                  <TD key={f.key}>
+                                    {e.productGroup?.code} · {e.productGroup?.name}
+                                    {e.productGroup && !e.productGroup.active && <span className="text-muted-foreground"> (inactive)</span>}
+                                  </TD>
+                                );
+                              }
+                              if (f.key === "pack") {
+                                return (
+                                  <TD key={f.key} className="tabular-nums">
+                                    {e.packKind} of {e.quantity} {e.unit}
+                                    {e.unitActive === false && <span className="text-muted-foreground"> (unit inactive)</span>}
+                                    <PackBase entry={e} />
+                                  </TD>
+                                );
+                              }
+                              if (f.key === "status") {
+                                return (
+                                  <TD key={f.key}>
+                                    <EntryStatus entry={e} />
+                                  </TD>
+                                );
+                              }
+                              return <TD key={f.key}>—</TD>;
+                            })}
                           <TD>
                             <div className="flex justify-end gap-1">
                               {d.can.edit && (
@@ -276,7 +292,11 @@ function draftOf(e: CatalogueEntry): Draft {
 }
 
 const FIELD_LABEL: Record<DraftField, string> = {
-  name: "Name", productGroupId: "Product group", packKind: "Kind of pack", quantity: "Quantity", unit: "Unit of measure",
+  name: labelOf(CATALOGUE_FIELDS, "name"),
+  productGroupId: labelOf(CATALOGUE_FIELDS, "productGroup"),
+  packKind: labelOf(CATALOGUE_FIELDS, "packKind"),
+  quantity: labelOf(CATALOGUE_FIELDS, "quantity"),
+  unit: labelOf(CATALOGUE_FIELDS, "unit"),
 };
 
 /** How the server compares a field: names and kinds with spaces tidied, quantities as numbers. */
@@ -436,7 +456,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
         )}
         {general && <Alert tone="error">{general}</Alert>}
         <Field
-          label="Code"
+          label={labelOf(CATALOGUE_FIELDS, "code")}
           htmlFor={id("code")}
           error={codeError}
           hint={entry ? "The code cannot change after it is added." : "2 to 20 capital letters, digits, - or _. It cannot change later."}
@@ -451,11 +471,11 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
             onChange={(e) => setCode(e.target.value.toUpperCase())}
           />
         </Field>
-        <Field label="Name" htmlFor={id("name")} error={errors.name} hint="Hindi, English or both, as people know it.">
+        <Field label={labelOf(CATALOGUE_FIELDS, "name")} htmlFor={id("name")} error={errors.name} hint="Hindi, English or both, as people know it.">
           <Input id={id("name")} maxLength={80} required disabled={save.isPending} value={draft.name} aria-invalid={!!errors.name} onChange={(e) => set("name", e.target.value)} />
         </Field>
         {spec.kind === "sub" && (
-          <Field label="Product group" htmlFor={id("parent")} error={errors.productGroupId}>
+          <Field label={labelOf(CATALOGUE_FIELDS, "productGroup")} htmlFor={id("parent")} error={errors.productGroupId}>
             <Select
               id={id("parent")}
               required
@@ -476,11 +496,11 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
         )}
         {spec.kind === "pack" && (
           <>
-            <Field label="Kind of pack" htmlFor={id("kind")} error={errors.packKind} hint="Bag, Bottle, Drum, Box…">
+            <Field label={labelOf(CATALOGUE_FIELDS, "packKind")} htmlFor={id("kind")} error={errors.packKind} hint="Bag, Bottle, Drum, Box…">
               <Input id={id("kind")} maxLength={30} required disabled={save.isPending} value={draft.packKind} aria-invalid={!!errors.packKind} onChange={(e) => set("packKind", e.target.value)} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Quantity" htmlFor={id("qty")} error={quantityProblem ?? errors.quantity} hint="Exact, up to 3 decimals.">
+              <Field label={labelOf(CATALOGUE_FIELDS, "quantity")} htmlFor={id("qty")} error={quantityProblem ?? errors.quantity} hint="Exact, up to 3 decimals.">
                 <Input
                   id={id("qty")}
                   inputMode="decimal"
@@ -491,7 +511,7 @@ function EntryDialog({ spec, entry, onClose }: { spec: CatalogueSpec; entry: Cat
                   onChange={(e) => set("quantity", e.target.value)}
                 />
               </Field>
-              <Field label="Unit of measure" htmlFor={id("unit")} error={errors.unit}>
+              <Field label={labelOf(CATALOGUE_FIELDS, "unit")} htmlFor={id("unit")} error={errors.unit}>
                 <Select id={id("unit")} required disabled={save.isPending} value={draft.unit} aria-invalid={!!errors.unit} onChange={(e) => set("unit", e.target.value)}>
                   <option value="">Choose a unit</option>
                   {unitChoices.map((u) => (

@@ -17,6 +17,7 @@ import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
+import { SUPPLIER_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -106,12 +107,11 @@ export function SuppliersView() {
                 <Table>
                   <THead>
                     <tr>
-                      <TH>Supplier</TH>
-                      <TH>GSTIN</TH>
-                      <TH>State</TH>
-                      <TH className="text-right">Credit</TH>
-                      <TH className="text-right">Approved bills</TH>
-                      <TH>Status</TH>
+                      {fieldsOn(SUPPLIER_FIELDS, "list").map((f) => (
+                        <TH key={f.key} data-field={f.key} className={f.key === "credit" || f.key === "approvedBills" ? "text-right" : undefined}>
+                          {f.label}
+                        </TH>
+                      ))}
                       <ChangedHead />
                       <TH className="w-12">
                         <span className="sr-only">Edit</span>
@@ -121,38 +121,59 @@ export function SuppliersView() {
                   <tbody>
                     {data.items.map((s) => (
                       <TR key={s.id} className={cn(!s.isActive && "text-muted-foreground")}>
-                        <TD>
-                          <div className="font-medium">{s.name}</div>
-                          <div className="text-[0.75rem] text-muted-foreground">
-                            <code>{s.code}</code>
-                            {s.address.city && ` · ${s.address.city}`}
-                            {s.phone && ` · ${s.phone}`}
-                          </div>
-                        </TD>
-                        <TD>
-                          {s.gstin ? (
-                            <code className="text-[0.8125rem]">{s.gstin}</code>
-                          ) : (
-                            <Badge tone="neutral">{s.stateCode === "96" ? "Foreign" : "Unregistered"}</Badge>
-                          )}
-                        </TD>
-                        <TD className="text-[0.8125rem]">{s.state}</TD>
-                        <TD className="text-right tabular-nums">{s.creditDays ? `${s.creditDays} days` : "Cash"}</TD>
-                        <TD className="text-right tabular-nums">
-                          {s.bills > 0 ? (
-                            <>
-                              <div>₹{formatAmount(s.purchased)}</div>
-                              <div className="text-[0.75rem] text-muted-foreground">
-                                {s.bills} bill{s.bills === 1 ? "" : "s"}
-                              </div>
-                            </>
-                          ) : (
-                            "—"
-                          )}
-                        </TD>
-                        <TD>
-                          <Badge tone={s.isActive ? "success" : "outline"}>{s.isActive ? "Active" : "Inactive"}</Badge>
-                        </TD>
+                        {fieldsOn(SUPPLIER_FIELDS, "list").map((f) => {
+                          if (f.key === "supplier") {
+                            return (
+                              <TD key={f.key}>
+                                <div className="font-medium">{s.name}</div>
+                                <div className="text-[0.75rem] text-muted-foreground">
+                                  <code>{s.code}</code>
+                                  {s.address.city && ` · ${s.address.city}`}
+                                  {s.phone && ` · ${s.phone}`}
+                                </div>
+                              </TD>
+                            );
+                          }
+                          if (f.key === "gstin") {
+                            return (
+                              <TD key={f.key}>
+                                {s.gstin ? (
+                                  <code className="text-[0.8125rem]">{s.gstin}</code>
+                                ) : (
+                                  <Badge tone="neutral">{s.stateCode === "96" ? "Foreign" : "Unregistered"}</Badge>
+                                )}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "state") return <TD key={f.key} className="text-[0.8125rem]">{s.state}</TD>;
+                          if (f.key === "credit") {
+                            return <TD key={f.key} className="text-right tabular-nums">{s.creditDays ? `${s.creditDays} days` : "Cash"}</TD>;
+                          }
+                          if (f.key === "approvedBills") {
+                            return (
+                              <TD key={f.key} className="text-right tabular-nums">
+                                {s.bills > 0 ? (
+                                  <>
+                                    <div>₹{formatAmount(s.purchased)}</div>
+                                    <div className="text-[0.75rem] text-muted-foreground">
+                                      {s.bills} bill{s.bills === 1 ? "" : "s"}
+                                    </div>
+                                  </>
+                                ) : (
+                                  "—"
+                                )}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "status") {
+                            return (
+                              <TD key={f.key}>
+                                <Badge tone={s.isActive ? "success" : "outline"}>{s.isActive ? "Active" : "Inactive"}</Badge>
+                              </TD>
+                            );
+                          }
+                          return <TD key={f.key}>—</TD>;
+                        })}
                         <ChangedCell by={s.updatedBy} at={s.updatedAt} createdBy={s.createdBy} createdAt={s.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${s.code}`} onClick={() => setHistory(s)}>
@@ -259,7 +280,7 @@ export function SupplierDialog({
       >
         {general && <Alert tone="error">{general}</Alert>}
         <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="su-code" error={errors.code} hint={supplier ? "Fixed" : "Blank for the next number"}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "code")} htmlFor="su-code" error={errors.code} hint={supplier ? "Fixed" : "Blank for the next number"}>
             <Input
               id="su-code"
               className="font-mono uppercase"
@@ -271,12 +292,12 @@ export function SupplierDialog({
               onChange={(e) => setCode(e.target.value.toUpperCase())}
             />
           </Field>
-          <Field label="Name" htmlFor="su-name" error={errors.name}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "name")} htmlFor="su-name" error={errors.name}>
             <Input id="su-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="GSTIN" htmlFor="su-gstin" error={errors.gstin} hint="Blank for an unregistered or foreign supplier.">
+          <Field label={labelOf(SUPPLIER_FIELDS, "gstin")} htmlFor="su-gstin" error={errors.gstin} hint="Blank for an unregistered or foreign supplier.">
             <Input
               id="su-gstin"
               className="font-mono uppercase"
@@ -309,7 +330,7 @@ export function SupplierDialog({
             />
           </Field>
           <Field
-            label="State"
+            label={labelOf(SUPPLIER_FIELDS, "state")}
             htmlFor="su-state"
             error={errors.stateCode}
             hint={gstinState ? "Taken from the GSTIN." : "Where the supplier bills from."}
@@ -333,26 +354,26 @@ export function SupplierDialog({
             </Select>
           </Field>
         </div>
-        <Field label="Address" htmlFor="su-line1" error={errors["address.line1"]}>
+        <Field label={labelOf(SUPPLIER_FIELDS, "address")} htmlFor="su-line1" error={errors["address.line1"]}>
           <Input id="su-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
         </Field>
         <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="City" htmlFor="su-city" error={errors["address.city"]}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "city")} htmlFor="su-city" error={errors["address.city"]}>
             <Input id="su-city" maxLength={120} value={address.city} onChange={addr("city")} />
           </Field>
-          <Field label="PIN or postal code" htmlFor="su-pin" error={errors["address.postalCode"]}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "pin")} htmlFor="su-pin" error={errors["address.postalCode"]}>
             <Input id="su-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
           </Field>
         </div>
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">
-          <Field label="Email" htmlFor="su-email" error={errors.email}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "email")} htmlFor="su-email" error={errors.email}>
             <Input id="su-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
-          <Field label="Phone" htmlFor="su-phone" error={errors.phone}>
+          <Field label={labelOf(SUPPLIER_FIELDS, "phone")} htmlFor="su-phone" error={errors.phone}>
             <Input id="su-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
           </Field>
-          <Field label="Credit days" htmlFor="su-credit" error={errors.creditDays} hint="Sets the due date.">
+          <Field label={labelOf(SUPPLIER_FIELDS, "creditDays")} htmlFor="su-credit" error={errors.creditDays} hint="Sets the due date.">
             <Input
               id="su-credit"
               type="number"

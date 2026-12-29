@@ -32,6 +32,7 @@ import { ItemImportButton } from "./item-import";
 import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
+import { ITEM_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
 
 type StatusFilter = "active" | "inactive" | "all";
@@ -158,16 +159,18 @@ export function ItemsView() {
                 <Table>
                   <THead>
                     <tr>
-                      <TH>Item</TH>
-                      <TH>Kind</TH>
-                      <TH className="text-right">Sale price</TH>
-                      {cost && <TH className="text-right">Purchase price</TH>}
-                      <TH className="text-right">GST</TH>
-                      <TH className="text-right">
-                        On hand
-                        {data.stockAt && <span className="block text-[0.6875rem] font-normal normal-case">at {data.stockAt}</span>}
-                      </TH>
-                      <TH>Status</TH>
+                      {fieldsOn(ITEM_FIELDS, "list", { cost }).map((f) => (
+                        <TH
+                          key={f.key}
+                          data-field={f.key}
+                          className={f.key === "salePrice" || f.key === "purchasePrice" || f.key === "gst" || f.key === "onHand" ? "text-right" : undefined}
+                        >
+                          {f.label}
+                          {f.key === "onHand" && data.stockAt && (
+                            <span className="block text-[0.6875rem] font-normal normal-case">at {data.stockAt}</span>
+                          )}
+                        </TH>
+                      ))}
                       <ChangedHead />
                       <TH className="w-12">
                         <span className="sr-only">Edit</span>
@@ -177,55 +180,78 @@ export function ItemsView() {
                   <tbody>
                     {data.items.map((it) => (
                       <TR key={it.id} className={cn(!it.isActive && "text-muted-foreground")}>
-                        <TD>
-                          <div className="font-medium">{it.name}</div>
-                          <div className="text-[0.75rem] text-muted-foreground">
-                            <code>{it.code}</code> · {it.kind === "service" ? "SAC" : "HSN"} {it.hsn} · per {it.unit}
-                          </div>
-                          {it.product && (
-                            <div className="mt-1">
-                              <Badge tone="outline" title="Name, kind, HSN, GST rate and unit are set in Product Master">
-                                <Link2 className="size-3" />
-                                Group product {it.product.code}
-                              </Badge>
-                            </div>
-                          )}
-                        </TD>
-                        <TD>
-                          <Badge tone={it.kind === "goods" ? "neutral" : "outline"}>{it.kind === "goods" ? "Goods" : "Service"}</Badge>
-                        </TD>
-                        <TD className="text-right tabular-nums">{Number(it.salePrice) ? formatAmount(it.salePrice) : "—"}</TD>
-                        {cost && <TD className="text-right tabular-nums">{Number(it.purchasePrice) ? formatAmount(it.purchasePrice) : "—"}</TD>}
-                        <TD className="text-right tabular-nums">{trimZeros(it.gstRate)}%</TD>
-                        <TD className="text-right tabular-nums">
-                          {it.onHand === null ? (
-                            <span className="text-muted-foreground">—</span>
-                          ) : (
-                            <>
-                              {canLedger ? (
-                                <Link
-                                  href={href(`inventory/ledger?view=moves&item=${it.id}`)}
-                                  className={cn("font-medium hover:underline", isNegative(it.onHand) && "text-destructive")}
-                                >
-                                  {formatQty(it.onHand)}
-                                </Link>
-                              ) : (
-                                <span className={cn("font-medium", isNegative(it.onHand) && "text-destructive")}>{formatQty(it.onHand)}</span>
-                              )}
-                              <span className="text-muted-foreground"> {it.unit}</span>
-                              {it.low && (
-                                <div className="mt-1">
-                                  <Badge tone="warning">
-                                    {branchId ? `Reorder at ${formatQty(it.branchLevels[branchId] ?? it.reorderLevel)}` : "Low at a branch"}
-                                  </Badge>
+                        {fieldsOn(ITEM_FIELDS, "list", { cost }).map((f) => {
+                          if (f.key === "item") {
+                            return (
+                              <TD key={f.key}>
+                                <div className="font-medium">{it.name}</div>
+                                <div className="text-[0.75rem] text-muted-foreground">
+                                  <code>{it.code}</code> · {it.kind === "service" ? "SAC" : "HSN"} {it.hsn} · per {it.unit}
                                 </div>
-                              )}
-                            </>
-                          )}
-                        </TD>
-                        <TD>
-                          <Badge tone={it.isActive ? "success" : "outline"}>{it.isActive ? "Active" : "Inactive"}</Badge>
-                        </TD>
+                                {it.product && (
+                                  <div className="mt-1">
+                                    <Badge tone="outline" title="Name, kind, HSN, GST rate and unit are set in Product Master">
+                                      <Link2 className="size-3" />
+                                      Group product {it.product.code}
+                                    </Badge>
+                                  </div>
+                                )}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "kind") {
+                            return (
+                              <TD key={f.key}>
+                                <Badge tone={it.kind === "goods" ? "neutral" : "outline"}>{it.kind === "goods" ? "Goods" : "Service"}</Badge>
+                              </TD>
+                            );
+                          }
+                          if (f.key === "salePrice") {
+                            return <TD key={f.key} className="text-right tabular-nums">{Number(it.salePrice) ? formatAmount(it.salePrice) : "—"}</TD>;
+                          }
+                          if (f.key === "purchasePrice") {
+                            return <TD key={f.key} className="text-right tabular-nums">{Number(it.purchasePrice) ? formatAmount(it.purchasePrice) : "—"}</TD>;
+                          }
+                          if (f.key === "gst") return <TD key={f.key} className="text-right tabular-nums">{trimZeros(it.gstRate)}%</TD>;
+                          if (f.key === "onHand") {
+                            return (
+                              <TD key={f.key} className="text-right tabular-nums">
+                                {it.onHand === null ? (
+                                  <span className="text-muted-foreground">—</span>
+                                ) : (
+                                  <>
+                                    {canLedger ? (
+                                      <Link
+                                        href={href(`inventory/ledger?view=moves&item=${it.id}`)}
+                                        className={cn("font-medium hover:underline", isNegative(it.onHand) && "text-destructive")}
+                                      >
+                                        {formatQty(it.onHand)}
+                                      </Link>
+                                    ) : (
+                                      <span className={cn("font-medium", isNegative(it.onHand) && "text-destructive")}>{formatQty(it.onHand)}</span>
+                                    )}
+                                    <span className="text-muted-foreground"> {it.unit}</span>
+                                    {it.low && (
+                                      <div className="mt-1">
+                                        <Badge tone="warning">
+                                          {branchId ? `Reorder at ${formatQty(it.branchLevels[branchId] ?? it.reorderLevel)}` : "Low at a branch"}
+                                        </Badge>
+                                      </div>
+                                    )}
+                                  </>
+                                )}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "status") {
+                            return (
+                              <TD key={f.key}>
+                                <Badge tone={it.isActive ? "success" : "outline"}>{it.isActive ? "Active" : "Inactive"}</Badge>
+                              </TD>
+                            );
+                          }
+                          return <TD key={f.key}>—</TD>;
+                        })}
                         <ChangedCell by={it.updatedBy} at={it.updatedAt} createdBy={it.createdBy} createdAt={it.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${it.code}`} onClick={() => setHistory(it)}>
@@ -375,7 +401,7 @@ function ItemDialog({
           </Alert>
         )}
         <Field
-          label="Kind"
+          label={labelOf(ITEM_FIELDS, "kind")}
           htmlFor="it-kind"
           error={errors.kind}
           hint={lockedHint ?? (fixed ? "Fixed: this item has stock movements." : undefined)}
@@ -397,7 +423,7 @@ function ItemDialog({
           />
         </Field>
         <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="it-code" error={errors.code} hint={item ? "Fixed" : "Blank for the next number"}>
+          <Field label={labelOf(ITEM_FIELDS, "code")} htmlFor="it-code" error={errors.code} hint={item ? "Fixed" : "Blank for the next number"}>
             <Input
               id="it-code"
               className="font-mono uppercase"
@@ -409,7 +435,7 @@ function ItemDialog({
               onChange={(e) => setCode(e.target.value.toUpperCase())}
             />
           </Field>
-          <Field label="Name" htmlFor="it-name" error={errors.name} hint={lockedHint}>
+          <Field label={labelOf(ITEM_FIELDS, "name")} htmlFor="it-name" error={errors.name} hint={lockedHint}>
             <Input
               id="it-name"
               required
@@ -442,7 +468,7 @@ function ItemDialog({
               onChange={(e) => setHsn(e.target.value.replace(/\D/g, ""))}
             />
           </Field>
-          <Field label="Unit" htmlFor="it-unit" error={errors.unit} hint={lockedHint ?? (fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH.")}>
+          <Field label={labelOf(ITEM_FIELDS, "unit")} htmlFor="it-unit" error={errors.unit} hint={lockedHint ?? (fixed ? "Fixed: stock is counted in it." : "From the group's Units of measure list. An e-invoice sends the matching GST unit, which can differ: PKT goes as PAC, and a code GST does not list goes as OTH.")}>
             <Input
               id="it-unit"
               required
@@ -462,7 +488,7 @@ function ItemDialog({
               ))}
             </datalist>
           </Field>
-          <Field label="GST rate" htmlFor="it-gst" error={errors.gstRate} hint={lockedHint}>
+          <Field label={labelOf(ITEM_FIELDS, "gstRate")} htmlFor="it-gst" error={errors.gstRate} hint={lockedHint}>
             <Select id="it-gst" disabled={!!linked} value={gstRate} aria-invalid={!!errors.gstRate} onChange={(e) => setGstRate(e.target.value)}>
               {gstRates.map((r) => (
                 <option key={r} value={r}>
@@ -473,7 +499,7 @@ function ItemDialog({
           </Field>
         </div>
         <div className={cn("grid gap-4", kind === "goods" ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-          <Field label="Sale price" htmlFor="it-sale" error={errors.salePrice} hint="Before GST.">
+          <Field label={labelOf(ITEM_FIELDS, "salePrice")} htmlFor="it-sale" error={errors.salePrice} hint="Before GST.">
             <Input
               id="it-sale"
               inputMode="decimal"
@@ -485,7 +511,7 @@ function ItemDialog({
             />
           </Field>
           {cost && (
-            <Field label="Purchase price" htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
+            <Field label={labelOf(ITEM_FIELDS, "purchasePrice")} htmlFor="it-buy" error={errors.purchasePrice} hint={kind === "goods" ? "Values stock." : "Before GST."}>
               <Input
                 id="it-buy"
                 inputMode="decimal"
@@ -498,7 +524,7 @@ function ItemDialog({
             </Field>
           )}
           {kind === "goods" && (
-            <Field label="Reorder level" htmlFor="it-reorder" error={errors.reorderLevel} hint={`In ${unit || "units"}; 0 for none.`}>
+            <Field label={labelOf(ITEM_FIELDS, "reorder")} htmlFor="it-reorder" error={errors.reorderLevel} hint={`In ${unit || "units"}; 0 for none.`}>
               <Input
                 id="it-reorder"
                 inputMode="decimal"

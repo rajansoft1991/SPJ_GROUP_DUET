@@ -1,6 +1,7 @@
 "use client";
 
 import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { BILL_FIELDS, labelOf } from "@/lib/fields";
 import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -319,7 +320,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 </Button>
               </div>
             ) : (
-              <Field label="Supplier" htmlFor="pb-supplier" error={errors.supplierId}>
+              <Field label={labelOf(BILL_FIELDS, "supplier")} htmlFor="pb-supplier" error={errors.supplierId}>
                 <Lookup<Supplier>
                   module="purchase"
                   id="pb-supplier"
@@ -365,7 +366,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
               </Field>
             )}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Invoice number" htmlFor="pb-invno" error={errors.supplierInvoiceNo} hint="Each one can be booked once.">
+              <Field label={labelOf(BILL_FIELDS, "supplierInvoiceNo")} htmlFor="pb-invno" error={errors.supplierInvoiceNo} hint="Each one can be booked once.">
                 <Input
                   id="pb-invno"
                   required
@@ -377,7 +378,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   onChange={(e) => setInvoiceNo(e.target.value.toUpperCase())}
                 />
               </Field>
-              <Field label="Invoice date" htmlFor="pb-invdate" error={errors.supplierInvoiceDate}>
+              <Field label={labelOf(BILL_FIELDS, "supplierInvoiceDate")} htmlFor="pb-invdate" error={errors.supplierInvoiceDate}>
                 <Input
                   id="pb-invdate"
                   type="date"
@@ -393,7 +394,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
               </Field>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Supplier IRN" htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
+              <Field label={labelOf(BILL_FIELDS, "supplierIrn")} htmlFor="pb-irn" error={errors.supplierIrn} hint="64 characters from the supplier's e-invoice. Leave blank if there is none.">
                 <Input
                   id="pb-irn"
                   maxLength={64}
@@ -407,7 +408,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   }}
                 />
               </Field>
-              <Field label="IRN date" htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
+              <Field label={labelOf(BILL_FIELDS, "supplierIrnDate")} htmlFor="pb-irn-date" error={errors.supplierIrnDate}>
                 <Input
                   id="pb-irn-date"
                   type="date"
@@ -417,7 +418,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   onChange={(e) => setSupplierIrnDate(e.target.value)}
                 />
               </Field>
-              <Field label="Supplier e-way bill" htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
+              <Field label={labelOf(BILL_FIELDS, "supplierEwb")} htmlFor="pb-ewb" error={errors.supplierEwbNo} hint="12-digit number. Leave blank if there is none.">
                 <Input
                   id="pb-ewb"
                   maxLength={12}
@@ -431,7 +432,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   }}
                 />
               </Field>
-              <Field label="E-way bill date" htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
+              <Field label={labelOf(BILL_FIELDS, "supplierEwbDate")} htmlFor="pb-ewb-date" error={errors.supplierEwbDate}>
                 <Input
                   id="pb-ewb-date"
                   type="date"
@@ -465,7 +466,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
         <Card>
           <CardHeader title="Bill" description={bill?.number ?? "Our bill number is given when the bill is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Received at branch" htmlFor="pb-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+            <Field label={labelOf(BILL_FIELDS, "branch")} htmlFor="pb-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
               <Select id="pb-branch" value={branchId} disabled={entry.branchLocked} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
                 {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
@@ -477,7 +478,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
               </Select>
             </Field>
             {entry.showType ? (
-              <Field label="Line of business" htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+              <Field label={labelOf(BILL_FIELDS, "businessType")} htmlFor="pb-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
                 <Select id="pb-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
                   {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
                   {entry.typeChoices.map((t) => (
@@ -520,7 +521,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 {entry.differsText}
               </Alert>
             )}
-            <Field label="Bill date" htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
+            <Field label={labelOf(BILL_FIELDS, "billDate")} htmlFor="pb-date" error={errors.billDate} hint="The day it is booked in our books.">
               <Input
                 id="pb-date"
                 type="date"
@@ -554,7 +555,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                 }}
               />
             </Field>
-            <Field label="Place of supply" htmlFor="pb-pos" error={errors.placeOfSupply} hint="Where the goods or service are received.">
+            <Field label={labelOf(BILL_FIELDS, "placeOfSupply")} htmlFor="pb-pos" error={errors.placeOfSupply} hint="Where the goods or service are received.">
               <Select id="pb-pos" value={place} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
                 <option value="">—</option>
                 {options.states
@@ -566,7 +567,7 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
                   ))}
               </Select>
             </Field>
-            <Field label="Reference" htmlFor="pb-ref" error={errors.reference} hint="Our purchase order or goods receipt.">
+            <Field label={labelOf(BILL_FIELDS, "reference")} htmlFor="pb-ref" error={errors.reference} hint="Our purchase order or goods receipt.">
               <Input id="pb-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
             </Field>
             <div className="sm:col-span-2">
@@ -776,9 +777,9 @@ function BillForm({ options, bill, onReload }: { options: BillOptions; bill?: Bi
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <Card>
-          <CardHeader title="Notes" description="For your team: delivery, quality checks, short supply. Printed on the purchase voucher." />
+          <CardHeader title={labelOf(BILL_FIELDS, "notes")} description="For your team: delivery, quality checks, short supply. Printed on the purchase voucher." />
           <CardBody>
-            <Textarea aria-label="Notes" rows={5} maxLength={1000} value={notes} aria-invalid={!!errors.notes} onChange={(e) => setNotes(e.target.value)} />
+            <Textarea aria-label={labelOf(BILL_FIELDS, "notes")} rows={5} maxLength={1000} value={notes} aria-invalid={!!errors.notes} onChange={(e) => setNotes(e.target.value)} />
             {errors.notes && <p className="mt-1 text-[0.8125rem] text-destructive">{errors.notes}</p>}
           </CardBody>
         </Card>

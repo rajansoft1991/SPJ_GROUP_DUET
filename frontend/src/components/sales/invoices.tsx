@@ -20,9 +20,15 @@ import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { ImportButton } from "./invoice-import";
 import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
 import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
+import { INVOICE_FIELDS, fieldsOn, labelOf } from "@/lib/fields";
 
 type Tab = "" | InvoiceStatus;
-const SORTABLE = { number: "Number", date: "Date", customer: "Customer", total: "Total" } as const;
+const SORTABLE = {
+  number: labelOf(INVOICE_FIELDS, "number"),
+  date: labelOf(INVOICE_FIELDS, "date"),
+  customer: labelOf(INVOICE_FIELDS, "customer"),
+  total: labelOf(INVOICE_FIELDS, "total"),
+} as const;
 
 export function InvoicesView() {
   const { companyId, company, branchId, href } = useCompany();
@@ -193,14 +199,21 @@ export function InvoicesView() {
                 <Table>
                   <THead>
                     <tr>
-                      <SortTH field="number" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <SortTH field="date" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <SortTH field="customer" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <TH>Branch</TH>
-                      <TH className="text-right">Taxable</TH>
-                      <TH className="text-right">GST</TH>
-                      <SortTH field="total" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
-                      <TH>Status</TH>
+                      {fieldsOn(INVOICE_FIELDS, "list").map((f) =>
+                        f.key === "number" || f.key === "date" || f.key === "customer" || f.key === "total" ? (
+                          <SortTH
+                            key={f.key}
+                            field={f.key}
+                            sort={sort}
+                            onSort={(s) => setParams({ sort: s })}
+                            className={f.key === "total" ? "text-right" : undefined}
+                          />
+                        ) : (
+                          <TH key={f.key} data-field={f.key} className={f.key === "taxable" || f.key === "gst" ? "text-right" : undefined}>
+                            {f.label}
+                          </TH>
+                        ),
+                      )}
                       <QtyHead />
                       <ChangedHead />
                     </tr>
@@ -216,34 +229,57 @@ export function InvoicesView() {
                             if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
-                          <TD className="whitespace-nowrap">
-                            <Link href={link} className="font-medium hover:underline">
-                              {i.number ?? <span className="text-muted-foreground">Draft</span>}
-                            </Link>
-                          </TD>
-                          <TD className="whitespace-nowrap tabular-nums">
-                            <div>{formatDate(i.invoiceDate)}</div>
-                            <div className="text-[0.75rem] text-muted-foreground">Due {formatDate(i.dueDate)}</div>
-                          </TD>
-                          <TD>
-                            <div className="font-medium">{i.customer}</div>
-                            {i.gstin && <code className="text-[0.75rem] text-muted-foreground">{i.gstin}</code>}
-                          </TD>
-                          <TD className="text-[0.8125rem]">{i.branch.name}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(i.subtotal)}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(i.tax)}</TD>
-                          <TD className="text-right font-medium tabular-nums">
-                            ₹{formatAmount(i.total)}
-                            {i.paymentStatus === "partly_paid" && (
-                              <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(i.balance)} owed</div>
-                            )}
-                          </TD>
-                          <TD>
-                            <span className="flex flex-wrap gap-1">
-                              <StatusBadge status={i.status} />
-                              <PaymentStatusBadge status={i.paymentStatus} />
-                            </span>
-                          </TD>
+                          {fieldsOn(INVOICE_FIELDS, "list").map((f) => {
+                            if (f.key === "number") {
+                              return (
+                                <TD key={f.key} className="whitespace-nowrap">
+                                  <Link href={link} className="font-medium hover:underline">
+                                    {i.number ?? <span className="text-muted-foreground">Draft</span>}
+                                  </Link>
+                                </TD>
+                              );
+                            }
+                            if (f.key === "date") {
+                              return (
+                                <TD key={f.key} className="whitespace-nowrap tabular-nums">
+                                  <div>{formatDate(i.invoiceDate)}</div>
+                                  <div className="text-[0.75rem] text-muted-foreground">Due {formatDate(i.dueDate)}</div>
+                                </TD>
+                              );
+                            }
+                            if (f.key === "customer") {
+                              return (
+                                <TD key={f.key}>
+                                  <div className="font-medium">{i.customer}</div>
+                                  {i.gstin && <code className="text-[0.75rem] text-muted-foreground">{i.gstin}</code>}
+                                </TD>
+                              );
+                            }
+                            if (f.key === "branchList") return <TD key={f.key} className="text-[0.8125rem]">{i.branch.name}</TD>;
+                            if (f.key === "taxable") return <TD key={f.key} className="text-right tabular-nums">{formatAmount(i.subtotal)}</TD>;
+                            if (f.key === "gst") return <TD key={f.key} className="text-right tabular-nums">{formatAmount(i.tax)}</TD>;
+                            if (f.key === "total") {
+                              return (
+                                <TD key={f.key} className="text-right font-medium tabular-nums">
+                                  ₹{formatAmount(i.total)}
+                                  {i.paymentStatus === "partly_paid" && (
+                                    <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(i.balance)} owed</div>
+                                  )}
+                                </TD>
+                              );
+                            }
+                            if (f.key === "status") {
+                              return (
+                                <TD key={f.key}>
+                                  <span className="flex flex-wrap gap-1">
+                                    <StatusBadge status={i.status} />
+                                    <PaymentStatusBadge status={i.paymentStatus} />
+                                  </span>
+                                </TD>
+                              );
+                            }
+                            return <TD key={f.key}>—</TD>;
+                          })}
                           <QtyCell quantity={i.quantity} />
                           <ChangedCell by={i.updatedBy} at={i.updatedAt} />
                         </TR>

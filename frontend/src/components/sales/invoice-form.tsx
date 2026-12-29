@@ -45,6 +45,7 @@ import { CustomerDialog, type PickedCustomer } from "./customers";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
+import { INVOICE_FIELDS, labelOf } from "@/lib/fields";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
 /** Duet D2.5: what a posted delivery challan still has to bill (GET .../billable). */
@@ -346,7 +347,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 )}
               </div>
             ) : (
-              <Field label="Customer" htmlFor="inv-customer" error={errors.customerId}>
+              <Field label={labelOf(INVOICE_FIELDS, "customer")} htmlFor="inv-customer" error={errors.customerId}>
                 <Lookup<Customer>
                   module="sales"
                   id="inv-customer"
@@ -388,7 +389,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
             )}
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <Field
-                label="Place of supply"
+                label={labelOf(INVOICE_FIELDS, "placeOfSupply")}
                 htmlFor="inv-pos"
                 error={errors.placeOfSupply}
                 hint={customer?.gstin ? "Fixed by the customer's GSTIN." : "Where the goods or services are delivered."}
@@ -402,7 +403,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                   ))}
                 </Select>
               </Field>
-              <Field label="Reference" htmlFor="inv-ref" error={errors.reference} hint="The customer's PO number, for example.">
+              <Field label={labelOf(INVOICE_FIELDS, "reference")} htmlFor="inv-ref" error={errors.reference} hint="The customer's PO number, for example.">
                 <Input id="inv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
               </Field>
             </div>
@@ -412,7 +413,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         <Card>
           <CardHeader title="Invoice" description={invoice?.number ?? "The number is given when the invoice is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+            <Field label={labelOf(INVOICE_FIELDS, "branch")} htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
               <Select id="inv-branch" value={branchId} disabled={entry.branchLocked || !!challanId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
                 {branches.length === 0 && <option value="">No branch available</option>}
                 {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
@@ -424,7 +425,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               </Select>
             </Field>
             {entry.showType ? (
-              <Field label="Line of business" htmlFor="inv-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+              <Field label={labelOf(INVOICE_FIELDS, "businessType")} htmlFor="inv-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
                 <Select id="inv-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
                   {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
                   {entry.typeChoices.map((t) => (
@@ -467,7 +468,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 {entry.differsText}
               </Alert>
             )}
-            <Field label="Invoice date" htmlFor="inv-date" error={errors.invoiceDate}>
+            <Field label={labelOf(INVOICE_FIELDS, "invoiceDate")} htmlFor="inv-date" error={errors.invoiceDate}>
               <Input
                 id="inv-date"
                 type="date"
@@ -484,7 +485,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               />
             </Field>
             <Field
-              label="Due date"
+              label={labelOf(INVOICE_FIELDS, "dueDate")}
               htmlFor="inv-due"
               error={errors.dueDate}
               hint={!dueTouched && customer?.creditDays ? `${customer.creditDays} days of credit.` : undefined}
@@ -706,10 +707,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <Card>
-          <CardHeader title="Notes" description="Printed on the invoice: delivery details, bank account for payment, terms." />
+          <CardHeader title={labelOf(INVOICE_FIELDS, "notes")} description="Printed on the invoice: delivery details, bank account for payment, terms." />
           <CardBody>
             <Textarea
-              aria-label="Notes"
+              aria-label={labelOf(INVOICE_FIELDS, "notes")}
               rows={5}
               maxLength={1000}
               value={notes}
