@@ -223,6 +223,8 @@ jobs:
           ../scripts/ci/require-ran.sh f43.log TestF43POSNumbersLive
           go test -count=1 -v -run '^TestF45LedgerStockReconcile$' ./cmd/api/ | tee f45.log
           ../scripts/ci/require-ran.sh f45.log TestF45LedgerStockReconcile
+          go test -count=1 -v -run '^TestOpeningToYearCloseCycle$' ./cmd/api/ | tee uatcycle.log
+          ../scripts/ci/require-ran.sh uatcycle.log TestOpeningToYearCloseCycle
       - name: India geography fields and import on PostgreSQL 17 (GEO-01; must not skip)
         env:
           SPJ_REQUIRE_DB_TESTS: "1"
