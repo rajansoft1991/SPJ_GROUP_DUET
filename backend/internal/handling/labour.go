@@ -121,9 +121,14 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 		made = append(made, number)
 	}
 
+	// Carrying goods whose transport is exempt (the contract says) is exempt for the hired GTA too.
+	var exemptGoods bool
+	if err := tx.QueryRow(q.ctx, `SELECT c.transport_exempt FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id WHERE j.id = $1`, job).Scan(&exemptGoods); err != nil {
+		return nil, err
+	}
 	// Truck hire: one bill for each local transporter, or each truck hired direct; a line a truck.
 	rows, err = tx.Query(q.ctx, `
-		SELECT COALESCE(v.transporter_id, v.id), v.kind = 'transporter', COALESCE(t.supplier_id, v.supplier_id), COALESCE(t.code, v.vehicle_no),
+		SELECT COALESCE(v.transporter_id, v.id), v.kind = 'transporter', COALESCE(t.supplier_id, v.supplier_id), COALESCE(t.code, v.vehicle_no), COALESCE(t.gst_mode, 'none'),
 		       l.truck_no, COALESCE(l.challan_no, ''), l.hire_basis, (l.hire_rate * 100)::bigint,
 		       (CASE l.hire_basis WHEN 'MT' THEN COALESCE(l.received_qty, l.quantity) WHEN 'BAG' THEN COALESCE(l.received_bags, l.bags) ELSE 1 END * 1000)::bigint,
 		       CASE WHEN l.received_qty < l.quantity THEN ', short ' || trim_scale(l.quantity - l.received_qty) || ' MT in transit' ELSE '' END
@@ -135,7 +140,7 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 	type hireBill struct {
 		transporter bool
 		supplier    uuid.UUID
-		name        string
+		name, gst   string
 		lines       []expenseLine
 	}
 	hires := map[uuid.UUID]*hireBill{}
@@ -143,14 +148,17 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 	for rows.Next() {
 		var pid, sup uuid.UUID
 		var isT bool
-		var name, truck, challan, basis, short string
+		var name, gst, truck, challan, basis, short string
 		var rate, qty int64
-		if err := rows.Scan(&pid, &isT, &sup, &name, &truck, &challan, &basis, &rate, &qty, &short); err != nil {
+		if err := rows.Scan(&pid, &isT, &sup, &name, &gst, &truck, &challan, &basis, &rate, &qty, &short); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if hires[pid] == nil {
-			hires[pid] = &hireBill{transporter: isT, supplier: sup, name: name}
+			if exemptGoods {
+				gst = "none"
+			}
+			hires[pid] = &hireBill{transporter: isT, supplier: sup, name: name, gst: gst}
 			order = append(order, pid)
 		}
 		hires[pid].lines = append(hires[pid].lines, expenseLine{desc: fmt.Sprintf("Truck hire %s, challan %s, rake %d%s", truck, challan, no, short), qty: qty, rate: rate, unitText: basis})
@@ -179,8 +187,17 @@ func postRakeExpenses(q *req, tx pgx.Tx, job uuid.UUID) ([]string, error) {
 		if c := countBills(q, tx, `SELECT count(*) FROM handling_hire_bills WHERE job_id = $1 AND COALESCE(transporter_id, vehicle_id) = $2`, job, pid); c > 0 {
 			entry = fmt.Sprintf("%s-%d", entry, c+1)
 		}
+		notes := fmt.Sprintf("Truck hire for rake %d (RR %s)", no, rr)
+		switch {
+		case hb.gst == "rcm":
+			notes += ". GTA service received: GST at 5% paid by us under reverse charge."
+		case hb.gst == "none" && exemptGoods:
+			notes += ". Transport of goods exempt from GST: no tax."
+		case hb.gst == "none":
+			notes += ". Not a goods transport agency: no GST."
+		}
 		bill, number, total, err := postExpenseBill(q, tx, ResLabour, expenseBill{branch: branch, supplier: hb.supplier, day: day, key: entryKey("hire", id),
-			supplierRef: entry, reference: "RR " + rr, notes: fmt.Sprintf("Truck hire for rake %d (RR %s)", no, rr), lines: hb.lines})
+			supplierRef: entry, reference: "RR " + rr, notes: notes, lines: hb.lines, gst: hb.gst})
 		if err != nil {
 			return nil, err
 		}

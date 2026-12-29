@@ -57,6 +57,7 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Leader    *string   `json:"leader"`
 		Headcount int       `json:"headcount"`
 		Active    bool      `json:"active"`
+		PAN       *string   `json:"pan"`
 	}
 	type rate struct {
 		ServiceID  uuid.UUID `json:"serviceId"`
@@ -104,6 +105,9 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Phone  *string   `json:"phone"`
 		Party  string    `json:"party"`
 		Active bool      `json:"active"`
+		PAN    *string   `json:"pan"`
+		GST    string    `json:"gstMode"`
+		TDSOn  *string   `json:"tdsDeclaredOn"`
 	}
 	type truckRate struct {
 		ID          uuid.UUID  `json:"id"`
@@ -177,14 +181,14 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT g.id, g.code, g.name, g.gang_type_id, t.name, sp.code || ' ' || sp.name, g.leader, g.headcount, g.is_active
+		rows, err = tx.Query(q.ctx, `SELECT g.id, g.code, g.name, g.gang_type_id, t.name, sp.code || ' ' || sp.name, g.leader, g.headcount, g.is_active, g.pan
 			FROM handling_gangs g JOIN handling_gang_types t ON t.id = g.gang_type_id JOIN suppliers sp ON sp.id = g.supplier_id WHERE g.branch_id = $1 ORDER BY g.code`, branch)
 		if err != nil {
 			return err
 		}
 		gangs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (gang, error) {
 			var x gang
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TypeID, &x.Type, &x.Party, &x.Leader, &x.Headcount, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.TypeID, &x.Type, &x.Party, &x.Leader, &x.Headcount, &x.Active, &x.PAN)
 		})
 		if err != nil {
 			return err
@@ -240,13 +244,13 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.phone, sp.code || ' ' || sp.name, t.is_active FROM handling_transporters t JOIN suppliers sp ON sp.id = t.supplier_id WHERE t.branch_id = $1 ORDER BY t.code`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT t.id, t.code, t.name, t.phone, sp.code || ' ' || sp.name, t.is_active, t.pan, t.gst_mode, t.tds_declared_on::text FROM handling_transporters t JOIN suppliers sp ON sp.id = t.supplier_id WHERE t.branch_id = $1 ORDER BY t.code`, branch)
 		if err != nil {
 			return err
 		}
 		transporters, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (transporter, error) {
 			var x transporter
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Phone, &x.Party, &x.Active)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Phone, &x.Party, &x.Active, &x.PAN, &x.GST, &x.TDSOn)
 		})
 		if err != nil {
 			return err
@@ -444,8 +448,8 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, Code, Name, Leader, GangTypeID, SupplierID string
-		Headcount                                            int
+		BranchID, Code, Name, Leader, GangTypeID, SupplierID, PAN string
+		Headcount                                                 int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -479,6 +483,7 @@ func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f["supplierId"] = "Choose the gang's party ledger (a supplier): its wage bills are owed there."
 	}
+	pan := readPAN(in.PAN, f)
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -493,8 +498,8 @@ func (h *Handler) createGang(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_gangs (id, company_id, branch_id, code, name, gang_type_id, supplier_id, leader, headcount, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			id, q.company, branch, code, name, gtype, sup, leader, in.Headcount, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_gangs (id, company_id, branch_id, code, name, gang_type_id, supplier_id, leader, headcount, created_by, pan) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			id, q.company, branch, code, name, gtype, sup, leader, in.Headcount, q.p.UserID, pan); err != nil {
 			return err
 		}
 		q.audit(tx, "gang_created", "handling_gang", id.String(), map[string]any{"code": code})

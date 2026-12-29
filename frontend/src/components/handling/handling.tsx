@@ -32,11 +32,11 @@ type Setup = {
   services: { id: string; code: string; name: string; kind: string; itemId: string; item: string; sac: string; gstRate: string; active: boolean }[];
   sites: Site[];
   gangTypes: { id: string; code: string; name: string; active: boolean }[];
-  gangs: { id: string; code: string; name: string; gangTypeId: string; gangType: string; party: string; leader: string | null; headcount: number; active: boolean }[];
+  gangs: { id: string; code: string; name: string; gangTypeId: string; gangType: string; party: string; leader: string | null; headcount: number; active: boolean; pan?: string | null }[];
   labourRates: { id: string; gangTypeId: string; gangType: string; operation: string; siteId: string | null; site: string; basis: string; rate: string; validFrom: string }[];
   vehicles: { id: string; vehicleNo: string; kind: string; owner: string | null; capacity: string | null; active: boolean; transporter: string | null; transporterId: string | null; party: string | null;
     insuranceUpto?: string | null; fitnessUpto?: string | null; permitUpto?: string | null; pucUpto?: string | null }[];
-  transporters: { id: string; code: string; name: string; phone: string | null; party: string; active: boolean }[];
+  transporters: { id: string; code: string; name: string; phone: string | null; party: string; active: boolean; pan?: string | null; gstMode?: string; tdsDeclaredOn?: string | null }[];
   truckRates: { id: string; distanceId: string; route: string; transporterId: string | null; transporter: string; basis: string; rate: string; validFrom: string }[];
   suppliers: Opt[];
   serviceItems: Opt[];
@@ -110,6 +110,9 @@ const EWAY_FIELDS: FormField[] = [
 function DemoDefaults() {
   return <p className="mb-2 rounded border border-dashed px-2 py-1 text-xs text-muted-foreground" data-demo-defaults>Demo defaults: the GST rate, GTA reverse charge and the exemption options here are Duet&apos;s assumptions for the demo, not an approval for production. Confirm them with your tax adviser before live use.</p>;
 }
+
+/** GST on a transporter's hire (a demo default list; see DemoDefaults). */
+const GST_MODE: Record<string, string> = { none: "Not a GTA: no GST", rcm: "GTA, GST 5% paid by us (reverse charge)", forward: "GTA charging GST on its bill" };
 
 function NoAccess() {
   return <Card className="mx-auto mt-10 max-w-lg"><EmptyState icon={<Lock />} title="No access">H&T is off here, or you have no right to view it.</EmptyState></Card>;
@@ -235,13 +238,13 @@ export function HandlingSetupView() {
               <Card className="p-3" id="gangs" data-master="gangs">
                 <h2 className="mb-2 font-medium">Labour gangs</h2>
                 {d.gangs.length === 0 ? <p className="text-sm text-muted-foreground">No gang yet.</p> : d.gangs.map((g) => (
-                  <div key={g.id} className="text-sm" data-gang={g.code}><code>{g.code}</code> · {g.name} · {g.gangType} · {g.headcount} people{g.leader ? ` · ${g.leader}` : ""} · ledger {g.party}<ActiveToggle kind="gangs" id={g.id} active={g.active} edit={change} /></div>
+                  <div key={g.id} className="text-sm" data-gang={g.code}><code>{g.code}</code> · {g.name} · {g.gangType} · {g.headcount} people{g.leader ? ` · ${g.leader}` : ""}{g.pan ? ` · PAN ${g.pan}` : " · no PAN"} · ledger {g.party}<ActiveToggle kind="gangs" id={g.id} active={g.active} edit={change} /></div>
                 ))}
                 {edit && <QuickForm id="hs-gang" button="Add gang" extra={{ branchId: branch }} submit={post("gangs")} onDone={refresh} fields={[
                   { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" },
                   { name: "gangTypeId", label: "Group type", type: "select", options: d.gangTypes.filter((t) => t.active).map((t) => ({ value: t.id, label: t.name })) },
                   { name: "supplierId", label: "Party ledger (wages billed to)", type: "select", options: d.suppliers.map((x) => ({ value: x.id, label: x.name })) },
-                  { name: "leader", label: "Leader (sardar)" }, { name: "headcount", label: "Headcount", type: "number", int: true },
+                  { name: "leader", label: "Leader (sardar)" }, { name: "headcount", label: "Headcount", type: "number", int: true }, { name: "pan", label: "Sardar's PAN (for TDS)", upper: true },
                 ]} />}
               </Card>
               <Card className="p-3" id="labour-charges" data-master="labour-charges">
@@ -267,11 +270,13 @@ export function HandlingSetupView() {
                 <h2 className="mb-2 font-medium">Transporters</h2>
                 <p className="mb-2 text-xs text-muted-foreground">Local transporters who give trucks at the rake point. Our own trucks need no transporter; a truck hired straight from its owner is a Direct vehicle.</p>
                 {d.transporters.length === 0 ? <p className="text-sm text-muted-foreground">No transporter yet.</p> : d.transporters.map((x) => (
-                  <div key={x.id} className="text-sm" data-transporter={x.code}><code>{x.code}</code> · {x.name}{x.phone ? ` · ${x.phone}` : ""} · ledger {x.party}<ActiveToggle kind="transporters" id={x.id} active={x.active} edit={change} /></div>
+                  <div key={x.id} className="text-sm" data-transporter={x.code}><code>{x.code}</code> · {x.name}{x.phone ? ` · ${x.phone}` : ""} · {GST_MODE[x.gstMode ?? "none"]}{x.pan ? ` · PAN ${x.pan}` : " · no PAN"}{x.tdsDeclaredOn ? ` · 194C(6) declaration ${dmy(x.tdsDeclaredOn)}` : ""} · ledger {x.party}<ActiveToggle kind="transporters" id={x.id} active={x.active} edit={change} /></div>
                 ))}
                 {edit && <QuickForm id="hs-tr" button="Add transporter" extra={{ branchId: branch }} submit={post("transporters")} onDone={refresh} fields={[
                   { name: "code", label: "Code", upper: true }, { name: "name", label: "Name" }, { name: "phone", label: "Phone" },
                   { name: "supplierId", label: "Party ledger (hire billed to)", type: "select", options: d.suppliers.map((x) => ({ value: x.id, label: x.name })) },
+                  { name: "gstMode", label: "GST on its hire", type: "select", options: Object.entries(GST_MODE).map(([value, label]) => ({ value, label })) },
+                  { name: "pan", label: "PAN (for TDS)", upper: true }, { name: "tdsDeclaredOn", label: "194C(6) declaration (10 trucks or fewer) on", type: "date" },
                 ]} />}
               </Card>
               <Card className="p-3" id="vehicles" data-master="vehicles">
@@ -485,7 +490,7 @@ function BranchSettings({ setup: d, branch, edit }: { setup: Setup; branch: stri
 
 // ---------- Rakes ----------
 
-type JobRow = { id: string; no: number; rrNo: string; customer: string; site: string; goods: string; wagons: number; rrQty: string; unloaded: string; placedAt: string; status: string; invoiceNo: string | null };
+type JobRow = { id: string; no: number; rrNo: string; customer: string; site: string; goods: string; wagons: number; rrQty: string; unloaded: string; placedAt: string; status: string; invoiceNo: string | null; billBy?: string | null };
 
 const STATUS_TONE: Record<string, "primary" | "success" | "warning" | "neutral"> = { open: "primary", closed: "warning", billed: "success", cancelled: "neutral" };
 
@@ -516,13 +521,14 @@ export function HandlingRakesView({ mode = "work" }: { mode?: "work" | "bill" })
         {(d) => (
           <Card className="overflow-x-auto">
             <Table>
-              <THead><tr><TH>Rake</TH><TH>RR no</TH><TH>Vendor</TH><TH>Rake point</TH><TH>Goods</TH><TH>Wagons</TH><TH>RR MT</TH><TH>Unloaded MT</TH><TH>Placed</TH><TH>Status</TH><TH>Invoice</TH></tr></THead>
+              <THead><tr><TH>Rake</TH><TH>RR no</TH><TH>Vendor</TH><TH>Rake point</TH><TH>Goods</TH><TH>Wagons</TH><TH>RR MT</TH><TH>Unloaded MT</TH><TH>Placed</TH><TH>Status</TH><TH>Invoice</TH><TH>Bill by</TH></tr></THead>
               <tbody>
-                {d.jobs.length === 0 ? <TR><TD colSpan={11} className="text-muted-foreground">No rake here.</TD></TR> : d.jobs.map((j) => (
+                {d.jobs.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">No rake here.</TD></TR> : d.jobs.map((j) => (
                   <TR key={j.id} data-rake={j.rrNo}>
                     <TD><Link className="underline" href={href(`handling/rakes/${j.id}`)}>{j.no}</Link></TD><TD>{j.rrNo}</TD><TD>{j.customer}</TD><TD>{j.site}</TD><TD>{j.goods}</TD>
                     <TD className="tabular-nums">{j.wagons}</TD><TD className="tabular-nums">{j.rrQty}</TD><TD className="tabular-nums">{j.unloaded}</TD><TD>{showTime(j.placedAt)}</TD>
                     <TD><Badge tone={STATUS_TONE[j.status]}>{j.status}</Badge></TD><TD>{j.invoiceNo ?? "—"}</TD>
+                    <TD>{j.billBy ? <span className={j.billBy < today() ? "font-medium text-destructive" : ""}>{dmy(j.billBy)}{j.billBy < today() ? " (late)" : ""}</span> : "—"}</TD>
                   </TR>
                 ))}
               </tbody>
@@ -961,7 +967,7 @@ export function HandlingCustodyView() {
                   { name: "customerId", label: "Vendor", type: "select", options: [...new Map(d.godowns.map((g) => [g.customerId, g.vendor])).entries()].map(([value, label]) => ({ value, label })) },
                   { name: "goods", label: "Goods", type: "select", options: [...new Set(d.godowns.map((g) => g.goods))].map((g) => ({ value: g, label: g })) },
                   { name: "issueDate", label: "Date", type: "date", initial: today() }, { name: "quantity", label: "MT" }, { name: "bags", label: "Bags", type: "number", int: true },
-                  { name: "truckNo", label: "Truck no", upper: true }, { name: "party", label: "To party" }, { name: "vendorOrder", label: "Vendor's order / DO no" },
+                  { name: "truckNo", label: "Truck no", upper: true }, { name: "party", label: "To party" }, { name: "vendorOrder", label: "Vendor's DO no (required)" },
                   { name: "consigneeGstin", label: "Party's GSTIN", upper: true }, ...EWAY_FIELDS,
                 ]} />
               )}
@@ -1183,7 +1189,7 @@ export function HandlingWagesView() {
 
 // ---------- Reports ----------
 
-type ReportPart = "register" | "vendors" | "gangs" | "turnaround" | "vehicles" | "vouchers" | "railway" | "profit" | "custody";
+type ReportPart = "register" | "vendors" | "gangs" | "turnaround" | "vehicles" | "vouchers" | "railway" | "profit" | "custody" | "tds";
 const REPORTS: Record<ReportPart, { title: string; description: string; path: string; resource: string; cols: [string, string][] }> = {
   register: { title: "Rake register", path: "reports/jobs", resource: "handling.job", description: "Each rake by placed date: RR and unloaded quantity, Direct and Indirect, shortage, transport and where the goods went, with its bill.",
     cols: [["no", "Rake"], ["rrNo", "RR no"], ["placed", "Placed"], ["vendor", "Vendor"], ["goods", "Goods"], ["wagons", "Wagons"], ["rrQty", "RR MT"], ["direct", "Direct"], ["indirect", "Indirect"], ["shortage", "Short"], ["transport", "Transport MT"], ["toGodown", "To custody"], ["toParty", "To party"], ["damagedBags", "Damaged bags"], ["transitShort", "Short in transit"], ["status", "Status"], ["invoiceNo", "Invoice"], ["billed", "Billed ₹"]] },
@@ -1200,7 +1206,9 @@ const REPORTS: Record<ReportPart, { title: string; description: string; path: st
   profit: { title: "Rake profit", path: "reports/profit", resource: "handling.bill", description: "Each rake: billed before GST less gang wages, truck hire, railway charges and other costs.",
     cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["status", "Status"], ["billed", "Billed ₹"], ["labour", "Gangs ₹"], ["hire", "Truck hire ₹"], ["railway", "Railway ₹"], ["other", "Other ₹"], ["profit", "Margin ₹"]] },
   custody: { title: "Custody statement", path: "reports/custody", resource: "handling.job", description: "Each vendor's goods by warehouse or godown: opening, received, delivered and closing in MT.",
-    cols: [["vendor", "Vendor"], ["godown", "Warehouse / godown"], ["goods", "Goods"], ["opening", "Opening"], ["in", "Received"], ["out", "Delivered"], ["closing", "Closing"], ["closingBags", "Bags held"]] },
+    cols: [["vendor", "Vendor"], ["godown", "Warehouse / godown"], ["goods", "Goods"], ["opening", "Opening"], ["in", "Received"], ["out", "Delivered"], ["closing", "Closing"], ["closingBags", "Bags held"], ["inTransit", "In transit"]] },
+  tds: { title: "TDS 194C guide", path: "reports/tds", resource: "handling.labour", description: "What H&T billed each gang, truck owner, transporter and contractor in the period (choose the financial year), with the section 194C rate by PAN and whether the Rs 30,000 bill or Rs 1,00,000 year limit is passed. A guide for Finance payments; railway charges are left out.",
+    cols: [["party", "Party"], ["pan", "PAN"], ["bills", "Bills"], ["total", "Billed ₹ (before GST)"], ["largest", "Largest bill ₹"], ["basis", "Basis"], ["rate", "Rate %"], ["tds", "TDS guide ₹"], ["declaredOn", "Declaration"]] },
   railway: { title: "Railway charges", path: "reports/railway", resource: "handling.job", description: "Demurrage and wharfage paid to the railway by rake (not billed to vendors).",
     cols: [["no", "Rake"], ["rrNo", "RR no"], ["vendor", "Vendor"], ["demurrage", "Demurrage ₹"], ["wharfage", "Wharfage ₹"], ["total", "Total ₹"]] },
 };

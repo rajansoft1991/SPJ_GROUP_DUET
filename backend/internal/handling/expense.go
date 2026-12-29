@@ -40,6 +40,9 @@ type expenseBill struct {
 	supplierRef      string    // shown as the party's bill number: the H&T entry number
 	reference, notes string
 	lines            []expenseLine
+	// gst: "" or "forward" uses the expense item's GST rate; "none" charges none; "rcm" is a GTA's
+	// service under reverse charge: 5%, recorded on the bill and paid by us, not owed to the party.
+	gst string
 }
 
 // postExpenseBill posts the bill and answers its id, number and total.
@@ -121,6 +124,12 @@ func postExpenseBill(q *req, tx pgx.Tx, res string, b expenseBill) (uuid.UUID, s
 		if len([]rune(ln.desc)) > 200 {
 			ln.desc = string([]rune(ln.desc)[:200])
 		}
+		switch b.gst {
+		case "none":
+			ln.gst = 0
+		case "rcm":
+			ln.gst = 500
+		}
 		ln.l = tax.ComputeLineOn(b.day, x.qty, x.rate, 0, ln.gst, intra)
 		tl = append(tl, ln.l)
 		lines = append(lines, ln)
@@ -128,17 +137,18 @@ func postExpenseBill(q *req, tx pgx.Tx, res string, b expenseBill) (uuid.UUID, s
 	if len(lines) == 0 {
 		return uuid.Nil, "", 0, problem(http.StatusConflict, "nothing_to_post", "There is nothing to bill.")
 	}
-	t := tax.ComputeTotals(tl)
+	rc := b.gst == "rcm"
+	t := tax.ComputeTotalsRC(tl, rc)
 	fy := tax.FiscalYear(b.day, startMonth)
 	id := uuid.Must(uuid.NewV7())
 	if _, err := tx.Exec(q.ctx, `
 		INSERT INTO purchase_bills (id, company_id, branch_id, business_type_id, bill_date, supplier_id, supplier, supplier_invoice_no, supplier_invoice_date,
 		       supplier_invoice_fy, due_date, place_of_supply, supply_type, reverse_charge, reference, notes, subtotal, cgst, sgst, igst, round_off, total,
 		       idempotency_key, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $5, $9, $10, $11, $12, false, NULLIF($13, ''), NULLIF($14, ''), $15::numeric, $16::numeric, $17::numeric,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $5, $9, $10, $11, $12, $23, NULLIF($13, ''), NULLIF($14, ''), $15::numeric, $16::numeric, $17::numeric,
 		        $18::numeric, $19::numeric, $20::numeric, $21, $22)`,
 		id, q.company, b.branch, typ, b.day, b.supplier, snapshot, b.supplierRef, fy, b.day.AddDate(0, 0, s.creditDays), pos, supply(intra), b.reference, b.notes,
-		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), b.key, q.p.UserID); err != nil {
+		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), b.key, q.p.UserID, rc); err != nil {
 		return uuid.Nil, "", 0, err
 	}
 	for n, x := range lines {

@@ -31,7 +31,7 @@ describe("H&T menus", () => {
     const menu = m.businessMenu(p, { branchId: "b-pl" });
     const ops = m.navSections(menu).find((s) => s.id === "operations")!;
     expect(ops.groups.map((g) => g.title)).toEqual(["Rake Handling", "Custody & Delivery", "H&T Billing", "Gang & Truck Bills", "H&T reports"]);
-    expect(ops.groups.find((g) => g.title === "H&T reports")!.items.map((i) => i.title)).toEqual(["Rake register", "Vendor billing", "Gang report", "Rake turnaround", "Vehicle trips", "Rake profit", "Custody statement", "Railway charges", "H&T vouchers"]);
+    expect(ops.groups.find((g) => g.title === "H&T reports")!.items.map((i) => i.title)).toEqual(["Rake register", "Vendor billing", "Gang report", "Rake turnaround", "Vehicle trips", "Rake profit", "Custody statement", "TDS 194C guide", "Railway charges", "H&T vouchers"]);
     expect(ops.groups.flatMap((g) => g.items.map((i) => i.key))).not.toContain("handling.setup");
     expect(m.navSections(menu).find((s) => s.id === "setup")!.groups.flatMap((g) => g.items.map((i) => i.key))).toContain("handling.setup");
     expect(m.MODULE_MASTERS.map((x) => x.module)).toContain("handling");

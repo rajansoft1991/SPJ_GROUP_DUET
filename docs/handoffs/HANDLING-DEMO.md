@@ -79,6 +79,8 @@ Screen checks for the sixth batch (all synthetic):
 2. On rake 2, enter a receipt without "Signed by" or without bags: refused; with both, the cement is held and can be delivered.
 3. Deliver Urea from WH1 without bags: refused ("held by the bag"); with more bags than held: refused.
 4. Add a truck with no goods value and no reason: refused; pick a reason from the e-way bill list instead, or give the value (above ₹50,000 the e-way bill number is needed); reuse an e-way bill number: refused.
+6. Gang and truck bills: the local transporter LT1 is a GTA under reverse charge: its ₹6,000 hire bill carries ₹300 GST payable by us; the transporter is owed ₹6,000. Reports > TDS 194C guide shows each party's total and rate (LT1 nil: its 194C(6) declaration).
+7. Rakes to bill: a closed rake shows "Bill by", 30 days from closing.
 5. Purchase > bills: cancel a gang or truck bill made by H&T: refused with the H&T screen to use; cancel it in Gang and truck bills: the rake profit and the party's payable follow.
 
 ## 5. Proof
@@ -100,5 +102,6 @@ Screen checks for the sixth batch (all synthetic):
 
 - C-EXP-1: purchase bill lines post to one Purchase expenses account; a separate expense ledger per item (labour, truck hire, demurrage, wharfage) needs Common.
 - C-HOLD-2 (handoff in HANDLING-ANALYSIS.md section 7): the demo adds a purchase-bill cancel guard (modguard.PurchaseBill, called first in Purchase's cancel) so Common names the H&T screen; Cursor to take the hook into Common properly.
+- C-TDS-1: Finance receipts have no TDS field for tax a vendor deducts from our bills.
 - C-RCM-1: sales invoices have no reverse-charge flag; the RCM transport bill uses GST 0 and a note.
 - Payments use Common Finance > Payments; no H&T payment screen.

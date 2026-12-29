@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-738 routes are registered under /api/v1; 21 are in the contract. 57 frontend call sites name a path whose module could not be worked out and are not checked.
+739 routes are registered under /api/v1; 21 are in the contract. 57 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 59 | 0 | 27 |
+| c/handling | 60 | 0 | 27 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -227,6 +227,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/handling/reports/jobs` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/profit` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/railway` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/handling/reports/tds` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/turnaround` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/vehicles` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/reports/vouchers` | mfa-ready | company | yes | not yet | none found |

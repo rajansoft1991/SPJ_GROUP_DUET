@@ -635,6 +635,9 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 		Status     string     `json:"status"`
 		InvoiceID  *uuid.UUID `json:"invoiceId"`
 		InvoiceNo  *string    `json:"invoiceNo"`
+		// A closed rake not yet billed: the tax invoice is due within 30 days of the service (Rule 47
+		// of the CGST Rules), counted here from closing.
+		BillBy *string `json:"billBy"`
 	}
 	out := []row{}
 	err = h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
@@ -646,7 +649,8 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM handling_wagons WHERE job_id = j.id)::int,
 			       COALESCE((SELECT trim_scale(sum(rr_qty)) FROM handling_wagons WHERE job_id = j.id), 0)::text,
 			       COALESCE((SELECT trim_scale(sum(quantity)) FROM handling_unloads WHERE job_id = j.id), 0)::text,
-			       j.placed_at, j.released_at, j.status, j.invoice_id, i.invoice_no
+			       j.placed_at, j.released_at, j.status, j.invoice_id, i.invoice_no,
+			       CASE WHEN j.status = 'closed' AND j.invoice_id IS NULL THEN ((j.closed_at AT TIME ZONE 'Asia/Kolkata')::date + 30)::text END
 			  FROM handling_jobs j JOIN handling_contracts c ON c.id = j.contract_id JOIN customers cu ON cu.id = c.customer_id
 			  JOIN handling_sites s ON s.id = j.site_id LEFT JOIN sales_invoices i ON i.id = j.invoice_id
 			 WHERE j.branch_id = $1 AND ($2 = '' OR j.status = $2)
@@ -656,7 +660,7 @@ func (h *Handler) listJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Customer, &x.Site, &x.Goods, &x.Wagons, &x.RRQty, &x.Unloaded, &x.PlacedAt, &x.ReleasedAt, &x.Status, &x.InvoiceID, &x.InvoiceNo)
+			return x, r.Scan(&x.ID, &x.No, &x.RRNo, &x.Customer, &x.Site, &x.Goods, &x.Wagons, &x.RRQty, &x.Unloaded, &x.PlacedAt, &x.ReleasedAt, &x.Status, &x.InvoiceID, &x.InvoiceNo, &x.BillBy)
 		})
 		return err
 	})

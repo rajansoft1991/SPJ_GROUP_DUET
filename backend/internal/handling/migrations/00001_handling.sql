@@ -80,6 +80,8 @@ CREATE TABLE handling_gangs (
   supplier_id uuid NOT NULL REFERENCES suppliers(id),
   leader      text CHECK (leader IS NULL OR char_length(btrim(leader)) BETWEEN 1 AND 80),
   headcount   int NOT NULL DEFAULT 0 CHECK (headcount BETWEEN 0 AND 500),
+  -- The party's PAN, for TDS under section 194C on what we pay (none: 20% under section 206AA).
+  pan         text CHECK (pan IS NULL OR pan ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -121,6 +123,14 @@ CREATE TABLE handling_transporters (
   name        text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 80),
   phone       text CHECK (phone IS NULL OR char_length(btrim(phone)) BETWEEN 5 AND 20),
   supplier_id uuid NOT NULL REFERENCES suppliers(id),
+  -- The party's PAN, for TDS under section 194C on what we pay (none: 20% under section 206AA).
+  pan         text CHECK (pan IS NULL OR pan ~ '^[A-Z]{5}[0-9]{4}[A-Z]$'),
+  -- GST on its hire: 'none' (not a goods transport agency: no GST), 'rcm' (a GTA not charging GST: we
+  -- pay 5% under reverse charge as a registered recipient), 'forward' (a GTA charging GST on its bill).
+  gst_mode    text NOT NULL DEFAULT 'none' CHECK (gst_mode IN ('none', 'rcm', 'forward')),
+  -- Its declaration under section 194C(6) that it owns ten goods carriages or fewer: no TDS, with its PAN.
+  tds_declared_on date,
+  CHECK (tds_declared_on IS NULL OR pan IS NOT NULL),
   is_active   boolean NOT NULL DEFAULT true,
   created_by  uuid REFERENCES users(id),
   created_at  timestamptz NOT NULL DEFAULT now(),
@@ -548,7 +558,7 @@ CREATE TABLE handling_godown_issues (
   bags         int CHECK (bags IS NULL OR bags > 0),
   truck_no     text NOT NULL CHECK (char_length(btrim(truck_no)) BETWEEN 1 AND 20),
   party        text NOT NULL CHECK (char_length(btrim(party)) BETWEEN 1 AND 80),
-  vendor_order text CHECK (vendor_order IS NULL OR char_length(btrim(vendor_order)) BETWEEN 1 AND 40),
+  vendor_order text NOT NULL CHECK (char_length(btrim(vendor_order)) BETWEEN 1 AND 40),  -- the vendor's delivery order: we release only on it
   goods_value  numeric(16,2) CHECK (goods_value IS NULL OR goods_value > 0),
   eway_bill_no text CHECK (eway_bill_no IS NULL OR eway_bill_no ~ '^[0-9]{12}$'),
   consignee_gstin text CHECK (consignee_gstin IS NULL OR consignee_gstin ~ '^[0-9]{2}[A-Z0-9]{13}$'),

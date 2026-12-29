@@ -2,6 +2,7 @@ package handling
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -348,7 +349,7 @@ func (h *Handler) setActive(w http.ResponseWriter, r *http.Request) {
 // createTransporter adds a local transporter who provides trucks at the rake point, with its party
 // ledger. Its hire comes from the Truck Rate Master.
 func (h *Handler) createTransporter(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, Code, Name, Phone, SupplierID string }
+	var in struct{ BranchID, Code, Name, Phone, SupplierID, PAN, GSTMode, TDSDeclaredOn string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -357,6 +358,25 @@ func (h *Handler) createTransporter(w http.ResponseWriter, r *http.Request) {
 	branch, err := uuid.Parse(in.BranchID)
 	if err != nil || !q.branchAllowed(ResSetup, authz.Create, branch) {
 		f["branchId"] = "Choose a branch where you may set up H&T."
+	}
+	pan := readPAN(in.PAN, f)
+	mode := in.GSTMode
+	if mode == "" {
+		mode = "none"
+	}
+	if mode != "none" && mode != "rcm" && mode != "forward" {
+		f["gstMode"] = "Choose: not a goods transport agency, a GTA under reverse charge, or a GTA charging GST."
+	}
+	var declared *time.Time
+	if strings.TrimSpace(in.TDSDeclaredOn) != "" {
+		d, err := time.Parse("2006-01-02", in.TDSDeclaredOn)
+		if err != nil || d.After(istDate(time.Now())) {
+			f["tdsDeclaredOn"] = "Give the date of its declaration; not in the future."
+		}
+		declared = &d
+		if pan == nil {
+			f["pan"] = "The section 194C(6) declaration holds only with the transporter's PAN."
+		}
 	}
 	code := strings.ToUpper(strings.TrimSpace(in.Code))
 	if !codePattern.MatchString(code) {
@@ -380,8 +400,8 @@ func (h *Handler) createTransporter(w http.ResponseWriter, r *http.Request) {
 		if err := checkSupplier(q, tx, sup, "supplierId"); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_transporters (company_id, branch_id, code, name, phone, supplier_id, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, q.company, branch, code, name, phone, sup, q.p.UserID).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_transporters (company_id, branch_id, code, name, phone, supplier_id, created_by, pan, gst_mode, tds_declared_on)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`, q.company, branch, code, name, phone, sup, q.p.UserID, pan, mode, declared).Scan(&id); err != nil {
 			return err
 		}
 		q.audit(tx, "transporter_created", "handling_transporter", id.String(), map[string]any{"code": code, "supplier": sup})
@@ -393,6 +413,20 @@ func (h *Handler) createTransporter(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
 }
+
+// readPAN reads an optional PAN.
+func readPAN(s string, f fieldErrors) *string {
+	p := strings.ToUpper(strings.TrimSpace(s))
+	if p == "" {
+		return nil
+	}
+	if !panRe.MatchString(p) {
+		f["pan"] = "A PAN has 5 letters, 4 digits and a letter."
+	}
+	return &p
+}
+
+var panRe = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]$`)
 
 // checkSupplier refuses a party ledger that is not an active supplier of the company.
 func checkSupplier(q *req, tx pgx.Tx, id uuid.UUID, field string) error {

@@ -121,7 +121,22 @@ Handoff for Cursor (Common, shared code; built only on the local demo branch):
 
 Duet defaults in this batch (not Rajan's decisions): the e-way bill exemption list; a godown receipt needs who signed; a shift between godowns waits for its receipt like a truck; the custody lock is per vendor and branch.
 
-## 8. Out of this round (open points for Rajan)
+## 8. Seventh review (29 Dec): payables, timing and paperwork
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| W1 | Truck hire from a goods transport agency (GTA) that charges no GST is under reverse charge for a registered recipient, but our hire bills carried no tax. | Transporter master: GST on its hire (not a GTA: none; GTA under reverse charge; GTA charging GST). A reverse-charge hire bill is a Common purchase bill marked reverse charge, GST 5% recorded and credited to "GST payable under reverse charge"; the transporter is owed the hire alone. Hire for goods whose transport is exempt carries no GST. |
+| W2 | No help for TDS under section 194C on what we pay gangs, truck owners and transporters. | PAN on gangs and transporters, and the transporter's section 194C(6) declaration (10 trucks or fewer). New report "TDS 194C guide": each party's bills in the period, largest bill, rate by PAN (1%, 2%, 20% without PAN, nil with the declaration) and whether the Rs 30,000 bill or Rs 1,00,000 year limit is passed. Finance's payment keeps the TDS back as today. |
+| W3 | A closed rake could wait for its bill indefinitely; a tax invoice for a service is due within 30 days (Rule 47). | "Rakes to bill" shows "Bill by" (30 days from closing) and marks a late one. |
+| W4 | A truck reaching after its e-way bill ran out passed silently. | E-way bill validity is a day per 200 km or part (Rule 138(10)); a receipt after it needs a note of the extended or new e-way bill. |
+| W5 | Goods could leave custody without the vendor's delivery order. | The vendor's DO number is required on every delivery from custody. |
+| W6 | The custody statement left out goods on their way. | It shows "In transit" at the period's end beside the closing. |
+
+Common dependency: receipts in Finance have no TDS field, so TDS the vendor deducts from our bills (section 194C, seen in Form 26AS) cannot be recorded against the invoice yet (C-TDS-1).
+
+Duet defaults in this review: the GST mode list on transporters; the 194C rates and limits as the guide uses them; "Bill by" counted from closing.
+
+## 9. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

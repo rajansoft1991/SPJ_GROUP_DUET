@@ -87,7 +87,8 @@ func TestHandlingRake(t *testing.T) {
 	refuse(422, "rake point of the same branch", "POST", base+"/labour-rates", map[string]any{"branchId": br, "siteId": wh, "gangTypeId": unloadType, "operation": "direct", "basis": "MT", "rate": "1", "validFrom": today})
 	refuse(422, "a tonne (MT) or a bag", "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": unloadType, "operation": "direct", "basis": "TRIP", "rate": "1", "validFrom": today})
 	v1 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "jh02 ab 1234", "kind": "own", "capacity": "30"}), "id")
-	tr1 := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "supplierId": supTr}), "id")
+	tr1 := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "supplierId": supTr,
+		"pan": "AAAFT1234C", "gstMode": "rcm"}), "id")
 	v2 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "BR26G7777", "kind": "transporter", "transporterId": tr1}), "id")
 	refuse(422, "owner's party ledger", "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH03DR0001", "kind": "direct"})
 	v4 := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH03DR0001", "kind": "direct", "owner": "Synthetic owner", "supplierId": supOwner}), "id")
@@ -373,6 +374,36 @@ func TestHandlingRake(t *testing.T) {
 	if b1, b2, bt, bo := billOf("SG1"), billOf("SG2"), billOf("STR"), billOf("SOWN"); b1 != "2400.00,400.00" || b2 != "1740.00" || bt != "6000.00" || bo != "1425.00" {
 		t.Fatalf("expense bills: G1 %s, G2 %s, transporter %s, owner %s", b1, b2, bt, bo)
 	}
+	// The local transporter is a GTA not charging GST: its hire bill is under reverse charge, GST 5%
+	// (Rs 300) recorded and paid by us, the transporter owed Rs 6,000; the RCM payable carries the tax.
+	var rcGST, rcmPayable string
+	var rcFlag bool
+	if err := w.pool.QueryRow(context.Background(), `SELECT p.reverse_charge, (p.cgst + p.sgst + p.igst)::text,
+		(SELECT COALESCE(sum(l.credit - l.debit), 0)::text FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+		  WHERE e.source_id = p.id AND a.name = 'GST payable under reverse charge')
+		FROM purchase_bills p JOIN suppliers s ON s.id = p.supplier_id WHERE s.code = 'STR' AND p.status = 'posted'`).Scan(&rcFlag, &rcGST, &rcmPayable); err != nil {
+		t.Fatal(err)
+	}
+	if !rcFlag || rcGST != "300.00" || rcmPayable != "300.00" {
+		t.Fatalf("GTA hire under RCM: rc %v, GST %s, RCM payable %s", rcFlag, rcGST, rcmPayable)
+	}
+	// TDS guide: the transporter (a firm by its PAN) at 2%, below the 194C limits.
+	var tdsRep struct {
+		Rows []struct {
+			Party, Rate, TDS string
+			Applies          bool
+		}
+	}
+	decode(w.must(200, "GET", base+"/reports/tds?branch="+br+"&from="+yesterday+"&to="+today, nil), &tdsRep)
+	var trRow bool
+	for _, r := range tdsRep.Rows {
+		if strings.HasPrefix(r.Party, "STR ") {
+			trRow = r.Rate == "2" && !r.Applies && r.TDS == "0"
+		}
+	}
+	if !trRow {
+		t.Fatalf("TDS guide: %+v", tdsRep)
+	}
 	if n := w.count(`SELECT count(*) FROM purchase_bills WHERE status = 'cancelled'`); n != 1 {
 		t.Fatalf("reversed bills: %d", n)
 	}
@@ -440,7 +471,7 @@ func TestHandlingRake(t *testing.T) {
 	}
 	issue := func(qty string) (int, []byte) {
 		return w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-			"quantity": qty, "bags": 400, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000"})
+			"quantity": qty, "bags": 400, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-1"})
 	}
 	if st, b := issue("20"); st != 201 {
 		t.Fatalf("issue: %d %s", st, b)
@@ -450,13 +481,13 @@ func TestHandlingRake(t *testing.T) {
 	}
 	// Nothing goes out on a day before the goods arrived.
 	if st, b := w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": yesterday,
-		"quantity": "1", "bags": 20, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
+		"quantity": "1", "bags": 20, "truckNo": "BR01X1", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-1"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
 		t.Fatalf("delivery before arrival: %d %s", st, b)
 	}
 	// A wrong delivery is cancelled and the goods count as held again.
 	var wrong struct{ ID string }
 	decode(w.must(201, "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "DAP", "issueDate": today,
-		"quantity": "1", "bags": 20, "truckNo": "BR01X2", "party": "Synthetic dealer", "goodsValue": "40000"}), &wrong)
+		"quantity": "1", "bags": 20, "truckNo": "BR01X2", "party": "Synthetic dealer", "goodsValue": "40000", "vendorOrder": "DO-SYN-2"}), &wrong)
 	w.must(204, "POST", base+"/godown-issues/"+wrong.ID+"/cancel", map[string]any{"reason": "Synthetic wrong truck"})
 	// Inside custody: 5 MT Urea shifted to the godown; 0.5 MT DAP found short at the warehouse check.
 	refuse(422, "only 30.000 MT", "POST", base+"/custody-moves", map[string]any{"branchId": br, "customerId": w.cust, "goods": "Urea", "kind": "transfer", "moveDate": today,

@@ -136,6 +136,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/vouchers", h.vouchers)
 		r.With(authz.Require(ResBill, authz.View)).Get("/reports/profit", h.profitReport)
 		r.With(authz.Require(ResJob, authz.View)).Get("/reports/custody", h.custodyStatement)
+		r.With(authz.Require(ResLabour, authz.View)).Get("/reports/tds", h.tdsWatch)
 	})
 }
 

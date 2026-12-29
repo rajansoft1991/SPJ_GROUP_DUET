@@ -114,10 +114,18 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	if g := held("WH"); g.Balance != "0" || g.InTransit != "60" {
 		t.Fatalf("in transit: %+v", g)
 	}
+	// The custody statement shows the same 60 MT in transit, outside the closing.
+	var stmt struct {
+		Rows []struct{ Closing, InTransit string }
+	}
+	decode(w.must(200, "GET", base+"/reports/custody?branch="+br+"&from="+today+"&to="+today, nil), &stmt)
+	if len(stmt.Rows) != 1 || stmt.Rows[0].Closing != "0" || stmt.Rows[0].InTransit != "60" {
+		t.Fatalf("custody statement in transit: %+v", stmt)
+	}
 	refuse(422, "held nothing in custody", "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today})
 	deliver := func(qty string, bags any, eway string) (int, []byte) {
 		body := map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today, "quantity": qty, "truckNo": "BR01CF1",
-			"party": "Synthetic mill", "goodsValue": "200000", "ewayBillNo": eway}
+			"party": "Synthetic mill", "goodsValue": "200000", "ewayBillNo": eway, "vendorOrder": "DO-SYN-CF"}
 		if bags != nil {
 			body["bags"] = bags
 		}
@@ -141,6 +149,9 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	}
 
 	// Case 2, MT and bags: both are checked, also on backdated changes and receipt corrections.
+	// Goods go out only on the vendor's delivery order.
+	refuse(422, "delivery order", "POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today,
+		"quantity": "1", "bags": 20, "truckNo": "BR01CF3", "party": "Synthetic mill", "ewayExempt": "annexure"})
 	if st, b := deliver("10", nil, "333333333333"); st != 422 || !strings.Contains(string(b), "held by the bag") {
 		t.Fatalf("delivery without bags: %d %s", st, b)
 	}
@@ -151,7 +162,7 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		t.Fatalf("delivery: %d %s", st, b)
 	}
 	if st, b := w.call("POST", base+"/godown-issues", map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": yesterday,
-		"quantity": "1", "bags": 20, "truckNo": "BR01CF2", "party": "Synthetic mill", "ewayExempt": "annexure"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
+		"quantity": "1", "bags": 20, "truckNo": "BR01CF2", "party": "Synthetic mill", "ewayExempt": "annexure", "vendorOrder": "DO-SYN-CF"}); st != 422 || !strings.Contains(string(b), "only 0.000 MT") {
 		t.Fatalf("backdated delivery before the receipt: %d %s", st, b)
 	}
 	refuse(422, "has gone out of that godown", "PUT", jp+"/loads/"+la+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "9", "receivedBags": 180, "receivedBy": "Synthetic keeper"})
@@ -215,6 +226,17 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	// The rake closes and is billed; the gang's wage bill is posted to the sardar's ledger.
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	w.must(200, "POST", jp+"/close", nil)
+	// A closed rake waits for its tax invoice, due within 30 days of the service (Rule 47).
+	var listed struct {
+		Jobs []struct{ RRNo, BillBy string }
+	}
+	decode(w.must(200, "GET", base+"/jobs?branch="+br+"&status=closed", nil), &listed)
+	if len(listed.Jobs) != 1 {
+		t.Fatalf("closed rakes: %+v", listed)
+	}
+	if listed.Jobs[0].BillBy != time.Now().In(ist).AddDate(0, 0, 30).Format("2006-01-02") {
+		t.Fatalf("bill by: %+v", listed.Jobs)
+	}
 	w.must(200, "POST", jp+"/bill", nil)
 	payable := func() string {
 		t.Helper()

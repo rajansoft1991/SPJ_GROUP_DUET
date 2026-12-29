@@ -223,7 +223,8 @@ func htPlay(ctx context.Context, e env) error {
 		lr("", loadT, "direct", "MT", "35")
 		lr("", loadT, "indirect", "MT", "55")
 		// Trucks: two of our own; one of the local transporter's at the rake point; one loaded direct from its owner.
-		lt := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "phone": "9000000001", "supplierId": pTr})
+		lt := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic local transporter", "phone": "9000000001", "supplierId": pTr,
+			"gstMode": "rcm", "pan": "AAAFS1234T", "tdsDeclaredOn": day}) // a GTA under reverse charge; its 194C(6) declaration (synthetic)
 		veh := func(no, kind, owner, transporter, party, cap string) string {
 			return adm.id(201, "POST", hb+"/vehicles", map[string]any{"branchId": br, "vehicleNo": no, "kind": kind, "owner": owner, "transporterId": transporter, "supplierId": party, "capacity": cap,
 				"insuranceUpto": "2027-03-31", "fitnessUpto": "2027-06-30", "permitUpto": "2027-12-31", "pucUpto": "2027-02-28"})

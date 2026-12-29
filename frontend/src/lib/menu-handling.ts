@@ -19,7 +19,7 @@ export const HANDLING_WORK_GROUPS: { work: HandlingWork; key: string; title: str
   { work: "custody", key: "handling.custody", title: "Custody & Delivery", icon: Warehouse, sectionId: "operations", note: "The vendor's goods we hold on the platform and in warehouses and godowns, what we deliver, and storage charges." },
   { work: "billing", key: "handling.billing", title: "H&T Billing", icon: Receipt, sectionId: "operations", note: "Closed rakes billed to the vendor at the contract's rates, with GST." },
   { work: "wages", key: "handling.wages", title: "Gang & Truck Bills", icon: HandCoins, sectionId: "operations", note: "Gang wage and truck hire bills made when a rake closes, posted to each party's ledger and paid in Finance." },
-  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, rake profit, custody statement, railway charges and vouchers." },
+  { work: "reports", key: "handling.reports", title: "H&T reports", icon: BookOpenCheck, sectionId: "operations", note: "Rake register, vendor billing, gangs, turnaround, vehicle trips, rake profit, custody statement, TDS 194C guide, railway charges and vouchers." },
 ];
 
 type Page = Omit<MenuItem, "scope" | "create">;
@@ -37,6 +37,7 @@ export const HANDLING_DESTINATIONS: [BusinessSection, HandlingWork | null, Page]
   ["reports", "reports", { key: "handling.vehicle-trips", title: "Vehicle trips", path: "handling/vehicle-trips", resource: "handling.job", icon: Truck, description: "Trips, tonnes and tonne-km by truck." }],
   ["reports", "reports", { key: "handling.profit", title: "Rake profit", path: "handling/profit", resource: "handling.bill", icon: BookOpenCheck, description: "Each rake's billing less gang, truck, railway and other costs." }],
   ["reports", "reports", { key: "handling.custody-statement", title: "Custody statement", path: "handling/custody-statement", resource: "handling.job", icon: Warehouse, description: "Each vendor's goods held: opening, received, delivered, closing." }],
+  ["reports", "reports", { key: "handling.tds", title: "TDS 194C guide", path: "handling/tds", resource: "handling.labour", icon: HandCoins, description: "What each gang, truck owner and transporter was billed, with the 194C rate by PAN and the limits." }],
   ["reports", "reports", { key: "handling.railway", title: "Railway charges", path: "handling/railway", resource: "handling.job", icon: TrainFront, description: "Demurrage and wharfage paid to the railway by rake." }],
   ["reports", "reports", { key: "handling.vouchers", title: "H&T vouchers", path: "handling/vouchers", resource: "handling.bill", icon: BookOpenCheck, description: "Invoices the rakes posted and the gang, truck and railway bills." }],
   ["masters", null, { key: "handling.setup", title: "H&T masters", path: "handling/setup", resource: "handling.setup", icon: TrainFront, description: "Rake points, warehouses, godowns, gangs, labour charges, transporters, vehicles, distances, truck rates, services and vendor rates." }],

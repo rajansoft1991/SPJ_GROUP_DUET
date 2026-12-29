@@ -301,25 +301,86 @@ func (h *Handler) custodyStatement(w http.ResponseWriter, r *http.Request) {
 		Out     string `json:"out"`
 		Closing string `json:"closing"`
 		Bags    *int64 `json:"closingBags"`
+		Transit string `json:"inTransit"` // on its way there at the end of the period, not in the closing
 	}
 	h.report(w, r, ResJob, `
 		WITH `+custodyMovesCTE+`,
-		mv AS (SELECT customer_id, godown_id, goods, d, q, b FROM cm),
 		s AS (
 		  SELECT customer_id, godown_id, goods,
 		         COALESCE(sum(q) FILTER (WHERE d < $2), 0) AS opening,
 		         COALESCE(sum(q) FILTER (WHERE d BETWEEN $2 AND $3 AND q > 0), 0) AS inq,
 		         COALESCE(-sum(q) FILTER (WHERE d BETWEEN $2 AND $3 AND q < 0), 0) AS outq,
 		         sum(b) AS bags
-		    FROM mv WHERE d <= $3 GROUP BY 1, 2, 3)
-		SELECT cu.name, st.code || ' ' || st.name, s.goods, trim_scale(s.opening)::text, trim_scale(s.inq)::text, trim_scale(s.outq)::text,
-		       trim_scale(s.opening + s.inq - s.outq)::text, s.bags::bigint
-		  FROM s JOIN customers cu ON cu.id = s.customer_id JOIN handling_sites st ON st.id = s.godown_id
-		 WHERE s.opening <> 0 OR s.inq <> 0 OR s.outq <> 0
-		 ORDER BY cu.name, st.code, s.goods`, func(rows pgx.Rows) (any, error) {
+		    FROM cm WHERE d <= $3 GROUP BY 1, 2, 3),
+		t AS (
+		  SELECT godown_id, customer_id, goods, sum(q) AS q FROM (
+		    SELECT l.godown_id, c.customer_id, l.goods, l.quantity AS q
+		      FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id JOIN handling_contracts c ON c.id = j.contract_id
+		     WHERE l.to_kind = 'godown' AND j.branch_id = $1 AND j.status <> 'cancelled' AND l.load_date <= $3 AND (l.received_on IS NULL OR l.received_on > $3)
+		    UNION ALL
+		    SELECT to_godown_id, customer_id, goods, quantity FROM handling_custody_moves
+		     WHERE branch_id = $1 AND kind = 'transfer' AND cancelled_at IS NULL AND move_date <= $3 AND (received_on IS NULL OR received_on > $3)) x GROUP BY 1, 2, 3),
+		k AS (SELECT customer_id, godown_id, goods FROM s WHERE opening <> 0 OR inq <> 0 OR outq <> 0 UNION SELECT customer_id, godown_id, goods FROM t)
+		SELECT cu.name, st.code || ' ' || st.name, k.goods, trim_scale(COALESCE(s.opening, 0))::text, trim_scale(COALESCE(s.inq, 0))::text, trim_scale(COALESCE(s.outq, 0))::text,
+		       trim_scale(COALESCE(s.opening + s.inq - s.outq, 0))::text, s.bags::bigint, trim_scale(COALESCE(t.q, 0))::text
+		  FROM k JOIN customers cu ON cu.id = k.customer_id JOIN handling_sites st ON st.id = k.godown_id
+		  LEFT JOIN s ON s.customer_id = k.customer_id AND s.godown_id = k.godown_id AND s.goods = k.goods
+		  LEFT JOIN t ON t.customer_id = k.customer_id AND t.godown_id = k.godown_id AND t.goods = k.goods
+		 ORDER BY cu.name, st.code, k.goods`, func(rows pgx.Rows) (any, error) {
 		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 			var x row
-			return x, r.Scan(&x.Vendor, &x.Godown, &x.Goods, &x.Opening, &x.In, &x.Out, &x.Closing, &x.Bags)
+			return x, r.Scan(&x.Vendor, &x.Godown, &x.Goods, &x.Opening, &x.In, &x.Out, &x.Closing, &x.Bags, &x.Transit)
+		})
+	})
+}
+
+// tdsWatch: section 194C on what H&T pays its gangs, truck owners, transporters and other contractors
+// in the period (normally the financial year), so TDS is kept back when Finance pays them. A guide,
+// not a deduction: the rate follows the PAN (1% an individual or HUF, 2% others, 20% with none under
+// section 206AA, nil for a transporter's section 194C(6) declaration); TDS applies once one bill
+// passes Rs 30,000 or the period's total passes Rs 1,00,000. Railway charges are left out.
+func (h *Handler) tdsWatch(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		Party    string  `json:"party"`
+		PAN      *string `json:"pan"`
+		Bills    int     `json:"bills"`
+		Total    string  `json:"total"`   // before GST
+		Largest  string  `json:"largest"` // the largest single bill, before GST
+		Applies  bool    `json:"applies"`
+		Rate     string  `json:"rate"`
+		Basis    string  `json:"basis"`
+		TDS      string  `json:"tds"` // the guide amount on the total, when it applies
+		Declared *string `json:"declaredOn"`
+	}
+	h.report(w, r, ResLabour, `
+		WITH b AS (
+		  SELECT p.supplier_id, p.subtotal FROM handling_labour_bills x JOIN purchase_bills p ON p.id = x.purchase_bill_id
+		   WHERE x.branch_id = $1 AND x.cancelled_at IS NULL AND p.bill_date BETWEEN $2 AND $3
+		  UNION ALL
+		  SELECT p.supplier_id, p.subtotal FROM handling_hire_bills x JOIN purchase_bills p ON p.id = x.purchase_bill_id
+		   WHERE x.branch_id = $1 AND x.cancelled_at IS NULL AND p.bill_date BETWEEN $2 AND $3
+		  UNION ALL
+		  SELECT p.supplier_id, p.subtotal FROM handling_job_expenses x JOIN purchase_bills p ON p.id = x.purchase_bill_id
+		   WHERE x.branch_id = $1 AND x.cancelled_at IS NULL AND p.bill_date BETWEEN $2 AND $3),
+		s AS (SELECT supplier_id, count(*)::int AS n, sum(subtotal) AS total, max(subtotal) AS largest FROM b GROUP BY 1),
+		k AS (
+		  SELECT s.*, sp.code || ' ' || sp.name AS party,
+		         COALESCE((SELECT max(pan) FROM handling_transporters WHERE supplier_id = s.supplier_id),
+		                  (SELECT max(pan) FROM handling_gangs WHERE supplier_id = s.supplier_id),
+		                  NULLIF(substr(COALESCE(sp.gstin, ''), 3, 10), '')) AS pan,
+		         (SELECT max(tds_declared_on) FROM handling_transporters WHERE supplier_id = s.supplier_id) AS declared
+		    FROM s JOIN suppliers sp ON sp.id = s.supplier_id)
+		SELECT party, pan, n, total::text, largest::text, (largest > 30000 OR total > 100000) AS applies,
+		       CASE WHEN declared IS NOT NULL THEN '0' WHEN pan IS NULL THEN '20' WHEN substr(pan, 4, 1) IN ('P', 'H') THEN '1' ELSE '2' END,
+		       CASE WHEN declared IS NOT NULL THEN 'Transporter''s 194C(6) declaration' WHEN pan IS NULL THEN 'No PAN (section 206AA)'
+		            WHEN substr(pan, 4, 1) IN ('P', 'H') THEN 'Individual or HUF' ELSE 'Firm, company or other' END,
+		       CASE WHEN declared IS NULL AND (largest > 30000 OR total > 100000)
+		            THEN round(total * CASE WHEN pan IS NULL THEN 20 WHEN substr(pan, 4, 1) IN ('P', 'H') THEN 1 ELSE 2 END / 100.0, 0)::numeric(14,2) ELSE 0 END::text,
+		       declared::text
+		  FROM k ORDER BY party`, func(rows pgx.Rows) (any, error) {
+		return pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+			var x row
+			return x, r.Scan(&x.Party, &x.PAN, &x.Bills, &x.Total, &x.Largest, &x.Applies, &x.Rate, &x.Basis, &x.TDS, &x.Declared)
 		})
 	})
 }

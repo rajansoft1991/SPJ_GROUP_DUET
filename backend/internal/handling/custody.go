@@ -201,6 +201,9 @@ func (h *Handler) issueFromGodown(w http.ResponseWriter, r *http.Request) {
 		f["bags"] = "Give the bags, or leave it empty."
 	}
 	order := optText(in.VendorOrder)
+	if order == nil || len([]rune(*order)) > 40 {
+		f["vendorOrder"] = "Give the vendor's delivery order (DO) number: goods in custody go out only on the vendor's order."
+	}
 	consignee := consigneeGSTIN(in.ConsigneeGstin, f)
 	ew := readEway(in.GoodsValue, in.EwayBillNo, in.EwayExempt, in.EwayExemptNote, f)
 	if len(f) > 0 {

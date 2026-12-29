@@ -76,10 +76,11 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		var basis, toKind, goods string
 		var godown *uuid.UUID
 		var billed bool
-		var rate *int64
+		var rate, km10 *int64
+		var eway *string
 		if err := tx.QueryRow(q.ctx, `SELECT l.load_date, (l.quantity * 1000)::bigint, l.bags, COALESCE(l.hire_basis, ''), (l.hire_rate * 100)::bigint, l.hire_id IS NOT NULL,
-			l.to_kind, l.godown_id, l.goods, l.received_on FROM handling_loads l WHERE l.id = $1 AND l.job_id = $2 FOR UPDATE`, load, id).
-			Scan(&loaded, &loadedQty, &bags, &basis, &rate, &billed, &toKind, &godown, &goods, &prevDay); err != nil {
+			l.to_kind, l.godown_id, l.goods, l.received_on, l.eway_bill_no, (l.km * 10)::bigint FROM handling_loads l WHERE l.id = $1 AND l.job_id = $2 FOR UPDATE`, load, id).
+			Scan(&loaded, &loadedQty, &bags, &basis, &rate, &billed, &toKind, &godown, &goods, &prevDay, &eway, &km10); err != nil {
 			return err
 		}
 		if billed {
@@ -87,6 +88,15 @@ func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 		}
 		if day.Before(loaded) || day.After(istDate(time.Now())) {
 			return fieldErrors{"receivedOn": "Give a date from the loading day to today."}
+		}
+		// An e-way bill is valid a day for each 200 km or part (Rule 138(10)); a truck reaching later
+		// travelled on an extended or new one, which the receipt notes.
+		if eway != nil && km10 != nil && *km10 > 0 {
+			days := int((*km10 + 1999) / 2000)
+			till := loaded.AddDate(0, 0, days)
+			if day.After(till) && note == nil {
+				return fieldErrors{"note": fmt.Sprintf("The e-way bill for this %s km trip was valid till %s; note its extension or new e-way bill.", tax.FormatFixed(*km10, 1), till.Format("02/01/2006"))}
+			}
 		}
 		if toKind == "godown" {
 			// Goods count in custody only from the signed receipt, at what arrived in MT and bags.
