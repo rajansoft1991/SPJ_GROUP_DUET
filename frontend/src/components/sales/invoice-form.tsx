@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Boxes, Building2, Info, Pencil, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Select, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
-import { Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipProvider } from "@/components/ui/overlay";
+import { Dialog, DialogContent, Tooltip, TooltipProvider } from "@/components/ui/overlay";
 import { Field, Input } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
@@ -169,13 +169,15 @@ type LineDraft = {
   packId: string | null;
   /** The challan line named its manufacturer and pack: the invoice line must keep them. */
   makerLocked?: boolean;
+  /** Which quantity the user typed. The other quantity stays calculated and disabled. */
+  qtyFrom?: "qty" | "alt";
 };
 
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
   key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "", gstRate: "",
-  challanLineNo: null, godownId: null, godownName: "", manufacturerId: null, packId: null,
+  challanLineNo: null, godownId: null, godownName: "", manufacturerId: null, packId: null, qtyFrom: "qty",
 });
 
 const FORM_FIELDS = ["branchId", "businessTypeId", "customerId", "invoiceDate", "dueDate", "placeOfSupply", "reference", "notes", "lines"];
@@ -218,6 +220,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   );
   const [lineDraft, setLineDraft] = useState<LineDraft>(blankLine);
   const [editing, setEditing] = useState<{ key: string; index: number } | null>(null);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
   const [entryError, setEntryError] = useState("");
   const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
@@ -793,6 +796,9 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <Plus />
                 {lineMode === "rows" ? "Add line" : "Data line"}
               </Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setDispatchOpen(true)}>
+                Dispatch
+              </Button>
             </div>
           }
         />
@@ -811,7 +817,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-12 px-2 py-2 text-right font-medium normal-case">Info</th>
+                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
                 <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
               </tr>
             </thead>
@@ -884,31 +890,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         </div>
                       )}
                     </td>
-                    <td className="px-2 py-1.5">
-                      <Input
-                        aria-label="New line quantity"
-                        className={cn(cell, "text-right tabular-nums")}
-                        inputMode="decimal"
-                        value={l.quantity}
-                        onChange={(e) => {
-                          const quantity = e.target.value;
-                          setEntryLine({ quantity, altQty: l.altFactor && l.altUnit === l.masterAltUnit ? (altFromBase(quantity, l.altFactor) ?? "") : l.altQty });
-                        }}
-                      />
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <Input
-                        aria-label="New line alternate quantity"
-                        className={cn(cell, "text-right tabular-nums")}
-                        inputMode="decimal"
-                        value={l.altQty}
-                        onChange={(e) => {
-                          const altQty = e.target.value;
-                          const quantity = l.altFactor && l.altUnit === l.masterAltUnit ? baseFromAlt(altQty, l.altFactor) : null;
-                          setEntryLine(quantity ? { altQty, quantity } : { altQty });
-                        }}
-                      />
-                    </td>
+                    <QtyAltFields
+                      line={l}
+                      cell={cell}
+                      qtyLabel="New line quantity"
+                      altLabel="New line alternate quantity"
+                      onChange={setEntryLine}
+                    />
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label="New line rate"
@@ -924,13 +912,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       />
                     </td>
                     <td className="px-2 py-1.5">
-                      <Input
-                        aria-label="New line discount percent"
-                        className={cn(cell, "text-right tabular-nums")}
-                        inputMode="decimal"
-                        value={l.discountPct}
-                        onChange={(e) => setEntryLine({ discountPct: e.target.value })}
-                      />
+                      <DiscField label="New line discount percent" cell={cell} value={l.discountPct} />
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} /></td>
@@ -957,7 +939,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-12 px-2 py-2 text-right font-medium normal-case">Info</th>
+                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
                 <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
               </tr>
             </thead>
@@ -1020,21 +1002,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         </Select>
                       )}
                     </td>
-                    <td className="px-2 py-1.5">
-                      <Input aria-label={`Line ${i + 1} quantity`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.quantity}
-                        onChange={(e) => {
-                          const quantity = e.target.value;
-                          setLine(l.key, { quantity, altQty: l.altFactor && l.altUnit === l.masterAltUnit ? (altFromBase(quantity, l.altFactor) ?? "") : l.altQty });
-                        }} />
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <Input aria-label={`Line ${i + 1} alternate quantity`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.altQty}
-                        onChange={(e) => {
-                          const altQty = e.target.value;
-                          const quantity = l.altFactor && l.altUnit === l.masterAltUnit ? baseFromAlt(altQty, l.altFactor) : null;
-                          setLine(l.key, quantity ? { altQty, quantity } : { altQty });
-                        }} />
-                    </td>
+                    <QtyAltFields
+                      line={l}
+                      cell={cell}
+                      qtyLabel={`Line ${i + 1} quantity`}
+                      altLabel={`Line ${i + 1} alternate quantity`}
+                      onChange={(patch) => setLine(l.key, patch)}
+                    />
                     <td className="px-2 py-1.5">
                       <Input aria-label={`Line ${i + 1} rate`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" placeholder="0.00" value={l.rate}
                         onChange={(e) => setLine(l.key, { rate: e.target.value })}
@@ -1044,8 +1018,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         }} />
                     </td>
                     <td className="px-2 py-1.5">
-                      <Input aria-label={`Line ${i + 1} discount percent`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.discountPct}
-                        onChange={(e) => setLine(l.key, { discountPct: e.target.value })} />
+                      <DiscField label={`Line ${i + 1} discount percent`} cell={cell} value={l.discountPct} />
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} /></td>
@@ -1088,7 +1061,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
-                <th className="w-12 px-2 py-2 text-right font-medium normal-case">Info</th>
+                <th className="w-20 px-2 py-2 text-right font-medium normal-case">Info</th>
                 {!challanId && <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>}
               </tr>
             </thead>
@@ -1209,6 +1182,16 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         </Card>
       </div>
 
+      {dispatchOpen && (
+        <Dialog open onOpenChange={(open) => { if (!open) setDispatchOpen(false); }}>
+          <DialogContent title="Dispatch" description="Dispatch details">
+            <div className="space-y-3 p-5">
+              <h2 className="text-base font-semibold">Dispatch</h2>
+              <p className="text-sm text-muted-foreground">Entry fields will be added here.</p>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       {newCustomer && <CustomerDialog customer={null} onClose={() => setNewCustomer(false)} onSaved={pickCustomer} />}
     </form>
   );
@@ -1243,7 +1226,85 @@ function saveInvoiceLineMode(userId: string, mode: "card" | "rows") {
   } catch {}
 }
 
+const lockedField = "cursor-pointer bg-muted text-muted-foreground";
+
+function QtyAltFields({
+  line,
+  cell,
+  qtyLabel,
+  altLabel,
+  onChange,
+}: {
+  line: LineDraft;
+  cell: string;
+  qtyLabel: string;
+  altLabel: string;
+  onChange: (patch: Partial<LineDraft>) => void;
+}) {
+  const qtyRef = useRef<HTMLInputElement>(null);
+  const altRef = useRef<HTMLInputElement>(null);
+  const altOpen = line.qtyFrom === "alt";
+  const open = (source: "qty" | "alt") => {
+    onChange({ qtyFrom: source });
+    queueMicrotask(() => (source === "alt" ? altRef : qtyRef).current?.focus());
+  };
+  return (
+    <>
+      <td className="px-2 py-1.5">
+        <Input
+          ref={qtyRef}
+          aria-label={qtyLabel}
+          className={cn(cell, "text-right tabular-nums", altOpen && lockedField)}
+          inputMode="decimal"
+          value={line.quantity}
+          readOnly={altOpen}
+          aria-disabled={altOpen}
+          tabIndex={altOpen ? -1 : 0}
+          onMouseDown={() => { if (altOpen) open("qty"); }}
+          onChange={(e) => {
+            const quantity = e.target.value;
+            onChange({ qtyFrom: "qty", quantity, altQty: line.altFactor && line.altUnit === line.masterAltUnit ? (altFromBase(quantity, line.altFactor) ?? "") : line.altQty });
+          }}
+        />
+      </td>
+      <td className="px-2 py-1.5">
+        <Input
+          ref={altRef}
+          aria-label={altLabel}
+          className={cn(cell, "text-right tabular-nums", !altOpen && lockedField)}
+          inputMode="decimal"
+          value={line.altQty}
+          readOnly={!altOpen}
+          aria-disabled={!altOpen}
+          tabIndex={!altOpen ? -1 : 0}
+          onMouseDown={() => { if (!altOpen) open("alt"); }}
+          onChange={(e) => {
+            const altQty = e.target.value;
+            const quantity = line.altFactor && line.altUnit === line.masterAltUnit ? baseFromAlt(altQty, line.altFactor) : null;
+            onChange(quantity ? { qtyFrom: "alt", altQty, quantity } : { qtyFrom: "alt", altQty });
+          }}
+        />
+      </td>
+    </>
+  );
+}
+
+function DiscField({ label, cell, value }: { label: string; cell: string; value: string }) {
+  return (
+    <Input
+      aria-label={label}
+      className={cn(cell, "text-right tabular-nums", lockedField)}
+      inputMode="decimal"
+      value={value}
+      readOnly
+      aria-disabled="true"
+      tabIndex={-1}
+    />
+  );
+}
+
 function LineTaxInfo({ amounts, withTax }: { amounts: LineAmounts | null; withTax: string }) {
+  const [open, setOpen] = useState(false);
   const detail = (
     <div className="space-y-1 text-left text-[0.75rem]">
       <div>Tax amount: {amounts ? formatAmount(lineTax(amounts)) : "—"}</div>
@@ -1251,18 +1312,26 @@ function LineTaxInfo({ amounts, withTax }: { amounts: LineAmounts | null; withTa
     </div>
   );
   return (
-    <TooltipProvider delayDuration={200}>
-      <Popover>
+    <>
+      <TooltipProvider delayDuration={200}>
         <Tooltip content={detail} side="top">
-          <PopoverTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Tax details">
-              <Info className="text-muted-foreground" />
-            </Button>
-          </PopoverTrigger>
+          <Button type="button" variant="outline" size="sm" className="ml-auto h-9" aria-label="Info" onClick={() => setOpen(true)}>
+            Info
+          </Button>
         </Tooltip>
-        <PopoverContent align="end" className="w-44 p-3">{detail}</PopoverContent>
-      </Popover>
-    </TooltipProvider>
+      </TooltipProvider>
+      {open && (
+        <Dialog open onOpenChange={(next) => { if (!next) setOpen(false); }}>
+          <DialogContent title="Info" description="Line tax details and entry">
+            <div className="space-y-3 p-5">
+              <h2 className="text-base font-semibold">Info</h2>
+              {detail}
+              <p className="text-sm text-muted-foreground">Entry fields will be added here.</p>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   );
 }
 
