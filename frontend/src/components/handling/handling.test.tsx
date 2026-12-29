@@ -269,6 +269,12 @@ describe("H&T Rack Receive voucher", () => {
     show({ "handling.job": ["VIEW", "EDIT", "APPROVE"] });
     expect(await screen.findByText("Rack Details")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Update Rack" })).toBeNull();
+    // Compact: services, billing, wages and costs folded by default, still on the page.
+    const more = document.querySelector("[data-more-sections]") as HTMLDetailsElement;
+    expect(more.open).toBe(false);
+    expect(more.textContent).toContain("Billing & Cost Details");
+    expect(screen.getByRole("link", { name: "Back to Rack Records" })).toBeTruthy();
+    expect(more.querySelector("[data-profit]")).toBeTruthy();
     // Close Rack waits while the rack does not reconcile, and says why.
     expect((screen.getByRole("button", { name: "Close Rack" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Challan LMV01 is matched to wagons for 400 of 600.")).toBeTruthy();
@@ -300,7 +306,9 @@ describe("H&T Rack Receive voucher", () => {
     expect(total).toContain("800");
     expect(total).toContain("192");
     expect(document.querySelector("[data-remaining]")?.textContent).toBe("0 Bag");
-    expect(document.querySelector("[data-net-note]")?.textContent).toContain("992 Bag handled from 1000 Bag");
+    expect(document.querySelector("[data-net-note]")?.textContent).toContain("Net Handled Qty after Shortage/Excess: 992 Bag (from 1000 Bag original handled)");
+    expect(document.querySelectorAll("[data-qty-tiles]")[0].textContent).toContain("Remaining to Handle0 Bag");
+    expect(document.querySelector("[data-qty-tiles]")?.textContent).toContain("Original Received Qty1000 Bag");
   });
 
   it("distribution splits a line by two godowns in Transfer, kept in the draft until Add", async () => {
@@ -320,7 +328,7 @@ describe("H&T Rack Receive voucher", () => {
     await userEvent.selectOptions(byId("di-transporterId"), "t9");
     await userEvent.selectOptions(byId("di-warehouseId"), "wh1");
     await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
-    expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Net Qty: 992");
+    expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Net Qty to Allocate: 992 Bag");
     await userEvent.selectOptions(byId("tr-wh"), "wh1");
     await userEvent.selectOptions(byId("tr-gd"), "gd1");
     await userEvent.type(byId("tr-qty"), "600");
@@ -339,6 +347,7 @@ describe("H&T Rack Receive voucher", () => {
     await userEvent.type(byId("tr-qty"), "392");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(document.querySelectorAll("[data-transfer-row]").length).toBe(2);
+    expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Allocated to Godowns: 992 BagRemaining to Allocate: 0 Bag");
     await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
     expect(byId("di-transfer").textContent).toBe("Transfer (2)");
     expect(server.mutations().length).toBe(0);
@@ -357,6 +366,12 @@ describe("H&T Rack Receive voucher", () => {
     server.on("POST", /\/handling\/jobs\/j1\/challans$/, { id: "c2", challanNo: "RMV01" }, 201);
     show({ "handling.job": ["VIEW", "EDIT"] });
     await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
+    // Net basis, combined movement, and what is left to move.
+    const tiles = document.querySelector("[data-qty-tiles]")!.textContent!;
+    expect(tiles).toContain("Net Qty Available for Movement992 Bag");
+    expect(tiles).toContain("Moved Qty (Local + Rack)600 Bag");
+    expect(tiles).toContain("Remaining to Move392 Bag");
+    expect(document.querySelector("[data-challan-total]")?.textContent).toContain("Local Movement Total");
     // No movement flip: a challan keeps its tab.
     expect(screen.queryByRole("button", { name: /Move .* to/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Match LMV01" }));
@@ -370,7 +385,7 @@ describe("H&T Rack Receive voucher", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "490");
     await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "110");
     expect(rem("BCN-SYN-1")).toBe("-90");
-    expect(bar()).toContain("Left: 0 Bag");
+    expect(bar()).toContain("Unmatched Qty: 0 Bag");
     await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "400");
     await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }));
