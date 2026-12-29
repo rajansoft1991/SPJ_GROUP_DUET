@@ -172,7 +172,7 @@ type LineDraft = {
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
-  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "0", gstRate: "",
+  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "", gstRate: "",
   challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
 });
 
@@ -206,7 +206,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       ? invoice.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
           altUnit: l.altUnit ?? "", altFactor: l.altFactor ?? "", masterAltUnit: l.altUnit ?? "", masterAltFactor: l.altFactor ?? "", altQty: altFromBase(trimZeros(l.quantity), l.altFactor ?? "") ?? "",
-          rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
+          rate: l.rate, discountPct: shownDiscount(l.discountPct) === "—" ? "" : trimZeros(l.discountPct), gstRate: l.gstRate,
           challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : seed
@@ -241,7 +241,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const setEntryLine = (patch: Partial<LineDraft>) => setLineDraft((l) => ({ ...l, ...patch }));
-  const entryFilled = !!(lineDraft.itemId || lineDraft.description.trim() || lineDraft.hsn || lineDraft.unit || lineDraft.rate || lineDraft.altQty || lineDraft.altUnit || lineDraft.gstRate || lineDraft.quantity !== "1" || lineDraft.discountPct !== "0");
+  const entryFilled = !!(lineDraft.itemId || lineDraft.description.trim() || lineDraft.hsn || lineDraft.unit || lineDraft.rate || lineDraft.altQty || lineDraft.altUnit || lineDraft.gstRate || lineDraft.quantity !== "1" || (lineDraft.discountPct !== "" && lineDraft.discountPct !== "0"));
   const clearEntry = () => {
     setLineDraft(blankLine());
     setEditing(null);
@@ -329,7 +329,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     version: invoice?.version ?? 0,
     challanId,
     lines: lines.map((l) => ({
-      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct, gstRate: l.gstRate,
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct || "0", gstRate: l.gstRate,
       challanLineNo: l.challanLineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
     })),
     lineDraft: challanId ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: lineDraft.rate, discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
@@ -645,7 +645,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {entryError && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{entryError}</p>}
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[56rem] text-sm">
+          <table className="w-full min-w-[64rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
@@ -655,6 +655,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Tax amount</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
                 <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
               </tr>
@@ -746,6 +747,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       />
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(lineTax(a)) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
                     <td className="px-2 py-1.5 text-right">
                       <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
@@ -769,7 +771,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[56rem] text-sm">
+          <table className="w-full min-w-[64rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
@@ -779,6 +781,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Tax amount</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
                 {!challanId && <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>}
               </tr>
@@ -802,8 +805,9 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.quantity)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.discountPct)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{shownDiscount(l.discountPct)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(lineTax(a)) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
@@ -821,6 +825,20 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 );
               })}
             </tbody>
+            <tfoot>
+              <tr className="border-t font-medium">
+                <td className="px-2 py-2.5" />
+                <td className="px-2 py-2.5">Grand total</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.quantity), 3)}</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
+                <td className="px-2 py-2.5" />
+                <td className="px-2 py-2.5" />
+                <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(amounts.reduce((n, a) => n + (a ? lineTax(a) : BigInt(0)), BigInt(0)))}</td>
+                <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(amounts.reduce((n, a) => n + (a?.total ?? BigInt(0)), BigInt(0)))}</td>
+                {!challanId && <td className="px-2 py-2.5" />}
+              </tr>
+            </tfoot>
           </table>
         </div>
       </Card>
@@ -902,5 +920,27 @@ function TotalRow({ label, value, muted }: { label: string; value: bigint; muted
 
 function CellError({ text }: { text?: string }) {
   return text ? <p className="mt-1 text-[0.75rem] leading-tight text-destructive">{text}</p> : null;
+}
+
+/** Blank or zero discount shows as a dash, like an empty alternate quantity. */
+function lineTax(a: LineAmounts) {
+  return a.cgst + a.sgst + a.igst;
+}
+
+function shownDiscount(s: string) {
+  const n = parseFixed(s || "0", 2);
+  return n && n > BigInt(0) ? trimZeros(s) : "—";
+}
+
+function sumFixed(values: string[], scale: number) {
+  let total = BigInt(0);
+  let any = false;
+  for (const v of values) {
+    const n = parseFixed(v, scale);
+    if (n === null) continue;
+    total += n;
+    any = true;
+  }
+  return any ? trimZeros(formatFixed(total, scale)) : "—";
 }
 

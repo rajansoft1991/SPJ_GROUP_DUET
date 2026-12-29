@@ -76,6 +76,7 @@ describe("sales invoice line master fields", () => {
     expect(screen.queryByLabelText("New line alternate unit")).toBeNull();
     expect(screen.queryByText("HSN/SAC")).toBeNull();
     expect((screen.getByLabelText("New line alternate quantity") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByLabelText("New line discount percent") as HTMLInputElement).value).toBe("");
     await u.click(desc);
     await u.type(desc, "ITM");
     await u.click(await screen.findByText("Synthetic cement"));
@@ -95,6 +96,16 @@ describe("sales invoice line master fields", () => {
     expect(saved.textContent).toContain("Action");
     expect(saved.textContent).toContain("Synthetic cement");
     expect(saved.textContent).toContain("150");
+    expect(saved.textContent).toContain("Grand total");
+    expect(saved.textContent).toContain("Tax amount");
+    const savedRow = saved.querySelector("tbody tr");
+    expect(savedRow?.children[5]?.textContent).toBe("—");
+    const foot = saved.querySelector("tfoot");
+    expect(foot?.textContent).toContain("150");
+    expect(foot?.textContent).toContain("3");
+    expect(foot?.textContent).toContain("1,500.00");
+    expect(foot?.textContent).toContain("270.00");
+    expect(foot?.textContent).toContain("1,770.00");
     expect(saved.textContent).not.toContain("HSN/SAC");
     expect(saved.textContent).not.toContain("Alt unit");
     expect((screen.getByLabelText("New line description") as HTMLInputElement).value).toBe("");
