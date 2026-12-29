@@ -23,6 +23,7 @@ func (h *Handler) listPlugins(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"plugins":          rows,
 		"canManageModules": q.actor.can(q.nodes.group, "admin.company", authz.Edit),
+		"canInstall":       q.p.SuperAdmin,
 	})
 }
 
@@ -39,8 +40,8 @@ func (h *Handler) changePlugin(w http.ResponseWriter, r *http.Request, install b
 	if !ok {
 		return
 	}
-	if !q.actor.can(q.nodes.group, "admin.company", authz.Edit) {
-		forbidden(w, "Only group administrators can install or remove a business module.")
+	if !q.p.SuperAdmin {
+		forbidden(w, "Only a project-wide administrator can install or remove a business module.")
 		return
 	}
 	code := chi.URLParam(r, "code")

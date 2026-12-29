@@ -1011,18 +1011,17 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			invalid(w, map[string]string{"modules": fmt.Sprintf("Unknown module %q.", code)})
 			return
 		}
-		on, err := plugin.Installed(q.ctx, h.pool, code)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		if !on {
-			invalid(w, map[string]string{"modules": fmt.Sprintf("%s is not installed in this project.", code)})
-			return
-		}
 	}
 	changes := map[string]any{}
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
+		for code := range in.Modules {
+			if err := plugin.RequireInstalled(q.ctx, tx, code); err != nil {
+				return err
+			}
+		}
 		for code, v := range in.Modules {
 			if v == nil {
 				if _, err := tx.Exec(q.ctx, `DELETE FROM company_modules WHERE company_id = $1 AND module_id = $2`, q.company, ids[code]); err != nil {
@@ -1042,6 +1041,10 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
 		return nil
 	})
+	if errors.Is(err, plugin.ErrNotInstalled) {
+		invalid(w, map[string]string{"modules": "That module is not installed in this project."})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return

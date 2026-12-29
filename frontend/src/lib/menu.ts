@@ -232,6 +232,27 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.products", title: "Products", path: "masters/products", resource: "master.product", icon: Package, area: "masters", description: "One product list for the group: name, HSN, GST and unit set once, linked to each company's items." }),
   d("admin", "party", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, area: "masters", place: "party", description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
   d("admin", "party", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", place: "party", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
+  // Geography and the other shared reference lists. VIEW on the list opens it; the dashboard card uses the same right.
+  d("admin", "masters", "group-master", { key: "masters.geography-import", title: "India geography import", path: "masters/geography-import", resource: "master.geography", icon: MapPin, area: "masters", description: "Preview and apply the India geography package." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.countries", title: "Countries", path: "masters/ref/countries", resource: "master.geography", icon: MapPin, area: "masters", description: "Countries, by their two-letter code." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.states", title: "States and union territories", path: "masters/ref/states", resource: "master.geography", icon: MapPin, area: "masters", description: "States and union territories under their country." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.districts", title: "Districts", path: "masters/ref/districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Districts under their state." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.sub-districts", title: "Sub-districts", path: "masters/ref/sub-districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Sub-districts under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.blocks", title: "Blocks", path: "masters/ref/blocks", resource: "master.geography", icon: MapPin, area: "masters", description: "Rural development blocks under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.towns", title: "Towns and cities", path: "masters/ref/towns", resource: "master.geography", icon: MapPin, area: "masters", description: "Towns and cities under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.villages", title: "Villages and panchayats", path: "masters/ref/villages", resource: "master.geography", icon: MapPin, area: "masters", description: "Villages and panchayats under their block." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.police-stations", title: "Police stations", path: "masters/ref/police-stations", resource: "master.geography", icon: MapPin, area: "masters", description: "Police stations under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.post-offices", title: "Post offices", path: "masters/ref/post-offices", resource: "master.geography", icon: MapPin, area: "masters", description: "Post offices with their PIN." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.payment-modes", title: "Payment modes", path: "masters/ref/payment-modes", resource: "master.reference", icon: Database, area: "masters", description: "How money is paid or received." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.adjustment-reasons", title: "Adjustment reasons", path: "masters/ref/adjustment-reasons", resource: "master.reference", icon: Database, area: "masters", description: "Reasons for stock adjustments, notes and write-offs." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.banks", title: "Banks", path: "masters/ref/banks", resource: "master.reference", icon: Landmark, area: "masters", description: "The bank directory." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.bank-branches", title: "Bank branches (IFSC)", path: "masters/ref/bank-branches", resource: "master.reference", icon: Landmark, area: "masters", description: "Bank branches by IFSC." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.brands", title: "Brands", path: "masters/ref/brands", resource: "master.brand", icon: Tags, area: "masters", description: "Brand names products are sold under." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Goods and services codes." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TDS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TCS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "masters", description: "Departments of the group." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "masters", description: "Designations of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, area: "admin", description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
@@ -294,6 +315,7 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "sales", title: "Sales", module: "sales", icon: ShoppingCart, sectionId: "modules" },
   { key: "purchase", title: "Purchase", module: "purchase", icon: ShoppingBag, sectionId: "modules" },
   { key: "inventory", title: "Inventory", module: "inventory", icon: Package, sectionId: "modules" },
+  { key: "reference", title: "Reference lists", module: "admin", icon: MapPin, sectionId: "setup" },
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
@@ -323,6 +345,18 @@ export const INVENTORY_MASTER_KEYS = [
 
 const INVENTORY_MASTER = new Set<string>(INVENTORY_MASTER_KEYS);
 
+/** Geography and the other shared reference lists, in dashboard order. */
+export const REFERENCE_MASTER_KEYS = [
+  "masters.geography-import",
+  "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
+  "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
+  "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
+  "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
+  "masters.ref.departments", "masters.ref.designations",
+] as const;
+
+const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
+
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
 
@@ -331,6 +365,7 @@ function inModuleGroup(x: Destination, g: { key: string; module: string; busines
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
   if (g.key === "inventory") return x.module === "inventory" || INVENTORY_MASTER.has(x.key);
+  if (g.key === "reference") return REFERENCE_MASTER.has(x.key);
   return x.module === g.module && (!g.business || x.business === g.business);
 }
 
@@ -368,6 +403,7 @@ export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
   // Reports first, then the E-Documents lists that sit under Reports.
   if (g.key === "reports") items.sort((a, b) => Number(a.place === "edocuments") - Number(b.place === "edocuments"));
   if (g.key === "inventory") items.sort((a, b) => INVENTORY_MENU_ORDER.indexOf(a.key) - INVENTORY_MENU_ORDER.indexOf(b.key));
+  if (g.key === "reference") items.sort((a, b) => REFERENCE_MASTER_KEYS.indexOf(a.key as (typeof REFERENCE_MASTER_KEYS)[number]) - REFERENCE_MASTER_KEYS.indexOf(b.key as (typeof REFERENCE_MASTER_KEYS)[number]));
   return { ...g, items: items.map(strip) };
 }), ...pluginMenuGroups()];
 

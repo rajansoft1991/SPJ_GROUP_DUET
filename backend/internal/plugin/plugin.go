@@ -7,6 +7,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -16,6 +17,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrNotInstalled is returned when a company or type switch names a module that is not installed.
+var ErrNotInstalled = errors.New("not_installed")
+
+const registryLock = "spj.plugin.registry"
 
 var codeOK = regexp.MustCompile(`^[a-z][a-z0-9_]{1,30}$`)
 
@@ -135,6 +141,25 @@ func Installed(ctx context.Context, q interface {
 	return ok, err
 }
 
+// LockRegistry serialises install, remove, and company or type module configuration.
+// Call it inside the same transaction that checks and writes.
+func LockRegistry(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, registryLock)
+	return err
+}
+
+// RequireInstalled refuses a switch for a module that is not installed. Call after LockRegistry.
+func RequireInstalled(ctx context.Context, tx pgx.Tx, code string) error {
+	on, err := Installed(ctx, tx, code)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return fmt.Errorf("%w: %s", ErrNotInstalled, code)
+	}
+	return nil
+}
+
 // Install puts a registered business module into the project. It does not switch it on for any company.
 func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID) error {
 	spec, ok := lookup(code)
@@ -142,6 +167,9 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 		return fmt.Errorf("unknown")
 	}
 	return withTx(ctx, pool, func(tx pgx.Tx) error {
+		if err := LockRegistry(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO modules (code, name, sort_order) VALUES ($1, $2, $3)
 			ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name`, spec.Code, spec.Name, spec.Sort); err != nil {
@@ -164,46 +192,64 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 				}
 			}
 		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO plugin_installs (code, kind, version, status, installed_at, removed_at, changed_by)
 			VALUES ($1, 'business', $2, 'installed', now(), NULL, $3)
 			ON CONFLICT (code) DO UPDATE
 			   SET version = EXCLUDED.version, status = 'installed', installed_at = now(), removed_at = NULL, changed_by = EXCLUDED.changed_by`,
-			spec.Code, spec.Version, by)
+			spec.Code, spec.Version, by); err != nil {
+			return err
+		}
+		// Keep the saved company rows and type lists, and leave every company off until an
+		// authorised admin turns the module on again. A previous ON must not come back by itself.
+		_, err := tx.Exec(ctx, `
+			INSERT INTO company_modules (company_id, module_id, enabled, changed_by)
+			SELECT c.id, m.id, false, $2
+			  FROM companies c
+			  CROSS JOIN modules m
+			 WHERE m.code = $1
+			ON CONFLICT (company_id, module_id) DO UPDATE
+			   SET enabled = false, changed_by = EXCLUDED.changed_by, changed_at = now()`, spec.Code, by)
 		return err
 	})
 }
 
 // Remove takes a business module out of the project. Every company must already have it off.
-// Records stay, so a later install shows them again.
+// Records stay, so a later install shows them again. The on-check and the status change share
+// the module lock with company and type configuration.
 func Remove(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID) error {
-	var kind, status string
-	err := pool.QueryRow(ctx, `SELECT kind, status FROM plugin_installs WHERE code = $1`, code).Scan(&kind, &status)
-	if err != nil {
-		return fmt.Errorf("unknown")
-	}
-	if kind != "business" {
-		return fmt.Errorf("common")
-	}
-	if status != "installed" {
-		return fmt.Errorf("removed")
-	}
-	var on bool
-	if err := pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM company_enabled_modules em
-			  JOIN modules m ON m.id = em.module_id
-			 WHERE m.code = $1)`, code).Scan(&on); err != nil {
+	return withTx(ctx, pool, func(tx pgx.Tx) error {
+		if err := LockRegistry(ctx, tx); err != nil {
+			return err
+		}
+		var kind, status string
+		err := tx.QueryRow(ctx, `SELECT kind, status FROM plugin_installs WHERE code = $1`, code).Scan(&kind, &status)
+		if err != nil {
+			return fmt.Errorf("unknown")
+		}
+		if kind != "business" {
+			return fmt.Errorf("common")
+		}
+		if status != "installed" {
+			return fmt.Errorf("removed")
+		}
+		var on bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM company_enabled_modules em
+				  JOIN modules m ON m.id = em.module_id
+				 WHERE m.code = $1)`, code).Scan(&on); err != nil {
+			return err
+		}
+		if on {
+			return fmt.Errorf("on")
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE plugin_installs
+			   SET status = 'removed', removed_at = now(), changed_by = $2
+			 WHERE code = $1 AND kind = 'business'`, code, by)
 		return err
-	}
-	if on {
-		return fmt.Errorf("on")
-	}
-	_, err = pool.Exec(ctx, `
-		UPDATE plugin_installs
-		   SET status = 'removed', removed_at = now(), changed_by = $2
-		 WHERE code = $1 AND kind = 'business'`, code, by)
-	return err
+	})
 }
 
 func withTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {

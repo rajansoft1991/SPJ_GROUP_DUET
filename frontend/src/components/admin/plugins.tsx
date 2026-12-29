@@ -20,7 +20,7 @@ type PluginRow = {
 
 /** Project install and remove. Company on/off stays on the Modules card below. */
 export function PluginsCard() {
-  const query = useAdmin<{ plugins: PluginRow[]; canManageModules: boolean }>("plugins");
+  const query = useAdmin<{ plugins: PluginRow[]; canManageModules: boolean; canInstall: boolean }>("plugins");
   const { call, refresh } = useAdminCall();
   const change = useMutation({
     mutationFn: ({ code, install }: { code: string; install: boolean }) =>
@@ -56,12 +56,12 @@ export function PluginsCard() {
                         </div>
                         <p className="text-[0.8125rem] text-muted-foreground">Version {p.version}</p>
                       </div>
-                      {data.canManageModules && p.status !== "installed" && p.inBuild && (
+                      {data.canInstall && p.status !== "installed" && p.inBuild && (
                         <Button size="sm" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: true })}>
                           Install
                         </Button>
                       )}
-                      {data.canManageModules && p.removable && (
+                      {data.canInstall && p.removable && (
                         <Button size="sm" variant="outline" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: false })}>
                           Remove
                         </Button>

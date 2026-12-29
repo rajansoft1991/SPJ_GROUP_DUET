@@ -34,6 +34,7 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
+  "Reference lists:masters/geography-import,masters/ref/countries,masters/ref/states,masters/ref/districts,masters/ref/sub-districts,masters/ref/blocks,masters/ref/towns,masters/ref/villages,masters/ref/police-stations,masters/ref/post-offices,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections,masters/ref/departments,masters/ref/designations",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -116,7 +117,18 @@ describe("one table of pages", () => {
     expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Purchase")!.items.map((i) => i.key)).toEqual([
       "purchase.orders", "purchase.receipts", "purchase.bills", "purchase.debit-notes",
     ]);
-    expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Reports")!.items.map((i) => i.key)).not.toContain("finance.daybook");
+    const businessOps = menuFor("business", full(), { branchId: null }, "operations");
+    const moduleOps = menuFor("modules", full(), { branchId: null }, "operations");
+    for (const groups of [businessOps, moduleOps]) {
+      const reports = groups.find((g) => g.title === "Reports")!.items.map((i) => i.key);
+      for (const key of ["finance.daybook", "finance.tds", "inventory.godown-stock", "inventory.ledger"]) {
+        expect(reports.filter((k) => k === key)).toHaveLength(1);
+        expect(groups.flatMap((g) => g.items.map((i) => i.key)).filter((k) => k === key)).toHaveLength(1);
+      }
+      expect(reports).toEqual(expect.arrayContaining(["sales.einvoices", "sales.ewaybills"]));
+      expect(groups.find((g) => g.title === "Sales")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["sales.invoices", "sales.credit-notes"]));
+      expect(groups.find((g) => g.title === "Purchase")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["purchase.bills", "purchase.debit-notes"]));
+    }
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Party Masters");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Administration");
@@ -142,6 +154,12 @@ describe("one table of pages", () => {
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
       "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
       "masters.manufacturers", "masters.packing-sizes", "masters.products",
+      "masters.geography-import",
+      "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
+      "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
+      "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
+      "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
+      "masters.ref.departments", "masters.ref.designations",
     ]);
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
@@ -256,8 +274,10 @@ describe("no link to an unbuilt feature", () => {
   it("every page and new-entry link has its own built screen (never the generic placeholder frame)", async () => {
     const { existsSync } = await import("node:fs");
     for (const x of [...DESTINATIONS, ...ACTIONS_NEW]) {
-      const file = `src/app/c/[companyId]/${x.path.split("?")[0]}/page.tsx`;
-      expect(existsSync(file), `${x.key}: ${file}`).toBe(true);
+      const path = x.path.split("?")[0];
+      const file = `src/app/c/[companyId]/${path}/page.tsx`;
+      const dynamic = path.replace(/\/[^/]+$/, "/[key]/page.tsx");
+      expect(existsSync(file) || existsSync(`src/app/c/[companyId]/${dynamic}`), `${x.key}: ${file}`).toBe(true);
     }
   });
 });
@@ -401,6 +421,8 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     ["Unit of measure only", { "master.uom": ["VIEW"] }, ALL_MODULES, true],
     ["no master right", { "sales.invoice": ["VIEW"] }, ALL_MODULES, false],
     ["a master right with Administration off", { "master.packing_size": ["VIEW"], "master.uom": ["VIEW"] }, ALL_MODULES.filter((m) => m !== "admin"), false],
+    ["Geography only", { "master.geography": ["VIEW"] }, ALL_MODULES, true],
+    ["Reference only", { "master.reference": ["VIEW"] }, ALL_MODULES, true],
   ];
   it.each(cases)("%s", (_, permissions, modules, shown) => {
     const q = p({ permissions, modules });
@@ -413,6 +435,18 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     const q = p({ permissions: { "master.packing_size": ["VIEW"] } });
     for (const groups of [visibleMenu(q), menuFor("business", q, null, "masters")]) {
       expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.packing-sizes"]);
+    }
+  });
+
+  it("Geography or Reference VIEW opens the dashboard path, the sidebar and search", () => {
+    const geo = p({ permissions: { "master.geography": ["VIEW"] } });
+    const ref = p({ permissions: { "master.reference": ["VIEW"] } });
+    for (const [q, page] of [[geo, "masters.ref.countries"], [ref, "masters.ref.payment-modes"]] as const) {
+      expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
+      expect(searchEntries(q, null).some((e) => e.item.key === page)).toBe(true);
+      expect(keys(menuFor("modules", q, null, "masters"))).toContain(page);
+      expect(keys(menuFor("business", q, null, "masters"))).toContain(page);
+      expect(keys(menuFor("modules", q, null, "masters"))).not.toContain("masters.units");
     }
   });
 
