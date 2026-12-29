@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Boxes, Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
+import { Boxes, Building2, Pencil, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -216,6 +216,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         : [],
   );
   const [lineDraft, setLineDraft] = useState<LineDraft>(blankLine);
+  const [editing, setEditing] = useState<{ key: string; index: number } | null>(null);
   const [entryError, setEntryError] = useState("");
   const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
@@ -243,6 +244,11 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   const setEntryLine = (patch: Partial<LineDraft>) => setLineDraft((l) => ({ ...l, ...patch }));
   const entryFilled = !!(lineDraft.itemId || lineDraft.description.trim() || lineDraft.hsn || lineDraft.unit || lineDraft.rate || lineDraft.altQty || lineDraft.altUnit || lineDraft.gstRate || lineDraft.quantity !== "1" || lineDraft.discountPct !== "0");
+  const clearEntry = () => {
+    setLineDraft(blankLine());
+    setEditing(null);
+    setEntryError("");
+  };
   const saveEntry = () => {
     if (!lineDraft.itemId) {
       setEntryError("Choose an item first.");
@@ -256,13 +262,44 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       setEntryError("Enter a rate.");
       return;
     }
+    if (editing) {
+      setLines((ls) => {
+        const next = [...ls];
+        next.splice(Math.min(editing.index, next.length), 0, { ...lineDraft, key: editing.key });
+        return next;
+      });
+      clearEntry();
+      return;
+    }
     if (lines.length >= 200) {
       setEntryError("An invoice can have up to 200 lines.");
       return;
     }
     setLines((ls) => [...ls, { ...lineDraft, key: newKey() }]);
-    setLineDraft(blankLine());
+    clearEntry();
+  };
+  const editLine = (key: string) => {
+    if (!editing && entryFilled) {
+      setEntryError("Add the line first.");
+      return;
+    }
+    const restored = editing
+      ? (() => {
+          const next = [...lines];
+          next.splice(Math.min(editing.index, next.length), 0, { ...lineDraft, key: editing.key });
+          return next;
+        })()
+      : lines;
+    const at = restored.findIndex((x) => x.key === key);
+    if (at < 0) return;
+    setLineDraft({ ...restored[at] });
+    setEditing({ key, index: at });
+    setLines(restored.filter((x) => x.key !== key));
     setEntryError("");
+  };
+  const deleteLine = (key: string, index: number) => {
+    setLines((ls) => ls.filter((x) => x.key !== key));
+    if (editing && index < editing.index) setEditing({ ...editing, index: editing.index - 1 });
   };
   // Duet D2.4: pick an item from the branch's stock on the invoice date (Cursor's product-stock read).
   const [picking, setPicking] = useState(false);
@@ -327,7 +364,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const submit = (approve: boolean) => {
     if (!invoice && !identity.ready) return;
     if (!challanId && entryFilled) {
-      setEntryError("Save the line first.");
+      setEntryError(editing ? "Update the line first." : "Add the line first.");
       return;
     }
     if (!entry.blocked && !save.isPending) save.mutate(approve);
@@ -613,7 +650,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           <table className="w-full min-w-[72rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-8 px-2 py-2 font-medium">#</th>
+                <th className="w-16 px-2 py-2 font-medium normal-case">Sr. No</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
                 <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
@@ -625,9 +662,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
-                <th className="w-10 px-1 py-2">
-                  <span className="sr-only">Save</span>
-                </th>
+                <th className="w-28 px-1 py-2 font-medium normal-case">Action</th>
               </tr>
             </thead>
             <tbody>
@@ -639,7 +674,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 const a = qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
                 return (
                   <tr key={l.key} className="border-t align-top">
-                    <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{lines.length + 1}</td>
+                    <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{editing ? editing.index + 1 : lines.length + 1}</td>
                     <td className="px-2 py-1.5">
                       <Lookup<ItemOption>
                         module="sales"
@@ -744,7 +779,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
                     <td className="px-1 py-1.5">
-                      <Button type="button" size="sm" className="h-9" onClick={saveEntry}>Save</Button>
+                      <Button type="button" size="sm" className="h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
                     </td>
                   </tr>
                 );
@@ -768,7 +803,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           <table className="w-full min-w-[72rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-8 px-2 py-2 font-medium">#</th>
+                <th className="w-16 px-2 py-2 font-medium normal-case">Sr. No</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
                 <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
@@ -780,9 +815,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
-                <th className="w-10 px-1 py-2">
-                  <span className="sr-only">Remove</span>
-                </th>
+                {!challanId && <th className="w-24 px-2 py-2 font-medium normal-case">Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -810,13 +843,18 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5">{trimZeros(l.gstRate)}%</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
-                    <td className="px-1 py-1.5">
-                      {!challanId && (
-                        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Remove line ${i + 1}`} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>
+                    {!challanId && (
+                    <td className="px-2 py-1.5">
+                      <div className="flex gap-1">
+                        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit line ${i + 1}`} onClick={() => editLine(l.key)}>
+                          <Pencil className="text-muted-foreground" />
+                        </Button>
+                        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Delete line ${i + 1}`} onClick={() => deleteLine(l.key, i)}>
                           <Trash2 className="text-muted-foreground" />
                         </Button>
-                      )}
+                      </div>
                     </td>
+                    )}
                   </tr>
                 );
               })}

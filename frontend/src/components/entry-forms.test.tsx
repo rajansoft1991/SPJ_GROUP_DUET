@@ -84,7 +84,7 @@ async function saveInvoiceLine(u: ReturnType<typeof userEvent.setup>) {
   await u.click(desc);
   await u.type(desc, "ITM");
   await u.click(await screen.findByRole("option", { name: /Urea 45kg/ }));
-  await u.click(screen.getByRole("button", { name: "Save" }));
+  await u.click(screen.getByRole("button", { name: "Add" }));
 }
 /** Stock documents add a line only by picking an item. */
 async function pickItem(u: ReturnType<typeof userEvent.setup>) {
@@ -233,7 +233,7 @@ describe.each([
         expect(hasUnsavedChanges()).toBe(false);
         await spec.press!(u);
         expect(hasUnsavedChanges()).toBe(true);
-        const removes = screen.getAllByRole("button", { name: /remove line/i });
+        const removes = screen.getAllByRole("button", { name: /remove line|delete line/i });
         await u.click(removes[removes.length - 1]);
         expect(hasUnsavedChanges()).toBe(false);
       });
@@ -289,7 +289,7 @@ describe("item 1: changes without typing", () => {
     expect(hasUnsavedChanges()).toBe(false);
     await saveInvoiceLine(u);
     expect(hasUnsavedChanges()).toBe(true);
-    await u.click(screen.getByRole("button", { name: /remove line 2/i }));
+    await u.click(screen.getByRole("button", { name: /delete line 2/i }));
     expect(hasUnsavedChanges()).toBe(false);
   });
 
