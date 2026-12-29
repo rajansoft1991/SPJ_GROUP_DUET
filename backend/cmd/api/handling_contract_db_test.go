@@ -105,7 +105,7 @@ func TestHandlingRRUpgrade(t *testing.T) {
 	if err := plugin.Apply(ctx, w.dbURL, "handling"); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := plugin.SchemaVersion(ctx, w.pool, "handling"); err != nil || v != 5 { // through 00002 to the latest
+	if v, err := plugin.SchemaVersion(ctx, w.pool, "handling"); err != nil || v != 6 { // through 00002 to the latest
 		t.Fatalf("schema after the upgrade: %d %v", v, err)
 	}
 	// Now the same RR cannot be live at the other branch either.

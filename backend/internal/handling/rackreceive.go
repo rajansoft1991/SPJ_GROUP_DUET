@@ -22,27 +22,32 @@ import (
 // address, the CRR copy) and its Rack Received Products lines.
 
 type rackView struct {
-	RefNo           *string           `json:"refNo"`
-	SeqNo           string            `json:"seqNo"`
-	RakeDate        *string           `json:"rakeDate"`
-	DANo            *string           `json:"daNo"`
-	DADate          *string           `json:"daDate"`
-	RRDate          *string           `json:"rrDate"`
-	CRRNo           *string           `json:"crrNo"`
-	CRRDate         *string           `json:"crrDate"`
-	WagonCount      *int              `json:"wagonCount"`
-	RakeTypeID      *uuid.UUID        `json:"rakeTypeId"`
-	RakeType        *string           `json:"rakeType"`
-	DemurrageTypeID *uuid.UUID        `json:"demurrageTypeId"`
-	DemurrageType   *string           `json:"demurrageType"`
-	DemurrageHours  string            `json:"demurrageHours"`
-	WharfageHours   string            `json:"wharfageHours"`
-	DemurrageAmount string            `json:"demurrageAmount"`
-	WharfageAmount  string            `json:"wharfageAmount"`
-	CustomerAddress string            `json:"customerAddress"`
-	CRRFile         *string           `json:"crrFile"`
-	Products        []rakeProductView `json:"products"`
-	ProductTotal    rakeProductTotal  `json:"productTotal"`
+	RefNo           *string            `json:"refNo"`
+	SeqNo           string             `json:"seqNo"`
+	RakeDate        *string            `json:"rakeDate"`
+	DANo            *string            `json:"daNo"`
+	DADate          *string            `json:"daDate"`
+	RRDate          *string            `json:"rrDate"`
+	CRRNo           *string            `json:"crrNo"`
+	CRRDate         *string            `json:"crrDate"`
+	WagonCount      *int               `json:"wagonCount"`
+	RakeTypeID      *uuid.UUID         `json:"rakeTypeId"`
+	RakeType        *string            `json:"rakeType"`
+	DemurrageTypeID *uuid.UUID         `json:"demurrageTypeId"`
+	DemurrageType   *string            `json:"demurrageType"`
+	DemurrageHours  string             `json:"demurrageHours"`
+	WharfageHours   string             `json:"wharfageHours"`
+	DemurrageAmount string             `json:"demurrageAmount"`
+	WharfageAmount  string             `json:"wharfageAmount"`
+	CustomerAddress string             `json:"customerAddress"`
+	CRRFile         *string            `json:"crrFile"`
+	Products        []rakeProductView  `json:"products"`
+	ProductTotal    rakeProductTotal   `json:"productTotal"`
+	AdminCharges    []adminChargeView  `json:"adminCharges"`
+	WagonEntries    []wagonEntryView   `json:"wagonEntries"`
+	Distributions   []distributionView `json:"distributions"`
+	Challans        []challanView      `json:"challans"`
+	Totals          rackTotals         `json:"totals"`
 }
 
 type rakeProductView struct {
@@ -132,6 +137,9 @@ func loadRack(q *req, tx pgx.Tx, v *jobView) error {
 		return err
 	}
 	k.ProductTotal.Quantity, k.ProductTotal.AltQuantity = q3(tq), q3(ta)
+	if err := loadPopups(q, tx, k, v.ID); err != nil {
+		return err
+	}
 	v.Rack = k
 	return nil
 }
@@ -477,6 +485,15 @@ func (h *Handler) saveRakeProduct(w http.ResponseWriter, r *http.Request, line *
 			}
 			q.audit(tx, "rake_product_added", "handling_job", id.String(), map[string]any{"line": saved, "qty": q3(qty)})
 		} else {
+			var oldItem, oldPack *uuid.UUID
+			if err := tx.QueryRow(q.ctx, `SELECT item_id, packing_size_id FROM handling_rake_products WHERE id = $1`, *line).Scan(&oldItem, &oldPack); err != nil {
+				return err
+			}
+			if *oldItem != item || (oldPack == nil) != (pack == nil) || (oldPack != nil && pack != nil && *oldPack != *pack) {
+				if err := lineInUse(q, tx, *line); err != nil {
+					return err
+				}
+			}
 			tag, err := tx.Exec(q.ctx, `UPDATE handling_rake_products SET item_id = $3, manufacturer_id = $4, packing_size_id = $5, batch_date = $6,
 				quantity = $7::numeric, alt_quantity = $8::numeric, wagons = $9, version = version + 1
 				 WHERE id = $1 AND job_id = $2 AND ($10 = 0 OR version = $10)`, *line, id, item, maker, pack, batch, q3(qty), alt, in.Wagons, in.Version)
@@ -512,6 +529,9 @@ func (h *Handler) deleteRakeProduct(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.tx(q, ResJob, authz.Edit, func(tx pgx.Tx) error {
 		if _, _, err := lockJob(q, tx, id, ResJob, authz.Edit); err != nil {
+			return err
+		}
+		if err := lineInUse(q, tx, line); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(q.ctx, `DELETE FROM handling_rake_products WHERE id = $1 AND job_id = $2`, line, id)
@@ -636,4 +656,18 @@ func (h *Handler) createRakeLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+// lineInUse refuses removing a product line, or changing its product or pack, once a wagon entry,
+// distribution or challan names it.
+func lineInUse(q *req, tx pgx.Tx, line uuid.UUID) error {
+	var used bool
+	if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_wagons WHERE product_id = $1) OR EXISTS (SELECT 1 FROM handling_distributions WHERE product_id = $1)
+		OR EXISTS (SELECT 1 FROM handling_challans WHERE product_id = $1)`, line).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return problem(http.StatusConflict, "line_in_use", "Wagon entries, distribution or challans use this product line; change those first.")
+	}
+	return nil
 }

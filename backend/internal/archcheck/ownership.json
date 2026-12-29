@@ -380,7 +380,11 @@
   "handling_claims": "sales",
   "handling_job_files": "sales",
   "handling_rake_lookups": "sales",
-  "handling_rake_products": "sales"
+  "handling_rake_products": "sales",
+  "handling_admin_charges": "sales",
+  "handling_distributions": "sales",
+  "handling_parties": "sales",
+  "handling_challans": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -2397,6 +2401,26 @@
    "package": "internal/handling",
    "table": "purchase_bill_lines",
    "reason": "H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "manufacturers",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "packing_sizes",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "product_groups",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "products",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
   }
  ],
  "dynamic_writers": [

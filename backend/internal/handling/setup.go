@@ -40,12 +40,13 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		Active bool      `json:"active"`
 	}
 	type site struct {
-		ID      uuid.UUID `json:"id"`
-		Code    string    `json:"code"`
-		Name    string    `json:"name"`
-		Kind    string    `json:"kind"`
-		Active  bool      `json:"active"`
-		FreeHrs *int      `json:"railwayFreeHours"`
+		ID      uuid.UUID  `json:"id"`
+		Code    string     `json:"code"`
+		Name    string     `json:"name"`
+		Kind    string     `json:"kind"`
+		Active  bool       `json:"active"`
+		FreeHrs *int       `json:"railwayFreeHours"`
+		Parent  *uuid.UUID `json:"parentId"`
 	}
 	type gang struct {
 		ID        uuid.UUID `json:"id"`
@@ -170,13 +171,13 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active, railway_free_hours FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
+		rows, err = tx.Query(q.ctx, `SELECT id, code, name, kind, is_active, railway_free_hours, parent_id FROM handling_sites WHERE branch_id = $1 ORDER BY code`, branch)
 		if err != nil {
 			return err
 		}
 		sites, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (site, error) {
 			var x site
-			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active, &x.FreeHrs)
+			return x, r.Scan(&x.ID, &x.Code, &x.Name, &x.Kind, &x.Active, &x.FreeHrs, &x.Parent)
 		})
 		if err != nil {
 			return err
@@ -425,8 +426,8 @@ func (h *Handler) createService(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		BranchID, Code, Name, Kind string
-		RailwayFreeHours           *int
+		BranchID, Code, Name, Kind, ParentID string
+		RailwayFreeHours                     *int
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -453,15 +454,27 @@ func (h *Handler) createSite(w http.ResponseWriter, r *http.Request) {
 	default:
 		f["kind"] = "Choose rake point, warehouse or godown."
 	}
+	// A godown may belong to a warehouse (Rajan's Delivery Challan: the warehouse's godowns).
+	parent := optUUID(in.ParentID, f, "parentId")
+	if parent != nil && in.Kind != "godown" {
+		f["parentId"] = "Only a godown belongs to a warehouse."
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	var id uuid.UUID
 	err = h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
+		if parent != nil {
+			var pb uuid.UUID
+			var kind string
+			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind FROM handling_sites WHERE id = $1`, *parent).Scan(&pb, &kind); err != nil || pb != branch || kind != "warehouse" {
+				return fieldErrors{"parentId": "Choose a warehouse of the same branch."}
+			}
+		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, railway_free_hours, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			id, q.company, branch, code, name, in.Kind, in.RailwayFreeHours, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_sites (id, company_id, branch_id, code, name, kind, railway_free_hours, created_by, parent_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			id, q.company, branch, code, name, in.Kind, in.RailwayFreeHours, q.p.UserID, parent); err != nil {
 			return err
 		}
 		q.audit(tx, "site_created", "handling_site", id.String(), map[string]any{"code": code, "kind": in.Kind})

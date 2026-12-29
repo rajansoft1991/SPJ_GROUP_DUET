@@ -391,6 +391,41 @@ func htPlay(ctx context.Context, e env) error {
 			"quantity": "2560", "wagons": 2}, nil)
 		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &r2)
 
+		// Rake 4 entered through the four Rack Receive popups: 3 wagons of cement (1000 bags each), one
+		// short a bag; distribution between the local transporter's warehouse and ours; Local Movement
+		// challans to the warehouse's godowns and one Rack Movement challan to the vendor's party.
+		wh2 := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "CHT", "name": "Synthetic Chetna Warehouse", "kind": "warehouse"})
+		bzs := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "BZS", "name": "Bazar Samiti", "kind": "godown", "parentId": wh2})
+		rkd := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "RKD", "name": "RKPT Dispatch", "kind": "godown", "parentId": wh2})
+		cht := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "CHTT", "name": "Synthetic Chetna Enterprises", "supplierId": pTr})
+		j4 := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "customerId": cust2.CustomerID, "siteId": rp2, "rrNo": "RR-SYN-4001",
+			"placedAt": time.Now().Add(-6 * time.Hour).UTC().Format(time.RFC3339)})
+		var r4 struct{ PlacedAt string }
+		sup.must(200, "GET", hb+"/jobs/"+j4, nil, &r4)
+		sup.must(204, "PUT", hb+"/jobs/"+j4+"/rack", map[string]any{"siteId": rp2, "customerId": cust2.CustomerID, "rrNo": "RR-SYN-4001", "rrDate": day, "rakeDate": day,
+			"daNo": "26JD0099", "daDate": yday, "placedAt": r4.PlacedAt, "wagonCount": 3, "rakeTypeId": rtype, "demurrageTypeId": dtype}, nil)
+		pl := sup.id(201, "POST", hb+"/jobs/"+j4+"/products", map[string]any{"itemId": cement, "manufacturerId": mk.String(), "packingSizeId": bag50.String(), "batchDate": day,
+			"quantity": "3000", "wagons": 3})
+		sup.id(201, "POST", hb+"/jobs/"+j4+"/admin-charges", map[string]any{"itemId": unlItem, "amount": "1500", "remarks": "Synthetic siding admin charge"})
+		for i, wg := range []map[string]any{{"wagonNo": "EC56177", "shortage": "1", "indirect": "200"}, {"wagonNo": "CR17540", "indirect": "0"}, {"wagonNo": "SEC11891", "excess": "2", "indirect": "100"}} {
+			wg["productId"], wg["quantity"], wg["gangId"] = pl, "1000", []string{g1, g2, g1}[i]
+			sup.id(201, "POST", hb+"/jobs/"+j4+"/wagon-entries", wg)
+		}
+		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 2, "quantity": "2000", "transporterId": cht, "warehouseId": wh2})
+		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 1, "quantity": "1000", "transporterId": lt, "warehouseId": wh1})
+		pty := func(name, addr string) string {
+			return sup.id(201, "POST", hb+"/parties", map[string]any{"name": name, "address": addr})
+		}
+		pStore, pPacs := pty("Synthetic eBazar Store, Garhwa", "1 Synthetic Market, Garhwa"), pty("Synthetic Primary Agricultural Society", "2 Synthetic Village Road")
+		for _, c := range []map[string]any{
+			{"movement": "local", "quantity": "600", "truckNo": "BR09504", "godownId": bzs, "gangId": g3},
+			{"movement": "local", "quantity": "500", "truckNo": "JH19A1133", "godownId": bzs, "gangId": g3},
+			{"movement": "rack", "quantity": "560", "truckNo": "JH19A3790", "godownId": rkd, "whPartyId": pStore, "consigneeId": pStore, "consignorId": pPacs},
+		} {
+			c["productId"], c["transporterId"], c["warehouseId"] = pl, cht, wh2
+			sup.id(201, "POST", hb+"/jobs/"+j4+"/challans", c)
+		}
+
 		var eb struct {
 			Bills []struct{ PurchaseBillNo, Kind, Party, Amount string }
 		}
@@ -403,6 +438,7 @@ func htPlay(ctx context.Context, e env) error {
 			fmt.Printf("  Expense bill %s (%s) to %s: ₹%s, unpaid (pay it in Finance > Payments).\n", b.PurchaseBillNo, b.Kind, b.Party, b.Amount)
 		}
 		fmt.Println("  Rake 2's three trucks to WH1 are on the way (no signed receipt yet); the warehouse takes them over on its receipt.")
+		fmt.Println("  Rake 4 (RR-SYN-4001): entered through the Rack Receive popups: 3 wagons, distribution, 2 Local Movement and 1 Rack Movement challans, an admin charge.")
 		// Rake 3: a small fertiliser rake for gang 1, so its week has two rake bills.
 		j3, r3 := openRake(c1, rp1, "RR-SYN-1002", []map[string]any{{"wagonNo": "BCN-103", "goods": "Urea", "rrQty": "20", "rrBags": 400}})
 		un(j3, r3.Wagons[0].ID, g1, "direct", "20", 400, 0)

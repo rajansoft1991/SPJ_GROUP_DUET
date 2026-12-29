@@ -78,19 +78,13 @@ describe("H&T rake", () => {
     expect(document.querySelector("[data-profit]")?.textContent).toContain("1840.00");
     expect(screen.getByRole("button", { name: "Close Rack" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Bill the vendor" })).toBeNull();
-    // Wagon Entry: the gang's wage by the bag.
-    await userEvent.click(document.querySelector("[data-tile=wagon]") as HTMLElement);
-    expect(await screen.findByText("₹1.50 a bag")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    // Admin Charge: railway charges and the rake's other costs.
-    await userEvent.click(document.querySelector("[data-tile=admin]") as HTMLElement);
-    expect(await screen.findByText("Synthetic circular 1/2026")).toBeTruthy();
+    // The detailed entries (under the rack's popups): the gang's wage by the bag, railway charges, the rake's other costs.
+    expect(screen.getByText("₹1.50 a bag")).toBeTruthy();
+    expect(screen.getByText("Synthetic circular 1/2026")).toBeTruthy();
     expect(screen.getByText("HTR1PI2627000005")).toBeTruthy();
     expect(screen.getAllByText("Other costs of the rake").length).toBe(2);
     expect(screen.getByText("JCB loader")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    // Distribution: a truck on a route.
-    await userEvent.click(document.querySelector("[data-tile=distribution]") as HTMLElement);
+    // A truck on a route.
     await waitFor(() => expect(byId("al-goods")).toBeTruthy());
     await userEvent.selectOptions(byId("al-goods"), "Cement");
     await userEvent.selectOptions(byId("al-src"), "platform");
@@ -128,6 +122,58 @@ describe("H&T rake", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(2));
     expect(server.mutations()[1].body).toMatchObject({ itemId: "i1", quantity: "100", wagons: 1 });
+  });
+
+  it("enters a wagon and a local movement challan in the popups", async () => {
+    const rackJob = { ...job, rack: { ...job.rack, wagonEntries: [], distributions: [], adminCharges: [],
+      challans: [{ id: "c1", movement: "local", challanNo: "LMV01", manualNo: "1922/26-27", date: "2026-12-28", productId: "p1", product: "Synthetic Neem Urea (45 Kg)", quantity: "320.000",
+        altQuantity: "14.400", vehicleId: null, truckNo: "BR09504", transporterId: "t9", transporter: "Synthetic Chetna Enterprises", warehouseId: "wh1", warehouse: "Synthetic warehouse",
+        godownId: "gd1", godown: "Bazar Samiti (WH1)", shortage: "0.000", excess: "0.000", total: "320.000", gangId: null, gang: null, remarks: null, whPartyId: null, whParty: null,
+        consigneeId: null, consignee: null, consignorId: null, consignor: null, status: "active", version: 1 }],
+      totals: { received: "29642.000", handled: "0.000", handledNet: "29623.000", distributed: "0.000", moved: "320.000", adminAmount: "0.00" } } };
+    const popSetup = { ...setup, gangs: [{ id: "g1", code: "G1", name: "Shambhu Prasad", gangTypeId: "gt", gangType: "Fci", party: "x", leader: null, headcount: 5, active: true }],
+      transporters: [{ id: "t9", code: "CHT", name: "Synthetic Chetna Enterprises", phone: null, party: "x", active: true }],
+      sites: [...setup.sites, { id: "gd1", code: "BZS", name: "Bazar Samiti", kind: "godown", active: true, parentId: "wh1" }] };
+    server.on("GET", /\/handling\/jobs\/j1$/, rackJob);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, popSetup);
+    server.on("GET", /\/handling\/parties$/, { parties: [] });
+    server.on("POST", /\/handling\/jobs\/j1\/wagon-entries$/, { id: "w9" }, 201);
+    server.on("POST", /\/handling\/jobs\/j1\/challans$/, { id: "c2", challanNo: "LMV02" }, 201);
+    server.on("POST", /\/handling\/jobs\/j1\/challans\/c1\/cancel$/, null, 204);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    expect(await screen.findByText("Rack Details")).toBeTruthy();
+    await userEvent.click(document.querySelector("[data-tile=wagon]") as HTMLElement);
+    await waitFor(() => expect(byId("we-wagonNo")).toBeTruthy());
+    await userEvent.type(byId("we-wagonNo"), "ec56177");
+    await userEvent.selectOptions(byId("we-productId"), "p1");
+    await userEvent.type(byId("we-quantity"), "1418");
+    await userEvent.type(byId("we-shortage"), "1");
+    await userEvent.type(byId("we-indirect"), "217");
+    expect((byId("we-alt") as HTMLInputElement).value).toBe("63.810");
+    expect((byId("we-total") as HTMLInputElement).value).toBe("1417.000");
+    expect((byId("we-direct") as HTMLInputElement).value).toBe("1200.000");
+    await waitFor(() => expect(screen.getAllByRole("option", { name: "Shambhu Prasad (Fci)" }).length).toBeGreaterThan(0));
+    await userEvent.selectOptions(byId("we-gangId"), "g1");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(server.mutations().length).toBe(1));
+    expect(server.mutations()[0].body).toMatchObject({ wagonNo: "EC56177", productId: "p1", quantity: "1418", shortage: "1", indirect: "217", gangId: "g1" });
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(document.querySelector("[data-tile=challan]") as HTMLElement);
+    await waitFor(() => expect(byId("ch-productId")).toBeTruthy());
+    expect((byId("ch-no") as HTMLInputElement).value).toBe("LMV02");
+    expect(document.querySelector("[data-remaining]")?.textContent).toBe("29303");
+    await userEvent.selectOptions(byId("ch-productId"), "p1");
+    await userEvent.type(byId("ch-quantity"), "500");
+    await userEvent.selectOptions(byId("ch-reg"), "no");
+    await userEvent.type(byId("ch-truckNo"), "jh19a1133");
+    await userEvent.selectOptions(byId("ch-transporterId"), "t9");
+    await userEvent.selectOptions(byId("ch-warehouseId"), "wh1");
+    await userEvent.selectOptions(byId("ch-godownId"), "gd1");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(server.mutations().length).toBe(2));
+    expect(server.mutations()[1].body).toMatchObject({ movement: "local", productId: "p1", quantity: "500", truckNo: "JH19A1133", vehicleId: "", transporterId: "t9", warehouseId: "wh1", godownId: "gd1" });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel LMV01" }));
+    await waitFor(() => expect(server.mutations().length).toBe(3));
   });
 
   it("a viewer sees the rake but no work buttons", async () => {
