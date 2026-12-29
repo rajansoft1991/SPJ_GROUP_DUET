@@ -1,6 +1,6 @@
 "use client";
 
-import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { slabsOn } from "@/lib/tax-rules";
 import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -46,6 +46,7 @@ import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
 import { labelOf, liveFields, shows } from "@/lib/fields";
+import { altFromBase, baseFromAlt } from "@/lib/alt-unit";
 import { OrderedFields } from "@/components/documents/ordered-fields";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
@@ -76,7 +77,8 @@ function useChallanSeed(challanId: string | undefined) {
         const it = items.items.find((x) => x.id === l.itemId);
         if (!it) throw new Error(`${l.itemName} cannot be billed here.`);
         lines.push({ ...blankLine(), itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
-          quantity: l.remaining, challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
+          quantity: l.remaining, altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(l.remaining, it.altFactor ?? "") ?? "",
+          challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
           makerLocked: !!l.manufacturerId });
       }
       return { id: c.id, number: c.number, branchId: c.branchId, customer: { ...cu, creditDays: cu.creditDays }, lines };
@@ -153,6 +155,9 @@ type LineDraft = {
   hsn: string;
   quantity: string;
   unit: string;
+  altQty: string;
+  altUnit: string;
+  altFactor: string;
   rate: string;
   discountPct: string;
   gstRate: string;
@@ -168,7 +173,7 @@ type LineDraft = {
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
-  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", rate: "", discountPct: "0", gstRate: "18.00",
+  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", altQty: "", altUnit: "", altFactor: "", rate: "", discountPct: "0", gstRate: "18.00",
   challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
 });
 
@@ -201,11 +206,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     invoice
       ? invoice.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
+          altUnit: l.altUnit ?? "", altFactor: l.altFactor ?? "", altQty: altFromBase(trimZeros(l.quantity), l.altFactor ?? "") ?? "",
           rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
           challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : seed
-        ? seed.lines.map((l) => ({ ...l, gstRate: defaultGST(options.taxRules, l.hsn, yearDates.max, l.gstRate) }))
+        ? seed.lines
         : [blankLine()],
   );
   const identity = useRequestIdentity();
@@ -239,7 +245,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), quantity: p.quantity,
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+        altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
         manufacturerId: p.manufacturerId, packId: p.packId };
       setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
       setPicking(false);
@@ -579,7 +586,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[60rem] text-sm">
+          <table className="w-full min-w-[72rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-8 px-2 py-2 font-medium">#</th>
@@ -587,6 +594,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
                 <th className="w-20 px-2 py-2 font-medium">Unit</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
+                <th className="w-20 px-2 py-2 font-medium">Alt unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
                 <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
@@ -617,7 +626,9 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
-                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), manufacturerId: null, packId: null })
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
+                            altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
+                            manufacturerId: null, packId: null })
                         }
                         render={(it) => (
                           <>
@@ -642,6 +653,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         inputMode="numeric"
                         maxLength={8}
                         value={l.hsn}
+                        disabled={!!l.itemId || !l.description.trim()}
                         aria-invalid={!!lineError(i, "hsn")}
                         onChange={(e) => setLine(l.key, { hsn: e.target.value.replace(/\D/g, "") })}
                       />
@@ -654,7 +666,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         inputMode="decimal"
                         value={l.quantity}
                         aria-invalid={!!lineError(i, "quantity") || parseFixed(l.quantity, 3) === null}
-                        onChange={(e) => setLine(l.key, { quantity: e.target.value })}
+                        onChange={(e) => {
+                          const quantity = e.target.value;
+                          setLine(l.key, { quantity, altQty: l.altFactor ? (altFromBase(quantity, l.altFactor) ?? "") : "" });
+                        }}
                       />
                       <CellError text={lineError(i, "quantity")} />
                     </td>
@@ -664,10 +679,34 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         className={cn(cell, "uppercase")}
                         maxLength={8}
                         value={l.unit}
+                        disabled={!!l.itemId || !l.description.trim()}
                         aria-invalid={!!lineError(i, "unit")}
                         onChange={(e) => setLine(l.key, { unit: e.target.value.toUpperCase() })}
                       />
                       <CellError text={lineError(i, "unit")} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} alternate quantity`}
+                        className={cn(cell, "text-right tabular-nums")}
+                        inputMode="decimal"
+                        value={l.altQty}
+                        disabled={!l.altFactor}
+                        aria-invalid={!!l.altFactor && l.altQty !== "" && baseFromAlt(l.altQty, l.altFactor) === null}
+                        onChange={(e) => {
+                          const altQty = e.target.value;
+                          const quantity = l.altFactor ? baseFromAlt(altQty, l.altFactor) : null;
+                          setLine(l.key, quantity ? { altQty, quantity } : { altQty });
+                        }}
+                      />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input
+                        aria-label={`Line ${i + 1} alternate unit`}
+                        className={cn(cell, "uppercase")}
+                        value={l.altUnit}
+                        disabled
+                      />
                     </td>
                     <td className="px-2 py-1.5">
                       <Input
@@ -701,6 +740,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         aria-label={`Line ${i + 1} ${taxRateHeading(invoiceDate)} rate`}
                         className="[&_select]:h-9 [&_select]:text-[0.8125rem]"
                         value={l.gstRate}
+                        disabled={!!l.itemId || !l.description.trim()}
                         aria-invalid={!!lineError(i, "gstRate")}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
@@ -711,7 +751,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         ))}
                       </Select>
                       <CellError text={lineError(i, "gstRate")} />
-                      <TaxHint rules={options.taxRules} hsn={l.hsn} date={invoiceDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />
+                      {!l.itemId && <TaxHint rules={options.taxRules} hsn={l.hsn} date={invoiceDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />}
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>

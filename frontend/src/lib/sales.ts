@@ -113,6 +113,8 @@ export type InvoiceLine = {
   hsn: string;
   quantity: string;
   unit: string;
+  altUnit?: string;
+  altFactor?: string;
   rate: string;
   discountPct: string;
   taxable: string;
@@ -196,7 +198,7 @@ export type InvoiceOptions = {
   today: string;
 };
 
-export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string };
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string; altUnit?: string; altFactor?: string };
 
 // ---------- Data hooks ----------
 
