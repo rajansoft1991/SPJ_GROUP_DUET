@@ -241,7 +241,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       `/c/${companyId}/inventory/godown-stock?branch=${branchId}&asOf=${invoiceDate}`,
       { signal },
     ),
-    enabled: !!branchId && !!customer && (!!lineDraft.itemId || lines.some((l) => !!l.itemId)),
+    enabled: !!branchId && !!customer,
   });
   const godownNames = useQuery({
     queryKey: ["godowns", companyId, branchId],
@@ -346,6 +346,14 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     clearEntry();
   };
   const lineFilled = (l: LineDraft) => !!(l.itemId || l.description.trim() || l.rate || l.altQty);
+  const [modeFlip, setModeFlip] = useState(false);
+  const isServiceItem = (it: ItemOption) => it.kind === "service" || (!it.kind && it.hsn.startsWith("99"));
+  const itemLookupState = (it: ItemOption, query: string): "show" | "hide" | "disable" => {
+    if (isServiceItem(it) || godownStock.isError) return "show";
+    const stocked = godownStock.isSuccess && (godownStock.data?.rows ?? []).some((r) => r.itemId === it.id && Number(r.quantity) > 0);
+    if (stocked) return "show";
+    return query ? "disable" : "hide";
+  };
   const flipLineMode = () => {
     setEntryError("");
     if (lineMode === "card") {
@@ -773,12 +781,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           title="Lines"
           description={!customer ? "Choose a customer first, so GST can be worked out." : !branchId ? "Choose a branch first, so godown stock can be shown." : "Choose an item, then the godown that holds it. Amounts are before tax; the totals below add it."}
           action={
-            <div className="flex gap-2">
+            <div className="flex gap-2 [perspective:600px]">
               <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!customer || !branchId || lines.length >= 200}>
                 <Boxes />
                 Pick from stock
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={flipLineMode} aria-pressed={lineMode === "rows"}>
+              <Button type="button" variant="outline" size="sm" className={modeFlip ? "animate-mode-flip" : undefined} onClick={() => { setModeFlip(true); flipLineMode(); }} onAnimationEnd={() => setModeFlip(false)} aria-pressed={lineMode === "rows"}>
                 <Plus />
                 {lineMode === "rows" ? "Add line" : "Data line"}
               </Button>
@@ -825,6 +833,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         value={l.description}
                         onValueChange={(v) => setEntryLine({ description: v, itemId: null, godownId: null, godownName: "", hsn: "", unit: "", rate: "", gstRate: "", altUnit: "", altFactor: "", altQty: "" })}
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
+                        itemState={itemLookupState}
                         onPick={(it) => {
                           setEntryError("");
                           setEntryLine({ itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
@@ -835,7 +844,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           <>
                             <div className="font-medium">{it.name}</div>
                             <div className="text-[0.75rem] text-muted-foreground">
-                              {it.code} · HSN {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                              {it.code} · {isServiceItem(it) ? "SAC" : "HSN"} {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                              {!isServiceItem(it) && godownStock.isSuccess && !(godownStock.data?.rows ?? []).some((r) => r.itemId === it.id && Number(r.quantity) > 0) ? " · No godown stock" : ""}
                             </div>
                           </>
                         )}
@@ -974,6 +984,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         value={l.description}
                         onValueChange={(v) => setLine(l.key, { description: v, itemId: null, godownId: null, godownName: "", hsn: "", unit: "", rate: "", gstRate: "", altUnit: "", altFactor: "", altQty: "" })}
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
+                        itemState={itemLookupState}
                         onPick={(it) => {
                           setEntryError("");
                           setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
@@ -984,7 +995,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           <>
                             <div className="font-medium">{it.name}</div>
                             <div className="text-[0.75rem] text-muted-foreground">
-                              {it.code} · HSN {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                              {it.code} · {isServiceItem(it) ? "SAC" : "HSN"} {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                              {!isServiceItem(it) && godownStock.isSuccess && !(godownStock.data?.rows ?? []).some((r) => r.itemId === it.id && Number(r.quantity) > 0) ? " · No godown stock" : ""}
                             </div>
                           </>
                         )}

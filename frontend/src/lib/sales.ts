@@ -198,7 +198,7 @@ export type InvoiceOptions = {
   today: string;
 };
 
-export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string; altUnit?: string; altFactor?: string };
+export type ItemOption = { id: string; code: string; name: string; hsn: string; unit: string; rate: string; gstRate: string; altUnit?: string; altFactor?: string; kind?: "goods" | "service" };
 
 // ---------- Data hooks ----------
 

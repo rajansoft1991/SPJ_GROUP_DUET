@@ -1321,6 +1321,7 @@ type itemRow struct {
 	AltFactor string    `json:"altFactor"`
 	Rate      string    `json:"rate"`
 	GSTRate   string    `json:"gstRate"`
+	Kind      string    `json:"kind"`
 }
 
 func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
@@ -1329,7 +1330,7 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	var list []itemRow
 	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT id, code, name, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''), sale_price::text, gst_rate::text FROM items
+			SELECT id, code, name, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''), sale_price::text, gst_rate::text, kind FROM items
 			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
 			 ORDER BY name LIMIT 20`, search)
 		if err != nil {

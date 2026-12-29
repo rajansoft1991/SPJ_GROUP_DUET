@@ -237,6 +237,7 @@ export function Lookup<T extends { id: string }>({
   ariaLabel,
   autoFocus,
   disabled,
+  itemState,
 }: {
   module: DocumentModule;
   /** Not tied to the working branch (an entry form that passes its own branch in the path). */
@@ -256,6 +257,8 @@ export function Lookup<T extends { id: string }>({
   autoFocus?: boolean;
   /** Read only, as on a line that bills a delivery challan line. */
   disabled?: boolean;
+  /** Hide a match, or show it disabled so it cannot be picked. */
+  itemState?: (item: T, query: string) => "show" | "hide" | "disable";
 }) {
   const [own, setOwn] = useState("");
   const value = controlled ?? own;
@@ -264,12 +267,15 @@ export function Lookup<T extends { id: string }>({
   const [active, setActive] = useState(0);
   const q = useDebounced(value.trim(), 200);
   const res = useModuleQuery<{ items: T[] }>(module, path(q), { enabled: open, keepPrevious: true, anyBranch });
-  const items = res.data?.items ?? [];
+  const query = value.trim();
+  const items = (res.data?.items ?? []).filter((item) => itemState?.(item, query) !== "hide");
+  const blocked = (item: T) => itemState?.(item, query) === "disable";
   const listId = useId();
   const box = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ top: number; left: number; width: number; up: boolean } | null>(null);
   const close = () => setOpen(false);
   const pick = (item: T) => {
+    if (blocked(item)) return;
     onPick(item);
     if (!onValueChange) setOwn("");
     close();
@@ -344,20 +350,24 @@ export function Lookup<T extends { id: string }>({
           style={{ top: menu.top, left: menu.left, width: menu.width, transform: menu.up ? "translateY(-100%)" : undefined }}
         >
           <ul id={listId} role="listbox" className="scrollbar-thin max-h-72 overflow-y-auto py-1">
-            {items.map((item, i) => (
+            {items.map((item, i) => {
+              const off = blocked(item);
+              return (
               <li
                 key={item.id}
                 id={`${listId}-${i}`}
                 role="option"
                 aria-selected={i === active}
-                className={cn("cursor-pointer px-3 py-2 text-sm", i === active && "bg-hover")}
+                aria-disabled={off}
+                className={cn("px-3 py-2 text-sm", off ? "cursor-not-allowed opacity-50" : "cursor-pointer", !off && i === active && "bg-hover")}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => pick(item)}
               >
                 {render(item)}
               </li>
-            ))}
+              );
+            })}
             {items.length === 0 && (
               <li className="px-3 py-2 text-[0.8125rem] text-muted-foreground">{res.isFetching ? "Searching…" : (empty ?? "No matches.")}</li>
             )}

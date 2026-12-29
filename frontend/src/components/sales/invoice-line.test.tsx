@@ -39,7 +39,9 @@ const { AppShell } = await import("@/components/shell/app-shell");
 const { InvoiceFormView } = await import("@/components/sales/invoice-form");
 
 const ALL = ["VIEW", "CREATE", "EDIT", "APPROVE"] as const;
-const item = { id: "i1", code: "ITM", name: "Synthetic cement", hsn: "2523", unit: "KGS", rate: "10.00", gstRate: "18.00", altUnit: "BAG", altFactor: "50" };
+const item = { id: "i1", code: "ITM", name: "Synthetic cement", hsn: "2523", unit: "KGS", rate: "10.00", gstRate: "18.00", altUnit: "BAG", altFactor: "50", kind: "goods" };
+const noStock = { id: "i2", code: "NOSTK", name: "No stock cement", hsn: "2523", unit: "KGS", rate: "12.00", gstRate: "18.00", kind: "goods" };
+const service = { id: "s1", code: "SRV", name: "Site service", hsn: "9983", unit: "JOB", rate: "500.00", gstRate: "18.00", kind: "service" };
 const customer = { id: "cu1", code: "CU1", name: "Synthetic customer", gstin: "", stateCode: "20", state: "Jharkhand", address: { line1: "", line2: "", city: "", postalCode: "" }, email: "", phone: "", creditDays: 0, isActive: true, createdAt: "", updatedAt: null, invoices: 0 };
 
 function show() {
@@ -58,8 +60,11 @@ beforeEach(() => {
   const server = installServer();
   server.on("GET", /\/sales\/invoices\/options$/, docOptions(w.sdfa, { "b-pl": [...ALL] }, true));
   server.on("GET", /\/sales\/invoices\/customers\?q=/, { items: [customer] });
-  server.on("GET", /\/sales\/invoices\/items\?q=/, { items: [item] });
-  server.on("GET", /\/inventory\/godown-stock\?/, { rows: [{ itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "200", unassigned: false }] });
+  server.on("GET", /\/sales\/invoices\/items\?q=/, { items: [item, noStock, service] });
+  server.on("GET", /\/inventory\/godown-stock\?/, { rows: [
+    { itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "200", unassigned: false },
+    { itemId: "i2", godownId: "g1", godownCode: "MAIN", quantity: "0", unassigned: false },
+  ] });
   server.on("GET", /\/places\/godowns\?/, { godowns: [{ id: "g1", code: "MAIN", name: "Main godown", active: true }] });
   server.on("GET", /\/pick-options\/i1$/, { itemId: "i1", unit: "KGS", productId: null, manufacturerRequired: false, manufacturers: [], units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }] });
   server.otherwise({ rows: [], items: [], total: 0 });
@@ -140,5 +145,30 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
     await u.click(screen.getByRole("button", { name: "Delete line 1" }));
     expect(screen.queryByTestId("saved-lines")).toBeNull();
+  });
+
+  it("hides goods with no godown stock, shows them disabled while searching, and still lists services", async () => {
+    const u = userEvent.setup();
+    show();
+    await userEvent.setup().click(await screen.findByRole("combobox", { name: /customer/i }));
+    await userEvent.setup().type(screen.getByRole("combobox", { name: /customer/i }), "CU1");
+    await userEvent.setup().click(await screen.findByRole("option", { name: /Synthetic customer/ }));
+    const desc = await screen.findByLabelText("Line 1 description");
+    await u.click(desc);
+    expect(await screen.findByRole("option", { name: /Synthetic cement/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /Site service/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /No stock cement/ })).toBeNull();
+    await u.type(desc, "No stock");
+    const blocked = await screen.findByRole("option", { name: /No stock cement/ });
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
+    await u.click(blocked);
+    expect((screen.getByLabelText("Line 1 rate") as HTMLInputElement).value).toBe("");
+    await u.clear(desc);
+    await u.click(desc);
+    await u.click(await screen.findByRole("option", { name: /Site service/ }));
+    expect((screen.getByLabelText("Line 1 rate") as HTMLInputElement).value).toBe("500.00");
+    expect(screen.queryByLabelText("Line 1 godown")).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Add line" }));
+    expect(screen.getByRole("button", { name: "Data line" }).className).toContain("animate-mode-flip");
   });
 });
