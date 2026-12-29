@@ -67,8 +67,8 @@ describe("sales invoice line master fields", () => {
     const u = userEvent.setup();
     show();
     const desc = await screen.findByLabelText("Line 1 description");
-    expect(screen.queryByRole("button", { name: "Pick from stock" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Line 1 choose from stock" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pick from stock" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Line 1 choose from stock" })).toBeNull();
     expect((screen.getByLabelText("Line 1 HSN or SAC code") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).disabled).toBe(true);
     await u.click(desc);
@@ -80,6 +80,7 @@ describe("sales invoice line master fields", () => {
     expect((screen.getByLabelText("Line 1 unit") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 GST rate") as HTMLSelectElement).disabled).toBe(true);
     expect((screen.getByLabelText("Line 1 alternate unit") as HTMLInputElement).value).toBe("BAG");
+    expect((screen.getByLabelText("Line 1 alternate unit") as HTMLInputElement).disabled).toBe(false);
     const qty = screen.getByLabelText("Line 1 quantity") as HTMLInputElement;
     await u.clear(qty);
     await u.type(qty, "100");

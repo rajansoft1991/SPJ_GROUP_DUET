@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
+import { Boxes, Building2, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, errorMessage } from "@/lib/api";
 import { can } from "@/lib/permissions";
@@ -77,7 +77,7 @@ function useChallanSeed(challanId: string | undefined) {
         const it = items.items.find((x) => x.id === l.itemId);
         if (!it) throw new Error(`${l.itemName} cannot be billed here.`);
         lines.push({ ...blankLine(), itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
-          quantity: l.remaining, altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(l.remaining, it.altFactor ?? "") ?? "",
+          quantity: l.remaining, altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(l.remaining, it.altFactor ?? "") ?? "",
           challanLineNo: l.lineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
           makerLocked: !!l.manufacturerId });
       }
@@ -158,6 +158,8 @@ type LineDraft = {
   altQty: string;
   altUnit: string;
   altFactor: string;
+  masterAltUnit: string;
+  masterAltFactor: string;
   rate: string;
   discountPct: string;
   gstRate: string;
@@ -173,7 +175,7 @@ type LineDraft = {
 let lineSeq = 0;
 const newKey = () => `l${++lineSeq}`;
 const blankLine = (): LineDraft => ({
-  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", altQty: "", altUnit: "", altFactor: "", rate: "", discountPct: "0", gstRate: "18.00",
+  key: newKey(), itemId: null, description: "", hsn: "", quantity: "1", unit: "NOS", altQty: "", altUnit: "", altFactor: "", masterAltUnit: "", masterAltFactor: "", rate: "", discountPct: "0", gstRate: "18.00",
   challanLineNo: null, godownId: null, manufacturerId: null, packId: null,
 });
 
@@ -206,7 +208,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     invoice
       ? invoice.lines.map((l) => ({
           key: newKey(), itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: trimZeros(l.quantity), unit: l.unit,
-          altUnit: l.altUnit ?? "", altFactor: l.altFactor ?? "", altQty: altFromBase(trimZeros(l.quantity), l.altFactor ?? "") ?? "",
+          altUnit: l.altUnit ?? "", altFactor: l.altFactor ?? "", masterAltUnit: l.altUnit ?? "", masterAltFactor: l.altFactor ?? "", altQty: altFromBase(trimZeros(l.quantity), l.altFactor ?? "") ?? "",
           rate: l.rate, discountPct: trimZeros(l.discountPct), gstRate: l.gstRate,
           challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
@@ -239,17 +241,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   };
   const setLine = (key: string, patch: Partial<LineDraft>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
   // Duet D2.4: pick an item from the branch's stock on the invoice date (Cursor's product-stock read).
-  const [picking, setPicking] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const addPicked = async (p: Picked) => {
     try {
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const patch = { itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
-        altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+        altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
         manufacturerId: p.manufacturerId, packId: p.packId };
-      setLines((ls) => picking ? ls.map((l) => (l.key === picking ? { ...l, ...patch } : l)) : [...ls.filter((l) => l.itemId || l.description), { ...blankLine(), ...patch }]);
-      setPicking(null);
+      setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
+      setPicking(false);
     } catch (e) {
       toast.error(e instanceof Error && !(e instanceof ApiError) ? e.message : errorMessage(e));
     }
@@ -567,6 +569,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           description="Pick an item or type a description. Amounts are before tax; the totals below add it."
           action={challanId ? undefined :
             <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPicking(true)} disabled={!branchId || lines.length >= 200}>
+                <Boxes />
+                Pick from stock
+              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => setLines((ls) => [...ls, blankLine()])} disabled={lines.length >= 200}>
                 <Plus />
                 Add line
@@ -580,23 +586,23 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           </p>
         )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
-        {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(null)} />}
+        {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[72rem] text-sm">
-            <thead className="text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-8 px-2 py-2 text-center font-medium">#</th>
-                <th className="px-2 py-2 text-center font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 text-center font-medium">HSN/SAC</th>
-                <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Unit</th>
-                <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Alt unit</th>
-                <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 text-center font-medium">{taxRateHeading(invoiceDate)}</th>
-                <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
-                <th className="w-28 px-2 py-2 text-center font-medium">{withTaxHeading(invoiceDate)}</th>
+                <th className="w-8 px-2 py-2 font-medium">#</th>
+                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
+                <th className="w-20 px-2 py-2 font-medium">Unit</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
+                <th className="w-20 px-2 py-2 font-medium">Alt unit</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
+                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
                 <th className="w-10 px-1 py-2">
                   <span className="sr-only">Remove</span>
                 </th>
@@ -611,12 +617,11 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                   <tr key={l.key} className="border-t align-top">
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-1.5">
-                      <div className="flex items-start gap-1">
                       <Lookup<ItemOption>
                         module="sales"
                         id={`line-${l.key}-desc`}
                         ariaLabel={`Line ${i + 1} description`}
-                        className={cn(cell, "min-w-0 flex-1")}
+                        className={cell}
                         placeholder="Search items or type a description"
                         value={l.description}
                         disabled={l.challanLineNo != null}
@@ -625,7 +630,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
                           setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
-                            altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
+                            altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
                             manufacturerId: null, packId: null })
                         }
                         render={(it) => (
@@ -637,12 +642,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           </>
                         )}
                       />
-                      {l.challanLineNo == null && (
-                        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" disabled={!branchId} aria-label={`Line ${i + 1} choose from stock`} onClick={() => setPicking(l.key)}>
-                          Choose
-                        </Button>
-                      )}
-                      </div>
                       <CellError text={lineError(i, "description")} />
                       {l.itemId && (
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={!!l.makerLocked} label={`Line ${i + 1}`}
@@ -672,7 +671,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         aria-invalid={!!lineError(i, "quantity") || parseFixed(l.quantity, 3) === null}
                         onChange={(e) => {
                           const quantity = e.target.value;
-                          setLine(l.key, { quantity, altQty: l.altFactor ? (altFromBase(quantity, l.altFactor) ?? "") : "" });
+                          setLine(l.key, { quantity, altQty: l.altFactor && l.altUnit === l.masterAltUnit ? (altFromBase(quantity, l.altFactor) ?? "") : l.altQty });
                         }}
                       />
                       <CellError text={lineError(i, "quantity")} />
@@ -692,14 +691,14 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} alternate quantity`}
-                        className={cn(cell, locked, "text-right tabular-nums")}
+                        className={cn(cell, "text-right tabular-nums")}
                         inputMode="decimal"
                         value={l.altQty}
-                        disabled={!l.altFactor}
-                        aria-invalid={!!l.altFactor && l.altQty !== "" && baseFromAlt(l.altQty, l.altFactor) === null}
+                        disabled={!l.altUnit}
+                        aria-invalid={!!l.altFactor && l.altUnit === l.masterAltUnit && l.altQty !== "" && baseFromAlt(l.altQty, l.altFactor) === null}
                         onChange={(e) => {
                           const altQty = e.target.value;
-                          const quantity = l.altFactor ? baseFromAlt(altQty, l.altFactor) : null;
+                          const quantity = l.altFactor && l.altUnit === l.masterAltUnit ? baseFromAlt(altQty, l.altFactor) : null;
                           setLine(l.key, quantity ? { altQty, quantity } : { altQty });
                         }}
                       />
@@ -707,9 +706,18 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-1.5">
                       <Input
                         aria-label={`Line ${i + 1} alternate unit`}
-                        className={cn(cell, locked, "uppercase")}
+                        className={cn(cell, "uppercase")}
+                        maxLength={8}
                         value={l.altUnit}
-                        disabled
+                        onChange={(e) => {
+                          const altUnit = e.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+                          const same = !!l.masterAltFactor && altUnit === l.masterAltUnit;
+                          setLine(l.key, {
+                            altUnit,
+                            altFactor: same ? l.masterAltFactor : "",
+                            altQty: same ? (altFromBase(l.quantity, l.masterAltFactor) ?? l.altQty) : l.altQty,
+                          });
+                        }}
                       />
                     </td>
                     <td className="px-2 py-1.5">
