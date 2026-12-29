@@ -144,6 +144,7 @@
   "internal/masters": "masters",
   "internal/notes": "trade-documents",
   "internal/navigation": "identity",
+  "internal/plugin": "organisation",
   "internal/places": "masters",
   "internal/taxref": "masters",
   "internal/partysnap": "shared-libraries",
@@ -231,6 +232,7 @@
   "note_lines": "trade-documents",
   "notes": "trade-documents",
   "number_series": "organisation",
+  "plugin_installs": "organisation",
   "order_lines": "trade-documents",
   "orders": "trade-documents",
   "password_history": "identity",
@@ -1798,6 +1800,16 @@
    "package": "internal/seed",
    "table": "company_financial_years",
    "reason": "Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resources",
+   "reason": "Installing a business module adds its screens to the identity catalogue; identity still decides every right."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resource_actions",
+   "reason": "Installing a business module adds the actions of its screens; a module switch still grants none of them."
   },
   {
    "package": "internal/admin",

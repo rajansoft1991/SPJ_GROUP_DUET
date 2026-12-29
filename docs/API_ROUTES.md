@@ -12,12 +12,12 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-619 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+622 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
-| c/admin | 69 | 0 | 63 |
+| c/admin | 72 | 0 | 64 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
@@ -101,6 +101,9 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/group/nodes/{level}/{nodeID}/modules` | mfa-ready | company | yes | not yet | components/admin/group-nodes.tsx |
 | GET | `/c/{companyID}/admin/group/recycle-bin` | mfa-ready | company | yes | not yet | components/admin/organisation.tsx |
 | POST | `/c/{companyID}/admin/group/recycle-bin/{level}/{id}/restore` | mfa-ready | company | yes | not yet | components/admin/recycle-bin.tsx |
+| GET | `/c/{companyID}/admin/plugins` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts |
+| POST | `/c/{companyID}/admin/plugins/{code}/install` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/admin/plugins/{code}/remove` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/roles.tsx |
 | POST | `/c/{companyID}/admin/roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, lib/admin.ts, lib/codes.ts, components/admin/roles.tsx |
 | DELETE | `/c/{companyID}/admin/roles/{roleID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/admin/organisation.tsx, components/admin/roles.tsx |

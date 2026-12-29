@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Network, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -94,6 +94,23 @@ const BUSINESS_WORK: { key: string; title: string; icon: LucideIcon; sectionId: 
   { key: "business.reports", title: "Reports", icon: ChartColumn, sectionId: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice.", keys: ["reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing", "reports.inventory", "reports.finance", "reports.gst", "reports.consolidated", "sales.einvoices", "sales.ewaybills"] },
 ];
 
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
+/** Business Operations pages of a module that is not one of the common modules. */
+function pluginOperations(p: PermissionsResponse, branchId: string | null): MenuGroup[] {
+  const byModule = new Map<string, MenuItem[]>();
+  for (const x of DESTINATIONS) {
+    if (x.area !== "operations" || COMMON_MODULE.has(x.module) || !mayOpen(p, x.module, x)) continue;
+    const list = byModule.get(x.module) ?? [];
+    list.push(pageItem(x));
+    byModule.set(x.module, list);
+  }
+  return [...byModule.entries()].flatMap(([module, pages]) => {
+    const items = withCreates(pages, p, branchId);
+    return items.length ? [{ key: `business.plugin.${module}`, title: module.replaceAll("_", " "), module: "business", icon: Package, sectionId: "daily" as const, items }] : [];
+  });
+}
+
 function pageItem(x: (typeof DESTINATIONS)[number]): MenuItem {
   const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
   void _m;
@@ -109,14 +126,14 @@ export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefi
   const branchId = ctx?.branchId ?? null;
   if (style === "business") {
     const byKey = new Map(DESTINATIONS.map((x) => [x.key, x]));
-    return BUSINESS_WORK.flatMap((g) => {
+    return [...BUSINESS_WORK.flatMap((g) => {
       const pages = g.keys.flatMap((key) => {
         const x = byKey.get(key);
         return x && x.area === "operations" && mayOpen(p, x.module, x) ? [pageItem(x)] : [];
       });
       const items = withCreates(pages, p, branchId);
       return items.length ? [{ key: g.key, title: g.title, module: "business", icon: g.icon, sectionId: g.sectionId, note: g.note, items }] : [];
-    });
+    }), ...pluginOperations(p, branchId)];
   }
   const registers: MenuItem[] = [];
   const groups = visibleAreaMenu(p, "operations").flatMap((g) => {

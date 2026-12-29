@@ -241,7 +241,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, area: "admin", description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
-  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Switch this company's modules on or off. The same control as Company settings." }),
+  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Install, switch on or off, or remove a business module. A switch grants no right." }),
   d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
   d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
   d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, area: "admin", description: "Who can sign in, and their grants here." }),
@@ -336,13 +336,40 @@ function inModuleGroup(x: Destination, g: { key: string; module: string; busines
 
 const INVENTORY_MENU_ORDER = [...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns", "inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers", "inventory.godown-stock", "inventory.ledger"];
 
-export const MENU: MenuGroup[] = MODULE_GROUPS.map(({ business, ...g }) => {
+/** Modules that already have a fixed menu group. A later business module is not in this list. */
+export const COMMON_MODULES = ["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll", "reports", "admin"] as const;
+
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
+/**
+ * Menu groups for a business module that is not one of the common modules. Each page keeps the
+ * area it already declares, so Master, Business and Admin dashboards pick it up from DESTINATIONS.
+ */
+export function pluginMenuGroups(destinations: Destination[] = DESTINATIONS): MenuGroup[] {
+  const byModule = new Map<string, Destination[]>();
+  for (const x of destinations) {
+    if (COMMON_MODULE.has(x.module)) continue;
+    const list = byModule.get(x.module) ?? [];
+    list.push(x);
+    byModule.set(x.module, list);
+  }
+  return [...byModule.entries()].map(([module, items]) => ({
+    key: `plugin.${module}`,
+    title: module.replaceAll("_", " "),
+    module,
+    icon: Package,
+    sectionId: "modules" as const,
+    items: items.map(strip),
+  }));
+}
+
+export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
   const items = DESTINATIONS.filter((x) => inModuleGroup(x, { ...g, business }));
   // Reports first, then the E-Documents lists that sit under Reports.
   if (g.key === "reports") items.sort((a, b) => Number(a.place === "edocuments") - Number(b.place === "edocuments"));
   if (g.key === "inventory") items.sort((a, b) => INVENTORY_MENU_ORDER.indexOf(a.key) - INVENTORY_MENU_ORDER.indexOf(b.key));
   return { ...g, items: items.map(strip) };
-});
+}), ...pluginMenuGroups()];
 
 const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 

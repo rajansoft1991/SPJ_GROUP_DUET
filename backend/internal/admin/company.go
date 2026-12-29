@@ -19,6 +19,7 @@ import (
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/opscope"
+	"spjerp/internal/plugin"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -589,6 +590,7 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		              WHERE cbt.company_id = $1 AND tem.module_id = m.id
 		              ORDER BY cbt.is_primary DESC, t.name)
 		  FROM modules m
+		  JOIN plugin_installs pi ON pi.code = m.code AND pi.status = 'installed'
 		  LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = m.id
 		 ORDER BY m.sort_order`, q.company)
 	if err != nil {
@@ -1007,6 +1009,15 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	for code := range in.Modules {
 		if _, ok := ids[code]; !ok {
 			invalid(w, map[string]string{"modules": fmt.Sprintf("Unknown module %q.", code)})
+			return
+		}
+		on, err := plugin.Installed(q.ctx, h.pool, code)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if !on {
+			invalid(w, map[string]string{"modules": fmt.Sprintf("%s is not installed in this project.", code)})
 			return
 		}
 	}

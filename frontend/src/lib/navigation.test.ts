@@ -3,7 +3,7 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, menuHeading, visibleMenu, type EntryScope, type MenuGroup } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
 import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
@@ -414,6 +414,18 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     for (const groups of [visibleMenu(q), menuFor("business", q, null, "masters")]) {
       expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.packing-sizes"]);
     }
+  });
+
+  it("a later business module gets its own menu group on every dashboard area", () => {
+    const page = (area: Destination["area"], key: string): Destination => ({
+      key, title: key, path: key, resource: "sample.page", icon: DESTINATIONS[0].icon, description: key,
+      scope: "branch", module: "sample_yard", business: "orders", area,
+    });
+    const groups = pluginMenuGroups([page("masters", "sample.master"), page("operations", "sample.work"), page("admin", "sample.setup")]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].module).toBe("sample_yard");
+    expect(groups[0].items.map((i) => i.key)).toEqual(["sample.master", "sample.work", "sample.setup"]);
+    expect(pluginMenuGroups(DESTINATIONS)).toEqual([]);
   });
 
   it("uses the same list of masters as the dashboard screen", () => {

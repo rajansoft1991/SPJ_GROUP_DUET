@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
-import { DESTINATIONS, GROUP_MASTER_RESOURCES, MASTER_CARD_ORDER, mayOpen } from "@/lib/menu";
+import { COMMON_MODULES, DESTINATIONS, GROUP_MASTER_RESOURCES, MASTER_CARD_ORDER, mayOpen } from "@/lib/menu";
 import { moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -73,8 +73,12 @@ const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
   { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
 ];
 
+const KNOWN_MASTER = new Set(COMPANY_SECTIONS.flatMap((s) => s.keys));
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
 function CompanyMasterSections({ href }: { href: (path: string) => string }) {
   const { perms } = useCompany();
+  const extra = DESTINATIONS.filter((d) => d.area === "masters" && !KNOWN_MASTER.has(d.key) && !COMMON_MODULE.has(d.module) && mayOpen(perms, d.module, d));
   return (
     <>
       {COMPANY_SECTIONS.map((section) => {
@@ -101,6 +105,24 @@ function CompanyMasterSections({ href }: { href: (path: string) => string }) {
           </section>
         );
       })}
+      {extra.length > 0 && (
+        <section className="mb-6 space-y-3" data-testid="business-masters">
+          <h2 className="text-sm font-semibold">Business masters</h2>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {extra.map((r) => (
+              <Card key={r.path}>
+                <CardHeader title={r.title} description={r.description} />
+                <CardBody>
+                  <Link href={href(r.path)} className={buttonClass("outline", "sm")}>
+                    Open {r.title}
+                    <ArrowRight />
+                  </Link>
+                </CardBody>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

@@ -301,8 +301,8 @@ flowchart TD
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
-- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `voucher_number_rewrites`
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/plugin`, `internal/recyclebin`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_installs`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -534,6 +534,8 @@ flowchart TD
 |---|---|---|---|
 | internal/masters | accounts | ledger-engine | Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule. |
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
+| internal/plugin | resources | identity | Installing a business module adds its screens to the identity catalogue; identity still decides every right. |
+| internal/plugin | resource_actions | identity | Installing a business module adds the actions of its screens; a module switch still grants none of them. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |
 | internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |

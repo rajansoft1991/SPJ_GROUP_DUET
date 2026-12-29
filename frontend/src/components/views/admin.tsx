@@ -8,6 +8,7 @@ import { buttonClass } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/display";
 import { AdminPage, Loaded } from "@/components/admin/shared";
 import { ModulesCard } from "@/components/admin/organisation";
+import { PluginsCard } from "@/components/admin/plugins";
 import { useCompany } from "@/components/shell/context";
 import { PageHeader } from "@/components/shell/page-header";
 
@@ -55,9 +56,12 @@ export function BusinessModulesView() {
     <AdminPage
       resource="admin.company"
       title="Business Modules"
-      description="Modules come from the types of business. A group administrator can switch one on or off for this company. Specific Business install and remove are not available in Common yet."
+      description="Install a business module, switch it on or off for this company, or remove it from the project. A switch grants no right. Off or removed, that module's screens and calls stop."
     >
-      <Loaded query={settings} rows={6}>{(s) => <ModulesCard s={s} />}</Loaded>
+      <div className="space-y-4">
+        <PluginsCard />
+        <Loaded query={settings} rows={6}>{(s) => <ModulesCard s={s} />}</Loaded>
+      </div>
     </AdminPage>
   );
 }
