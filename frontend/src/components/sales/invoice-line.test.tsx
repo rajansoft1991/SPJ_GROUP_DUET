@@ -97,8 +97,9 @@ describe("sales invoice line master fields", () => {
     expect(screen.queryByText("HSN/SAC")).toBeNull();
     expect((screen.getByLabelText("New line alternate quantity") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("New line alternate quantity") as HTMLInputElement).tabIndex).toBe(-1);
-    expect((screen.getByLabelText("New line discount percent") as HTMLInputElement).readOnly).toBe(true);
-    expect((screen.getByLabelText("New line discount percent") as HTMLInputElement).tabIndex).toBe(-1);
+    expect(screen.queryByLabelText("New line discount percent")).toBeNull();
+    expect(screen.getByText("Warehouse")).toBeTruthy();
+    expect(screen.getByText("Godown")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Dispatch" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Info" })).toBeTruthy();
     await u.click(desc);
@@ -126,9 +127,12 @@ describe("sales invoice line master fields", () => {
     expect(saved.textContent).toContain("150");
     expect(saved.textContent).toContain("Grand total");
     expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).not.toContain("Tax amount");
+    expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).not.toContain("Disc %");
+    expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).toContain("Warehouse");
+    expect([...saved.querySelectorAll("th")].map((th) => th.textContent)).toContain("Godown");
     expect(saved.querySelector("[aria-label='Info']")).toBeTruthy();
     const savedRow = saved.querySelector("tbody tr");
-    expect(savedRow?.children[5]?.textContent).toBe("—");
+    expect(savedRow?.textContent).toContain("Main godown");
     const foot = saved.querySelector("tfoot");
     expect(foot?.textContent).toContain("150");
     expect(foot?.textContent).toContain("3");
@@ -136,7 +140,7 @@ describe("sales invoice line master fields", () => {
     await u.click(saved.querySelector("[aria-label='Info']") as HTMLElement);
     expect((await screen.findAllByText("Tax amount: 270.00")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("With GST: 1,770.00").length).toBeGreaterThan(0);
-    expect(screen.getByText("Entry fields will be added here.")).toBeTruthy();
+    expect(screen.getByLabelText("Line discount percent")).toBeTruthy();
     await u.keyboard("{Escape}");
     expect(saved.textContent).not.toContain("HSN/SAC");
     expect(saved.textContent).not.toContain("Alt unit");

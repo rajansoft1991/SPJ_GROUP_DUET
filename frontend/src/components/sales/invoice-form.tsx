@@ -807,15 +807,16 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         {lineMode === "card" && (
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[64rem] text-sm">
+          <table className="w-full min-w-[80rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
+                <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
                 <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
                 <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>
@@ -862,32 +863,32 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={false} label="New line"
                           onChange={(maker, pack) => setEntryLine({ manufacturerId: maker, packId: pack })} />
                       )}
-                      {l.itemId && (
-                        <div className="mt-1">
-                          {godownStock.isError ? (
-                            <p className="text-[0.75rem] text-destructive">Godown stock could not be read.</p>
-                          ) : godownStock.isFetching && godownChoices.length === 0 ? (
-                            <p className="text-[0.75rem] text-muted-foreground">Checking godown stock…</p>
-                          ) : goodsItem && godownChoices.length === 0 ? (
-                            <p className="text-[0.75rem] text-destructive">This item has no stock in any godown.</p>
-                          ) : godownChoices.length > 0 ? (
-                            <Select
-                              aria-label="New line godown"
-                              className="mt-1"
-                              value={godownChoices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
-                              onChange={(e) => {
-                                const chosen = godownChoices.find((g) => g.id === e.target.value);
-                                setEntryError("");
-                                setEntryLine({ godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
-                              }}
-                            >
-                              <option value="">Choose godown</option>
-                              {godownChoices.map((g) => (
-                                <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
-                              ))}
-                            </Select>
-                          ) : null}
-                        </div>
+                    </td>
+                    <WarehouseCell label="New line warehouse" name={branch?.name ?? ""} />
+                    <td className="px-2 py-1.5">
+                      {l.itemId && godownStock.isError ? (
+                        <p className="text-[0.75rem] text-destructive">Godown stock could not be read.</p>
+                      ) : l.itemId && godownStock.isFetching && godownChoices.length === 0 ? (
+                        <p className="text-[0.75rem] text-muted-foreground">Checking godown stock…</p>
+                      ) : l.itemId && goodsItem && godownChoices.length === 0 ? (
+                        <p className="text-[0.75rem] text-destructive">This item has no stock in any godown.</p>
+                      ) : l.itemId && godownChoices.length > 0 ? (
+                        <Select
+                          aria-label="New line godown"
+                          value={godownChoices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
+                          onChange={(e) => {
+                            const chosen = godownChoices.find((g) => g.id === e.target.value);
+                            setEntryError("");
+                            setEntryLine({ godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
+                          }}
+                        >
+                          <option value="">Choose godown</option>
+                          {godownChoices.map((g) => (
+                            <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </td>
                     <QtyAltFields
@@ -911,11 +912,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         }}
                       />
                     </td>
-                    <td className="px-2 py-1.5">
-                      <DiscField label="New line discount percent" cell={cell} value={l.discountPct} />
-                    </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
                     </td>
@@ -929,15 +927,16 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
 
       {!challanId && lineMode === "rows" && (
         <div className="overflow-x-auto px-2 pb-2 pt-3" data-testid="line-rows">
-          <table className="w-full min-w-[64rem] text-sm">
+          <table className="w-full min-w-[80rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
+                <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
                 <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
                 <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>
@@ -984,10 +983,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={false} label={`Line ${i + 1}`}
                           onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
                       )}
-                      {l.itemId && stock.choices.length > 0 && (
+                    </td>
+                    <WarehouseCell label={`Line ${i + 1} warehouse`} name={branch?.name ?? ""} />
+                    <td className="px-2 py-1.5">
+                      {l.itemId && stock.choices.length > 0 ? (
                         <Select
                           aria-label={`Line ${i + 1} godown`}
-                          className="mt-1"
                           value={stock.choices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
                           onChange={(e) => {
                             const chosen = stock.choices.find((g) => g.id === e.target.value);
@@ -1000,6 +1001,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                             <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
                           ))}
                         </Select>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </td>
                     <QtyAltFields
@@ -1017,11 +1020,8 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
                         }} />
                     </td>
-                    <td className="px-2 py-1.5">
-                      <DiscField label={`Line ${i + 1} discount percent`} cell={cell} value={l.discountPct} />
-                    </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <div className="flex justify-end gap-1">
                         {i === lines.length - 1 && <Button type="button" size="sm" className="h-9" onClick={() => addRow(i)}>Add</Button>}
@@ -1051,15 +1051,16 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[64rem] text-sm">
+          <table className="w-full min-w-[80rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-48 px-2 py-2 text-center font-medium">Warehouse</th>
+                <th className="w-40 px-2 py-2 text-center font-medium">Godown</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Qty</th>
                 <th className="w-24 px-2 py-2 text-center font-medium">Alt qty</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Rate</th>
-                <th className="w-20 px-2 py-2 text-center font-medium">Disc %</th>
                 <th className="w-28 px-2 py-2 text-center font-medium">Taxable</th>
                 <th className="w-20 px-2 py-2 text-center font-medium normal-case">Info</th>
                 {!challanId && <th className="w-24 px-2 py-2 text-center font-medium normal-case">Action</th>}
@@ -1073,7 +1074,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
                     <td className="px-2 py-2.5">
                       <div className="font-medium">{l.description}</div>
-                      {l.godownName && <div className="text-[0.75rem] text-muted-foreground">{l.godownName}</div>}
                       <CellError text={lineError(i, "description")} />
                       {l.itemId && (
                         <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={!!l.makerLocked} label={`Line ${i + 1}`}
@@ -1082,12 +1082,13 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       <CellError text={lineError(i, "manufacturerId")} />
                       <CellError text={lineError(i, "hsn") || lineError(i, "unit") || lineError(i, "gstRate")} />
                     </td>
+                    <td className="px-2 py-2.5 text-center">{branch?.name || "—"}</td>
+                    <td className="px-2 py-2.5 text-center">{l.godownName || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.quantity)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{shownDiscount(l.discountPct)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} /></td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
                       <div className="flex justify-end gap-1">
@@ -1108,9 +1109,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               <tr className="border-t font-medium">
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5">Grand total</td>
+                <td className="px-2 py-2.5" />
+                <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.quantity), 3)}</td>
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
-                <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
                 <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} /></td>
@@ -1289,26 +1291,31 @@ function QtyAltFields({
   );
 }
 
-function DiscField({ label, cell, value }: { label: string; cell: string; value: string }) {
+function WarehouseCell({ label, name }: { label: string; name: string }) {
   return (
-    <Input
-      aria-label={label}
-      className={cn(cell, "text-right tabular-nums", lockedField)}
-      inputMode="decimal"
-      value={value}
-      readOnly
-      aria-disabled="true"
-      tabIndex={-1}
-    />
+    <td className="px-2 py-1.5">
+      <Input aria-label={label} className={cn("h-9 px-2 text-[0.8125rem]", lockedField)} value={name} readOnly tabIndex={-1} aria-disabled="true" />
+    </td>
   );
 }
 
-function LineTaxInfo({ amounts, withTax }: { amounts: LineAmounts | null; withTax: string }) {
+function LineTaxInfo({
+  amounts,
+  withTax,
+  discount,
+  onDiscount,
+}: {
+  amounts: LineAmounts | null;
+  withTax: string;
+  discount?: string;
+  onDiscount?: (value: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const detail = (
     <div className="space-y-1 text-left text-[0.75rem]">
       <div>Tax amount: {amounts ? formatAmount(lineTax(amounts)) : "—"}</div>
       <div>{withTax}: {amounts ? formatAmount(amounts.total) : "—"}</div>
+      {discount !== undefined && <div>Disc %: {discount || "—"}</div>}
     </div>
   );
   return (
@@ -1326,7 +1333,20 @@ function LineTaxInfo({ amounts, withTax }: { amounts: LineAmounts | null; withTa
             <div className="space-y-3 p-5">
               <h2 className="text-base font-semibold">Info</h2>
               {detail}
-              <p className="text-sm text-muted-foreground">Entry fields will be added here.</p>
+              {discount !== undefined && (
+                <label className="block space-y-1 text-sm">
+                  <span>Disc %</span>
+                  <Input
+                    aria-label="Line discount percent"
+                    className="h-9"
+                    inputMode="decimal"
+                    value={discount}
+                    readOnly={!onDiscount}
+                    tabIndex={onDiscount ? 0 : -1}
+                    onChange={(e) => onDiscount?.(e.target.value)}
+                  />
+                </label>
+              )}
             </div>
           </DialogContent>
         </Dialog>
