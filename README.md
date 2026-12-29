@@ -14,6 +14,8 @@ The organisation model has six levels: **Group of Companies → Business Categor
 
 ## Run it locally
 
+On Linux or macOS, from the repository root: `bash scripts/dev.sh`. It builds the API, applies `-release`, then starts the API and the web app. Ctrl+C stops both.
+
 You need Go 1.27+, Node 22.24.0 (the tested release in `frontend\.nvmrc`; any Node 22 from 22.22.2 also works, and npm stops early with a clear message on an older one), and the PostgreSQL 17 binaries (the script defaults to `D:\PostgreSQL-17\pgsql\bin`; pass `-PgBin` or set `PG_BIN` to use another folder).
 
 **1. Database.** It runs as a separate cluster on port **5433**, so it never touches a PostgreSQL server you already run on 5432.
