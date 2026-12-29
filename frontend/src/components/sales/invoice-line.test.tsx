@@ -70,18 +70,23 @@ describe("sales invoice line master fields", () => {
   it("hides HSN, unit, alt unit and GST on the form and converts quantity both ways", async () => {
     const u = userEvent.setup();
     show();
-    const desc = await screen.findByLabelText("New line description");
-    expect((desc as HTMLInputElement).disabled).toBe(true);
+    expect(await screen.findByRole("button", { name: "Add line" })).toBeTruthy();
+    const rowDesc = await screen.findByLabelText("Line 1 description");
+    expect((rowDesc as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Pick from stock" }) as HTMLButtonElement).disabled).toBe(true);
     await u.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.queryByTestId("saved-lines")).toBeNull();
     expect(screen.getByText("Choose a customer first.")).toBeTruthy();
+    await u.click(screen.getByRole("button", { name: "Add line" }));
+    const desc = await screen.findByLabelText("New line description");
+    expect((desc as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Data line" })).toBeTruthy();
     await userEvent.setup().click(screen.getByRole("combobox", { name: /customer/i }));
     await userEvent.setup().type(screen.getByRole("combobox", { name: /customer/i }), "CU1");
     await userEvent.setup().click(await screen.findByRole("option", { name: /Synthetic customer/ }));
     expect((screen.getByLabelText("New line description") as HTMLInputElement).disabled).toBe(false);
     expect(screen.getByRole("button", { name: "Pick from stock" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Data line" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
     expect(screen.queryByLabelText("New line HSN or SAC code")).toBeNull();
     expect(screen.queryByLabelText("New line unit")).toBeNull();

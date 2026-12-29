@@ -96,6 +96,7 @@ describe("invoice from a delivery challan", () => {
     expect(screen.getByTestId("saved-lines").textContent).toContain("3");
     expect(screen.queryByLabelText("New line description")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Data line" })).toBeNull();
     expect((await screen.findByTestId("maker-locked")).textContent).toContain("Maker A, Bag");
     await u.click(screen.getByRole("button", { name: /save draft/i }));
     await waitFor(() => expect(server.mutations().length).toBeGreaterThan(0));

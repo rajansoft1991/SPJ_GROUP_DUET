@@ -85,6 +85,7 @@ async function saveInvoiceLine(u: ReturnType<typeof userEvent.setup>) {
     await u.type(screen.getByRole("combobox", { name: /customer/i }), "C1");
     await u.click(await screen.findByRole("option", { name: /Test Customer/ }));
   }
+  if (screen.queryByRole("button", { name: "Add line" })) await u.click(screen.getByRole("button", { name: "Add line" }));
   const desc = await screen.findByLabelText("New line description");
   await u.click(desc);
   await u.type(desc, "ITM");

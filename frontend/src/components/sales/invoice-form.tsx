@@ -212,9 +212,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         }))
       : seed
         ? seed.lines
-        : [],
+        : [blankLine()],
   );
   const [lineDraft, setLineDraft] = useState<LineDraft>(blankLine);
+  const [lineMode, setLineMode] = useState<"card" | "rows">("rows");
   const [editing, setEditing] = useState<{ key: string; index: number } | null>(null);
   const [entryError, setEntryError] = useState("");
   const identity = useRequestIdentity();
@@ -240,31 +241,50 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       `/c/${companyId}/inventory/godown-stock?branch=${branchId}&asOf=${invoiceDate}`,
       { signal },
     ),
-    enabled: !!branchId && !!customer && !!lineDraft.itemId,
+    enabled: !!branchId && !!customer && (!!lineDraft.itemId || lines.some((l) => !!l.itemId)),
   });
   const godownNames = useQuery({
     queryKey: ["godowns", companyId, branchId],
     queryFn: ({ signal }) => api<{ godowns: { id: string; code: string; name: string; active: boolean }[] }>(`/c/${companyId}/places/godowns?branch=${branchId}`, { signal }),
     enabled: !!branchId && !!customer,
   });
-  const itemStock = (godownStock.data?.rows ?? []).filter((r) => r.itemId === lineDraft.itemId);
-  const goodsItem = itemStock.length > 0;
-  const godownChoices = itemStock
-    .filter((r) => Number(r.quantity) > 0)
-    .map((r) => {
-      const named = godownNames.data?.godowns.find((g) => g.id === r.godownId);
-      return {
-        id: r.godownId ?? "unassigned",
-        godownId: r.godownId,
-        label: r.unassigned || !r.godownId ? "Not placed" : (named?.name ?? r.godownCode ?? "Godown"),
-        quantity: r.quantity,
-      };
-    });
+  const choicesFor = (itemId: string | null) => {
+    const itemStock = (godownStock.data?.rows ?? []).filter((r) => r.itemId === itemId);
+    return {
+      goodsItem: itemStock.length > 0,
+      choices: itemStock
+        .filter((r) => Number(r.quantity) > 0)
+        .map((r) => {
+          const named = godownNames.data?.godowns.find((g) => g.id === r.godownId);
+          return {
+            id: r.godownId ?? "unassigned",
+            godownId: r.godownId,
+            label: r.unassigned || !r.godownId ? "Not placed" : (named?.name ?? r.godownCode ?? "Godown"),
+            quantity: r.quantity,
+          };
+        }),
+    };
+  };
+  const { goodsItem, choices: godownChoices } = choicesFor(lineDraft.itemId);
   const onlyGodown = godownChoices.length === 1 ? godownChoices[0] : null;
   useEffect(() => {
     if (!lineDraft.itemId || lineDraft.godownName || !onlyGodown) return;
     setLineDraft((l) => (l.itemId === lineDraft.itemId && !l.godownName ? { ...l, godownId: onlyGodown.godownId, godownName: onlyGodown.label } : l));
   }, [lineDraft.itemId, lineDraft.godownName, onlyGodown?.id, onlyGodown?.label, onlyGodown?.godownId]);
+  useEffect(() => {
+    if (lineMode !== "rows" || !godownStock.isSuccess) return;
+    setLines((ls) => {
+      let changed = false;
+      const next = ls.map((l) => {
+        if (!l.itemId || l.godownName) return l;
+        const only = choicesFor(l.itemId).choices;
+        if (only.length !== 1) return l;
+        changed = true;
+        return { ...l, godownId: only[0].godownId, godownName: only[0].label };
+      });
+      return changed ? next : ls;
+    });
+  }, [lineMode, godownStock.isSuccess, godownStock.data, godownNames.data]);
 
   const pickCustomer = (c: PickedCustomer) => {
     setCustomer(c);
@@ -325,6 +345,66 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     setLines((ls) => [...ls, { ...lineDraft, key: newKey() }]);
     clearEntry();
   };
+  const lineFilled = (l: LineDraft) => !!(l.itemId || l.description.trim() || l.rate || l.altQty);
+  const flipLineMode = () => {
+    setEntryError("");
+    if (lineMode === "card") {
+      setLines((ls) => {
+        const next = editing ? (() => {
+          const copy = [...ls];
+          copy.splice(Math.min(editing.index, copy.length), 0, { ...lineDraft, key: editing.key });
+          return copy;
+        })() : lineFilled(lineDraft) ? [...ls, { ...lineDraft, key: newKey() }] : ls;
+        return next.length ? next : [blankLine()];
+      });
+      setLineDraft(blankLine());
+      setEditing(null);
+      setLineMode("rows");
+      return;
+    }
+    setLines((ls) => ls.filter(lineFilled));
+    setLineDraft(blankLine());
+    setEditing(null);
+    setLineMode("card");
+  };
+  const addRow = (index: number) => {
+    const row = lines[index];
+    if (!customer) {
+      setEntryError("Choose a customer first.");
+      return;
+    }
+    if (!branchId) {
+      setEntryError("Choose a branch first.");
+      return;
+    }
+    if (!row.itemId) {
+      setEntryError("Choose an item first.");
+      return;
+    }
+    const stock = choicesFor(row.itemId);
+    if (stock.choices.length > 0 && !row.godownName) {
+      setEntryError("Choose a godown first.");
+      return;
+    }
+    if (godownStock.isSuccess && stock.goodsItem && stock.choices.length === 0) {
+      setEntryError("This item has no stock in any godown.");
+      return;
+    }
+    if (parseFixed(row.quantity, 3) === null || parseFixed(row.quantity, 3) === BigInt(0)) {
+      setEntryError("Enter a quantity above 0.");
+      return;
+    }
+    if (row.rate === "" || parseFixed(row.rate, 2) === null) {
+      setEntryError("Enter a rate.");
+      return;
+    }
+    if (lines.length >= 200) {
+      setEntryError("An invoice can have up to 200 lines.");
+      return;
+    }
+    setEntryError("");
+    setLines((ls) => [...ls, blankLine()]);
+  };
   const editLine = (key: string) => {
     if (!editing && entryFilled) {
       setEntryError("Add the line first.");
@@ -355,9 +435,16 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      setLineDraft({ ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+      const picked = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
         altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(p.quantity, it.altFactor ?? "") ?? "",
-        manufacturerId: p.manufacturerId, packId: p.packId, godownId: null, godownName: "" });
+        manufacturerId: p.manufacturerId, packId: p.packId, godownId: null, godownName: "" };
+      if (lineMode === "rows") {
+        setLines((ls) => {
+          const blankAt = ls.findIndex((l) => !lineFilled(l));
+          if (blankAt >= 0) return ls.map((l, i) => (i === blankAt ? { ...picked, key: l.key } : l));
+          return [...ls, picked];
+        });
+      } else setLineDraft(picked);
       setEntryError("");
       setPicking(false);
     } catch (e) {
@@ -377,11 +464,11 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     notes,
     version: invoice?.version ?? 0,
     challanId,
-    lines: lines.map((l) => ({
+    lines: (lineMode === "rows" ? lines.filter(lineFilled) : lines).map((l) => ({
       itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: l.rate, discountPct: l.discountPct || "0", gstRate: l.gstRate,
       challanLineNo: l.challanLineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
     })),
-    lineDraft: challanId ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: lineDraft.rate, discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
+    lineDraft: challanId || lineMode === "rows" || !entryFilled ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: lineDraft.rate, discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
   };
 
   const save = useMutation({
@@ -410,8 +497,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   // Nothing is sent while the branch or type still has to be chosen, or may no longer be used.
   const submit = (approve: boolean) => {
     if (!invoice && !identity.ready) return;
-    if (!challanId && entryFilled) {
+    if (!challanId && lineMode === "card" && entryFilled) {
       setEntryError(editing ? "Update the line first." : "Add the line first.");
+      return;
+    }
+    if (!challanId && lineMode === "rows" && lines.some((l) => lineFilled(l) && l.itemId && !l.rate)) {
+      setEntryError("Finish each line first.");
       return;
     }
     if (!entry.blocked && !save.isPending) save.mutate(approve);
@@ -687,12 +778,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <Boxes />
                 Pick from stock
               </Button>
+              <Button type="button" variant="outline" size="sm" onClick={flipLineMode} aria-pressed={lineMode === "rows"}>
+                <Plus />
+                {lineMode === "rows" ? "Add line" : "Data line"}
+              </Button>
             </div>
           }
         />
         {errors.lines && lines.length === 0 && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         {entryError && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{entryError}</p>}
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
+        {lineMode === "card" && (
         <div className="overflow-x-auto px-2 pb-2 pt-3">
           <table className="w-full min-w-[64rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
@@ -836,10 +932,134 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
             </tbody>
           </table>
         </div>
+        )}
       </Card>
       )}
 
-      {(challanId || lines.length > 0) && (
+      {!challanId && lineMode === "rows" && (
+      <Card className="overflow-visible" data-testid="line-rows">
+        <div className="overflow-x-auto px-2 pb-2 pt-3">
+          <table className="w-full min-w-[64rem] text-sm">
+            <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
+              <tr>
+                <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
+                <th className="px-2 py-2 font-medium">Item or description</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
+                <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
+                <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">Tax amount</th>
+                <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
+                <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => {
+                const cell = "h-9 px-2 text-[0.8125rem]";
+                const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
+                const stock = choicesFor(l.itemId);
+                return (
+                  <tr key={l.key} className="border-t align-top">
+                    <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{i + 1}</td>
+                    <td className="px-2 py-1.5">
+                      <Lookup<ItemOption>
+                        module="sales"
+                        id={`line-${l.key}-desc`}
+                        ariaLabel={`Line ${i + 1} description`}
+                        className={cell}
+                        placeholder={!customer ? "Choose a customer first" : !branchId ? "Choose a branch first" : "Search items"}
+                        disabled={!customer || !branchId}
+                        value={l.description}
+                        onValueChange={(v) => setLine(l.key, { description: v, itemId: null, godownId: null, godownName: "", hsn: "", unit: "", rate: "", gstRate: "", altUnit: "", altFactor: "", altQty: "" })}
+                        path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
+                        onPick={(it) => {
+                          setEntryError("");
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate,
+                            altUnit: it.altUnit ?? "", altFactor: it.altFactor ?? "", masterAltUnit: it.altUnit ?? "", masterAltFactor: it.altFactor ?? "", altQty: altFromBase(l.quantity, it.altFactor ?? "") ?? "",
+                            manufacturerId: null, packId: null, godownId: null, godownName: "" });
+                        }}
+                        render={(it) => (
+                          <>
+                            <div className="font-medium">{it.name}</div>
+                            <div className="text-[0.75rem] text-muted-foreground">
+                              {it.code} · HSN {it.hsn} · ₹{formatAmount(it.rate)} per {it.unit} · GST {trimZeros(it.gstRate)}%
+                            </div>
+                          </>
+                        )}
+                      />
+                      {l.itemId && (
+                        <MakerSelect itemId={l.itemId} maker={l.manufacturerId} pack={l.packId} locked={false} label={`Line ${i + 1}`}
+                          onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
+                      )}
+                      {l.itemId && stock.choices.length > 0 && (
+                        <Select
+                          aria-label={`Line ${i + 1} godown`}
+                          className="mt-1"
+                          value={stock.choices.find((g) => g.godownId === l.godownId && g.label === l.godownName)?.id ?? ""}
+                          onChange={(e) => {
+                            const chosen = stock.choices.find((g) => g.id === e.target.value);
+                            setEntryError("");
+                            setLine(l.key, { godownId: chosen?.godownId ?? null, godownName: chosen?.label ?? "" });
+                          }}
+                        >
+                          <option value="">Choose godown</option>
+                          {stock.choices.map((g) => (
+                            <option key={g.id} value={g.id}>{g.label} · {g.quantity} {l.unit}</option>
+                          ))}
+                        </Select>
+                      )}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input aria-label={`Line ${i + 1} quantity`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.quantity}
+                        onChange={(e) => {
+                          const quantity = e.target.value;
+                          setLine(l.key, { quantity, altQty: l.altFactor && l.altUnit === l.masterAltUnit ? (altFromBase(quantity, l.altFactor) ?? "") : l.altQty });
+                        }} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input aria-label={`Line ${i + 1} alternate quantity`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.altQty}
+                        onChange={(e) => {
+                          const altQty = e.target.value;
+                          const quantity = l.altFactor && l.altUnit === l.masterAltUnit ? baseFromAlt(altQty, l.altFactor) : null;
+                          setLine(l.key, quantity ? { altQty, quantity } : { altQty });
+                        }} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input aria-label={`Line ${i + 1} rate`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" placeholder="0.00" value={l.rate}
+                        onChange={(e) => setLine(l.key, { rate: e.target.value })}
+                        onBlur={() => {
+                          const v = parseFixed(l.rate, 2);
+                          if (v !== null) setLine(l.key, { rate: formatFixed(v, 2) });
+                        }} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Input aria-label={`Line ${i + 1} discount percent`} className={cn(cell, "text-right tabular-nums")} inputMode="decimal" value={l.discountPct}
+                        onChange={(e) => setLine(l.key, { discountPct: e.target.value })} />
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(lineTax(a)) : "—"}</td>
+                    <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
+                    <td className="px-2 py-1.5 text-right">
+                      <div className="flex justify-end gap-1">
+                        {i === lines.length - 1 && <Button type="button" size="sm" className="h-9" onClick={() => addRow(i)}>Add</Button>}
+                        <Button type="button" variant="ghost" size="icon-sm" className="text-destructive hover:text-destructive" aria-label={`Delete line ${i + 1}`}
+                          onClick={() => setLines((ls) => (ls.length === 1 ? [blankLine()] : ls.filter((x) => x.key !== l.key)))}>
+                          <Trash2 />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+      )}
+
+      {(challanId || (lineMode === "card" && lines.length > 0)) && (
       <Card data-testid="saved-lines">
         <CardHeader title="Saved products" description={challanId ? "These lines come from the delivery challan." : "Saved lines stay here. The entry row above is ready for the next product."} />
         {challanId && (

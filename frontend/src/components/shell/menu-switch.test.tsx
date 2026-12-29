@@ -108,8 +108,8 @@ describe.each([
 
     const field = await screen.findByLabelText("Notes");
     await u.type(field, "Deliver after 5 PM");
-    expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
-    expect(screen.getByLabelText("New line description")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add line" })).toBeTruthy();
+    expect(screen.getByLabelText("Line 1 description")).toBeTruthy();
     const lines = lineRows();
     await u.click(field); // focus back in the notes
 
