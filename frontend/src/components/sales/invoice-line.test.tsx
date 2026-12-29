@@ -1,5 +1,5 @@
 /**
- * Sales invoice lines take HSN, unit and GST from the item and keep them locked. Quantity can be
+ * Sales invoice lines keep HSN, unit, alt unit and GST off the entry screen. Quantity can be
  * typed in the item unit or the alternate unit; the other quantity fills from the item's factor.
  * Synthetic data only.
  */
@@ -63,27 +63,23 @@ beforeEach(() => {
 });
 
 describe("sales invoice line master fields", () => {
-  it("locks HSN, unit and GST from the item and converts quantity both ways", async () => {
+  it("hides HSN, unit, alt unit and GST on the form and converts quantity both ways", async () => {
     const u = userEvent.setup();
     show();
     const desc = await screen.findByLabelText("New line description");
     expect(screen.getByRole("button", { name: "Pick from stock" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
     expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
-    expect((screen.getByLabelText("New line HSN or SAC code") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("New line unit") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("New line unit") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("New line GST rate") as HTMLSelectElement).value).toBe("");
+    expect(screen.queryByLabelText("New line HSN or SAC code")).toBeNull();
+    expect(screen.queryByLabelText("New line unit")).toBeNull();
+    expect(screen.queryByLabelText("New line GST rate")).toBeNull();
+    expect(screen.queryByLabelText("New line alternate unit")).toBeNull();
+    expect(screen.queryByText("HSN/SAC")).toBeNull();
     expect((screen.getByLabelText("New line alternate quantity") as HTMLInputElement).disabled).toBe(false);
     await u.click(desc);
     await u.type(desc, "ITM");
     await u.click(await screen.findByText("Synthetic cement"));
-    expect((screen.getByLabelText("New line HSN or SAC code") as HTMLInputElement).value).toBe("2523");
-    expect((screen.getByLabelText("New line unit") as HTMLInputElement).value).toBe("KGS");
-    expect((screen.getByLabelText("New line GST rate") as HTMLSelectElement).disabled).toBe(true);
-    expect((screen.getByLabelText("New line alternate unit") as HTMLInputElement).value).toBe("BAG");
-    expect((screen.getByLabelText("New line alternate unit") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("New line GST rate") as HTMLSelectElement).value).toBe("18.00");
+    expect((screen.getByLabelText("New line rate") as HTMLInputElement).value).toBe("10.00");
     const qty = screen.getByLabelText("New line quantity") as HTMLInputElement;
     await u.clear(qty);
     await u.type(qty, "100");
@@ -95,12 +91,13 @@ describe("sales invoice line master fields", () => {
     expect(screen.queryByTestId("saved-lines")).toBeNull();
     await u.click(screen.getByRole("button", { name: "Add" }));
     const saved = await screen.findByTestId("saved-lines");
-    expect(saved.textContent).toContain("Sr. No");
+    expect(saved.textContent).toContain("Sr.");
     expect(saved.textContent).toContain("Action");
     expect(saved.textContent).toContain("Synthetic cement");
     expect(saved.textContent).toContain("150");
+    expect(saved.textContent).not.toContain("HSN/SAC");
+    expect(saved.textContent).not.toContain("Alt unit");
     expect((screen.getByLabelText("New line description") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("New line unit") as HTMLInputElement).value).toBe("");
     await u.click(screen.getByRole("button", { name: "Edit line 1" }));
     expect((screen.getByLabelText("New line description") as HTMLInputElement).value).toBe("Synthetic cement");
     expect((screen.getByLabelText("New line quantity") as HTMLInputElement).value).toBe("150");

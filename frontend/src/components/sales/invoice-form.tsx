@@ -1,6 +1,5 @@
 "use client";
 
-import { slabsOn } from "@/lib/tax-rules";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -14,7 +13,6 @@ import {
   computeLineOn,
   computeTotals,
   taxLabel,
-  taxRateHeading,
   usesGST,
   withTaxHeading,
   formatAmount,
@@ -647,29 +645,24 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         {entryError && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{entryError}</p>}
         {picking && branchId && <StockPicker branchId={branchId} asOf={invoiceDate} purpose="sale" onPick={addPicked} onClose={() => setPicking(false)} />}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[72rem] text-sm">
+          <table className="w-full min-w-[56rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-16 px-2 py-2 font-medium normal-case">Sr. No</th>
+                <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Unit</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Alt unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
-                <th className="w-28 px-1 py-2 font-medium normal-case">Action</th>
+                <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>
               </tr>
             </thead>
             <tbody>
               {(() => {
                 const l = lineDraft;
                 const cell = "h-9 px-2 text-[0.8125rem]";
-                const locked = "disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100";
                 const qty = parseFixed(l.quantity, 3), rate = parseFixed(l.rate, 2), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
                 const a = qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
                 return (
@@ -705,9 +698,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       )}
                     </td>
                     <td className="px-2 py-1.5">
-                      <Input aria-label="New line HSN or SAC code" className={cn(cell, locked, "font-mono")} value={l.hsn} disabled />
-                    </td>
-                    <td className="px-2 py-1.5">
                       <Input
                         aria-label="New line quantity"
                         className={cn(cell, "text-right tabular-nums")}
@@ -718,9 +708,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           setEntryLine({ quantity, altQty: l.altFactor && l.altUnit === l.masterAltUnit ? (altFromBase(quantity, l.altFactor) ?? "") : l.altQty });
                         }}
                       />
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <Input aria-label="New line unit" className={cn(cell, locked, "uppercase")} value={l.unit} disabled />
                     </td>
                     <td className="px-2 py-1.5">
                       <Input
@@ -734,9 +721,6 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           setEntryLine(quantity ? { altQty, quantity } : { altQty });
                         }}
                       />
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <Input aria-label="New line alternate unit" className={cn(cell, locked, "uppercase")} value={l.altUnit} disabled />
                     </td>
                     <td className="px-2 py-1.5">
                       <Input
@@ -761,25 +745,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         onChange={(e) => setEntryLine({ discountPct: e.target.value })}
                       />
                     </td>
-                    <td className="px-2 py-1.5">
-                      <Select
-                        aria-label={`New line ${taxRateHeading(invoiceDate)} rate`}
-                        className="[&_select]:h-9 [&_select]:text-[0.8125rem] [&_select:disabled]:bg-muted [&_select:disabled]:text-muted-foreground [&_select:disabled]:opacity-100"
-                        value={l.gstRate}
-                        disabled
-                      >
-                        {!l.gstRate && <option value=""></option>}
-                        {slabsOn(options.gstRates, options.taxRules, invoiceDate, l.gstRate).map((r) => (
-                          <option key={r} value={r}>
-                            {trimZeros(r)}%
-                          </option>
-                        ))}
-                      </Select>
-                    </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
-                    <td className="px-1 py-1.5">
-                      <Button type="button" size="sm" className="h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
+                    <td className="px-2 py-1.5 text-right">
+                      <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
                     </td>
                   </tr>
                 );
@@ -800,22 +769,18 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         )}
         {errors.lines && <p className="px-5 pt-2 text-[0.8125rem] text-destructive">{errors.lines}</p>}
         <div className="overflow-x-auto px-2 pb-2 pt-3">
-          <table className="w-full min-w-[72rem] text-sm">
+          <table className="w-full min-w-[56rem] text-sm">
             <thead className="text-left text-[0.75rem] uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="w-16 px-2 py-2 font-medium normal-case">Sr. No</th>
+                <th className="w-12 px-2 py-2 font-medium normal-case">Sr.</th>
                 <th className="px-2 py-2 font-medium">Item or description</th>
-                <th className="w-24 px-2 py-2 font-medium">HSN/SAC</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Unit</th>
                 <th className="w-24 px-2 py-2 text-right font-medium">Alt qty</th>
-                <th className="w-20 px-2 py-2 font-medium">Alt unit</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Rate</th>
                 <th className="w-20 px-2 py-2 text-right font-medium">Disc %</th>
-                <th className="w-24 px-2 py-2 font-medium">{taxRateHeading(invoiceDate)}</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">Taxable</th>
                 <th className="w-28 px-2 py-2 text-right font-medium">{withTaxHeading(invoiceDate)}</th>
-                {!challanId && <th className="w-24 px-2 py-2 font-medium normal-case">Action</th>}
+                {!challanId && <th className="w-24 px-2 py-2 text-right font-medium normal-case">Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -832,25 +797,22 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                           onChange={(maker, pack) => setLine(l.key, { manufacturerId: maker, packId: pack })} />
                       )}
                       <CellError text={lineError(i, "manufacturerId")} />
+                      <CellError text={lineError(i, "hsn") || lineError(i, "unit") || lineError(i, "gstRate")} />
                     </td>
-                    <td className="px-2 py-2.5 font-mono">{l.hsn}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.quantity)}</td>
-                    <td className="px-2 py-2.5">{l.unit}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
-                    <td className="px-2 py-2.5">{l.altUnit || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{trimZeros(l.discountPct)}</td>
-                    <td className="px-2 py-2.5">{trimZeros(l.gstRate)}%</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
-                      <div className="flex gap-1">
+                      <div className="flex justify-end gap-1">
                         <Button type="button" variant="ghost" size="icon-sm" aria-label={`Edit line ${i + 1}`} onClick={() => editLine(l.key)}>
                           <Pencil className="text-muted-foreground" />
                         </Button>
-                        <Button type="button" variant="ghost" size="icon-sm" aria-label={`Delete line ${i + 1}`} onClick={() => deleteLine(l.key, i)}>
-                          <Trash2 className="text-muted-foreground" />
+                        <Button type="button" variant="ghost" size="icon-sm" className="text-destructive hover:text-destructive" aria-label={`Delete line ${i + 1}`} onClick={() => deleteLine(l.key, i)}>
+                          <Trash2 />
                         </Button>
                       </div>
                     </td>
