@@ -32,7 +32,9 @@ func TestHandlingContractRenewal(t *testing.T) {
 		"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "0", "reorderLevel": "0"}), "id")
 	direct := w.field(w.must(201, "POST", base+"/services", map[string]any{"code": "D", "name": "Direct unloading", "kind": "direct", "itemId": svcItem}), "id")
 	rp := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "RP", "name": "Synthetic RP", "kind": "rake_point"}), "id")
-	rates := func(r string) []map[string]any { return []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": r}} }
+	rates := func(r string) []map[string]any {
+		return []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": r}}
+	}
 	a := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "SA", "name": "Synthetic old contract",
 		"validFrom": day(-6), "rates": rates("100")}), "id")
 	w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": a, "siteId": rp, "rrNo": "RR-SYN-SR1",

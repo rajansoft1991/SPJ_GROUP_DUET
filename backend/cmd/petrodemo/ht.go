@@ -380,7 +380,7 @@ func htPlay(ctx context.Context, e env) error {
 		// Gang 1's week settled: its two rake bills in one Finance payment from cash.
 		var gs struct {
 			SupplierID, Due string
-			Bills       []struct{ PurchaseBillID, Due string }
+			Bills           []struct{ PurchaseBillID, Due string }
 		}
 		adm.must(200, "GET", hb+"/gang-settlement?branch="+br+"&gang="+g1+"&from="+yday+"&to="+day, nil, &gs)
 		var accts struct {
