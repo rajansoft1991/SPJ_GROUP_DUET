@@ -19,8 +19,9 @@ import (
 // Work on a rake beyond unloading and loading: the receipt of each truck at its destination, other
 // services billed to the vendor, other costs billed by their parties, and reopening a closed rake.
 
-// receiveLoad records what reached the destination by a truck's signed challan. Custody counts the
-// received quantity; a hired truck paid a tonne or a bag is paid on what arrived. It can be entered
+// receiveLoad records what reached the destination by a truck's signed challan (at a godown this is
+// the hand-over to the Warehouse (CNF) business); a hired truck paid a tonne or a bag is paid on what
+// arrived. It can be entered
 // or corrected until the truck's hire is billed.
 func (h *Handler) receiveLoad(w http.ResponseWriter, r *http.Request) {
 	id, err1 := uuid.Parse(chi.URLParam(r, "jobID"))
