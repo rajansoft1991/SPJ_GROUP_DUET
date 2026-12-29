@@ -609,6 +609,19 @@ func (h *Handler) createContract(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"transportGst": "Reverse charge (RCM) applies only to a vendor registered under GST; this vendor has no GSTIN."}
 		}
 		id = uuid.New()
+		// One contract in force for a vendor at a branch on any day, so a rake or a storage day has one rate.
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtext('handling.contract:' || $1::text || ':' || $2::text))`, branch, cust); err != nil {
+			return err
+		}
+		var clash *string
+		if err := tx.QueryRow(q.ctx, `SELECT code || ' (from ' || to_char(valid_from, 'DD/MM/YYYY') || COALESCE(' to ' || to_char(valid_to, 'DD/MM/YYYY'), '') || ')'
+			FROM handling_contracts WHERE branch_id = $1 AND customer_id = $2 AND is_active AND valid_from <= COALESCE($4::date, 'infinity') AND COALESCE(valid_to, 'infinity') >= $3
+			LIMIT 1`, branch, cust, from, to).Scan(&clash); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if clash != nil {
+			return fieldErrors{"validFrom": "Contract " + *clash + " is in force for this vendor on these dates; give it its last day first, or start this one after it."}
+		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO handling_contracts (id, company_id, branch_id, customer_id, code, name, valid_from, valid_to, free_hours, transport_gst, created_by,
 			transport_exempt, handling_exempt, work_order_no)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`, id, q.company, branch, cust, code, name, from, to, free, gstMode, q.p.UserID,
@@ -824,4 +837,54 @@ func postErr(err error) error {
 		return problem(http.StatusConflict, "ledger_closed", closed.Msg)
 	}
 	return err
+}
+
+// endContract gives a contract its last day, so a renewed contract can follow it. The day is not
+// before a rake placed under it or a storage day billed under it.
+func (h *Handler) endContract(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "contractID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct{ ValidTo string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	to, err := time.Parse("2006-01-02", in.ValidTo)
+	if err != nil {
+		reply(w, r, fieldErrors{"validTo": "Give the contract's last day."})
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		var branch uuid.UUID
+		var from time.Time
+		var used *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, valid_from, GREATEST(
+			(SELECT max((placed_at AT TIME ZONE 'Asia/Kolkata')::date) FROM handling_jobs WHERE contract_id = c.id AND status <> 'cancelled'),
+			(SELECT max(period_to) FROM handling_storage_bills WHERE contract_id = c.id))
+			FROM handling_contracts c WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &from, &used); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResSetup, authz.Edit, branch) {
+			return errNoAccess
+		}
+		if to.Before(from) {
+			return fieldErrors{"validTo": "Give a day on or after the contract's start, " + from.Format("02/01/2006") + "."}
+		}
+		if used != nil && to.Before(*used) {
+			return fieldErrors{"validTo": "A rake or storage under this contract is dated " + used.Format("02/01/2006") + "; give that day or later."}
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE handling_contracts SET valid_to = $2 WHERE id = $1`, id, to); err != nil {
+			return err
+		}
+		q.audit(tx, "contract_ended", "handling_contract", id.String(), map[string]any{"validTo": in.ValidTo})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

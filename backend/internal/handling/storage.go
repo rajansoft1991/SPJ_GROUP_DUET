@@ -40,16 +40,22 @@ type storageCalc struct {
 
 func calcStorage(q *req, tx pgx.Tx, branch, vendor uuid.UUID, from, to time.Time) (*storageCalc, error) {
 	c := &storageCalc{}
-	err := tx.QueryRow(q.ctx, `SELECT hc.id, s.id, s.name, r.basis, (r.client_rate * 100)::bigint, cu.name
+	var since time.Time
+	err := tx.QueryRow(q.ctx, `SELECT hc.id, s.id, s.name, r.basis, (r.client_rate * 100)::bigint, cu.name, hc.valid_from
 		FROM handling_contracts hc JOIN handling_contract_rates r ON r.contract_id = hc.id JOIN handling_services s ON s.id = r.service_id AND s.kind = 'storage'
 		JOIN customers cu ON cu.id = hc.customer_id
 		WHERE hc.branch_id = $1 AND hc.customer_id = $2 AND hc.is_active AND hc.valid_from <= $3 AND (hc.valid_to IS NULL OR hc.valid_to >= $3)
-		ORDER BY hc.valid_from DESC LIMIT 1`, branch, vendor, to).Scan(&c.contract, &c.service, &c.name, &c.basis, &c.rate, &c.vendorName)
+		ORDER BY hc.valid_from DESC LIMIT 1`, branch, vendor, to).Scan(&c.contract, &c.service, &c.name, &c.basis, &c.rate, &c.vendorName, &since)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fieldErrors{"customerId": "The vendor's contract at this branch has no storage rate for these dates; add one first."}
 	}
 	if err != nil {
 		return nil, err
+	}
+	// One bill, one rate: a period that crosses the start of the contract now in force is billed in two parts.
+	if since.After(from) {
+		return nil, fieldErrors{"from": "The storage rate in force starts on " + since.Format("02/01/2006") + ": bill the days up to " +
+			since.AddDate(0, 0, -1).Format("02/01/2006") + " separately, under the contract then in force, and from " + since.Format("02/01/2006") + " on its own."}
 	}
 	if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, vendor, from, to).Scan(&c.mtDays); err != nil {
 		return nil, err
@@ -266,7 +272,8 @@ func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 		From       string    `json:"from"`
 		To         string    `json:"to"`
 		MTDays     string    `json:"mtDays"`
-		Amount     *string   `json:"amount"` // nil: the contract has no storage rate
+		Amount     *string   `json:"amount"` // nil: see note
+		Note       string    `json:"note,omitempty"`
 	}
 	out := []row{}
 	err = h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
@@ -310,6 +317,9 @@ func (h *Handler) storageDue(w http.ResponseWriter, r *http.Request) {
 			var fe fieldErrors
 			switch {
 			case errors.As(err, &fe):
+				for _, m := range fe {
+					x.Note = m
+				}
 				var n int64
 				if err := tx.QueryRow(q.ctx, storageMTDaysSQL, branch, v.id, from, today).Scan(&n); err != nil {
 					return err

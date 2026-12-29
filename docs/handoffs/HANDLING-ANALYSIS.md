@@ -147,7 +147,16 @@ Duet defaults in this review: the GST mode list on transporters; the 194C rates 
 
 Duet defaults in this review: proof of delivery is needed only to stop a cancel (not to bill); the e-way bill reminder counts 24 hours from when the dispatch was saved here.
 
-## 10. Out of this round (open points for Rajan)
+## 10. Ninth review (29 Dec): dates and contracts
+
+| # | Gap | Fix |
+| --- | --- | --- |
+| Z1 | Unloading, or a truck loaded straight from a wagon, could be dated after the rake was released; the release could be dated before the last wagon work. | Wagon work after the release day is refused, and so is a release before the last wagon work. Trucks from the platform may still follow. |
+| Z2 | A storage bill over a period that crossed a new contract's start was charged wholly at the new rate. | Refused, naming the day: the days before are billed under the contract then in force, the rest on its own. "Storage not billed yet" says the same. |
+| Z3 | Two contracts for one vendor at one branch could overlap, so which rate applies was a guess; and a contract could not be given an end, so a renewal was impossible without overlap. | An overlapping contract is refused. A contract can be given its last day (not before a rake placed or storage billed under it); the renewal then starts after it. |
+| Z4 | The same railway receipt (RR) could be entered as a rake at two branches. | One RR is one rake in the company. |
+
+## 11. Out of this round (open points for Rajan)
 
 - Own truck running costs (diesel, driver, toll, repairs) per trip.
 - Claims: the vendor's claim on us for transit or custody loss, and our recovery from a transporter.

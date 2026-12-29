@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-741 routes are registered under /api/v1; 21 are in the contract. 58 frontend call sites name a path whose module could not be worked out and are not checked.
+742 routes are registered under /api/v1; 21 are in the contract. 59 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 62 | 0 | 28 |
+| c/handling | 63 | 0 | 28 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -183,6 +183,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/finance/years/start` | mfa-ready | company | yes | not yet | components/finance/years.tsx |
 | PUT | `/c/{companyID}/handling/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | POST | `/c/{companyID}/handling/contracts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| PUT | `/c/{companyID}/handling/contracts/{contractID}/end` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/handling/contracts/{contractID}/rates` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/custody` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/custody-moves` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |

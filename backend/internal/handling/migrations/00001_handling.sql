@@ -300,7 +300,7 @@ CREATE TABLE handling_jobs (
 );
 
 -- One live rake per railway receipt at a branch (a cancelled rake frees its RR number).
-CREATE UNIQUE INDEX handling_jobs_rr_key ON handling_jobs (branch_id, upper(rr_no)) WHERE status <> 'cancelled';
+CREATE UNIQUE INDEX handling_jobs_rr_key ON handling_jobs (company_id, upper(rr_no)) WHERE status <> 'cancelled';  -- one railway receipt, one rake
 
 -- A wagon of the rake: its number, the goods in it and the quantity the railway receipt gives.
 

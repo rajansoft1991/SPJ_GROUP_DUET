@@ -86,6 +86,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/masters/{kind}/{id}/active", h.setActive)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/contracts", h.createContract)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/contracts/{contractID}/rates", h.setRates)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/contracts/{contractID}/end", h.endContract)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
 		// Rakes: wagons, unloading, truck loading
 		r.With(authz.Require(ResJob, authz.View)).Get("/jobs", h.listJobs)
@@ -402,7 +403,7 @@ func expenseGuard(ctx context.Context, tx pgx.Tx, id uuid.UUID) (string, error) 
 func duplicateField(constraint string) fieldErrors {
 	switch constraint {
 	case "handling_jobs_rr_key":
-		return fieldErrors{"rrNo": "A rake with this RR number is already entered at this branch."}
+		return fieldErrors{"rrNo": "A rake with this RR number is already entered in this company: one railway receipt is one rake."}
 	case "handling_loads_challan_key":
 		return fieldErrors{"challanNo": "This challan number is already used on this rake."}
 	case "handling_vehicles_no_key":

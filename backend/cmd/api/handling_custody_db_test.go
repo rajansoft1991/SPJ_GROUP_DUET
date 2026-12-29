@@ -21,6 +21,7 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	today := time.Now().In(ist).Format("2006-01-02")
 	yesterday := time.Now().In(ist).AddDate(0, 0, -1).Format("2006-01-02")
 	ctx := context.Background()
+	threeDaysAgo := time.Now().In(ist).AddDate(0, 0, -3).Format("2006-01-02")
 	decode := func(b []byte, v any) {
 		t.Helper()
 		if err := json.Unmarshal(b, v); err != nil {
@@ -59,11 +60,14 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"labourItemId": item("XLAB", "Labour", "998519"), "hireItemId": item("XHIRE", "Hire", "996791"),
 		"demurrageItemId": item("XDEM", "Demurrage", "996719"), "wharfageItemId": item("XWHF", "Wharfage", "996719"), "railwaySupplierId": supRly})
 	contract := w.field(w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "CF1", "name": "Synthetic custody contract",
-		"validFrom": yesterday, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "50"},
+		"validFrom": threeDaysAgo, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": transport, "basis": "MT", "clientRate": "50"},
 			{"serviceId": storage, "basis": "MTDAY", "clientRate": "2"}}}), "id")
 
 	// The rake: one wagon of 60 MT rice in 1,200 bags, unloaded Direct.
-	placed := time.Now().Add(-5 * time.Hour).UTC().Format(time.RFC3339)
+	// One contract in force for a vendor on any day: an overlapping one is refused.
+	refuse(422, "is in force for this vendor", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "CF2", "name": "Overlap",
+		"validFrom": today, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "110"}}})
+	placed := time.Now().Add(-50 * time.Hour).UTC().Format(time.RFC3339)
 	job := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "RR-SYN-CF1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Rice", "rrQty": "60", "rrBags": 1200}}}), "id")
 	jp := base + "/jobs/" + job
@@ -123,6 +127,8 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	if len(stmt.Rows) != 1 || stmt.Rows[0].Closing != "0" || stmt.Rows[0].InTransit != "60" {
 		t.Fatalf("custody statement in transit: %+v", stmt)
 	}
+	// A storage period crossing the start of the rate in force is billed in parts.
+	refuse(422, "separately", "GET", base+"/storage?branch="+br+"&customer="+w.cust+"&from="+time.Now().In(ist).AddDate(0, 0, -4).Format("2006-01-02")+"&to="+today, nil)
 	refuse(422, "held nothing in custody", "POST", base+"/storage-bills", map[string]any{"branchId": br, "customerId": w.cust, "from": today, "to": today})
 	deliver := func(qty string, bags any, eway string) (int, []byte) {
 		body := map[string]any{"branchId": br, "godownId": wh, "customerId": w.cust, "goods": "Rice", "issueDate": today, "quantity": qty, "truckNo": "BR01CF1",
@@ -267,6 +273,8 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	refuse(409, "signed for these goods", "POST", base+"/godown-issues/"+issues.Issues[0].ID+"/cancel", map[string]any{"reason": "Synthetic late cancel"})
 
 	// The rake closes and is billed; the gang's wage bill is posted to the sardar's ledger.
+	// The wagons leave with the release: it cannot be dated before the last wagon work.
+	refuse(422, "after this release", "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-49 * time.Hour).UTC().Format(time.RFC3339)})
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	w.must(200, "POST", jp+"/close", nil)
 	// A closed rake waits for its tax invoice, due within 30 days of the service (Rule 47).
@@ -295,7 +303,7 @@ func TestHandlingCustodyFlow(t *testing.T) {
 		var p struct {
 			Rows []struct{ RRNo, Labour, Profit string }
 		}
-		decode(w.must(200, "GET", base+"/reports/profit?branch="+br+"&from="+yesterday+"&to="+today, nil), &p)
+		decode(w.must(200, "GET", base+"/reports/profit?branch="+br+"&from="+threeDaysAgo+"&to="+today, nil), &p)
 		for _, r := range p.Rows {
 			if r.RRNo == "RR-SYN-CF1" {
 				return r.Labour, r.Profit
@@ -334,4 +342,9 @@ func TestHandlingCustodyFlow(t *testing.T) {
 	if l, _ := profit(); l != "0.00" && l != "0" {
 		t.Fatalf("profit after cancel: labour %s", l)
 	}
+	// A contract is given its last day (not before its rake), then a renewal may follow.
+	refuse(422, "dated", "PUT", base+"/contracts/"+contract+"/end", map[string]any{"validTo": threeDaysAgo})
+	w.must(204, "PUT", base+"/contracts/"+contract+"/end", map[string]any{"validTo": today})
+	w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "CF2", "name": "Synthetic renewal",
+		"validFrom": time.Now().In(ist).AddDate(0, 0, 1).Format("2006-01-02"), "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "110"}}})
 }

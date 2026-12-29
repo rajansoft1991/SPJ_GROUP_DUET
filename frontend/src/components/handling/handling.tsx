@@ -386,6 +386,16 @@ function Contracts({ setup: d, branch, edit, change }: { setup: Setup; branch: s
           <div className="text-muted-foreground">{c.rates.map((r) => `${r.service}: ₹${r.clientRate} ${BASIS[r.basis]}`).join(" · ")}</div>
         </div>
       ))}
+      {change && d.contracts.some((c) => c.active && !c.validTo) && (
+        <div className="border-t pt-2">
+          <h3 className="text-sm font-medium">Give a contract its last day (before a renewal)</h3>
+          <QuickForm id="hc-end" button="Save last day" submit={({ contractId, ...b }) => call(`contracts/${String(contractId)}/end`, "PUT", b)} onDone={refresh} fields={[
+            { name: "contractId", label: "Contract", type: "select", options: d.contracts.filter((c) => c.active && !c.validTo).map((c) => ({ value: c.id, label: `${c.code} · ${c.customer}` })) },
+            { name: "validTo", label: "Last day", type: "date", initial: today() },
+          ]} />
+          <p className="mt-1 text-xs text-muted-foreground">One contract is in force for a vendor at a branch on any day, so a renewal starts after the old one&apos;s last day.</p>
+        </div>
+      )}
       {edit && (
         <div className="mt-3 grid gap-2 border-t pt-3 sm:grid-cols-3">
           <Field label="Vendor (customer)" htmlFor="hc-cust" error={fe.customerId}>
@@ -1111,7 +1121,7 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
   const { call, refresh } = useHandlingCall();
   const first = today().slice(0, 8) + "01";
   const [f, setF] = useState({ customerId: "", from: first, to: today() });
-  const due = useHandling<{ due: { customerId: string; vendor: string; billedUpto: string | null; from: string; to: string; mtDays: string; amount: string | null }[] }>(`storage-due?branch=${branch}`, canView && !!branch);
+  const due = useHandling<{ due: { customerId: string; vendor: string; billedUpto: string | null; from: string; to: string; mtDays: string; amount: string | null; note?: string }[] }>(`storage-due?branch=${branch}`, canView && !!branch);
   const preview = useHandling<{ mtDays: string; quantity: string; basis: string; rate: string; amount: string }>(
     `storage?branch=${branch}&customer=${f.customerId}&from=${f.from}&to=${f.to}`, canView && !!f.customerId && !!f.from && !!f.to);
   const bill = useMutation({
@@ -1128,7 +1138,7 @@ function StorageBills({ branch, vendors }: { branch: string; vendors: [string, s
         <div className="mb-3 rounded border border-dashed p-2 text-sm" data-storage-due>
           <p className="font-medium">Storage not billed yet</p>
           {due.data.due.map((x) => (
-            <p key={x.customerId}>{x.vendor}: {dmy(x.from)} to {dmy(x.to)}, {x.mtDays} tonne-days{x.amount ? `, ₹${x.amount} before GST` : ", no storage rate on the contract"}{x.billedUpto ? ` (billed up to ${dmy(x.billedUpto)})` : " (never billed)"}</p>
+            <p key={x.customerId}>{x.vendor}: {dmy(x.from)} to {dmy(x.to)}, {x.mtDays} tonne-days{x.amount ? `, ₹${x.amount} before GST` : `. ${x.note ?? "No storage rate on the contract."}`}{x.billedUpto ? ` (billed up to ${dmy(x.billedUpto)})` : " (never billed)"}</p>
           ))}
         </div>
       )}

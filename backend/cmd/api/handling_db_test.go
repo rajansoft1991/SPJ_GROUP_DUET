@@ -137,7 +137,7 @@ func TestHandlingRake(t *testing.T) {
 	job := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "RR-SYN-1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Urea", "rrQty": "60", "rrBags": 1200}, {"wagonNo": "W2", "goods": "DAP", "rrQty": "58", "rrBags": 1160}}}), "id")
 	jp := base + "/jobs/" + job
-	refuse(422, "already entered at this branch", "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "rr-syn-1", "placedAt": placed,
+	refuse(422, "already entered in this company", "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "rr-syn-1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W5", "goods": "Urea", "rrQty": "5"}}})
 	var rake struct {
 		Status           string

@@ -830,6 +830,19 @@ func touch(q *req, tx pgx.Tx, id uuid.UUID) error {
 	return err
 }
 
+// afterRelease refuses wagon work (unloading, or a truck loaded straight from a wagon) dated after the
+// day the rake was released: the wagons have left the siding.
+func afterRelease(q *req, tx pgx.Tx, job uuid.UUID, day time.Time, field string) error {
+	var released *time.Time
+	if err := tx.QueryRow(q.ctx, `SELECT released_at FROM handling_jobs WHERE id = $1`, job).Scan(&released); err != nil {
+		return err
+	}
+	if released != nil && day.After(istDate(*released)) {
+		return fieldErrors{field: "The rake was released on " + istDate(*released).Format("02/01/2006") + " and its wagons left; wagon work after that day cannot be entered."}
+	}
+	return nil
+}
+
 // checkDay: a work day from the day the rake was placed to today.
 func checkDay(s string, placed time.Time, f fieldErrors, field string) time.Time {
 	d, err := time.Parse("2006-01-02", s)
@@ -925,6 +938,9 @@ func (h *Handler) addUnload(w http.ResponseWriter, r *http.Request) {
 		day := checkDay(in.WorkDate, placed, f, "workDate")
 		if len(f) > 0 {
 			return f
+		}
+		if err := afterRelease(q, tx, id, day, "workDate"); err != nil {
+			return err
 		}
 		var ok bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM handling_wagons WHERE id = $1 AND job_id = $2)`, wagon, id).Scan(&ok); err != nil || !ok {
@@ -1066,6 +1082,11 @@ func (h *Handler) addLoad(w http.ResponseWriter, r *http.Request) {
 		day := checkDay(in.LoadDate, placed, f, "loadDate")
 		if len(f) > 0 {
 			return f
+		}
+		if in.Source == "wagon" {
+			if err := afterRelease(q, tx, id, day, "loadDate"); err != nil {
+				return err
+			}
 		}
 		if err := checkEway(q, tx, ew, uuid.Nil); err != nil {
 			return err
@@ -1318,6 +1339,15 @@ func (h *Handler) releaseJob(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.ReleasedAt.IsZero() || in.ReleasedAt.Before(placed) || in.ReleasedAt.After(time.Now().Add(5*time.Minute)) {
 			return fieldErrors{"releasedAt": "Give a time after the rake was placed and not in the future."}
+		}
+		// The wagons leave with the release: no unloading, and no truck loaded from a wagon, after that day.
+		var last *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT max(d) FROM (SELECT work_date AS d FROM handling_unloads WHERE job_id = $1
+			UNION ALL SELECT load_date FROM handling_loads WHERE job_id = $1 AND source = 'wagon') x`, id).Scan(&last); err != nil {
+			return err
+		}
+		if last != nil && last.After(istDate(in.ReleasedAt)) {
+			return fieldErrors{"releasedAt": "Wagon work is entered on " + last.Format("02/01/2006") + ", after this release; give the release after it, or correct that entry."}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE handling_jobs SET released_at = $2, version = version + 1 WHERE id = $1`, id, in.ReleasedAt); err != nil {
 			return err

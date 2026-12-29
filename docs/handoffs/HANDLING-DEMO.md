@@ -83,6 +83,7 @@ Screen checks for the sixth batch (all synthetic):
 7. Rakes to bill: a closed rake shows "Bill by", 30 days from closing.
 8. Custody: the WH1 delivery shows the retailer's signature (proof of delivery) and has no Cancel; "Storage not billed yet" is empty after today's storage bill. WH1 and GD1 have a 500 MT room each.
 9. Cancel a delivery or remove a truck that has an e-way bill: the message reminds to cancel it on the portal within 24 hours.
+10. H&T masters > contracts: a second contract for the same vendor and dates is refused; give the old one its last day first.
 5. Purchase > bills: cancel a gang or truck bill made by H&T: refused with the H&T screen to use; cancel it in Gang and truck bills: the rake profit and the party's payable follow.
 
 ## 5. Proof
