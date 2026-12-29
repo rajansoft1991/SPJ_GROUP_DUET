@@ -1,0 +1,389 @@
+package cnf
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/codes"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/opscope"
+	"spjerp/internal/stock"
+	"spjerp/internal/tax"
+)
+
+// Fee bills: our handling fee to a principal for a period, one approved GST sales invoice through the
+// shared invoice series and ledger engine. Receipts are billed at the agreement's receipt fee a tonne
+// and lifting certificates (what the principal recognises as gone) at its dispatch fee, each at the
+// agreement in force on its own date. Each receipt and certificate is billed once: the bill marks them.
+
+type feeLine struct {
+	Kind      string `json:"kind"` // receipt or dispatch
+	Agreement uuid.UUID
+	item      uuid.UUID
+	ValidFrom string `json:"agreementFrom"`
+	Quantity  string `json:"quantity"`
+	Entries   int    `json:"entries"`
+	Rate      string `json:"rate"`
+	Amount    string `json:"amount"`
+	qty, rate int64
+}
+
+type billReq struct {
+	branch, principal uuid.UUID
+	from, to          time.Time
+}
+
+func readBillReq(get func(string) string) (billReq, fieldErrors) {
+	f := fieldErrors{}
+	var b billReq
+	b.branch = parseID(get("branchId"), f, "branchId", "Choose the branch.")
+	b.principal = parseID(get("principalId"), f, "principalId", "Choose the principal.")
+	var err error
+	if b.from, err = time.Parse("2006-01-02", get("periodFrom")); err != nil {
+		f["periodFrom"] = "Give the first day of the period."
+	}
+	if b.to, err = time.Parse("2006-01-02", get("periodTo")); err != nil {
+		f["periodTo"] = "Give the last day of the period."
+	} else if b.to.After(today()) {
+		f["periodTo"] = "The period cannot end in the future."
+	} else if b.to.Before(b.from) {
+		f["periodTo"] = "Give a day on or after the first day."
+	}
+	return b, f
+}
+
+const feeEntries = `WITH e AS (
+	SELECT 'receipt' AS kind, x.id, x.receipt_date AS day, x.quantity FROM cnf_receipts x
+	 WHERE x.branch_id = $1 AND x.principal_id = $2 AND x.cancelled_at IS NULL AND x.bill_id IS NULL AND x.receipt_date BETWEEN $3 AND $4
+	UNION ALL
+	SELECT 'dispatch', l.id, l.lc_date, l.quantity FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
+	 WHERE l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date BETWEEN $3 AND $4
+), ea AS (
+	SELECT e.*, a.id AS agreement, a.item_id, a.valid_from, CASE e.kind WHEN 'receipt' THEN a.receipt_rate ELSE a.dispatch_rate END AS rate
+	  FROM e LEFT JOIN LATERAL (SELECT * FROM cnf_agreements WHERE branch_id = $1 AND principal_id = $2 AND valid_from <= e.day ORDER BY valid_from DESC LIMIT 1) a ON true
+)`
+
+func feeLines(q *req, tx pgx.Tx, b billReq) ([]feeLine, error) {
+	var first *time.Time
+	if err := tx.QueryRow(q.ctx, feeEntries+` SELECT min(day) FROM ea WHERE agreement IS NULL`, b.branch, b.principal, b.from, b.to).Scan(&first); err != nil {
+		return nil, err
+	}
+	if first != nil {
+		return nil, problem(http.StatusConflict, "no_agreement", "No fee agreement with this principal covers "+dmy(*first)+"; add one in Warehouse masters first.")
+	}
+	rows, err := tx.Query(q.ctx, feeEntries+` SELECT kind, agreement, item_id, to_char(valid_from, 'YYYY-MM-DD'), (sum(quantity) * 1000)::bigint, count(*)::int, (rate * 100)::bigint
+		FROM ea GROUP BY kind, agreement, item_id, valid_from, rate ORDER BY valid_from, kind DESC`, b.branch, b.principal, b.from, b.to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []feeLine
+	for rows.Next() {
+		var l feeLine
+		if err := rows.Scan(&l.Kind, &l.Agreement, &l.item, &l.ValidFrom, &l.qty, &l.Entries, &l.rate); err != nil {
+			return nil, err
+		}
+		l.Quantity, l.Rate = q3(l.qty), money(l.rate)
+		l.Amount = money(tax.MulDiv(l.qty, l.rate, 1, 1000))
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
+	qs := r.URL.Query()
+	b, f := readBillReq(func(k string) string { return qs.Get(k) })
+	q := begin(r)
+	if len(f) == 0 && !q.branchAllowed(ResBill, authz.View, b.branch) {
+		f["branchId"] = "Choose a branch where you may see fee bills."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var lines []feeLine
+	err := h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
+		var err error
+		lines, err = feeLines(q, tx, b)
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	if lines == nil {
+		lines = []feeLine{}
+	}
+	var total int64
+	for _, l := range lines {
+		total += tax.MulDiv(l.qty, l.rate, 1, 1000)
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"lines": lines, "taxable": money(total)})
+}
+
+func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
+	var in struct{ BranchID, PrincipalID, PeriodFrom, PeriodTo string }
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	m := map[string]string{"branchId": in.BranchID, "principalId": in.PrincipalID, "periodFrom": in.PeriodFrom, "periodTo": in.PeriodTo}
+	b, f := readBillReq(func(k string) string { return m[k] })
+	q := begin(r)
+	if len(f) == 0 && !q.branchAllowed(ResBill, authz.Approve, b.branch) {
+		f["branchId"] = "Choose a branch where you may approve fee bills."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var out struct {
+		ID        uuid.UUID `json:"id"`
+		InvoiceID uuid.UUID `json:"invoiceId"`
+		InvoiceNo string    `json:"invoiceNo"`
+		Total     string    `json:"total"`
+	}
+	err := h.tx(q, ResBill, authz.Approve, func(tx pgx.Tx) error {
+		// One bill at a time per branch and principal, so two clicks cannot bill the same entries.
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-bill:' || $1::text || ':' || $2::text, 0))`, b.branch, b.principal); err != nil {
+			return err
+		}
+		var customer uuid.UUID
+		var pname string
+		if err := tx.QueryRow(q.ctx, `SELECT customer_id, name FROM cnf_principals WHERE id = $1`, b.principal).Scan(&customer, &pname); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fieldErrors{"principalId": "Choose the principal."}
+			}
+			return err
+		}
+		lines, err := feeLines(q, tx, b)
+		if err != nil {
+			return err
+		}
+		var billable []feeLine
+		var rq, dq int64
+		for _, l := range lines {
+			if l.Kind == "receipt" {
+				rq += l.qty
+			} else {
+				dq += l.qty
+			}
+			if l.rate > 0 {
+				billable = append(billable, l)
+			}
+		}
+		if len(billable) == 0 {
+			return problem(http.StatusConflict, "nothing_to_bill", "Nothing of "+pname+" is left to bill from "+dmy(b.from)+" to "+dmy(b.to)+".")
+		}
+		out.ID = uuid.Must(uuid.NewV7())
+		inv, no, total, err := postFee(q, tx, out.ID, b, customer, billable)
+		if err != nil {
+			return postErr(err)
+		}
+		out.InvoiceID, out.InvoiceNo, out.Total = inv, no, total
+		var taxable int64
+		for _, l := range billable {
+			taxable += tax.MulDiv(l.qty, l.rate, 1, 1000)
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_bills (id, company_id, branch_id, principal_id, period_from, period_to, receipt_mt, dispatch_mt, amount, invoice_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10, $11)`,
+			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET bill_id = $5 WHERE branch_id = $1 AND principal_id = $2 AND cancelled_at IS NULL AND bill_id IS NULL AND receipt_date BETWEEN $3 AND $4`,
+			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE cnf_liftings l SET bill_id = $5 FROM cnf_gate_passes gp JOIN cnf_orders o ON o.id = gp.order_id
+			WHERE gp.id = l.gate_pass_id AND l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date BETWEEN $3 AND $4`,
+			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
+			return err
+		}
+		q.audit(tx, "bill_created", "cnf_bill", out.ID.String(), map[string]any{"invoice": no, "total": total, "from": in.PeriodFrom, "to": in.PeriodTo})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out)
+}
+
+func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
+	h.list(w, r, ResBill, `SELECT x.id, x.branch_id AS "branchId", p.name AS principal, to_char(x.period_from, 'YYYY-MM-DD') AS "periodFrom", to_char(x.period_to, 'YYYY-MM-DD') AS "periodTo",
+		x.receipt_mt::text AS "receiptMt", x.dispatch_mt::text AS "dispatchMt", x.amount::text AS taxable, s.invoice_no AS "invoiceNo", s.total::text AS total, s.status AS "invoiceStatus"
+		FROM cnf_bills x JOIN cnf_principals p ON p.id = x.principal_id JOIN sales_invoices s ON s.id = x.invoice_id
+		WHERE true /*where*/ ORDER BY x.period_to DESC, x.created_at DESC LIMIT 500`,
+		map[string]string{"branch": "x.branch_id", "principal": "x.principal_id", "date": "x.period_to"}, nil)
+}
+
+// postFee makes and posts the fee invoice, the way every plug-in bill is made: the branch's sales
+// series, the customer's snapshot, GST from the service item, then the stock and ledger engines.
+func postFee(q *req, tx pgx.Tx, bill uuid.UUID, b billReq, customer uuid.UUID, fee []feeLine) (uuid.UUID, string, string, error) {
+	key := uuid.NewSHA1(uuid.NameSpaceOID, []byte("spjerp.cnf.bill:"+bill.String()))
+	day := today()
+	var code, name, st, gstin, companyGSTIN string
+	var startMonth int
+	if err := tx.QueryRow(q.ctx, `SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start
+		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, b.branch).Scan(&code, &name, &st, &gstin, &companyGSTIN, &startMonth); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	state := tax.BranchTaxState(st, gstin, companyGSTIN)
+	if state == "" {
+		return uuid.Nil, "", "", problem(http.StatusConflict, "branch_state_missing", "Set the state of "+name+" in Administration › Branches first; its invoices need it.")
+	}
+	typ, err := opscope.ResolveType(q.ctx, tx, q.perms, ResBill, authz.Approve, b.branch, name, nil, nil, false)
+	if err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	fy := tax.FiscalYear(day, startMonth)
+	var c struct {
+		code, name, gstin, stateCode, email, phone string
+		address                                    json.RawMessage
+		active                                     bool
+		creditDays                                 int
+	}
+	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''),
+		COALESCE(address, '{}'), is_active, credit_days FROM customers WHERE id = $1`, customer).
+		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active, &c.creditDays); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if !c.active {
+		return uuid.Nil, "", "", problem(http.StatusConflict, "party_inactive", c.name+" is marked inactive; the fee cannot be billed to it.")
+	}
+	snapshot, _ := json.Marshal(map[string]any{"id": customer, "code": c.code, "name": c.name, "gstin": c.gstin,
+		"stateCode": c.stateCode, "state": tax.StateName(c.stateCode), "address": c.address, "email": c.email, "phone": c.phone})
+	pos := c.stateCode // a service is supplied where the client is
+	if pos == "" {
+		pos = state
+	}
+	supply := "intra"
+	if pos != state {
+		supply = "inter"
+	}
+	period := dmy(b.from) + " to " + dmy(b.to)
+	type line struct {
+		item            uuid.UUID
+		desc, hsn, unit string
+		qty, rate, gst  int64
+		l               tax.Line
+	}
+	var lines []line
+	var items []uuid.UUID
+	var tl []tax.Line
+	for _, f := range fee {
+		var x line
+		if err := tx.QueryRow(q.ctx, `SELECT id, COALESCE(hsn_code, ''), unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, f.item).Scan(&x.item, &x.hsn, &x.unit, &x.gst); err != nil {
+			return uuid.Nil, "", "", err
+		}
+		what := "Receipt handling"
+		if f.Kind == "dispatch" {
+			what = "Dispatch handling (lifting certificates)"
+		}
+		x.desc = fmt.Sprintf("%s, %d entries, %s", what, f.Entries, period)
+		if x.hsn == "" {
+			return uuid.Nil, "", "", problem(http.StatusConflict, "sac_missing", "Give the fee's service item its SAC code first.")
+		}
+		x.qty, x.rate = f.qty, f.rate
+		x.l = tax.ComputeLineOn(day, x.qty, x.rate, 0, x.gst, supply == "intra")
+		tl = append(tl, x.l)
+		items = append(items, x.item)
+		lines = append(lines, x)
+	}
+	var hold *string
+	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, b.branch, items).Scan(&hold); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if hold != nil {
+		return uuid.Nil, "", "", problem(http.StatusConflict, "billing_held", *hold)
+	}
+	t := tax.ComputeTotals(tl)
+	id := uuid.Must(uuid.NewV7())
+	due := day.AddDate(0, 0, c.creditDays)
+	notes := "Warehouse (C&F) handling fee for " + period + "."
+	if _, err := tx.Exec(q.ctx, `
+		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::numeric, $14::numeric, $15::numeric, $16::numeric,
+		        $17::numeric, $18::numeric, $19, $20)`,
+		id, q.company, b.branch, typ, day, due, customer, snapshot, pos, supply, "C&F fee "+period, notes,
+		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	for n, x := range lines {
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, 0, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15::numeric)`,
+			id, n+1, q.company, x.item, x.desc, x.hsn, q3(x.qty), x.unit, tax.Money(x.rate),
+			tax.Money(x.l.Taxable), tax.FormatFixed(x.gst, tax.ScalePct), tax.Money(x.l.CGST), tax.Money(x.l.SGST), tax.Money(x.l.IGST), tax.Money(x.l.Total)); err != nil {
+			return uuid.Nil, "", "", err
+		}
+	}
+	need, err := stock.InvoiceNeed(q.ctx, tx, id)
+	if err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: b.branch, BranchName: name, TypeID: &typ, On: day}, need); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+		q.company, b.branch, ledger.SourceSales, fy); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	var n int
+	if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1 WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+		q.company, b.branch, ledger.SourceSales, fy).Scan(&n); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	number, err := codes.IssueNumber(code, "SI", fy, n, day, fmt.Sprintf("%s/%s/%04d", code, fy, n))
+	if err != nil {
+		return uuid.Nil, "", "", problem(http.StatusConflict, "number_refused", err.Error())
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`, id, number, q.p.UserID); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
+		return uuid.Nil, "", "", err
+	}
+	q.audit(tx, "invoice_posted", "sales_invoice", id.String(), map[string]any{"number": number, "total": tax.Money(t.Total), "customer": c.name})
+	return id, number, tax.Money(t.Total), nil
+}
+
+// postErr turns a refusal from the shared engines into the module's answer.
+func postErr(err error) error {
+	var short *stock.ShortError
+	var oe *opscope.Error
+	var locked *ledger.LockedError
+	var year *ledger.YearError
+	var closed *ledger.ClosedError
+	switch {
+	case errors.As(err, &short):
+		return problem(http.StatusConflict, "short_stock", short.Msg)
+	case errors.As(err, &oe):
+		return problem(oe.Status, oe.Code, oe.Message)
+	case errors.As(err, &locked):
+		return problem(http.StatusConflict, "books_locked", locked.Error())
+	case errors.As(err, &year):
+		return problem(http.StatusConflict, "year_closed", year.Msg)
+	case errors.As(err, &closed):
+		return problem(http.StatusConflict, "ledger_closed", closed.Msg)
+	}
+	return err
+}

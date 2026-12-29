@@ -1,0 +1,420 @@
+// Package cnf is Warehouse (CNF), a plug-in business module (Duet, local draft): a C&F (clearing and
+// forwarding) agent keeps principals' goods in its godowns and sends them to the principals' parties
+// against the principals' sale orders. A gate pass lets the party's truck in and moves no stock; the
+// lifting certificate tells the principal the goods went and takes the book (virtual) stock down; the
+// packing slip records the physical loading and takes the physical stock down. The two drift, and the
+// reconciliation traces the difference gate pass by gate pass until the missing step is done. The goods
+// stay the principal's and never touch the agent's stock or ledger; only the agent's handling fee posts,
+// as a sales invoice through the shared engines. It shares no table with H&T.
+package cnf
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"spjerp/internal/audit"
+	"spjerp/internal/auth"
+	"spjerp/internal/authz"
+	"spjerp/internal/db"
+	"spjerp/internal/httpx"
+	"spjerp/internal/modguard"
+	"spjerp/internal/plugin"
+	"spjerp/internal/tax"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// Version is the Warehouse (CNF) package's version.
+const Version = "0.1.0"
+
+// Code is the module's code in the modules table.
+const Code = "cnf"
+
+const (
+	ResSetup = "cnf.setup"
+	ResOrder = "cnf.order"
+	ResStock = "cnf.stock"
+	ResBill  = "cnf.bill"
+)
+
+var codePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{0,19}$`)
+
+var ist = time.FixedZone("IST", 5*3600+1800)
+
+func init() {
+	sub, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		panic(err)
+	}
+	plugin.Register(plugin.Module{
+		Code: Code, Name: "Warehouse (CNF)", Version: Version, Migrations: sub, TablePrefix: "cnf_",
+		Mount: func(pool *pgxpool.Pool, r chi.Router) { (&Handler{pool: pool}).Routes(r) },
+		Guard: offGuard, BranchGuard: branchGuard,
+	})
+	modguard.Register(Code, offGuard)
+	modguard.RegisterCancel(cancelGuard)
+}
+
+// Handler serves the module's routes under /c/{companyID}/cnf.
+type Handler struct{ pool *pgxpool.Pool }
+
+func (h *Handler) Routes(r chi.Router) {
+	r.Route("/cnf", func(r chi.Router) {
+		r.Use(h.activeBranches)
+		// Masters
+		r.With(authz.Require(ResSetup, authz.View)).Get("/setup", h.setup)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/principals", h.createPrincipal)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/godowns", h.createGodown)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/products", h.createProduct)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/parties", h.createParty)
+		r.With(authz.Require(ResSetup, authz.Create)).Post("/agreements", h.createAgreement)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/masters/{kind}/{id}/active", h.setActive)
+		// Stock in
+		r.With(authz.Require(ResStock, authz.View)).Get("/receipts", h.listReceipts)
+		r.With(authz.Require(ResStock, authz.Create)).Post("/receipts", h.createReceipt)
+		r.With(authz.Require(ResStock, authz.Approve)).Post("/receipts/{id}/cancel", h.cancelReceipt)
+		// The principal's sale orders and gate passes
+		r.With(authz.Require(ResOrder, authz.View)).Get("/orders", h.listOrders)
+		r.With(authz.Require(ResOrder, authz.Create)).Post("/orders", h.createOrder)
+		r.With(authz.Require(ResOrder, authz.View)).Get("/orders/{id}", h.getOrder)
+		r.With(authz.Require(ResOrder, authz.Approve)).Post("/orders/{id}/close", h.closeOrder)
+		r.With(authz.Require(ResOrder, authz.Approve)).Post("/orders/{id}/cancel", h.cancelOrder)
+		r.With(authz.Require(ResOrder, authz.View)).Get("/gate-passes", h.listGatePasses)
+		r.With(authz.Require(ResOrder, authz.Create)).Post("/gate-passes", h.createGatePass)
+		r.With(authz.Require(ResOrder, authz.View)).Get("/gate-passes/{id}", h.getGatePass)
+		r.With(authz.Require(ResOrder, authz.Approve)).Post("/gate-passes/{id}/close", h.closeGatePass)
+		r.With(authz.Require(ResOrder, authz.Approve)).Post("/gate-passes/{id}/cancel", h.cancelGatePass)
+		// Lifting certificates (book stock out) and packing slips (physical stock out)
+		r.With(authz.Require(ResStock, authz.Create)).Post("/gate-passes/{id}/liftings", h.createLifting)
+		r.With(authz.Require(ResStock, authz.Approve)).Post("/liftings/{id}/cancel", h.cancelOut("lifting"))
+		r.With(authz.Require(ResStock, authz.Create)).Post("/gate-passes/{id}/packing-slips", h.createPackingSlip)
+		r.With(authz.Require(ResStock, authz.Approve)).Post("/packing-slips/{id}/cancel", h.cancelOut("packing"))
+		// Stock adjustments
+		r.With(authz.Require(ResStock, authz.View)).Get("/adjustments", h.listAdjustments)
+		r.With(authz.Require(ResStock, authz.Approve)).Post("/adjustments", h.createAdjustment)
+		r.With(authz.Require(ResStock, authz.Approve)).Post("/adjustments/{id}/cancel", h.cancelAdjustment)
+		// Fee bills to principals
+		r.With(authz.Require(ResBill, authz.View)).Get("/bills", h.listBills)
+		r.With(authz.Require(ResBill, authz.View)).Get("/bills/preview", h.previewBill)
+		r.With(authz.Require(ResBill, authz.Approve)).Post("/bills", h.createBill)
+		// Reports
+		r.With(authz.Require(ResStock, authz.View)).Get("/reports/stock", h.stockStatement)
+		r.With(authz.Require(ResStock, authz.View)).Get("/reports/reconciliation", h.reconciliation)
+		r.With(authz.Require(ResStock, authz.View)).Get("/reports/register", h.register)
+	})
+}
+
+type activeKey struct{}
+
+// activeBranches puts in the request the company's branches the module is switched on at; a list or
+// report asked for another branch is refused.
+func (h *Handler) activeBranches(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := begin(r)
+		active := map[uuid.UUID]bool{}
+		if q.p != nil && q.perms != nil {
+			err := db.InCompanyTx(r.Context(), h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+				rows, err := tx.Query(r.Context(), `SELECT branch_id FROM plugin_branches WHERE company_id = $1 AND code = $2 AND enabled`, q.company, Code)
+				if err != nil {
+					return err
+				}
+				ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+				for _, id := range ids {
+					active[id] = true
+				}
+				return err
+			})
+			if err != nil {
+				reply(w, r, err)
+				return
+			}
+		}
+		if b := r.URL.Query().Get("branch"); b != "" {
+			if id, err := uuid.Parse(b); err == nil && !active[id] {
+				httpx.Fail(w, http.StatusForbidden, "module_off_at_branch", "Warehouse (CNF) is not switched on at this branch.")
+				return
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), activeKey{}, active)))
+	})
+}
+
+type req struct {
+	ctx     context.Context
+	r       *http.Request
+	p       *auth.Principal
+	perms   *authz.PermissionSet
+	company uuid.UUID
+	active  map[uuid.UUID]bool
+}
+
+func begin(r *http.Request) *req {
+	s := authz.ScopeFrom(r.Context())
+	a, _ := r.Context().Value(activeKey{}).(map[uuid.UUID]bool)
+	q := &req{ctx: r.Context(), r: r, p: auth.FromContext(r.Context()), active: a}
+	if s != nil && s.Perms != nil {
+		q.perms, q.company = s.Perms, s.Perms.Company.ID
+	}
+	return q
+}
+
+type fieldErrors map[string]string
+
+func (fieldErrors) Error() string { return "validation" }
+
+func problem(status int, code, msg string) error {
+	return &httpx.Problem{Status: status, Code: code, Message: msg}
+}
+
+var errNoAccess = errors.New("no access")
+
+var errStateChanged = &httpx.Problem{Status: http.StatusConflict, Code: "module_state_changed",
+	Message: "Warehouse (CNF) was switched off or removed here just now, so nothing was saved. Reload the page."}
+
+// tx runs fn scoped to the company and to the branches the user may act at that also have the
+// module on, under the module's lock, so a switch-off and this request run one after the other.
+func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) error {
+	all, ids := q.perms.Branches(res, a)
+	var on []uuid.UUID
+	for b := range q.active {
+		if all || contains(ids, b) {
+			on = append(on, b)
+		}
+	}
+	if len(on) == 0 {
+		return errNoAccess
+	}
+	return db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, on, func(tx pgx.Tx) error {
+		if err := plugin.UseLock(q.ctx, tx, Code, q.company); err != nil {
+			return err
+		}
+		now, reason, err := plugin.ActiveState(q.ctx, tx, Code, q.company, on)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return errStateChanged
+		}
+		for _, b := range on {
+			if !now[b] {
+				return errStateChanged
+			}
+		}
+		return fn(tx)
+	})
+}
+
+// branchAllowed: the module is on at the branch and the user holds the action there.
+func (q *req) branchAllowed(res string, a authz.Action, branch uuid.UUID) bool {
+	if !q.active[branch] {
+		return false
+	}
+	all, ids := q.perms.Branches(res, a)
+	return all || contains(ids, branch)
+}
+
+func contains(ids []uuid.UUID, id uuid.UUID) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+func reply(w http.ResponseWriter, r *http.Request, err error) {
+	var fe fieldErrors
+	var pg *pgconn.PgError
+	var pr *httpx.Problem
+	switch {
+	case errors.As(err, &fe):
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fe)
+	case errors.As(err, &pr):
+		httpx.Fail(w, pr.Status, pr.Code, pr.Message)
+	case errors.Is(err, errNoAccess):
+		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.Fail(w, http.StatusNotFound, "not_found", "This entry was not found.")
+	case errors.As(err, &pg) && pg.Code == "23505":
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", duplicateField(pg.ConstraintName))
+	default:
+		httpx.Internal(w, r, err)
+	}
+}
+
+func (q *req) audit(tx pgx.Tx, action, entity, id string, details map[string]any) {
+	audit.Write(q.ctx, tx, audit.Entry{UserID: &q.p.UserID, CompanyID: &q.company, Action: "cnf." + action, Entity: entity, EntityID: id,
+		IP: httpx.ClientIP(q.r), UserAgent: q.r.UserAgent(), Details: details})
+}
+
+func parseQty(s string, f fieldErrors, field string) int64 {
+	v, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleQty)
+	if err != nil || v <= 0 {
+		f[field] = "Give a quantity in MT above 0 with up to 3 decimals."
+	}
+	return v
+}
+
+func parseMoney(s string, f fieldErrors, field string) int64 {
+	v, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleMoney)
+	if err != nil || v < 0 {
+		f[field] = "Give an amount with up to 2 decimals."
+	}
+	return v
+}
+
+func parseBags(v *int, f fieldErrors, field string) *int {
+	if v == nil || *v == 0 {
+		return nil
+	}
+	if *v < 0 {
+		f[field] = "Give the bags as a whole number above 0, or leave it empty."
+	}
+	return v
+}
+
+func parseID(s string, f fieldErrors, field, msg string) uuid.UUID {
+	id, err := uuid.Parse(strings.TrimSpace(s))
+	if err != nil {
+		f[field] = msg
+	}
+	return id
+}
+
+// parseDay reads a voucher date: not in the future (India time).
+func parseDay(s string, f fieldErrors, field string) time.Time {
+	d, err := time.Parse("2006-01-02", strings.TrimSpace(s))
+	if err != nil {
+		f[field] = "Give the date."
+		return d
+	}
+	if d.After(today()) {
+		f[field] = "The date cannot be in the future."
+	}
+	return d
+}
+
+func today() time.Time {
+	n := time.Now().In(ist)
+	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func optText(s string) *string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func textLen(s string, min, max int) bool {
+	n := len([]rune(strings.TrimSpace(s)))
+	return n >= min && n <= max
+}
+
+func q3(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
+
+func dmy(t time.Time) string { return t.Format("02/01/2006") }
+
+// nextNo gives the next voucher number of a kind at a branch: <branch code>/<kind>/<n>, one at a time.
+func nextNo(q *req, tx pgx.Tx, branch uuid.UUID, kind, table, column string) (string, error) {
+	if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-no:' || $1::text || ':' || $2, 0))`, branch, kind); err != nil {
+		return "", err
+	}
+	var code string
+	if err := tx.QueryRow(q.ctx, `SELECT code FROM branches WHERE id = $1`, branch).Scan(&code); err != nil {
+		return "", err
+	}
+	var n int
+	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT count(*) + 1 FROM %s WHERE branch_id = $1`, table), branch).Scan(&n); err != nil {
+		return "", err
+	}
+	_ = column
+	return fmt.Sprintf("%s/%s/%d", code, kind, n), nil
+}
+
+// offGuard keeps the module on while a company still holds a principal's goods or has an open gate
+// pass. Switched off, nothing is deleted.
+func offGuard(ctx context.Context, tx pgx.Tx, company uuid.UUID) (string, error) {
+	return guard(ctx, tx, "company_id = $1", company, "this company")
+}
+
+// branchGuard keeps it on at a branch that holds goods or has an open gate pass there.
+func branchGuard(ctx context.Context, tx pgx.Tx, branch uuid.UUID) (string, error) {
+	return guard(ctx, tx, "branch_id = $1", branch, "this branch")
+}
+
+func guard(ctx context.Context, tx pgx.Tx, where string, id uuid.UUID, place string) (string, error) {
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('cnf_receipts') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
+	var open, holding int
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM cnf_gate_passes WHERE `+where+` AND status = 'open'),
+		(SELECT count(*) FROM (`+balanceSQL+`) s WHERE s.`+strings.SplitN(where, " ", 2)[0]+` = $1 AND (s.book <> 0 OR s.physical <> 0))`, id).Scan(&open, &holding); err != nil {
+		return "", err
+	}
+	var parts []string
+	if open > 0 {
+		parts = append(parts, fmt.Sprintf("%d open gate pass(es)", open))
+	}
+	if holding > 0 {
+		parts = append(parts, fmt.Sprintf("goods in %d godown stock line(s)", holding))
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return "Warehouse (CNF) has " + strings.Join(parts, " and ") + " at " + place + "; finish or hand them over before switching it off.", nil
+}
+
+// cancelGuard refuses to cancel, from the Sales screens, an invoice a fee bill was made on: the
+// receipts and lifting certificates would stay billed with no bill behind them.
+func cancelGuard(ctx context.Context, tx pgx.Tx, kind string, id uuid.UUID) (string, error) {
+	if kind != modguard.SalesInvoice {
+		return "", nil
+	}
+	var installed bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('cnf_bills') IS NOT NULL`).Scan(&installed); err != nil || !installed {
+		return "", err
+	}
+	var from, to time.Time
+	err := tx.QueryRow(ctx, `SELECT period_from, period_to FROM cnf_bills WHERE invoice_id = $1`, id).Scan(&from, &to)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "This invoice is the Warehouse (CNF) fee bill for " + dmy(from) + " to " + dmy(to) + ", so it cannot be cancelled here. Correct it with a credit note.", nil
+}
+
+// duplicateField says which field repeats an existing record, by the unique index it hit.
+func duplicateField(constraint string) fieldErrors {
+	switch constraint {
+	case "cnf_orders_no_key":
+		return fieldErrors{"orderNo": "This principal's order number is already entered."}
+	case "cnf_agreements_branch_id_principal_id_valid_from_key":
+		return fieldErrors{"validFrom": "This principal already has a fee agreement here from this date."}
+	case "cnf_godowns_code_key", "cnf_principals_code_key", "cnf_products_code_key", "cnf_parties_code_key":
+		return fieldErrors{"code": "This code already exists here."}
+	}
+	return fieldErrors{"code": "This entry repeats one already saved."}
+}
+
+var gstinPattern = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$`)
+
+func money(v int64) string { return tax.FormatFixed(v, tax.ScaleMoney) }
