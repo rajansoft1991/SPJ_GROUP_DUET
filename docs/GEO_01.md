@@ -116,8 +116,11 @@ confidence is already saved.
 
 The real package `SPJ-GEOGRAPHY-INDIA-2026.zip`, SHA-256
 `347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, 1,114,600 data rows, was not
-available in this environment. Synthetic tests are not that proof. Final acceptance is preview,
-apply and repeat apply of that exact ZIP on an isolated database, with catalogue-wise counts.
+available in this environment on 29 December 2026 either. Synthetic tests are not that proof.
+Final acceptance is preview, apply and repeat apply of that exact ZIP on an isolated database,
+with catalogue-wise counts. The expected real-file result is post offices 163,521, coordinate
+links 7,037 and data conflicts zero. Those counts were not measured here. Live import is not
+part of this check.
 
 On an isolated server, with this build, `DATABASE_URL` pointing at a database that is not live, and
 the group code of that isolated group:

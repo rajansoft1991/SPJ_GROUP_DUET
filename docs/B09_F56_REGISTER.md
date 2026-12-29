@@ -1,8 +1,10 @@
 # F56 · T01–T64 Common map
 
-Recorded 28 December 2026. Source: Rajan's redacted T01–T64 extract. Old M/P/E/B/C marks are not current verdicts. Old C/D task names are reference only. Owner of every row is Cursor.
+Recorded 28 December 2026. Re-checked 29 December 2026 on merged main `f4e5357621f3522267a09618a1788b54a2f0d659`, schema 111. Source: Rajan's redacted T01–T64 extract. Old M/P/E/B/C marks are not current verdicts. Old C/D task names are reference only. Owner of every row is Cursor.
 
-Main under test is `63d7e878129150d768add37577a760b877c147a4`, schema 104, after #128 merged. Post-merge CI on that SHA succeeded. Infrastructure deploy, failure and rollback failed: Docker Hub returned 502 while pulling `golang:1.27-alpine`, then later scenarios failed from that broken state. Production deploy was refused and skipped. T33, T61, T62 and T64 stay **draft evidence** until a later Infrastructure run on that same SHA succeeds. Remaining Common gaps were checked on this #124 branch after merging that main. Synthetic data only. This map does not close F56. UAT and production stay on HOLD.
+The earlier record below is kept. The 29 December re-check is at the end of this file. Draft evidence from #124 and #128 was re-run on this main. No screen, import or register defect was found in that re-check. UAT sign-off stays open.
+
+Main under test for the earlier record is `63d7e878129150d768add37577a760b877c147a4`, schema 104, after #128 merged. Post-merge CI on that SHA succeeded. Infrastructure deploy, failure and rollback failed: Docker Hub returned 502 while pulling `golang:1.27-alpine`, then later scenarios failed from that broken state. Production deploy was refused and skipped. T33, T61, T62 and T64 stay **draft evidence** until a later Infrastructure run on that same SHA succeeds. Remaining Common gaps were checked on this #124 branch after merging that main. Synthetic data only. This map does not close F56. UAT and production stay on HOLD.
 
 Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch or on #128, not yet verified on main), **gap**, **blocked**, **not applicable**.
 
@@ -11,13 +13,13 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T01 | B04 closure | verified | B04 F18–F23 are on main. Combined regression reused from main `4acfc14` CI. `docs/handoffs/B04.md`. | Cursor |
 | T02 | Main protection | verified | Live ruleset `30409262` read 27 December 2026: deletion and force-push blocked; pull request required; Backend and Frontend required. `docs/CONTINUITY.md` F02 record. Older handoff lines that still say PENDING are stale. | Cursor |
 | T03 | G1 scoped access | gap | `TestF49G1Access`, `TestF23ScopeModes` and `TestF55ScopeRehearsal` passed on this #124 branch after the main merge. Live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. Production rollout is not done. | Cursor |
-| T04 | Master administration | draft evidence | Proof on this branch: `TestMasterPrivateFieldsAndExport`. Admin sees employee salary; a synthetic HR viewer sees the employee without salary; item export without Download is 403; a company grant cannot create a group unit. MASTER-07 stays Keep. Not verified on main. | Cursor |
+| T04 | Master administration | verified | On main `f4e5357`, `TestMasterPrivateFieldsAndExport` passed. MASTER-07 stays Keep. | Cursor |
 | T05 | Password change | verified | `TestF54SignInRevocation` passed: password change keeps this device and ends the others. Local synthetic API only. | Cursor |
 | T06 | Forgot password | verified | Local mail catcher on this host: known and unknown emails both 202; reset mail arrived for the synthetic cashier. This is local-catcher evidence, not mailbox UAT. | Cursor |
 | T07 | Reset link | verified | Same catcher: first reset 200, reuse 400 `invalid_token`. `TestF54SignInRevocation` covers expiry and redaction. | Cursor |
 | T08 | Revocation | verified | `TestF54SignInRevocation` passed: stale tab, 8-hour limit, idle sign-out, two-instance revoke. | Cursor |
-| T09 | Created/updated attribution | draft evidence | Fix on this branch: customer, supplier, item and account lists return `createdBy` / `updatedBy`. A never-edited customer shows the creator and Created time. `TestF56CommonGaps`. Browser: `f56-3020-2-customer-UICU1-created-IST.png`. Not verified on main. | Cursor |
-| T10 | No-op edits | draft evidence | Fix on this branch: account and BOM no-op saves leave `updatedAt` unchanged. Supplier and item no-op already existed and are now proved. `TestF56CommonGaps`, `TestClientDeliveryStockAndNotes`. Not verified on main. | Cursor |
+| T09 | Created/updated attribution | verified | On main `f4e5357`, `TestF56CommonGaps` passed: a never-edited customer shows the creator. | Cursor |
+| T10 | No-op edits | verified | On main `f4e5357`, `TestF56CommonGaps` and `TestClientDeliveryStockAndNotes` passed. | Cursor |
 | T11 | Audit versions | verified | On main `b1b4cd3`, `TestT11CompanyMasterHistory` passed: company item, customer and supplier history shows before and after, and GSTIN is masked. | Cursor |
 | T12 | Files and photo security | gap | Local proof: `TestPartyAttachmentLimit`, `TestPartyContactsAddressesFiles`, and `TestPartyAttachmentDownloadExpiry` (authorised download, cross-party 404, expired 410). External staging drill is not done. | Cursor |
 | T13 | Aadhaar | verified | Collection off. Upload named Aadhaar refused. Migration `00094` and attach checks. | Cursor |
@@ -25,29 +27,29 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T15 | D3 transfer/EWB numbering | verified | On main `b1b4cd3`, `TestD3TransferNumbers` passed: a four-character branch issues the approved 16-character transfer series. | Cursor |
 | T16 | POS number | verified | On main `b1b4cd3`, `TestF43POSNumberLengths` and `TestF43POSNumbersLive` passed: a four-character branch issues the approved 16-character POS series. | Cursor |
 | T17 | Unit duplicate submits | verified | Master writes take `Idempotency-Key`. Party create without a key is refused. Request-replay contract kept. | Cursor |
-| T18 | Hindi length | draft evidence | Fix on this branch: item name, attachment file name, e-invoice and e-way remarks, and intercompany reference count characters, not bytes. A 41-character Hindi item name saves; 121 characters are refused. `TestF56CommonGaps`. Not verified on main. | Cursor |
+| T18 | Hindi length | verified | On main `f4e5357`, `TestF56CommonGaps` passed. | Cursor |
 | T19 | Group Masters Dashboard | verified | `TestF57GroupMasters` and `TestF58SharedIdentity`: group dashboard with no company chosen; one unit across two companies and years. | Cursor |
-| T20 | Universal identity | draft evidence | Proof only: `TestF58SharedIdentity` passed. Company facts stay local. MASTER-07 conversion stays T56 Keep and is not built. Not verified on main. | Cursor |
-| T21 | Duplicate and aliases | draft evidence | `TestF59DuplicateAndLockedCode` and `TestPartyIdentity`: same PAN refused; names not merged. Party alias review is built on #124: `TestF56PartyAliasReview` covers roles, duplicates, audit and company scope. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
-| T22 | Used master protection | draft evidence | Fix on this branch: a used HSN, department or designation cannot go to the recycle bin, including an HSN used only in another company of the group, and a department renamed while employees still hold the old name. Unused entries recycle and restore. `TestUsedReferenceMastersStay`, `TestAvailabilityFollowsDependencies`. Not verified on main. | Cursor |
-| T23 | Recycle Bin | draft evidence | Fix on this branch: restoring a deleted draft invoice dated in a closed year is refused with 409. Unused reference restore stays. `TestF56CommonGaps`. Not verified on main. | Cursor |
+| T20 | Universal identity | verified | On main `f4e5357`, `TestF58SharedIdentity` passed. Company facts stay local. MASTER-07 conversion stays T56 Keep. | Cursor |
+| T21 | Duplicate and aliases | verified | On main `f4e5357`, `TestF59DuplicateAndLockedCode`, `TestPartyIdentity` and `TestF56PartyAliasReview` passed. | Cursor |
+| T22 | Used master protection | verified | On main `f4e5357`, `TestUsedReferenceMastersStay` passed. | Cursor |
+| T23 | Recycle Bin | verified | On main `f4e5357`, `TestF56CommonGaps` passed: closed-year restore is refused. | Cursor |
 | T24 | A39 forms, lists and fields | blocked | Existing routes, screens and fields are mapped below from #128. The owner A39 crosswalk is still open. | Cursor |
 | T25 | Date validation | verified | `TestF61ListDates`, `TestF61PartyListDates`. Document dates before 2008 refused. Closed year stays locked. | Cursor |
-| T26 | Date/time formatting | draft evidence | Fix on this branch: screen and print date-times use Asia/Kolkata and the IST label. Reference catalogues no longer show `DD/MM/YYYY HH:mm:ss`. `f27-audit-time.test.ts`, `refcat.test.tsx`. Browser: `i3020-1-departments-ist.png`. Not verified on main. | Cursor |
-| T27 | Empty values | draft evidence | Proof only: item export keeps a service on-hand empty and a zero sale price as 0. `TestF56CommonGaps`. Not verified on main. | Cursor |
-| T28 | Rows/pagination | draft evidence | Fix on this branch: employees and bills of materials take the shared page size, including All and Custom. `register-pagesize.test.ts`, `TestF56CommonGaps`. Not verified on main. | Cursor |
-| T29 | Searches/filters | draft evidence | Proof only: customer list keeps search, status and list dates. Invoice lookup does not take the register date range. Card/Table switch keeps filters (`register-view.test.tsx`). Not verified on main. | Cursor |
+| T26 | Date/time formatting | verified | On main `f4e5357`, `f27-audit-time.test.ts` and `refcat.test.tsx` passed. | Cursor |
+| T27 | Empty values | verified | On main `f4e5357`, `TestF56CommonGaps` passed. | Cursor |
+| T28 | Rows/pagination | verified | On main `f4e5357`, `register-pagesize.test.ts` and `TestF56CommonGaps` passed. | Cursor |
+| T29 | Searches/filters | verified | On main `f4e5357`, `register-view.test.tsx` passed. | Cursor |
 | T30 | Quarter/FY date reset | verified | `dateReset` and POS sales **Reset dates**. Browser smoke on local main. Filters stay separate. | Cursor |
 | T31 | Twelve presets | verified | `list-dates.test.ts`: twelve choices, default Current Quarter. POS sales dropdown showed the presets. Report defaults unchanged. | Cursor |
 | T32 | All Dates | verified | `list-dates.test.ts`: All Dates clears only from/to. | Cursor |
-| T33 | Card/Table | draft evidence | On #128, sales invoices, purchase bills, quotations and orders, credit and debit notes, and goods receipts offer Card and Table. `register-view.test.tsx`, `register-view-coverage.test.ts`. Browser: `t33-invoices-2-card.png`, `t33-bills-2-card.png`. Not verified on main. | Cursor |
+| T33 | Card/Table | verified | On main `f4e5357`, `register-view.test.tsx` and `register-view-coverage.test.ts` passed. | Cursor |
 | T34 | Audit history display | verified | On main `b1b4cd3`, company item, customer and supplier screens show history. `TestT11CompanyMasterHistory` and `master-history.test.tsx` passed. | Cursor |
 | T35 | CSV/XLSX/Print/PDF | verified | On main `b1b4cd3`, `TestT35RegisterExport` passed: invoice, bill and goods-receipt registers export CSV and XLSX. Print is on those registers. PDF is not claimed. | Cursor |
 | T36 | Horizontal/vertical import | verified | On main `b1b4cd3`, `TestT36HorizontalImportRejectsPartial` passed: horizontal and vertical files share preview and commit, and a bad horizontal file saves nothing. | Cursor |
-| T37 | Labels/names/Caps Lock | draft evidence | Proof only: customer name `Synthetic customer` is stored as entered. Codes stay upper case. `TestF56CommonGaps`. Not verified on main. | Cursor |
+| T37 | Labels/names/Caps Lock | verified | On main `f4e5357`, `TestF56CommonGaps` passed. | Cursor |
 | T38 | Code normalization | verified | CODE-LOCK-01: org codes locked after creation. Leading zeros kept on voucher preflight (`TestPreflightRewrite`). | Cursor |
 | T39 | Email/websites | verified | `TestPartyContactsAddressesFiles`: email local part kept, domain lowered; website host lowered, path kept. | Cursor |
-| T40 | Reference/tax lists | draft evidence | `TestReferenceCatalogues` and `TestF56CommonGaps`. Dated GST and TDS references (MASTER-03) are built on #124: `TestF56DatedTaxReferences` with synthetic rates. Opening rates and open tax policy need owner or accountant approval (`docs/F56_ALIAS_TAX_SNAPSHOT.md`). | Cursor |
+| T40 | Reference/tax lists | verified | On main `f4e5357`, `TestReferenceCatalogues`, `TestF56CommonGaps` and `TestF56DatedTaxReferences` passed. Opening rates and open tax policy still need owner or accountant approval. | Cursor |
 | T41 | Address tree | verified | `TestPartyContactsAddressesFiles`: country to village chain; district of another state refused. | Cursor |
 | T42 | Village/panchayat | verified | Group village editor; unique under the block; used village cannot be recycled. | Cursor |
 | T43 | Address/website fields | verified | Party address and website are distinct optional fields. | Cursor |
@@ -56,22 +58,22 @@ Verdicts: **verified** (on main), **draft evidence** (proved on this #124 branch
 | T46 | TAN | verified | `TestPartyContactsAddressesFiles`: bad TAN refused; stored TAN upper case. | Cursor |
 | T47 | Verification status | verified | Format check is separate from an evidenced PAN check. Outside provider stays inactive until source and date are given. | Cursor |
 | T48 | Mobile/WhatsApp | verified | Indian mobile 10 digits starting 6–9. WhatsApp separate. Other country needs its country code. | Cursor |
-| T49 | Party identity and roles | draft evidence | Proof only: `TestPartyAccounts` and `TestPartyIdentity` passed. Same PAN is refused; names are not merged; a pending party takes no accounts. Party alias review stays T21. Not verified on main. | Cursor |
-| T50 | Multiple contacts/addresses | draft evidence | `TestPartyContactsAddressesFiles` and `TestF56CommonGaps`. `TestF56PartySnapshots` and `TestF56BackdatedPartySnapshots` on #124: Common documents and conversions keep saved party contacts and addresses in detail, print and export. `docs/F56_ALIAS_TAX_SNAPSHOT.md`. | Cursor |
+| T49 | Party identity and roles | verified | On main `f4e5357`, `TestPartyAccounts` and `TestPartyIdentity` passed. | Cursor |
+| T50 | Multiple contacts/addresses | verified | On main `f4e5357`, `TestPartyContactsAddressesFiles`, `TestF56CommonGaps`, `TestF56PartySnapshots` and `TestF56BackdatedPartySnapshots` passed. | Cursor |
 | T51 | Extra contact toggle | verified | Hidden mobile2 survived an edit that did not send it. | Cursor |
 | T52 | Photo/doc each ≤100 KB | verified | Oversize refused. JPEG accepted. UI states 100 KB and no Aadhaar. | Cursor |
 | T53 | G7 separate locations | verified | `TestF47CompanyLocations` passed. Two companies at one address stay two records. | Cursor |
 | T54 | Item/Service, UOM, pack | verified | On main `b1b4cd3`, `TestMakerPackStock`, `TestMakerPackKeepsOtherBuckets` and `TestPackConversion` passed. Bill lines can pick manufacturer and pack. | Cursor |
-| T55 | Shared ledger and bank | draft evidence | Proof on this branch: bank Owner is Company common or one branch (`f56-3020-3b-bank-1110-owner.png`). Group ledgers screen loads. `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods`, `TestGroupLedgerPosting` passed, including company-common expense allocation and reconciliation. Not verified on main. | Cursor |
+| T55 | Shared ledger and bank | verified | On main `f4e5357`, `TestF67BankAccess`, `TestF68CommonExpense`, `TestF69AllocationMethods` and `TestGroupLedgerPosting` passed. | Cursor |
 | T56 | MASTER-07 matching | blocked | Owner decision: MASTER-07 Keep. No dry-run conversion and no live migration. In-scope company and group master workflows stay separate from that Keep. | Cursor |
-| T57 | Department and designation | draft evidence | Fix on this branch: Departments and Designations catalogues load, keep Other names, and the employee form suggests Clerk and Accounts. Browser: `f56-3020-4b-departments.png`, `i3020-1-departments-ist.png`, `f56-3020-7a-employees-rows.png`. F19 assignment snapshots are not built and are not claimed. Not verified on main. | Cursor |
+| T57 | Department and designation | verified | On main `f4e5357`, `refcat.test.tsx` and `TestF56CommonGaps` passed. F19 assignment snapshots are not built and are not claimed. | Cursor |
 | T58 | Payables as of date | verified | `TestReceivableAndPayableAgeing` and `TestAgeingAsOfIgnoresLaterReceipt` passed. | Cursor |
 | T59 | Receivables and ageing | verified | Same ageing tests: buckets, advances, later receipt ignored on an earlier date. | Cursor |
 | T60 | Reports reconcile to ledger | verified | On main `b1b4cd3`, `TestT60ClientFlowsReconcile` passed: opening, purchase to payment, sale to receipt and returns match stock, party ledger and trial balance. Common UAT sign-off stays HOLD. | Cursor |
-| T61 | E-doc applicability | draft evidence | On #128, approved invoice and e-way panels show the server reason and field when not applicable. `applicability.test.ts`. Not verified on main. | Cursor |
-| T62 | Supplier IRN/EWB evidence | draft evidence | On #128, draft purchase bills store supplier IRN and e-way bill. `TestT62SupplierIRNEWayBill`, migration `00104_supplier_irn_ewb.sql`. Browser: `t62-2-draft-detail.png`. Not verified on main. | Cursor |
-| T63 | DC/GT, dispatch/receipt | verified | `TestDeliveryChallanAndGodown` passed on main. Screens exist. Physical-device proof is blocked. #128 adds draft reversal proof in `TestChallanInvoiceCreditReturn`; that proof is not verified on main. | Cursor |
-| T64 | Credit/debit notes | draft evidence | On #128, a return restores the source godown, a value-only note leaves stock unchanged, and cancel after the return is consumed is refused. `TestClientDeliveryStockAndNotes`, `TestChallanInvoiceCreditReturn`. Not verified on main. | Cursor |
+| T61 | E-doc applicability | verified | On main `f4e5357`, `applicability.test.ts` passed. | Cursor |
+| T62 | Supplier IRN/EWB evidence | verified | On main `f4e5357`, `TestT62SupplierIRNEWayBill` passed. | Cursor |
+| T63 | DC/GT, dispatch/receipt | verified | On main `f4e5357`, `TestChallanInvoiceCreditReturn` passed. Physical-device proof stays external. | Cursor |
+| T64 | Credit/debit notes | verified | On main `f4e5357`, `TestClientDeliveryStockAndNotes` and `TestChallanInvoiceCreditReturn` passed. | Cursor |
 
 ## Counts
 
@@ -166,9 +168,9 @@ Recorded 28 December 2026 on this #124 branch from checkpoint `52f40a1`. Details
 
 | ID | Verdict | Evidence | Still open |
 |---|---|---|---|
-| T21 | draft evidence | `TestF56PartyAliasReview`; `f56-remaining.test.tsx`; browser: propose, approve, reject, history and alias search. | Verification on main. |
-| T40 | draft evidence | `TestF56DatedTaxReferences`; `taxref` unit tests; browser: dated HSN and TDS references, overlap refusal, form defaults. | Verification on main. Opening rates and open tax policy need owner or accountant approval. |
-| T50 | draft evidence | `TestF56PartySnapshots`; `TestF56BackdatedPartySnapshots`; browser: saved contacts on invoice detail and print after a master change. | Verification on main. |
+| T21 | verified | On main `f4e5357`, `TestF56PartyAliasReview` and `f56-remaining.test.tsx` passed. | |
+| T40 | verified | On main `f4e5357`, `TestF56DatedTaxReferences` passed. | Opening rates and open tax policy need owner or accountant approval. |
+| T50 | verified | On main `f4e5357`, `TestF56PartySnapshots` and `TestF56BackdatedPartySnapshots` passed. | |
 | T03 | gap | `TestF49G1Access`, `TestF23ScopeModes`, `TestF55ScopeRehearsal`. | Approved rollout of `ACCESS_SCOPE` and `OPERATIONAL_SCOPE`. |
 | T12 | gap | `TestPartyAttachmentLimit`, `TestPartyContactsAddressesFiles`, `TestPartyAttachmentDownloadExpiry`. | Approved staging drill. |
 | T14 | blocked | Final evidence pack not assembled. | Approved staging, a real mailbox and physical devices. |
@@ -224,3 +226,15 @@ Steps: deploy the merged main SHA to staging; open the same invoice, bill and re
 ## Limits
 
 Local mail catcher and local browser emulation are evidence for this host only. They are not mailbox UAT or physical-device UAT. Approved staging, a real test mailbox and physical devices are missing. Production was not used.
+
+## Re-check on main `f4e5357` · 29 December 2026
+
+Synthetic data only. Live import, staging, HTTPS, mailbox, devices and backup-restore were not run.
+
+The draft-evidence proofs named in the table were re-run on this main and passed. T03 stays a gap because live `ACCESS_SCOPE` and `OPERATIONAL_SCOPE` stay off. T12 stays a gap because the staging drill is not done. T14, T24 and T56 stay blocked.
+
+`TestOpeningToYearCloseCycle` opened one company with no head office, added a branch, gave a print-only role, ran opening stock through purchase, sale, returns and settlement in the previous financial year, and closed that year. Stock quantity stayed 13. Stock value matched the inventory account. Customer and supplier ledgers closed at zero. The trial balance stayed balanced. Profit and loss matched the balance-sheet profit before close. After close, profit and loss for that year was unchanged, balance-sheet profit to date was 0.00, and a new invoice dated in the closed year was refused. The current year could not be closed.
+
+Counts after this re-check: verified 59 · draft evidence 0 · gap 2 · blocked 3. F56 and UAT sign-off stay open while T03, T12, T14, T24 and T56 remain.
+
+The real geography package `SPJ-GEOGRAPHY-INDIA-2026.zip`, SHA-256 `347247e58c80493326c693e64bfecd2f57198b49850baf049d039062e2701074`, was not on this machine. Preview, apply and repeat apply of that file were not run. The expected post-office count 163,521, coordinate-link count 7,037 and conflict count zero were not measured.
