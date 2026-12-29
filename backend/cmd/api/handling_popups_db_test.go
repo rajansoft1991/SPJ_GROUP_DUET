@@ -40,7 +40,8 @@ func TestHandlingRackPopups(t *testing.T) {
 	wh1 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "CHT", "name": "Synthetic Chetna Warehouse", "kind": "warehouse"}), "id")
 	wh2 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "PPA", "name": "Synthetic Agarwal Warehouse", "kind": "warehouse"}), "id")
 	gd1 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "BZS", "name": "Bazar Samiti", "kind": "godown", "parentId": wh1}), "id")
-	gd2 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "PKH", "name": "Pokharaha", "kind": "godown", "parentId": wh2}), "id")
+	gd2 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "PKH", "name": "Pokharaha", "kind": "godown", "parentId": wh1}), "id")
+	gd3 := w.field(w.must(201, "POST", base+"/sites", map[string]any{"branchId": br, "code": "AGW", "name": "Agarwal godown", "kind": "godown", "parentId": wh2}), "id")
 	refuse(422, "Only a godown", "POST", base+"/sites", map[string]any{"branchId": br, "code": "X", "name": "X", "kind": "warehouse", "parentId": wh1})
 	w.must(201, "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "SC", "name": "Synthetic contract",
 		"validFrom": day(-10), "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "100"}, {"serviceId": indirect, "basis": "MT", "clientRate": "150"}}})
@@ -102,8 +103,9 @@ func TestHandlingRackPopups(t *testing.T) {
 			Challans []struct {
 				ID, ChallanNo, Movement, Status, Total, Godown, Matched, Quantity string
 			}
-			Totals   struct{ Received, Handled, HandledNet, Distributed, Moved, MovedNet, AdminAmount string }
-			Problems []string
+			Totals      struct{ Received, Handled, HandledNet, Distributed, Moved, MovedNet, AdminAmount string }
+			Allocations []struct{ Godown, Allocated, Moved string }
+			Problems    []string
 		}
 		Loads []struct{ Source, Quantity, To, ChallanNo string }
 	}
@@ -154,13 +156,17 @@ func TestHandlingRackPopups(t *testing.T) {
 	refuse(422, "given twice", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1000", "transporterId": t1, "warehouseId": wh1,
 		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "1"}, {"warehouseId": wh1, "godownId": gd1, "quantity": "1"}}})
 	refuse(422, "godown of the chosen warehouse", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1000", "transporterId": t1, "warehouseId": wh1,
-		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd2, "quantity": "1"}}})
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd3, "quantity": "1"}}})
+	refuse(422, "this distribution's warehouse", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1000", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh2, "godownId": gd3, "quantity": "1"}}})
 	d1 := w.field(w.must(201, "POST", jb+"/distributions", map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,
-		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh2, "godownId": gd2, "quantity": "392"}}}), "id")
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh1, "godownId": gd2, "quantity": "392"}}}), "id")
 	refuse(422, "already distributed", "POST", jb+"/distributions", map[string]any{"productId": line, "quantity": "1", "transporterId": t2, "warehouseId": wh2})
+	// A saved line keeps its product, wagons, quantity, transporter and warehouse.
+	refuse(409, "keeps its product", "PUT", jb+"/distributions/"+d1, map[string]any{"productId": line, "wagons": 2, "quantity": "999", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1})
 	// Re-editing the line does not count its own split twice.
 	w.must(200, "PUT", jb+"/distributions/"+d1, map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,
-		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh2, "godownId": gd2, "quantity": "392"}}})
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh1, "godownId": gd2, "quantity": "392"}}})
 	if v := read(); len(v.Rack.Distributions) != 1 || v.Rack.Distributions[0].Total != "992.000" || len(v.Rack.Distributions[0].Godowns) != 2 || v.Rack.Totals.Distributed != "1000.000" {
 		t.Fatalf("distribution: %+v", v.Rack.Distributions)
 	}
@@ -183,19 +189,25 @@ func TestHandlingRackPopups(t *testing.T) {
 	refuse(422, "more than the challan's", "POST", jb+"/challans", ch("local", "600", gd1, wh1, []map[string]any{{"wagonId": w1, "quantity": "490"}, {"wagonId": w2, "quantity": "111"}}, nil))
 	l1 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "600", gd1, wh1, []map[string]any{{"wagonId": w1, "quantity": "490"}, {"wagonId": w2, "quantity": "110"}}, nil)), "id")
 	// R1: 300 bags to the party, from W2; the consignor must be a party kept as consignor.
-	refuse(422, "kept for this role", "POST", jb+"/challans", ch("rack", "300", gd1, wh1, nil, map[string]any{"whPartyId": pa, "consigneeId": pa, "consignorId": pb}))
-	r1 := w.field(w.must(201, "POST", jb+"/challans", ch("rack", "300", gd1, wh1, []map[string]any{{"wagonId": w2, "quantity": "300"}}, rackParties)), "id")
+	refuse(422, "kept for this role", "POST", jb+"/challans", ch("rack", "300", gd2, wh1, nil, map[string]any{"whPartyId": pa, "consigneeId": pa, "consignorId": pb}))
+	// Challan choices follow the rack's Distribution: another transporter, a warehouse or godown outside its split, or more than the godown's share, are refused.
+	other := ch("rack", "300", gd2, wh1, nil, rackParties)
+	other["transporterId"] = t2
+	refuse(422, "transporter this rack's Distribution", "POST", jb+"/challans", other)
+	refuse(422, "warehouse this rack's Distribution", "POST", jb+"/challans", ch("rack", "300", gd3, wh2, nil, rackParties))
+	refuse(422, "At most 392.000 can move to this godown", "POST", jb+"/challans", ch("rack", "393", gd2, wh1, nil, rackParties))
+	r1 := w.field(w.must(201, "POST", jb+"/challans", ch("rack", "300", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "300"}}, rackParties)), "id")
 	// L2: 92 bags to the other warehouse's godown, from W2 (one wagon on three challans).
-	l2 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
-	refuse(422, "has 0.000 left to match", "POST", jb+"/challans", ch("local", "1", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "1"}}, nil))
+	l2 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
+	refuse(422, "At most 0.000 can move to this godown", "POST", jb+"/challans", ch("local", "1", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "1"}}, nil))
 	v = read()
 	if len(v.Rack.Challans) != 3 || v.Rack.Challans[0].ChallanNo != "LMV01" || v.Rack.Challans[1].ChallanNo != "LMV02" || v.Rack.Challans[2].ChallanNo != "RMV01" ||
 		v.Rack.Totals.Moved != "992.000" || v.Rack.WagonEntries[0].Matched != "502.000" || v.Rack.Challans[0].Matched != "600.000" {
 		t.Fatalf("challans: %+v %+v", v.Rack.Challans, v.Rack.Totals)
 	}
 	// A challan keeps its movement; editing it keeps its own matches.
-	refuse(409, "keeps its movement", "PUT", jb+"/challans/"+l2, ch("rack", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, rackParties))
-	w.must(200, "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, map[string]any{"remarks": "Edited"}))
+	refuse(409, "keeps its movement", "PUT", jb+"/challans/"+l2, ch("rack", "92", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "92"}}, rackParties))
+	w.must(200, "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "92"}}, map[string]any{"remarks": "Edited"}))
 	// Cutting W2 below what challans hold is refused.
 	refuse(409, "more than its new total", "PUT", jb+"/wagon-entries/"+w2, map[string]any{"wagonNo": "CR17540", "productId": line, "quantity": "500", "gangId": gang})
 	refuse(409, "matched to this wagon", "DELETE", jb+"/wagon-entries/"+w2, nil)
@@ -206,15 +218,15 @@ func TestHandlingRackPopups(t *testing.T) {
 	if v := read(); v.Rack.Totals.Moved != "900.000" || v.Rack.WagonEntries[0].Matched != "410.000" || v.Rack.Challans[1].Status != "cancelled" {
 		t.Fatalf("cancelled: %+v %+v", v.Rack.Totals, v.Rack.WagonEntries)
 	}
-	refuse(409, "cancelled", "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh2, nil, nil))
+	refuse(409, "cancelled", "PUT", jb+"/challans/"+l2, ch("local", "92", gd2, wh1, nil, nil))
 	// While L2 is cancelled, another challan takes W2's 92; activating L2 then finds its wagon taken.
-	l3 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh2, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
+	l3 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "92", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "92"}}, nil)), "id")
 	refuse(409, "matched to other challans: Wagon ", "POST", jb+"/challans/"+l2+"/activate", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
 	w.must(204, "POST", jb+"/challans/"+l3+"/cancel", nil)
 	// The last challan, cancelled, cannot be deleted; the next challan takes a new number and the old row stays.
 	refuse(409, "stays in the register", "DELETE", jb+"/challans/"+l3, nil)
-	l4 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "1", gd2, wh2, nil, nil)), "id")
+	l4 := w.field(w.must(201, "POST", jb+"/challans", ch("local", "1", gd2, wh1, nil, nil)), "id")
 	if v := read(); len(v.Rack.Challans) != 5 || v.Rack.Challans[2].ChallanNo != "LMV03" || v.Rack.Challans[2].Status != "cancelled" || v.Rack.Challans[3].ChallanNo != "LMV04" {
 		t.Fatalf("numbers: %+v", v.Rack.Challans)
 	}
@@ -269,6 +281,13 @@ func TestHandlingRackPopups(t *testing.T) {
 			t.Fatalf("after the other branch's try: %+v", v.Rack.Challans[2])
 		}
 	}
+	// The Distribution cannot be cut or removed under the challans that move against it.
+	refuse(409, "more than this change leaves", "DELETE", jb+"/distributions/"+d1, nil)
+	refuse(409, "more than this change leaves", "PUT", jb+"/distributions/"+d1, map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,
+		"godowns": []map[string]any{{"warehouseId": wh1, "godownId": gd1, "quantity": "600"}, {"warehouseId": wh1, "godownId": gd2, "quantity": "391"}}})
+	if v := read(); len(v.Rack.Allocations) != 2 || v.Rack.Allocations[1].Moved != "392.000" {
+		t.Fatalf("allocations: %+v", v.Rack.Allocations)
+	}
 	// Export Local + Rack: both movements in one list, cancelled ones marked; ?format=xlsx is a real workbook.
 	if st, b := w.call("GET", jb+"/challans/export", nil); st != 200 || !strings.Contains(string(b), "Local Movement,LMV01") || !strings.Contains(string(b), "Rack Movement,RMV01") ||
 		!strings.Contains(string(b), "Cancelled") {
@@ -281,5 +300,5 @@ func TestHandlingRackPopups(t *testing.T) {
 	if v := read(); v.Status != "closed" {
 		t.Fatalf("not closed: %s", v.Status)
 	}
-	refuse(409, "closed", "POST", jb+"/challans", ch("local", "1", gd2, wh2, nil, nil))
+	refuse(409, "closed", "POST", jb+"/challans", ch("local", "1", gd2, wh1, nil, nil))
 }

@@ -53,6 +53,7 @@ type rackView struct {
 	Distributions   []distributionView `json:"distributions"`
 	Challans        []challanView      `json:"challans"`
 	Totals          rackTotals         `json:"totals"`
+	Allocations     []allocation       `json:"allocations"` // Distribution godown splits and what active challans moved to each
 	Problems        []string           `json:"problems"`
 }
 

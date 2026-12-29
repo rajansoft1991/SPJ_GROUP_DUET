@@ -362,7 +362,10 @@ func htPlay(ctx context.Context, e env) error {
 		// one maker, and rake 2's Rack Details and Rack Received Products (2560 bags = 128 MT, 2 wagons).
 		rtype := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "01-21 Wagon"})
 		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "22-42 Wagon"})
+		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "rake_type", "name": "43-58 Wagon"})
+		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "demurrage_type", "name": "Normal DC"})
 		dtype := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "demurrage_type", "name": "Round O Clock DC"})
+		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "demurrage_type", "name": "Pennal DC"}) // shown as Penal DC
 		exec := func(q string, args ...any) {
 			if _, err := conn.Exec(ctx, q, args...); err != nil {
 				fail(fmt.Errorf("%w\n%s", err, q))
@@ -372,15 +375,17 @@ func htPlay(ctx context.Context, e env) error {
 		if err := conn.QueryRow(ctx, `SELECT group_id FROM companies WHERE id = $1`, co).Scan(&grp); err != nil {
 			fail(err)
 		}
-		pgrp, mk, bag50 := uuid.New(), uuid.New(), uuid.New()
+		pgrp, mk, bag50, mk2, bag25 := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 		exec(`INSERT INTO product_groups (id, group_id, code, name) VALUES ($1, $2, 'HTCEM', 'Cement (H&T demo)') ON CONFLICT DO NOTHING`, pgrp, grp)
 		exec(`INSERT INTO manufacturers (id, group_id, code, name) VALUES ($1, $2, 'HTSCW', 'Synthetic Cement Works')`, mk, grp)
 		exec(`INSERT INTO packing_sizes (id, group_id, code, name, pack_kind, quantity, unit_code) VALUES ($1, $2, 'HTBAG50', 'Bag 50 kg', 'Bag', 50, 'KGS')`, bag50, grp)
+		exec(`INSERT INTO manufacturers (id, group_id, code, name) VALUES ($1, $2, 'HTSPC', 'Synthetic Portland Co')`, mk2, grp)
+		exec(`INSERT INTO packing_sizes (id, group_id, code, name, pack_kind, quantity, unit_code) VALUES ($1, $2, 'HTBAG25', 'Bag 25 kg', 'Bag', 25, 'KGS')`, bag25, grp)
 		prod := adm.id(201, "POST", base+"/masters/products", map[string]any{"code": "HTOPC", "name": "Synthetic OPC Cement", "kind": "goods", "hsn": "2523",
 			"gstRate": "28", "productGroupId": pgrp.String()})
 		exec(`UPDATE products SET approval_status = 'approved', unit_code = 'KGS' WHERE id = $1`, prod)
 		adm.must(200, "PUT", base+"/masters/products/"+prod+"/manufacturers", map[string]any{"manufacturers": []map[string]any{
-			{"manufacturerId": mk.String(), "packingSizeIds": []string{bag50.String()}}}}, nil)
+			{"manufacturerId": mk.String(), "packingSizeIds": []string{bag50.String()}}, {"manufacturerId": mk2.String(), "packingSizeIds": []string{bag25.String()}}}}, nil)
 		cement := adm.id(201, "POST", base+"/inventory/items", map[string]any{"productId": prod, "code": "HTOPC50", "name": "Synthetic OPC Cement (50 Kg)"})
 		var cust2 struct{ CustomerID, SiteID, PlacedAt string }
 		sup.must(200, "GET", hb+"/jobs/"+j2, nil, &cust2)
@@ -402,7 +407,9 @@ func htPlay(ctx context.Context, e env) error {
 		rkd := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "RKD", "name": "RKPT Dispatch", "kind": "godown", "parentId": wh2})
 		cht := adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "CHTT", "name": "Synthetic Chetna Enterprises", "supplierId": pTr})
 		fee := adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": "Synthetic siding admin charge"})
-		adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": "Synthetic weighment charge"})
+		for _, n := range []string{"Synthetic weighment charge", "Food", "Staff", "Water"} {
+			adm.id(201, "POST", hb+"/rake-lookups", map[string]any{"kind": "admin_charge", "name": n})
+		}
 		arrived, left := time.Now().Add(-9*time.Hour).UTC(), time.Now().Add(-time.Hour).UTC()
 		j4 := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "customerId": cust2.CustomerID, "siteId": rp2, "rakeDate": day,
 			"papers": []map[string]any{
@@ -453,6 +460,28 @@ func htPlay(ctx context.Context, e env) error {
 			fail(fmt.Errorf("rake 4 does not reconcile: %v", r4.Problems))
 		}
 
+		// Rack RR-SYN-6001, open for the screen walkthrough: two products of two makers and packs, two
+		// transporter and warehouse mappings in its Distribution, an unrelated transporter and warehouse
+		// in the masters, godowns split by Transfer with one already full, and one Local challan.
+		wa := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "W1A", "name": "WH1 godown A", "kind": "godown", "parentId": wh1})
+		wb := adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "W1B", "name": "WH1 godown B", "kind": "godown", "parentId": wh1})
+		adm.id(201, "POST", hb+"/transporters", map[string]any{"branchId": br, "code": "UNT", "name": "Synthetic unused carrier", "supplierId": pTr})
+		adm.id(201, "POST", hb+"/sites", map[string]any{"branchId": br, "code": "UNW", "name": "Synthetic unused warehouse", "kind": "warehouse"})
+		j6 := sup.id(201, "POST", hb+"/jobs", map[string]any{"branchId": br, "customerId": cust2.CustomerID, "siteId": rp2, "rakeDate": day,
+			"papers":   []map[string]any{{"daNo": "26JD0601", "daDate": yday, "rrNo": "RR-SYN-6001", "rrDate": day, "crrNo": "CJRN60000001", "crrDate": day}},
+			"placedAt": time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339), "wagonCount": 2, "rakeTypeId": rtype, "demurrageTypeId": dtype,
+			"demurrageHours": "0", "wharfageHours": "0", "demurrageAmount": "0", "wharfageAmount": "0"})
+		pa6 := sup.id(201, "POST", hb+"/jobs/"+j6+"/products", map[string]any{"itemId": cement, "manufacturerId": mk.String(), "packingSizeId": bag50.String(), "batchDate": day, "quantity": "400", "wagons": 1})
+		pb6 := sup.id(201, "POST", hb+"/jobs/"+j6+"/products", map[string]any{"itemId": cement, "manufacturerId": mk2.String(), "packingSizeId": bag25.String(), "batchDate": day, "quantity": "200", "wagons": 1})
+		w61 := sup.id(201, "POST", hb+"/jobs/"+j6+"/wagon-entries", map[string]any{"wagonNo": "BCN-SYN-61", "productId": pa6, "quantity": "400", "indirect": "100", "gangId": g1})
+		sup.id(201, "POST", hb+"/jobs/"+j6+"/wagon-entries", map[string]any{"wagonNo": "BCN-SYN-62", "productId": pb6, "quantity": "200", "indirect": "0", "gangId": g2})
+		sup.id(201, "POST", hb+"/jobs/"+j6+"/distributions", map[string]any{"productId": pa6, "wagons": 1, "quantity": "400", "transporterId": cht, "warehouseId": wh2,
+			"godowns": []map[string]any{{"warehouseId": wh2, "godownId": bzs, "quantity": "250"}, {"warehouseId": wh2, "godownId": rkd, "quantity": "150"}}})
+		sup.id(201, "POST", hb+"/jobs/"+j6+"/distributions", map[string]any{"productId": pb6, "wagons": 1, "quantity": "200", "transporterId": lt, "warehouseId": wh1,
+			"godowns": []map[string]any{{"warehouseId": wh1, "godownId": wa, "quantity": "120"}, {"warehouseId": wh1, "godownId": wb, "quantity": "80"}}})
+		sup.id(201, "POST", hb+"/jobs/"+j6+"/challans", map[string]any{"movement": "local", "productId": pa6, "quantity": "250", "truckNo": "JH19SYN61", "transporterId": cht,
+			"warehouseId": wh2, "godownId": bzs, "gangId": g3, "wagons": []map[string]any{{"wagonId": w61, "quantity": "250"}}})
+
 		var eb struct {
 			Bills []struct{ PurchaseBillNo, Kind, Party, Amount string }
 		}
@@ -467,6 +496,7 @@ func htPlay(ctx context.Context, e env) error {
 		fmt.Println("  Rake 2's three trucks to WH1 are on the way (no signed receipt yet); the warehouse takes them over on its receipt.")
 		fmt.Println("  Rake 4 (RR-SYN-4001/4002): the whole Rack Receive voucher, 1,000 bags in 2 wagons, 992 net (800 Direct, 192 Indirect), split by two godowns,")
 		fmt.Println("    Local and Rack Movement challans matched to wagons, one cancelled, one cancelled and activated again; reconciled and open for Close Rack.")
+		fmt.Println("  Rack RR-SYN-6001: open, two products (50 kg and 25 kg bags of two makers), two Distribution mappings, Bazar Samiti full, 150 + 200 bags left to move.")
 		// Rake 3: a small fertiliser rake for gang 1, so its week has two rake bills.
 		j3, r3 := openRake(c1, rp1, "RR-SYN-1002", []map[string]any{{"wagonNo": "BCN-103", "goods": "Urea", "rrQty": "20", "rrBags": 400}})
 		un(j3, r3.Wagons[0].ID, g1, "direct", "20", 400, 0)

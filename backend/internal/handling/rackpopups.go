@@ -315,6 +315,9 @@ func loadPopups(q *req, tx pgx.Tx, k *rackView, job uuid.UUID) error {
 		received += v
 	}
 	k.Problems = rackProblems(k, received, handled, handledNet, moved)
+	if k.Allocations, _, err = loadAllocations(q, tx, job, nil); err != nil {
+		return err
+	}
 	k.Totals = rackTotals{Received: q3(received), Handled: q3(handled), HandledNet: q3(handledNet), Distributed: q3(distributed), Moved: q3(moved), MovedNet: q3(movedNet), AdminAmount: tax.Money(admin)}
 	return nil
 }
@@ -532,6 +535,11 @@ func (h *Handler) deleteRow(action string) http.HandlerFunc {
 			}
 			if tag.RowsAffected() == 0 {
 				return pgx.ErrNoRows
+			}
+			if action == "distribution_removed" {
+				if err := allocationsHold(q, tx, id); err != nil {
+					return err
+				}
 			}
 			q.audit(tx, action, "handling_job", id.String(), map[string]any{"line": *line})
 			return touch(q, tx, id)
@@ -893,6 +901,9 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 			var kind string
 			var parent *uuid.UUID
 			var active bool
+			if s.warehouse != warehouse {
+				return fieldErrors{fmt.Sprintf("godowns.%d", i): "Split only into godowns of this distribution's warehouse."}
+			}
 			if err := tx.QueryRow(q.ctx, `SELECT branch_id, kind, parent_id, is_active FROM handling_sites WHERE id = $1`, s.godown).Scan(&gb, &kind, &parent, &active); err != nil ||
 				gb != branch || kind != "godown" || !active || parent == nil || *parent != s.warehouse {
 				return fieldErrors{fmt.Sprintf("godowns.%d", i): "Choose an active godown of the chosen warehouse."}
@@ -914,6 +925,18 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		} else {
+			// A saved line is corrected, not re-pointed (Rajan's reference): product, wagons, quantity,
+			// transporter and warehouse stay; shortage, excess, remarks and the godown split may change.
+			var oProduct, oTransporter, oWarehouse uuid.UUID
+			var oWagons int
+			var oQty int64
+			if err := tx.QueryRow(q.ctx, `SELECT product_id, wagons, (quantity * 1000)::bigint, transporter_id, warehouse_id FROM handling_distributions WHERE id = $1 AND job_id = $2`,
+				*line, id).Scan(&oProduct, &oWagons, &oQty, &oTransporter, &oWarehouse); err != nil {
+				return err
+			}
+			if oProduct != product || oWagons != in.Wagons || oQty != qty || oTransporter != transporter || oWarehouse != warehouse {
+				return problem(http.StatusConflict, "distribution_locked", "A saved distribution keeps its product, wagons, quantity, transporter and warehouse; correct the shortage, excess, remarks or godown split, or remove the line and enter it again.")
+			}
 			tag, err := tx.Exec(q.ctx, `UPDATE handling_distributions SET product_id = $3, wagons = $4, quantity = $5::numeric, alt_quantity = $6::numeric, shortage = $7::numeric, excess = $8::numeric,
 				transporter_id = $9, warehouse_id = $10, remarks = $11, version = version + 1 WHERE id = $1 AND job_id = $2 AND ($12 = 0 OR version = $12)`,
 				*line, id, product, in.Wagons, q3(qty), alt, q3(short), q3(excess), transporter, warehouse, remarks, in.Version)
@@ -936,6 +959,9 @@ func (h *Handler) saveDistribution(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := keep(q, tx, key, saved); err != nil {
+			return err
+		}
+		if err := allocationsHold(q, tx, id); err != nil {
 			return err
 		}
 		q.audit(tx, "distribution_saved", "handling_job", id.String(), map[string]any{"line": saved, "qty": q3(qty), "godowns": len(splits)})
@@ -1324,6 +1350,9 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if err := checkAllocation(q, tx, id, line, c); err != nil {
+			return err
+		}
 		if err := checkMatches(q, tx, id, line, c.product, c.matches); err != nil {
 			return err
 		}
@@ -1448,6 +1477,23 @@ func (h *Handler) setChallanStatus(status string) http.HandlerFunc {
 					}
 					sort.Strings(why)
 					return problem(http.StatusConflict, "match_taken", "Its wagons are now matched to other challans: "+strings.Join(why, " "))
+				}
+				// Its godown's share of the Distribution must still have room.
+				c := challanRow{product: product}
+				if err := tx.QueryRow(q.ctx, `SELECT transporter_id, warehouse_id, godown_id, (quantity * 1000)::bigint FROM handling_challans WHERE id = $1`, *line).Scan(&c.transporter, &c.warehouse, &c.godown, &c.qty); err != nil {
+					return err
+				}
+				if err := checkAllocation(q, tx, id, line, c); err != nil {
+					var fe fieldErrors
+					if !errors.As(err, &fe) {
+						return err
+					}
+					why := make([]string, 0, len(fe))
+					for _, m := range fe {
+						why = append(why, m)
+					}
+					sort.Strings(why)
+					return problem(http.StatusConflict, "allocation_taken", "It no longer fits its Distribution: "+strings.Join(why, " "))
 				}
 			}
 			if _, err := tx.Exec(q.ctx, `UPDATE handling_challans SET status = $2, version = version + 1 WHERE id = $1`, *line, status); err != nil {
@@ -1643,4 +1689,115 @@ func (h *Handler) exportChallans(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="delivery-challans-local-rack-`+ref+`.csv"`)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(buf.Bytes())
+}
+
+// ---------- Movement allocations ----------
+
+// allocation is one godown's share of a rack's Distribution (product, transporter, warehouse), and
+// what active challans have moved against it. Challan entry offers only these destinations.
+type allocation struct {
+	ProductID     uuid.UUID `json:"productId"`
+	TransporterID uuid.UUID `json:"transporterId"`
+	Transporter   string    `json:"transporter"`
+	WarehouseID   uuid.UUID `json:"warehouseId"`
+	Warehouse     string    `json:"warehouse"`
+	GodownID      uuid.UUID `json:"godownId"`
+	Godown        string    `json:"godown"`
+	Allocated     string    `json:"allocated"`
+	Moved         string    `json:"moved"` // active challans' quantity to this godown
+}
+
+const allocationSQL = `
+	WITH a AS (
+	  SELECT d.product_id, d.transporter_id, d.warehouse_id, g.godown_id, sum(g.quantity) AS allocated
+	  FROM handling_distributions d JOIN handling_distribution_godowns g ON g.distribution_id = d.id
+	  WHERE d.job_id = $1 GROUP BY 1, 2, 3, 4),
+	m AS (
+	  SELECT product_id, transporter_id, warehouse_id, godown_id, sum(quantity) AS moved
+	  FROM handling_challans WHERE job_id = $1 AND status = 'active' AND ($2::uuid IS NULL OR id <> $2) GROUP BY 1, 2, 3, 4)
+	SELECT a.product_id, a.transporter_id, t.name, a.warehouse_id, w.name, a.godown_id, g.name, (a.allocated * 1000)::bigint, (COALESCE(m.moved, 0) * 1000)::bigint
+	FROM a JOIN handling_transporters t ON t.id = a.transporter_id JOIN handling_sites w ON w.id = a.warehouse_id JOIN handling_sites g ON g.id = a.godown_id
+	LEFT JOIN m USING (product_id, transporter_id, warehouse_id, godown_id)
+	ORDER BY t.name, w.name, g.name`
+
+func loadAllocations(q *req, tx pgx.Tx, job uuid.UUID, except *uuid.UUID) ([]allocation, map[[4]uuid.UUID][2]int64, error) {
+	rows, err := tx.Query(q.ctx, allocationSQL, job, except)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	list := []allocation{}
+	by := map[[4]uuid.UUID][2]int64{}
+	for rows.Next() {
+		var a allocation
+		var alloc, moved int64
+		if err := rows.Scan(&a.ProductID, &a.TransporterID, &a.Transporter, &a.WarehouseID, &a.Warehouse, &a.GodownID, &a.Godown, &alloc, &moved); err != nil {
+			return nil, nil, err
+		}
+		a.Allocated, a.Moved = q3(alloc), q3(moved)
+		list = append(list, a)
+		by[[4]uuid.UUID{a.ProductID, a.TransporterID, a.WarehouseID, a.GodownID}] = [2]int64{alloc, moved}
+	}
+	return list, by, rows.Err()
+}
+
+// checkAllocation keeps a challan to its rack's Distribution: the transporter, warehouse and godown must
+// be a saved split of that product, and active challans (this one's own earlier quantity given back)
+// may move at most the godown's share. The screen offers the same choices; this refuses a stale or
+// forged one.
+func checkAllocation(q *req, tx pgx.Tx, job uuid.UUID, challan *uuid.UUID, c challanRow) error {
+	_, by, err := loadAllocations(q, tx, job, challan)
+	if err != nil {
+		return err
+	}
+	var tOK, wOK bool
+	for k := range by {
+		if k[0] == c.product && k[1] == c.transporter {
+			tOK = true
+			if k[2] == c.warehouse {
+				wOK = true
+			}
+		}
+	}
+	switch {
+	case !tOK:
+		return fieldErrors{"transporterId": "Choose a transporter this rack's Distribution gives the product to."}
+	case !wOK:
+		return fieldErrors{"warehouseId": "Choose a warehouse this rack's Distribution gives the product to with this transporter."}
+	}
+	a, ok := by[[4]uuid.UUID{c.product, c.transporter, c.warehouse, c.godown}]
+	if !ok {
+		return fieldErrors{"godownId": "Choose a godown from this distribution's Transfer split."}
+	}
+	if left := a[0] - a[1]; c.qty > left {
+		return fieldErrors{"quantity": "At most " + q3(left) + " can move to this godown (split " + q3(a[0]) + ", other active challans " + q3(a[1]) + ")."}
+	}
+	return nil
+}
+
+// allocationsHold checks, after a Distribution change, that no godown now holds less than its active
+// challans have moved.
+func allocationsHold(q *req, tx pgx.Tx, job uuid.UUID) error {
+	_, by, err := loadAllocations(q, tx, job, nil)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(q.ctx, `SELECT c.challan_no, c.product_id, c.transporter_id, c.warehouse_id, c.godown_id, (sum(c.quantity) OVER (PARTITION BY c.product_id, c.transporter_id, c.warehouse_id, c.godown_id) * 1000)::bigint
+		FROM handling_challans c WHERE c.job_id = $1 AND c.status = 'active' ORDER BY c.challan_no`, job)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var no string
+		var p, t, w, g uuid.UUID
+		var moved int64
+		if err := rows.Scan(&no, &p, &t, &w, &g, &moved); err != nil {
+			return err
+		}
+		if a := by[[4]uuid.UUID{p, t, w, g}]; moved > a[0] {
+			return problem(http.StatusConflict, "allocation_short", "Challan "+no+" and other active challans move "+q3(moved)+" to its godown, more than this change leaves ("+q3(a[0])+"). Cancel or change those challans first.")
+		}
+	}
+	return rows.Err()
 }

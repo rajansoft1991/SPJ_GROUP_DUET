@@ -3,7 +3,7 @@
  * way the contract bills (bags, tonne-km), offers Close only to the approver, and saves a truck with
  * its vehicle and Distance Master route. Synthetic data only.
  */
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -52,6 +52,8 @@ const setup = {
 };
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
+/** Replaces a box's value (number boxes start at 0, 0.000 or 0.00). */
+const fill = async (el: HTMLElement, v: string) => { await userEvent.clear(el); await userEvent.type(el, v); };
 let server: ReturnType<typeof installServer>;
 beforeEach(() => {
   server = installServer();
@@ -93,7 +95,7 @@ describe("H&T rake", () => {
     await waitFor(() => expect(byId("al-goods")).toBeTruthy());
     await userEvent.selectOptions(byId("al-goods"), "Cement");
     await userEvent.selectOptions(byId("al-src"), "platform");
-    await userEvent.type(byId("al-qty"), "25");
+    await fill(byId("al-qty"), "25");
     await userEvent.selectOptions(byId("al-gd"), "wh1");
     await waitFor(() => expect(screen.getByRole("option", { name: "JH02AB1001" })).toBeTruthy());
     await userEvent.selectOptions(byId("al-veh"), "t1");
@@ -118,7 +120,7 @@ describe("H&T rake", () => {
     // Both DA/RR/CRR sets are kept on edit.
     expect(document.querySelectorAll("[data-paper-row]").length).toBe(2);
     expect((byId("rd-p1-rrNo") as HTMLInputElement).value).toBe("RR-SYN-2002");
-    await userEvent.type(byId("rd-p0-crrNo"), "cjrn20000325");
+    await fill(byId("rd-p0-crrNo"), "cjrn20000325");
     await userEvent.click(screen.getByRole("button", { name: "Update Rack" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
     expect(server.mutations()[0].body).toMatchObject({ customerId: "v1", siteId: "rp2", demurrageTypeId: "dt1", wagonCount: 21, version: 3, placedAt: "2026-12-28T09:30:00+05:30",
@@ -128,8 +130,8 @@ describe("H&T rake", () => {
     expect(document.querySelector("[data-rack-details]")).toBeNull();
     expect(document.querySelector("[data-product-total]")?.textContent).toContain("29642 Bag");
     await userEvent.selectOptions(byId("rp-item"), "i1");
-    await userEvent.type(byId("rp-qty"), "100");
-    await userEvent.type(byId("rp-wag"), "1");
+    await fill(byId("rp-qty"), "100");
+    await fill(byId("rp-wag"), "1");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(2));
     expect(server.mutations()[1].body).toMatchObject({ itemId: "i1", quantity: "100", wagons: 1 });
@@ -137,7 +139,10 @@ describe("H&T rake", () => {
   });
 
   it("enters a wagon and a local movement challan in the popups", async () => {
-    const rackJob = { ...job, rack: { ...job.rack, wagonEntries: [], distributions: [], adminCharges: [],
+    const rackJob = { ...job, rack: { ...job.rack, distributions: [], adminCharges: [],
+      wagonEntries: [{ id: "w0", wagonNo: "EC00001", productId: "p1", product: "Synthetic Neem Urea (45 Kg)", quantity: "29642.000", altQuantity: "1333.890", shortage: "19.000", excess: "0.000", total: "29623.000",
+        direct: "29623.000", indirect: "0.000", gangId: "g1", gang: "Shambhu Prasad", remarks: null, billed: false, matched: "0.000" }],
+      allocations: [{ productId: "p1", transporterId: "t9", transporter: "Synthetic Chetna Enterprises", warehouseId: "wh1", warehouse: "Synthetic warehouse", godownId: "gd1", godown: "Bazar Samiti", allocated: "29623.000", moved: "320.000" }],
       challans: [{ id: "c1", movement: "local", challanNo: "LMV01", manualNo: "1922/26-27", date: "2026-12-28", productId: "p1", product: "Synthetic Neem Urea (45 Kg)", quantity: "320.000",
         altQuantity: "14.400", vehicleId: null, truckNo: "BR09504", transporterId: "t9", transporter: "Synthetic Chetna Enterprises", warehouseId: "wh1", warehouse: "Synthetic warehouse",
         godownId: "gd1", godown: "Bazar Samiti (WH1)", shortage: "0.000", excess: "0.000", total: "320.000", gangId: null, gang: null, remarks: null, whPartyId: null, whParty: null,
@@ -156,11 +161,11 @@ describe("H&T rake", () => {
     expect(await screen.findByText("Rack Details")).toBeTruthy();
     await userEvent.click(document.querySelector("[data-tile=wagon]") as HTMLElement);
     await waitFor(() => expect(byId("we-wagonNo")).toBeTruthy());
-    await userEvent.type(byId("we-wagonNo"), "ec56177");
+    await fill(byId("we-wagonNo"), "ec56177");
     await userEvent.selectOptions(byId("we-productId"), "p1");
-    await userEvent.type(byId("we-quantity"), "1418");
-    await userEvent.type(byId("we-shortage"), "1");
-    await userEvent.type(byId("we-indirect"), "217");
+    await fill(byId("we-quantity"), "1418");
+    await fill(byId("we-shortage"), "1");
+    await fill(byId("we-indirect"), "217");
     expect((byId("we-alt") as HTMLInputElement).value).toBe("63.810");
     expect((byId("we-total") as HTMLInputElement).value).toBe("1417.000");
     expect((byId("we-direct") as HTMLInputElement).value).toBe("1200.000");
@@ -178,15 +183,16 @@ describe("H&T rake", () => {
     // Godown waits for the transporter and the warehouse.
     expect((byId("ch-godownId") as HTMLSelectElement).disabled).toBe(true);
     await userEvent.selectOptions(byId("ch-productId"), "p1");
-    await userEvent.type(byId("ch-quantity"), "500");
+    await fill(byId("ch-quantity"), "500");
     await userEvent.selectOptions(byId("ch-reg"), "no");
-    await userEvent.type(byId("ch-truckNo"), "jh19a1133");
+    await fill(byId("ch-truckNo"), "jh19a1133");
+    await userEvent.selectOptions(byId("ch-gangId"), "g1");
     await userEvent.selectOptions(byId("ch-transporterId"), "t9");
     await userEvent.selectOptions(byId("ch-warehouseId"), "wh1");
     await userEvent.selectOptions(byId("ch-godownId"), "gd1");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(2));
-    expect(server.mutations()[1].body).toMatchObject({ movement: "local", productId: "p1", quantity: "500", truckNo: "JH19A1133", vehicleId: "", transporterId: "t9", warehouseId: "wh1", godownId: "gd1" });
+    expect(server.mutations()[1].body).toMatchObject({ movement: "local", productId: "p1", quantity: "500", truckNo: "JH19A1133", gangId: "g1", vehicleId: "", transporterId: "t9", warehouseId: "wh1", godownId: "gd1" });
     await userEvent.click(screen.getByRole("button", { name: "Cancel LMV01" }));
     await waitFor(() => expect(server.mutations().length).toBe(3));
   });
@@ -215,12 +221,16 @@ const voucher = {
       godownId: "gd1", godown: "Synthetic godown A", shortage: "0.000", excess: "0.000", total: "600.000", gangId: null, gang: null, remarks: null, whPartyId: null, whParty: null,
       consigneeId: null, consignee: null, consignorId: null, consignor: null, status: "active", version: 1,
       wagons: [{ wagonId: "we1", wagonNo: "BCN-SYN-1", quantity: "400.000" }], matched: "400.000" }],
-    totals: { received: "1000.000", handled: "1000.000", handledNet: "992.000", distributed: "0.000", moved: "600.000", movedNet: "600.000", adminAmount: "1500.00" } },
+    totals: { received: "1000.000", handled: "1000.000", handledNet: "992.000", distributed: "0.000", moved: "600.000", movedNet: "600.000", adminAmount: "1500.00" },
+    allocations: [
+      { productId: "p1", transporterId: "t9", transporter: "Synthetic transporter", warehouseId: "wh1", warehouse: "Synthetic warehouse", godownId: "gd1", godown: "Synthetic godown A", allocated: "600.000", moved: "600.000" },
+      { productId: "p1", transporterId: "t9", transporter: "Synthetic transporter", warehouseId: "wh1", warehouse: "Synthetic warehouse", godownId: "gd2", godown: "Synthetic godown B", allocated: "392.000", moved: "0.000" },
+    ] },
 };
 const vSetup = { ...setup,
   sites: [...setup.sites, { id: "gd1", code: "GDA", name: "Synthetic godown A", kind: "godown", active: true, parentId: "wh1" }, { id: "gd2", code: "GDB", name: "Synthetic godown B", kind: "godown", active: true, parentId: "wh1" }],
   gangs: [{ id: "g1", code: "G1", name: "Synthetic gang", gangTypeId: "gt", gangType: "Fci", party: "x", leader: null, headcount: 5, active: true }],
-  transporters: [{ id: "t9", code: "SYT", name: "Synthetic transporter", phone: null, party: "x", active: true }],
+  transporters: [{ id: "t9", code: "SYT", name: "Synthetic transporter", phone: null, party: "x", active: true }, { id: "t8", code: "SYU", name: "Synthetic unrelated transporter", phone: null, party: "x", active: true }],
   rakeLookups: [...setup.rakeLookups, { id: "ac1", kind: "admin_charge", name: "Synthetic siding fee", active: true }] };
 const parties = { parties: [
   { id: "pa1", name: "Synthetic warehousing party", address: "Plot 1, Synthetic Nagar", gstin: null, warehousing: true, consignee: false, consignor: false, active: true },
@@ -243,17 +253,17 @@ describe("H&T Rack Receive voucher", () => {
     await userEvent.click(screen.getByRole("button", { name: "Receive New Rack" }));
     expect((byId("rr-ref") as HTMLInputElement).value).toBe("Made on Receive");
     await userEvent.selectOptions(byId("rr-siteId"), "rp2");
-    await userEvent.type(byId("rr-p0-rrNo"), "rr-syn-4001");
+    await fill(byId("rr-p0-rrNo"), "rr-syn-4001");
     await userEvent.click(screen.getByRole("button", { name: "Add another DA, RR and CRR set" }));
-    await userEvent.type(byId("rr-p1-rrNo"), "RR-SYN-4002");
-    await userEvent.type(byId("rr-p1-daNo"), "DA-SYN-2");
-    await userEvent.type(byId("rr-arrDate"), "2026-12-29");
-    await userEvent.type(byId("rr-arrTime"), "06:00");
-    await userEvent.type(byId("rr-depDate"), "2026-12-29");
-    await userEvent.type(byId("rr-depTime"), "14:30");
+    await fill(byId("rr-p1-rrNo"), "RR-SYN-4002");
+    await fill(byId("rr-p1-daNo"), "DA-SYN-2");
+    await fill(byId("rr-arrDate"), "2026-12-29");
+    await fill(byId("rr-arrTime"), "06:00");
+    await fill(byId("rr-depDate"), "2026-12-29");
+    await fill(byId("rr-depTime"), "14:30");
     expect((byId("rr-hh") as HTMLInputElement).value).toBe("8.50");
     await userEvent.selectOptions(byId("rr-customerId"), "v1");
-    await userEvent.click(screen.getByRole("button", { name: "Receive" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rack Receive" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
     const m = server.mutations()[0];
     expect(m.body).toMatchObject({ siteId: "rp2", customerId: "v1", placedAt: "2026-12-29T06:00:00+05:30", releasedAt: "2026-12-29T14:30:00+05:30",
@@ -293,7 +303,7 @@ describe("H&T Rack Receive voucher", () => {
     expect(document.querySelector("[data-list-tools]")).toBeNull();
     await waitFor(() => expect(screen.getByRole("option", { name: "Synthetic siding fee" })).toBeTruthy());
     await userEvent.selectOptions(byId("ac-item"), "ac1");
-    await userEvent.type(byId("ac-amt"), "250");
+    await fill(byId("ac-amt"), "250");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
     expect(server.mutations()[0].body).toMatchObject({ particularId: "ac1", amount: "250" });
@@ -311,45 +321,54 @@ describe("H&T Rack Receive voucher", () => {
     expect(document.querySelector("[data-qty-tiles]")?.textContent).toContain("Original Received Qty1000 Bag");
   });
 
-  it("distribution splits a line by two godowns in Transfer, kept in the draft until Add", async () => {
+  it("distribution: blank Add and Transfer wait with a reason; Edit Transfer keeps the parent warehouse and the draft until Add", async () => {
     nav.query = "popup=distribution";
     server.on("GET", /\/handling\/jobs\/j1$/, voucher);
     server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
     server.on("POST", /\/handling\/jobs\/j1\/distributions$/, { id: "d1" }, 201);
     show({ "handling.job": ["VIEW", "EDIT"] });
     await waitFor(() => expect(byId("di-productId")).toBeTruthy());
+    // A blank form: zeros, read-only totals, Add and Transfer unavailable with the reason.
+    expect((byId("di-quantity") as HTMLInputElement).value).toBe("0.000");
+    expect((byId("di-wagons") as HTMLInputElement).value).toBe("0");
+    expect((byId("di-transfer") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelector("[data-why]")?.textContent).toBe("Select the product.");
+    // Distribution offers every active transporter and warehouse of the branch, the unrelated one too.
+    await waitFor(() => expect(screen.getAllByRole("option", { name: "Synthetic unrelated transporter" }).length).toBeGreaterThan(0));
     expect(screen.getByRole("option", { name: /Synthetic cement 50 kg \(1000 Bag, 2 wagons\)/ })).toBeTruthy();
     await userEvent.selectOptions(byId("di-productId"), "p1");
-    await userEvent.type(byId("di-wagons"), "2");
-    await userEvent.type(byId("di-quantity"), "1000");
-    await userEvent.type(byId("di-shortage"), "10");
-    await userEvent.type(byId("di-excess"), "2");
-    await waitFor(() => expect(screen.getAllByRole("option", { name: "Synthetic transporter" }).length).toBeGreaterThan(0));
+    await fill(byId("di-wagons"), "2");
+    await fill(byId("di-quantity"), "1000");
+    await fill(byId("di-shortage"), "10");
+    await fill(byId("di-excess"), "2");
     await userEvent.selectOptions(byId("di-transporterId"), "t9");
     await userEvent.selectOptions(byId("di-warehouseId"), "wh1");
     await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
     expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Net Qty to Allocate: 992 Bag");
-    await userEvent.selectOptions(byId("tr-wh"), "wh1");
+    // The parent warehouse is preset and locked; quantity waits for a godown.
+    expect((byId("tr-wh") as HTMLInputElement).value).toBe("Synthetic warehouse");
+    expect((byId("tr-wh") as HTMLInputElement).disabled).toBe(true);
+    expect((byId("tr-qty") as HTMLInputElement).disabled).toBe(true);
     await userEvent.selectOptions(byId("tr-gd"), "gd1");
-    await userEvent.type(byId("tr-qty"), "600");
+    await fill(byId("tr-qty"), "600");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
-    // The same godown twice, and more than the net, are refused here before the server.
-    await userEvent.selectOptions(byId("tr-gd"), "gd1");
-    await userEvent.type(byId("tr-qty"), "1");
-    await userEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(screen.getByText("This godown is already in the split; change its quantity on its row.")).toBeTruthy();
+    // A godown once only: it leaves the list. More than the net is refused here before the server.
+    expect(screen.queryByRole("option", { name: "Synthetic godown A" })).toBeNull();
     await userEvent.selectOptions(byId("tr-gd"), "gd2");
-    await userEvent.clear(byId("tr-qty"));
-    await userEvent.type(byId("tr-qty"), "393");
+    await fill(byId("tr-qty"), "393");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(screen.getByText("The split would be 993, more than the net 992.")).toBeTruthy();
-    await userEvent.clear(byId("tr-qty"));
-    await userEvent.type(byId("tr-qty"), "392");
+    expect(document.querySelector("[data-transfer-why]")?.textContent).toBe("At most 392 Bag is left to allocate.");
+    await fill(byId("tr-qty"), "392");
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(document.querySelectorAll("[data-transfer-row]").length).toBe(2);
     expect(document.querySelector("[data-nested-bar]")?.textContent).toContain("Allocated to Godowns: 992 BagRemaining to Allocate: 0 Bag");
-    await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    // Fully allocated: Add is off and says why.
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelector("[data-transfer-why]")?.textContent).toContain("The whole net quantity is allocated");
+    await userEvent.keyboard("{Escape}");
     expect(byId("di-transfer").textContent).toBe("Transfer (2)");
+    expect((byId("di-quantity") as HTMLInputElement).value).toBe("1000");
     expect(server.mutations().length).toBe(0);
     await userEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
@@ -357,57 +376,121 @@ describe("H&T Rack Receive voucher", () => {
       godowns: [{ warehouseId: "wh1", godownId: "gd1", quantity: "600" }, { warehouseId: "wh1", godownId: "gd2", quantity: "392" }] });
   });
 
-  it("matches a challan to wagons, keeping its own earlier match, and picks Rack Movement parties by role", async () => {
+  it("distribution: View Transfer shows a saved split without touching the form; Edit locks the saved line's fixed fields", async () => {
+    nav.query = "popup=distribution";
+    const saved = { id: "d1", productId: "p1", product: "Synthetic cement 50 kg", wagons: 2, quantity: "1000.000", altQuantity: "50.000", shortage: "10.000", excess: "2.000", total: "992.000",
+      transporterId: "t9", transporter: "Synthetic transporter", warehouseId: "wh1", warehouse: "Synthetic warehouse", remarks: null, version: 1,
+      godowns: [{ warehouseId: "wh1", warehouse: "Synthetic warehouse", godownId: "gd1", godown: "Synthetic godown A", quantity: "600.000" }, { warehouseId: "wh1", warehouse: "Synthetic warehouse", godownId: "gd2", godown: "Synthetic godown B", quantity: "392.000" }] };
+    server.on("GET", /\/handling\/jobs\/j1$/, { ...voucher, rack: { ...voucher.rack, distributions: [saved] } });
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(document.querySelector("[data-distribution='1']")).toBeTruthy());
+    await userEvent.click(screen.getByRole("button", { name: "View Transfer of line 1" }));
+    expect(document.querySelectorAll("[data-view-transfer-row]").length).toBe(2);
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect((byId("di-productId") as HTMLSelectElement).value).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(document.querySelector("[data-distribution='1']")?.getAttribute("aria-selected")).toBe("true");
+    for (const id of ["di-productId", "di-wagons", "di-quantity", "di-transporterId", "di-warehouseId"]) expect((byId(id) as HTMLInputElement).disabled).toBe(true);
+    expect((byId("di-shortage") as HTMLInputElement).disabled).toBe(false);
+    expect((byId("di-excess") as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel Edit" }));
+    expect((byId("di-productId") as HTMLSelectElement).value).toBe("");
+  });
+
+  it("challan choices follow the rack's Distribution; Max and godown track allocations; View and Edit Wagon Match are apart; vehicle modes and three pickers", async () => {
     nav.query = "popup=challan";
     server.on("GET", /\/handling\/jobs\/j1$/, voucher);
     server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
     server.on("GET", /\/handling\/parties$/, parties);
     server.on("PUT", /\/handling\/jobs\/j1\/challans\/c1$/, null, 204);
-    server.on("POST", /\/handling\/jobs\/j1\/challans$/, { id: "c2", challanNo: "RMV01" }, 201);
     show({ "handling.job": ["VIEW", "EDIT"] });
     await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
-    // Net basis, combined movement, and what is left to move.
     const tiles = document.querySelector("[data-qty-tiles]")!.textContent!;
     expect(tiles).toContain("Net Qty Available for Movement992 Bag");
     expect(tiles).toContain("Moved Qty (Local + Rack)600 Bag");
     expect(tiles).toContain("Remaining to Move392 Bag");
     expect(document.querySelector("[data-challan-total]")?.textContent).toContain("Local Movement Total");
-    // No movement flip: a challan keeps its tab.
     expect(screen.queryByRole("button", { name: /Move .* to/ })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Match LMV01" }));
+    // View Wagon Match: the saved allocations only; the form stays blank.
+    await userEvent.click(screen.getByRole("button", { name: "View Wagon Match of LMV01" }));
+    expect(document.querySelector("[data-view-match-row='BCN-SYN-1']")?.textContent).toContain("400");
+    expect(document.querySelector("[data-total-load]")?.textContent).toBe("400 Bag");
+    await userEvent.keyboard("{Escape}");
+    expect((byId("ch-productId") as HTMLSelectElement).value).toBe("");
+    // Blank: Wagon Match and Add wait; Godown waits for transporter and warehouse.
+    expect((byId("ch-match") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((byId("ch-godownId") as HTMLSelectElement).disabled).toBe(true);
+    expect(byId("ch-godownId").textContent).toContain("Select Transporter and Warehouse First");
+    // Only the rack's Distribution transporters; the unrelated master is not offered.
+    expect([...(byId("ch-transporterId") as HTMLSelectElement).options].map((o) => o.text)).toEqual(["Select Transporter", "Synthetic transporter"]);
+    await userEvent.selectOptions(byId("ch-productId"), "p1");
+    await userEvent.selectOptions(byId("ch-transporterId"), "t9");
+    await userEvent.selectOptions(byId("ch-warehouseId"), "wh1");
+    // Godown A is full (600 of 600 moved): only Godown B, with what is left; Max follows it.
+    expect([...(byId("ch-godownId") as HTMLSelectElement).options].map((o) => o.text)).toEqual(["Select Godown", "Synthetic godown B (left 392)"]);
+    await userEvent.selectOptions(byId("ch-godownId"), "gd2");
+    expect(document.querySelector("[data-max]")?.textContent).toBe("Max 392 Bag");
+    await fill(byId("ch-quantity"), "393");
+    expect(document.querySelector("[data-why]")?.textContent).toBe("At most 392 Bag can move here.");
+    // A product change clears a godown that no longer fits.
+    await userEvent.selectOptions(byId("ch-productId"), "");
+    expect((byId("ch-godownId") as HTMLSelectElement).value).toBe("");
+    // Vehicle modes: registered picker, or a typed number.
+    expect((byId("ch-reg") as HTMLSelectElement).value).toBe("yes");
+    expect(byId("ch-vehicleId").tagName).toBe("SELECT");
+    await userEvent.selectOptions(byId("ch-reg"), "no");
+    expect(byId("ch-truckNo").tagName).toBe("INPUT");
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    // Edit keeps the challan's own destination and its own room.
+    await userEvent.click(within(document.querySelector("[data-challan=LMV01]") as HTMLElement).getByRole("button", { name: "Edit" }));
+    expect(document.querySelector("[data-challan=LMV01]")?.getAttribute("aria-selected")).toBe("true");
+    expect((byId("ch-godownId") as HTMLSelectElement).value).toBe("gd1");
+    expect(document.querySelector("[data-max]")?.textContent).toBe("Max 600 Bag");
+    await userEvent.click(byId("ch-match"));
     const bar = () => document.querySelector("[data-nested-bar]")!.textContent!;
+    expect(bar()).toContain("Edit Wagon Match");
     expect(bar()).toContain("Challan Qty: 600 Bag");
-    // BCN-SYN-1 holds 490, all this challan's 400 plus 90 elsewhere... its own 400 is given back.
     const rem = (w: string) => document.querySelector(`[data-match-row="${w}"] [data-remaining-qty]`)!.textContent;
     expect(rem("BCN-SYN-1")).toBe("0");
     expect(rem("BCN-SYN-2")).toBe("392");
-    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }));
-    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "490");
-    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "110");
+    await fill(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "490");
+    await fill(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "110");
     expect(rem("BCN-SYN-1")).toBe("-90");
     expect(bar()).toContain("Unmatched Qty: 0 Bag");
-    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }));
-    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "400");
-    await userEvent.clear(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }));
-    await userEvent.type(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "200");
-    await userEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await fill(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-1" }), "400");
+    await fill(screen.getByRole("textbox", { name: "Load qty from BCN-SYN-2" }), "200");
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(byId("ch-match"));
     await userEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
-    expect(server.mutations()[0].body).toMatchObject({ movement: "local", quantity: "600", wagons: [{ wagonId: "we1", quantity: "400" }, { wagonId: "we2", quantity: "200" }] });
-    // Rack Movement: parties from the master, by role, active by default.
+    expect(server.mutations()[0].body).toMatchObject({ movement: "local", quantity: "600.000", godownId: "gd1", wagons: [{ wagonId: "we1", quantity: "400" }, { wagonId: "we2", quantity: "200" }] });
+    // Rack Movement: three pickers, each its own layout, by role; one choice leaves the others alone.
     await userEvent.click(screen.getByRole("tab", { name: "Rack Movement" }));
     expect((byId("ch-no") as HTMLInputElement).value).toBe("RMV01");
-    const pick = document.querySelector("[data-party=consignee]") as HTMLElement;
-    await userEvent.click(pick.querySelector("button") as HTMLElement);
-    expect(document.querySelector("[data-party-row='Synthetic consignee']")).toBeTruthy();
+    const open = async (role: string) => userEvent.click(within(document.querySelector(`[data-party=${role}]`) as HTMLElement).getAllByRole("button")[0]);
+    await open("warehousing");
+    expect(screen.getByRole("columnheader", { name: "PAN No" })).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Party Type" }) as HTMLSelectElement).selectedOptions[0].text).toBe("Warehouse Party");
+    expect((screen.getByRole("combobox", { name: "Show" }) as HTMLSelectElement).value).toBe("5");
+    await userEvent.click(within(document.querySelector("[data-party-row='Synthetic warehousing party']") as HTMLElement).getByRole("button", { name: "Select" }));
+    await open("consignee");
+    expect(screen.getByRole("columnheader", { name: "Company Name" })).toBeTruthy();
     expect(document.querySelector("[data-party-row='Synthetic warehousing party']")).toBeNull();
     expect(document.querySelector("[data-party-row='Synthetic closed consignee']")).toBeNull();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Active or closed" }), "closed");
-    expect(document.querySelector("[data-party-row='Synthetic closed consignee']")).toBeTruthy();
+    expect(document.querySelector("[data-party-row='Synthetic closed consignee'] button")?.hasAttribute("disabled")).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Reset" }));
-    await userEvent.click((document.querySelector("[data-party-row='Synthetic consignee'] button") as HTMLElement));
+    await userEvent.click(within(document.querySelector("[data-party-row='Synthetic consignee']") as HTMLElement).getByRole("button", { name: "Select" }));
     expect((byId("ch-consignee-addr") as HTMLTextAreaElement).value).toBe("Shop 2, Synthetic Bazar");
-    expect(screen.queryByRole("button", { name: "Add party" })).toBeNull();
+    expect((byId("ch-wh-party-addr") as HTMLTextAreaElement).value).toBe("Plot 1, Synthetic Nagar");
+    await open("consignor");
+    expect(screen.getByRole("columnheader", { name: "Address" })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect((byId("ch-wh-party") as HTMLInputElement).value).toBe("Synthetic warehousing party");
   });
 
   it("a cancelled challan stays listed under its number, can be activated, and is never deleted; Export Local + Rack asks for Excel", async () => {

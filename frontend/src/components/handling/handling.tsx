@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, Lock, Pencil, Plus, ReceiptIndianRupee, TrainFront, Trash2, Truck } from "lucide-react";
+import { ArrowUpRight, ChevronDown, FileText, Lock, Pencil, Plus, ReceiptIndianRupee, TrainFront, Trash2, Truck, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { downloadFile } from "@/lib/documents";
@@ -86,6 +86,7 @@ type Rack = {
   wagonEntries?: WagonEntry[]; distributions?: Distribution[]; challans?: Challan[];
   totals?: { received: string; handled: string; handledNet: string; distributed: string; moved: string; movedNet: string; adminAmount: string };
   problems?: string[];
+  allocations?: Allocation[];
 };
 type WagonEntry = { id: string; wagonNo: string; productId: string | null; product: string; quantity: string | null; altQuantity: string | null; shortage: string; excess: string; total: string;
   direct: string; indirect: string; gangId: string | null; gang: string | null; remarks: string | null; billed: boolean; matched: string };
@@ -97,6 +98,7 @@ type Challan = { id: string; movement: "local" | "rack"; challanNo: string; manu
   shortage: string; excess: string; total: string; gangId: string | null; gang: string | null; remarks: string | null; whPartyId: string | null; whParty: string | null;
   consigneeId: string | null; consignee: string | null; consignorId: string | null; consignor: string | null; status: "active" | "cancelled"; version: number;
   wagons: { wagonId: string; wagonNo: string; quantity: string }[]; matched: string };
+type Allocation = { productId: string; transporterId: string; transporter: string; warehouseId: string; warehouse: string; godownId: string; godown: string; allocated: string; moved: string };
 type Party = { id: string; name: string; address: string | null; gstin: string | null; warehousing: boolean; consignee: boolean; consignor: boolean; active: boolean };
 type Tile = "admin" | "wagon" | "distribution" | "challan";
 
@@ -580,13 +582,16 @@ export function HandlingRakesView({ mode = "work" }: { mode?: "work" | "bill" })
   const [status, setStatus] = useState(mode === "bill" ? "closed" : "open");
   const q = useHandling<{ jobs: JobRow[] }>(`jobs?branch=${branch}&status=${status}`, allowed && !!branch);
   const setup = useHandling<Setup>(`setup?branch=${branch}`, allowed && !!branch && mode === "work");
+  const { perms } = useCompany();
+  const [receiving, setReceiving] = useState(false);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
       {mode === "bill" ? (
         <PageHeader title="H&T billing" description="Closed rakes waiting for the vendor's bill. A rake opens its work and the bill it will make: unloading and transport at the contract's rates, with GST." />
       ) : (
-        <PageHeader title="Rack Record" description="Racks received at the rack points. Open one to enter its Admin Charge, Wagon Entry, Distribution and Delivery Challan." />
+        <PageHeader title="Rack Record" description="Racks received at the rack points. Open one to enter its Admin Charge, Wagon Entry, Distribution and Delivery Challan."
+          actions={can(perms, "handling.job", "CREATE") ? <Button size="sm" disabled={!branch} onClick={() => setReceiving(true)}>Receive New Rack</Button> : undefined} />
       )}
       <div className="flex flex-wrap items-end gap-3">
         <BranchPick value={branch} onChange={setBranch} />
@@ -596,7 +601,7 @@ export function HandlingRakesView({ mode = "work" }: { mode?: "work" | "bill" })
           </Select>
         </Field>
       </div>
-      {mode === "work" ? <RackRecords rows={q.data?.jobs} loading={q.isLoading} branch={branch} setup={setup.data} /> : (
+      {mode === "work" ? <RackRecords rows={q.data?.jobs} loading={q.isLoading} branch={branch} setup={setup.data} receiving={receiving} onReceiving={setReceiving} /> : (
         <Loaded query={q}>
         {(d) => (
           <Card className="overflow-x-auto">
@@ -623,57 +628,82 @@ export function HandlingRakesView({ mode = "work" }: { mode?: "work" | "bill" })
 }
 
 /** Rack Record: the register of received racks. View opens a rack in view mode, which changes nothing. */
-function RackRecords({ rows, loading, branch, setup: d }: { rows?: JobRow[]; loading: boolean; branch: string; setup?: Setup }) {
-  const { href, perms } = useCompany();
+function RackRecords({ rows, loading, branch, setup: d, receiving, onReceiving }: {
+  rows?: JobRow[]; loading: boolean; branch: string; setup?: Setup; receiving: boolean; onReceiving: (v: boolean) => void;
+}) {
+  const { href } = useCompany();
   const params = useSearchParams();
   const popup = TILES.find((t) => t.key === params?.get("popup"));
-  const [receiving, setReceiving] = useState(false);
   const [search, setSearch] = useState("");
-  const [size, setSize] = useState(25);
+  const [size, setSize] = useState("10");
+  const [custom, setCustom] = useState("20");
+  const [per, setPer] = useState(10);
   const [page, setPage] = useState(0);
+  const [sort, setSort] = useState<{ col: number; asc: boolean }>({ col: -1, asc: true });
   const all = rows ?? [];
-  const text = (j: JobRow) => [j.refNo, j.seqNo, j.site, j.customer, j.rrNo, j.crrNo, j.product, j.status, j.createdBy, j.updatedBy].join(" ").toLowerCase();
+  const cols = ["Status", "Rack Receive Ref No", "Rack Sequence No", "Rack Point", "Company Name", "C.R.R. No", "C.R.R. Date", "Product Name", "Quantity (A. Unit)", "Rack Date", "Rack Arrival Date", "Arrival Time",
+    "Rack Departure Date", "Departure Time", "No. of Wagon", "Entry User", "Entry Date & Time", "Modified User", "Modified Date & Time"];
+  const dt = (v: string | null | undefined) => { const x = istTime(v); return x ? x.split(" ") : ["", ""]; };
+  const cells = (j: JobRow) => [RACK_STATUS[j.status] ?? j.status, j.refNo ?? "", j.seqNo ?? "", j.site, j.customer, j.crrNo ?? "", j.crrDate ? dmy(j.crrDate) : "", j.product ?? "",
+    j.altQuantity ? `${j.altQuantity} MT` : "", j.rakeDate ? dmy(j.rakeDate) : "", dt(j.placedAt)[0], dt(j.placedAt)[1], dt(j.releasedAt)[0], dt(j.releasedAt)[1], String(j.wagonCount ?? j.wagons),
+    j.createdBy ?? "", istTime(j.createdAt), j.updatedBy ?? "", istTime(j.updatedAt)];
+  // Sort keys: dates by their stored value, not by their DD/MM/YYYY display.
+  const key = (j: JobRow, c: number): string => [j.status, j.refNo ?? "", j.seqNo ?? "", j.site, j.customer, j.crrNo ?? "", j.crrDate ?? "", j.product ?? "", (j.altQuantity ?? "").padStart(16, "0"),
+    j.rakeDate ?? "", j.placedAt, j.placedAt, j.releasedAt ?? "", j.releasedAt ?? "", String(j.wagonCount ?? j.wagons).padStart(4, "0"), j.createdBy ?? "", j.createdAt ?? "", j.updatedBy ?? "", j.updatedAt ?? ""][c];
+  const text = (j: JobRow) => [...cells(j), j.rrNo].join(" ").toLowerCase();
   const shown = all.filter((j) => !search || text(j).includes(search.toLowerCase()));
-  const pages = Math.max(1, Math.ceil(shown.length / size));
-  const cols = ["Status", "Receive Ref No", "Rack Seq No", "Rack Point", "Company", "C.R.R. No", "C.R.R. Date", "Product", "Alternate Qty (MT)", "Rack Date", "Arrival", "Departure", "No. Of Wagon", "Entered By", "Entered On", "Modified By", "Modified On"];
-  const cells = (j: JobRow) => [RACK_STATUS[j.status] ?? j.status, j.refNo ?? "", j.seqNo ?? "", j.site, j.customer, j.crrNo ?? "", dmy(j.crrDate), j.product ?? "", j.altQuantity ?? "", dmy(j.rakeDate),
-    istTime(j.placedAt), istTime(j.releasedAt), j.wagonCount ?? j.wagons, j.createdBy ?? "", istTime(j.createdAt), j.updatedBy ?? "", istTime(j.updatedAt)];
+  if (sort.col >= 0) shown.sort((a, b) => (sort.asc ? 1 : -1) * key(a, sort.col).localeCompare(key(b, sort.col)));
+  const n = per || shown.length || 1;
+  const pages = Math.max(1, Math.ceil(shown.length / n));
+  const from = shown.length ? page * n + 1 : 0, to = Math.min(shown.length, page * n + n);
+  const MAX = 500;
   return (
     <Card className="space-y-3 p-3" data-rack-records>
-      {popup && <Alert tone="info" title={`Choose the rack for ${popup.label}`}>Open opens the rack with its {popup.label} entry.</Alert>}
+      {popup && <Alert tone="info" title={`Choose the rack for ${popup.label}`}>Open opens the rack with its {popup.label} entry. Each entry works on the rack you open here.</Alert>}
       <div className="flex flex-wrap items-center gap-2">
-        {can(perms, "handling.job", "CREATE") && <Button size="sm" disabled={!branch} onClick={() => setReceiving(true)}>Receive New Rack</Button>}
-        <Button size="sm" variant="outline" onClick={() => csvDownload("rack-records", [cols, ...shown.map(cells)])}>Export</Button>
-        <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setPage(0); }}>Reset</Button>
-        <Select aria-label="Rows a page" className="w-24" value={String(size)} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}>
-          {[10, 25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
-        </Select>
+        <Button size="sm" variant="outline" onClick={() => csvDownload("rack-records", [["Sr. No.", ...cols], ...shown.map((j, i) => [i + 1, ...cells(j)])])}>Export</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setPage(0); setSort({ col: -1, asc: true }); setSize("10"); setPer(10); }}>Reset</Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Show" htmlFor="rr-show">
+          <Select id="rr-show" value={size} onChange={(e) => { setSize(e.target.value); if (e.target.value !== "custom") { setPer(Number(e.target.value)); setPage(0); } }}>
+            {["10", "25", "50", "100"].map((x) => <option key={x} value={x}>{x}</option>)}<option value="0">All Records</option><option value="custom">Custom No.</option>
+          </Select>
+        </Field>
+        {size === "custom" && (<>
+          <Field label={`No. (1 to ${MAX})`} htmlFor="rr-custom"><Num id="rr-custom" className="w-24" value={custom} onChange={(e) => setCustom(e.target.value)} /></Field>
+          <Button size="sm" onClick={() => { const x = Math.min(MAX, Math.max(1, Math.floor(Number(custom) || 1))); setCustom(String(x)); setPer(x); setPage(0); }}>Apply</Button>
+        </>)}
         <Input aria-label="Search racks" placeholder="Search…" className="ml-auto w-56" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
       </div>
       <div className="max-h-[70vh] overflow-auto rounded-md border">
         <Table>
-          <THead><tr><TH className="sticky left-0 z-10 bg-card">View</TH>{cols.map((c) => <TH key={c} className="whitespace-nowrap">{c}</TH>)}</tr></THead>
+          <THead><tr><TH className="whitespace-nowrap">Sr. No.</TH><TH className="sticky left-0 z-10 bg-card">Action</TH>{cols.map((c, i) => (
+            <TH key={c} className="whitespace-nowrap" aria-sort={sort.col === i ? (sort.asc ? "ascending" : "descending") : "none"}>
+              <button type="button" className="inline-flex items-center gap-1" onClick={() => setSort({ col: i, asc: sort.col === i ? !sort.asc : true })}>{c}{sort.col === i && <ChevronDown className={`size-3 ${sort.asc ? "" : "rotate-180"}`} />}</button>
+            </TH>))}</tr></THead>
           <tbody>
-            {loading ? <TR><TD colSpan={18} className="text-muted-foreground">Loading…</TD></TR> : shown.length === 0 ? <TR><TD colSpan={18} className="text-muted-foreground">No rack here.</TD></TR>
-              : shown.slice(page * size, page * size + size).map((j) => (
+            {loading ? <TR><TD colSpan={21} className="text-muted-foreground">Loading…</TD></TR> : shown.length === 0 ? <TR><TD colSpan={21} className="text-muted-foreground">No rack here.</TD></TR>
+              : shown.slice(page * n, page * n + n).map((j, i) => (
                 <TR key={j.id} data-rake={j.rrNo}>
+                  <TD className="tabular-nums">{page * n + i + 1}</TD>
                   <TD className="sticky left-0 z-10 bg-card">{popup && j.status === "open"
                     ? <Link className="text-primary underline" href={href(`handling/rakes/${j.id}?popup=${popup.key}`)} aria-label={`Open ${popup.label} of rack ${j.seqNo ?? j.no}`}>Open</Link>
                     : <Link className="text-primary underline" href={href(`handling/rakes/${j.id}?mode=view`)} aria-label={`View rack ${j.seqNo ?? j.no}`}>View</Link>}</TD>
                   <TD><Badge tone={STATUS_TONE[j.status]}>{RACK_STATUS[j.status] ?? j.status}</Badge></TD>
-                  {cells(j).slice(1).map((v, i) => <TD key={i} className="whitespace-nowrap">{v}</TD>)}
+                  {cells(j).slice(1).map((v, k) => <TD key={k} className={`whitespace-nowrap ${k === 7 ? "tabular-nums" : ""}`} title={k === 6 && v === "Multiple" ? "More than one product on this rack; open it to see each line." : undefined}>{v}</TD>)}
                 </TR>
               ))}
           </tbody>
         </Table>
       </div>
       <div className="flex items-center justify-end gap-2 text-sm">
-        <span className="text-muted-foreground">{shown.length} rack(s)</span>
+        <span className="text-muted-foreground" data-row-count>Showing {from} to {to} of {shown.length} rack(s)</span>
         <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
         <span>Page {page + 1} of {pages}</span>
         <Button size="sm" variant="outline" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</Button>
       </div>
-      <ReceiveRackDialog open={receiving} onClose={() => setReceiving(false)} branch={branch} setup={d} />
+      <ReceiveRackDialog open={receiving} onClose={() => onReceiving(false)} branch={branch} setup={d} />
     </Card>
   );
 }
@@ -926,15 +956,32 @@ function ContextBar({ job: j, title }: { job: Job; title: string }) {
   );
 }
 
+/** Gives focus back to the control that opened a dialog once it closes (the dialogs here open without a trigger). */
+function useReturnFocus(open: boolean) {
+  const from = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (open) {
+      from.current = document.activeElement as HTMLElement | null;
+      return;
+    }
+    const el = from.current;
+    if (el) window.setTimeout(() => { if (el.isConnected) el.focus(); }, 0);
+  }, [open]);
+}
+
 function TilePopup({ open, onClose, title, job: j, children }: { open: boolean; onClose: () => void; title: string; job: Job; children: React.ReactNode }) {
   const [dirty, setDirty] = useState(false);
+  useReturnFocus(open);
   const close = () => { if (!dirty || confirmDiscard()) { setDirty(false); onClose(); } };
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) close(); }}>
       <DialogContent title={title} description={`${title} of rack ${j.rack?.seqNo ?? j.no}`} className="top-[4vh] max-w-[min(96vw,110rem)]">
-        <div className="[&>div]:rounded-none" data-popup-bar><ContextBar job={j} title={title} /></div>
+        <div className="relative [&>div]:rounded-none [&>div]:pr-12" data-popup-bar>
+          <ContextBar job={j} title={title} />
+          <button type="button" aria-label={`Close ${title}`} onClick={close} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-primary-foreground hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white"><X className="size-4" /></button>
+        </div>
         <DirtyCtx.Provider value={setDirty}>
-          <div className="max-h-[80vh] space-y-3 overflow-y-auto p-4">{children}</div>
+          <div className="max-h-[78vh] space-y-3 overflow-y-auto p-4">{children}</div>
         </DirtyCtx.Provider>
         <div className="flex justify-center border-t p-3"><Button size="sm" variant="destructive" onClick={close}>Close</Button></div>
       </DialogContent>
@@ -942,22 +989,29 @@ function TilePopup({ open, onClose, title, job: j, children }: { open: boolean; 
   );
 }
 
-/** A dialog over a popup (Transfer, Match, a party list); closing it returns to the popup's draft. */
-function NestedDialog({ open, onClose, title, head, children, wide }: { open: boolean; onClose: () => void; title: string; head?: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
+/** A dialog over a popup (Transfer, Wagon Match, a party list); Escape or Close shuts this layer only and returns to the popup's draft. */
+function NestedDialog({ open, onClose, title, head, children, wide, footer }: {
+  open: boolean; onClose: () => void; title: string; head?: React.ReactNode; children: React.ReactNode; wide?: boolean; footer?: React.ReactNode;
+}) {
+  useReturnFocus(open);
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent title={title} className={`top-[8vh] ${wide ? "max-w-[min(94vw,90rem)]" : "max-w-3xl"}`}>
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-primary px-4 py-2 text-sm text-primary-foreground" data-nested-bar>
+      <DialogContent title={title} className={`top-[6vh] ${wide ? "max-w-[min(94vw,90rem)]" : "max-w-3xl"}`}>
+        <div className="relative flex flex-wrap items-center justify-between gap-3 bg-primary py-2 pl-4 pr-12 text-sm text-primary-foreground" data-nested-bar>
           <span className="font-semibold">{title}</span>{head}
+          <button type="button" aria-label={`Close ${title}`} onClick={onClose} className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-white"><X className="size-4" /></button>
         </div>
-        <div className="max-h-[70vh] space-y-3 overflow-y-auto p-4">{children}</div>
-        <div className="flex justify-center border-t p-3"><Button size="sm" variant="destructive" onClick={onClose}>Close</Button></div>
+        <div className="max-h-[68vh] space-y-3 overflow-y-auto p-4">{children}</div>
+        <div className="sticky bottom-0 flex justify-center gap-2 border-t bg-popover p-3">{footer}<Button size="sm" variant="destructive" onClick={onClose}>Close</Button></div>
       </DialogContent>
     </Dialog>
   );
 }
 
 // ---------- Receive New Rack and Rack Update ----------
+
+/** A stable lookup keeps its stored name; the display corrects the reference's spelling. */
+const lookupLabel = (name: string) => name.replace(/^Pennal\b/i, "Penal");
 
 const istParts = (v: string | null) => {
   if (!v) return { d: "", t: "" };
@@ -978,14 +1032,14 @@ function rackForm(j?: Job): RackFormState {
     : j ? [{ ...blankPaper(), rrNo: j.rrNo }] : [blankPaper()];
   return {
     siteId: j?.siteId ?? "", customerId: j?.customerId ?? "", rakeDate: k?.rakeDate ?? (j ? "" : today()), papers, arrDate: a.d, arrTime: a.t, depDate: r.d, depTime: r.t,
-    wagonCount: k?.wagonCount ? String(k.wagonCount) : "", rakeTypeId: k?.rakeTypeId ?? "", demurrageTypeId: k?.demurrageTypeId ?? "",
+    wagonCount: k?.wagonCount ? String(k.wagonCount) : "0", rakeTypeId: k?.rakeTypeId ?? "", demurrageTypeId: k?.demurrageTypeId ?? "",
     demurrageHours: k?.demurrageHours ?? "0.00", wharfageHours: k?.wharfageHours ?? "0.00", demurrageAmount: k?.demurrageAmount ?? "0.00", wharfageAmount: k?.wharfageAmount ?? "0.00",
   };
 }
 const ist = (d: string, t: string) => (d && t ? `${d}T${t}:00+05:30` : "");
 function rackBody(f: RackFormState) {
   return { siteId: f.siteId, customerId: f.customerId, rakeDate: f.rakeDate, papers: f.papers, placedAt: ist(f.arrDate, f.arrTime), releasedAt: ist(f.depDate, f.depTime) || null,
-    wagonCount: f.wagonCount ? Number(f.wagonCount) : null, rakeTypeId: f.rakeTypeId, demurrageTypeId: f.demurrageTypeId, demurrageHours: f.demurrageHours,
+    wagonCount: Number(f.wagonCount) > 0 ? Number(f.wagonCount) : null, rakeTypeId: f.rakeTypeId, demurrageTypeId: f.demurrageTypeId, demurrageHours: f.demurrageHours,
     wharfageHours: f.wharfageHours, demurrageAmount: f.demurrageAmount, wharfageAmount: f.wharfageAmount };
 }
 function handlingHours(f: RackFormState) {
@@ -1005,15 +1059,19 @@ function RackFields({ f, setF, d, ro, fe, job: j, file, setFile, id }: {
   const lookups = (kind: "rake_type" | "demurrage_type", cur: string) => (d?.rakeLookups ?? []).filter((x) => x.kind === kind && (x.active || x.id === cur));
   const companies = [...new Map((d?.contracts ?? []).filter((c) => c.active || c.customerId === f.customerId).map((c) => [c.customerId, c])).values()];
   const address = companies.find((c) => c.customerId === f.customerId)?.customerAddress ?? k?.customerAddress ?? "";
-  const field = (key: keyof RackFormState, label: string, type = "text", err?: string) => (
+  const field = (key: keyof RackFormState, label: string, type = "text", err?: string, ph?: string) => (
     <Field label={label} htmlFor={`${id}-${key}`} error={err ?? fe[key]}>
-      <Input id={`${id}-${key}`} type={type} value={f[key] as string} disabled={ro} onChange={set(key)} />
+      {type === "number"
+        ? <Num id={`${id}-${key}`} value={f[key] as string} disabled={ro} placeholder={ph} onChange={set(key)} />
+        : <Input id={`${id}-${key}`} type={type} value={f[key] as string} disabled={ro} placeholder={ph} onChange={set(key)} />}
     </Field>
   );
+  const order = handlingHours(f) === "" && f.arrDate && f.arrTime && f.depDate && f.depTime ? "Departure must be after arrival." : undefined;
   const paper = (i: number, key: keyof PaperRow, label: string, type = "text") => (
     <Field label={label} htmlFor={`${id}-p${i}-${key}`} error={fe[i === 0 ? key : `papers.${i}.${key}`]}>
       <Input id={`${id}-p${i}-${key}`} type={type} value={f.papers[i][key]} disabled={ro}
-        onChange={(e) => setF({ ...f, papers: f.papers.map((p, x) => (x === i ? { ...p, [key]: key.endsWith("No") ? e.target.value.toUpperCase() : e.target.value } : p)) })} />
+        placeholder={key.endsWith("No") ? `Enter ${label}` : undefined} pattern={key.endsWith("No") ? "[A-Z0-9/-]*" : undefined} title={key.endsWith("No") ? "Capital letters, numbers, slash and hyphen" : undefined}
+        onChange={(e) => setF({ ...f, papers: f.papers.map((p, x) => (x === i ? { ...p, [key]: key.endsWith("No") ? e.target.value.toUpperCase().replace(/[^A-Z0-9/-]/g, "") : e.target.value } : p)) })} />
     </Field>
   );
   return (
@@ -1022,7 +1080,7 @@ function RackFields({ f, setF, d, ro, fe, job: j, file, setFile, id }: {
         <Field label="Rack Receive Reference No" htmlFor={`${id}-ref`}><Input id={`${id}-ref`} value={k?.refNo ?? "Made on Receive"} disabled readOnly /></Field>
         <Field label="Rack Received On Rack Point Name" htmlFor={`${id}-siteId`} error={fe.siteId}>
           <Select id={`${id}-siteId`} value={f.siteId} disabled={ro} onChange={set("siteId")}>
-            <option value="">Select rack point</option>
+            <option value="">Select Rack Point</option>
             {(d?.sites ?? []).filter((s) => s.kind === "rake_point" && (s.active || s.id === f.siteId)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             {!d && j && <option value={j.siteId}>{j.site}</option>}
           </Select>
@@ -1038,7 +1096,7 @@ function RackFields({ f, setF, d, ro, fe, job: j, file, setFile, id }: {
             {paper(i, "crrNo", "C.R.R. No")}{paper(i, "crrDate", "C.R.R. Date", "date")}
             {!ro && (i === 0
               ? <Button size="icon-sm" variant="outline" aria-label="Add another DA, RR and CRR set" onClick={() => setF({ ...f, papers: [...f.papers, blankPaper()] })}><Plus /></Button>
-              : <Button size="icon-sm" variant="ghost" aria-label={`Remove set ${i + 1}`} onClick={() => setF({ ...f, papers: f.papers.filter((_, x) => x !== i) })}><Trash2 /></Button>)}
+              : <Button size="icon-sm" variant="ghost" aria-label={`Remove D.A./R.R./C.R.R. set ${i + 1}`} title="Remove this set" onClick={() => setF({ ...f, papers: f.papers.filter((_, x) => x !== i) })}><Trash2 /></Button>)}
           </div>
         ))}
       </div>
@@ -1046,34 +1104,34 @@ function RackFields({ f, setF, d, ro, fe, job: j, file, setFile, id }: {
         {field("arrDate", "Rack Arrival Date", "date", fe.placedAt)}
         {field("arrTime", "Arrival Time", "time", fe.placedAt)}
         {field("depDate", "Rack Departure Date", "date", fe.releasedAt)}
-        {field("depTime", "Departure Time", "time", fe.releasedAt)}
-        <Field label="Handling Hour" htmlFor={`${id}-hh`}><Input id={`${id}-hh`} value={handlingHours(f)} disabled readOnly placeholder="Departure less arrival" /></Field>
-        {field("wagonCount", "No. Of Wagon", "number")}
+        {field("depTime", "Departure Time", "time", fe.releasedAt ?? order)}
+        <Field label="Handling Hours" htmlFor={`${id}-hh`}><Input id={`${id}-hh`} className="tabular-nums" value={handlingHours(f)} disabled readOnly placeholder="Departure less arrival" /></Field>
+        {field("wagonCount", "No. of Wagons", "number")}
         <Field label="Rack Type" htmlFor={`${id}-rakeTypeId`} error={fe.rakeTypeId}>
           <Select id={`${id}-rakeTypeId`} value={f.rakeTypeId} disabled={ro} onChange={set("rakeTypeId")}>
-            <option value="">Select</option>{lookups("rake_type", f.rakeTypeId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            <option value="">Select Rack Type</option>{lookups("rake_type", f.rakeTypeId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </Select>
         </Field>
         <Field label="Demurrage Type" htmlFor={`${id}-demurrageTypeId`} error={fe.demurrageTypeId}>
           <Select id={`${id}-demurrageTypeId`} value={f.demurrageTypeId} disabled={ro} onChange={set("demurrageTypeId")}>
-            <option value="">Select</option>{lookups("demurrage_type", f.demurrageTypeId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            <option value="">Select Demurrage Type</option>{lookups("demurrage_type", f.demurrageTypeId).map((x) => <option key={x.id} value={x.id}>{lookupLabel(x.name)}</option>)}
           </Select>
         </Field>
-        {field("demurrageHours", "Demurrage Hour")}
-        {field("wharfageHours", "Wharfage Hour")}
-        {field("demurrageAmount", "Demurrage Amount")}
-        {field("wharfageAmount", "Wharfage Amount")}
+        {field("demurrageHours", "Demurrage Hour", "number", undefined, "Enter Demurrage Hour")}
+        {field("wharfageHours", "Wharfage Hour", "number", undefined, "Enter Wharfage Hour")}
+        {field("demurrageAmount", "Demurrage Amount (₹)", "number", undefined, "Enter Amount")}
+        {field("wharfageAmount", "Wharfage Amount (₹)", "number", undefined, "Enter Amount")}
       </div>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <Field label="Company Name" htmlFor={`${id}-customerId`} error={fe.customerId ?? fe.contractId}>
+        <Field label="Company Name / Party Name" htmlFor={`${id}-customerId`} error={fe.customerId ?? fe.contractId}>
           <Select id={`${id}-customerId`} value={f.customerId} disabled={ro} onChange={set("customerId")}>
-            <option value="">Select company</option>
+            <option value="">Select Company Name / Party Name</option>
             {companies.map((c) => <option key={c.customerId} value={c.customerId}>{c.customer}</option>)}
             {!d && j && <option value={f.customerId}>{j.customer}</option>}
           </Select>
         </Field>
         <Field label="Company Address" htmlFor={`${id}-addr`}><textarea id={`${id}-addr`} className="min-h-16 w-full rounded-md border border-input bg-muted px-3 py-2 text-sm" value={address} disabled readOnly /></Field>
-        <Field label="Attach CRR Copy In Pdf (Max Size 100 Kb)" htmlFor={`${id}-crr`} error={fe.file}>
+        <Field label="Attach CRR Copy in PDF (max 100 KB)" htmlFor={`${id}-crr`} error={fe.file}>
           <Input id={`${id}-crr`} type="file" accept="application/pdf" disabled={ro} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           {file && <span className="mt-1 block text-xs text-muted-foreground">{file.name}, attached on save</span>}
           {j && k?.crrFile && <button type="button" className="mt-1 text-left text-sm text-primary underline"
@@ -1120,7 +1178,7 @@ function ReceiveRackDialog({ open, onClose, branch, setup: d }: { open: boolean;
           <RackFields f={f} setF={setF} d={d} ro={false} fe={fieldErrors(save.error)} file={file} setFile={setFile} id="rr" />
         </div>
         <div className="flex justify-center gap-2 border-t p-3">
-          <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Receive</Button>
+          <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Rack Receive</Button>
           <Button size="sm" variant="destructive" onClick={close}>Close</Button>
         </div>
       </DialogContent>
@@ -1195,7 +1253,10 @@ function RackProducts({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   const { companyId } = useCompany();
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
-  const [f, setF] = useState(blankLine);
+  // A new line's batch date starts at the rack date.
+  const blank = { ...blankLine(), batchDate: j.rack?.rakeDate ?? today(), quantity: "0.000", wagons: "0" };
+  const dr = useDraft(blank);
+  const { f, setF } = dr;
   const opts = useQuery({
     queryKey: ["pick-options", companyId, f.itemId],
     queryFn: ({ signal }) => api<PickOptions>(`/c/${companyId}/pick-options/${f.itemId}`, { signal }),
@@ -1203,7 +1264,7 @@ function RackProducts({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   });
   const save = useMutation({
     mutationFn: () => call(f.id ? `jobs/${j.id}/products/${f.id}` : `jobs/${j.id}/products`, f.id ? "PUT" : "POST", { ...f, wagons: f.wagons ? Number(f.wagons) : 0 }, key.headers),
-    onSuccess: () => { toast.success(f.id ? "Product line updated." : "Product line added."); setF(blankLine()); key.reset(); refresh(); },
+    onSuccess: () => { toast.success(f.id ? "Product line updated." : "Product line added."); dr.reset(); key.reset(); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const del = useMutation({
@@ -1223,33 +1284,32 @@ function RackProducts({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
         <div className="mb-3 grid items-start gap-2 sm:grid-cols-2 lg:grid-cols-6">
           <Field label="Product Name" htmlFor="rp-item" error={fe.itemId}>
             <Select id="rp-item" value={f.itemId} onChange={(e) => setF({ ...f, itemId: e.target.value, manufacturerId: "", packingSizeId: "" })}>
-              <option value="">Select product</option>{items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              <option value="">Select Product</option>{items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </Select>
             {f.itemId && <MakerSelect itemId={f.itemId} maker={f.manufacturerId || null} pack={f.packingSizeId || null} locked={false} label="Product"
               onChange={(m, p) => setF({ ...f, manufacturerId: m ?? "", packingSizeId: p ?? "" })} />}
             {fe.manufacturerId && <p className="mt-1 text-xs text-destructive">{fe.manufacturerId}</p>}
           </Field>
           <Field label="Batch No. (date)" htmlFor="rp-batch" error={fe.batchDate}><Input id="rp-batch" type="date" value={f.batchDate} onChange={(e) => setF({ ...f, batchDate: e.target.value })} /></Field>
-          <Field label="Quantity (Unit)" htmlFor="rp-qty" error={fe.quantity}><Input id="rp-qty" inputMode="decimal" placeholder="0.000" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></Field>
+          <Field label="Quantity (Unit)" htmlFor="rp-qty" error={fe.quantity}><Num id="rp-qty" placeholder="Enter Quantity" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></Field>
           <Field label="Quantity (A. Unit, MT)" htmlFor="rp-alt"><Input id="rp-alt" value={alt ?? ""} disabled readOnly placeholder={f.packingSizeId ? "On Add" : "Choose the pack"} /></Field>
-          <Field label="No. Of Wagon" htmlFor="rp-wag" error={fe.wagons}><Input id="rp-wag" type="number" value={f.wagons} onChange={(e) => setF({ ...f, wagons: e.target.value })} /></Field>
-          <div className="flex items-end gap-2 pt-5">
-            <Button size="sm" variant="outline" onClick={() => setF(blankLine())}>Clear</Button>
-            <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button>
-          </div>
+          <Field label="No. of Wagon" htmlFor="rp-wag" error={fe.wagons}><Num id="rp-wag" inputMode="numeric" value={f.wagons} onChange={(e) => setF({ ...f, wagons: e.target.value.replace(/\D/g, "") })} /></Field>
+          <EntryActions className="pt-5" editing={dr.editing} onClear={dr.clear} onCancel={() => dr.load(blank)} onSave={() => save.mutate()} saving={save.isPending}
+            why={!f.itemId ? "Select the product." : !(n3(f.quantity) > 0) ? "Give a quantity above 0." : undefined} />
         </div>
       )}
+      <div className="border-t pt-3" />
       <Table>
-        <THead><tr><TH>SNO</TH><TH>Product Name</TH><TH>Batch No.</TH><TH>Quantity (Unit)</TH><TH>Quantity (A. Unit)</TH><TH>No. Of Wagon</TH>{edit && <TH>Action</TH>}</tr></THead>
+        <THead><tr><TH>SNO</TH><TH>Product Name</TH><TH>Batch No.</TH><TH>Qty (Unit)</TH><TH>Qty (A. Unit)</TH><TH>No. of Wagon</TH>{edit && <TH className="text-right">Action</TH>}</tr></THead>
         <tbody>
           {lines.length === 0 ? <TR><TD colSpan={edit ? 7 : 6} className="text-muted-foreground">No product line yet.</TD></TR> : lines.map((l, i) => (
-            <TR key={l.id} data-product-line={i + 1}>
+            <TR key={l.id} data-product-line={i + 1} className={editRow(f.id === l.id)} aria-selected={f.id === l.id}>
               <TD>{i + 1}</TD>
               <TD>{l.item}{(l.manufacturer || l.pack) && <div className="text-xs text-muted-foreground">{[l.manufacturer, l.pack].filter(Boolean).join(" · ")}</div>}</TD>
               <TD>{dmy(l.batchDate)}</TD><TD className="tabular-nums">{fmt3(n3(l.quantity))} {l.unitLabel}</TD><TD className="tabular-nums">{l.altQuantity ? `${l.altQuantity} MT` : "—"}</TD><TD className="tabular-nums">{l.wagons}</TD>
               {edit && <TD>
-                <RowActions onEdit={() => setF({ id: l.id, version: l.version, itemId: l.itemId, manufacturerId: l.manufacturerId ?? "", packingSizeId: l.packingSizeId ?? "",
-                  batchDate: l.batchDate, quantity: fmt3(n3(l.quantity)), wagons: String(l.wagons) })} onDelete={() => del.mutate(l.id)} />
+                <RowActions editing={f.id === l.id} onEdit={() => dr.load({ id: l.id, version: l.version, itemId: l.itemId, manufacturerId: l.manufacturerId ?? "", packingSizeId: l.packingSizeId ?? "",
+                  batchDate: l.batchDate, quantity: fmt3n(l.quantity), wagons: String(l.wagons) })} onDelete={() => del.mutate(l.id)} />
               </TD>}
             </TR>
           ))}
@@ -1280,9 +1340,6 @@ const totalOf = (qty: string, short: string, excess: string) => (n3(qty) - n3(sh
 const unitOf = (j: Job, productId: string | null | undefined) => j.rack?.products.find((p) => p.id === productId)?.unitLabel ?? "";
 const rackUnit = (j: Job) => j.rack?.productTotal.unit || "";
 
-function productOptions(j: Job, detail = false) {
-  return (j.rack?.products ?? []).map((p) => ({ value: p.id, label: `${p.item}${p.pack ? ` · ${p.pack}` : ""}${detail ? ` (${fmt3(n3(p.quantity))} ${p.unitLabel}, ${p.wagons} wagons)` : ""}` }));
-}
 
 /** The three totals under a popup's list: received, done so far and what remains, on one basis. */
 function QtyTiles({ tiles, unit, note }: { tiles: [string, string, string, string, string]; unit: string; note?: string }) {
@@ -1302,7 +1359,7 @@ function QtyTiles({ tiles, unit, note }: { tiles: [string, string, string, strin
   );
 }
 
-type Filter = { key: string; label: string; options: { value: string; label: string }[] };
+type Filter = { key: string; label: string; all: string; options: { value: string; label: string }[] };
 
 function csvDownload(name: string, rows: (string | number | null)[][]) {
   const esc = (v: string | number | null) => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -1311,152 +1368,219 @@ function csvDownload(name: string, rows: (string | number | null)[][]) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Filters, Reset, Export (CSV for Excel) and Search over a popup's list. */
+/** The register toolbar under an entry form: filters built from the register's own rows, Reset (filters
+ * and search only), Export (CSV) and Search. It never narrows the entry form's own choices. */
 function useListTools<T>(rows: T[], filters: Filter[], match: (r: T, key: string, value: string) => boolean, text: (r: T) => string) {
   const [f, setF] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const shown = rows.filter((r) => filters.every((x) => !f[x.key] || match(r, x.key, f[x.key])) && (!search || text(r).toLowerCase().includes(search.toLowerCase())));
   const bar = (name: string, cols: string[], cells: (r: T, i: number) => (string | number | null)[], extra?: React.ReactNode) => (
-    <div className="flex flex-wrap items-end gap-2" data-list-tools>
+    <div className="flex flex-wrap items-end gap-2 border-t pt-3" data-list-tools role="search" aria-label="Filter the register">
       {filters.map((x) => (
         <Field key={x.key} label={x.label} htmlFor={`lt-${name}-${x.key}`}>
           <Select id={`lt-${name}-${x.key}`} value={f[x.key] ?? ""} onChange={(e) => setF({ ...f, [x.key]: e.target.value })}>
-            <option value="">All</option>{x.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <option value="">{x.all}</option>{x.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
         </Field>
       ))}
       <Button size="sm" variant="secondary" onClick={() => { setF({}); setSearch(""); }}>Reset</Button>
       <Button size="sm" variant="outline" onClick={() => csvDownload(name, [cols, ...shown.map((r, i) => cells(r, i))])}>Export</Button>
-      <Input aria-label="Search" placeholder="Search…" className="w-44" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <Input aria-label="Search the register" placeholder="Search…" className="w-44" value={search} onChange={(e) => setSearch(e.target.value)} />
       {extra}
     </div>
   );
   return { shown, bar };
 }
 
-function RowActions({ onEdit, onDelete, extra }: { onEdit?: () => void; onDelete?: () => void; extra?: React.ReactNode }) {
+/** Options for a register filter from the values its rows hold, in first-seen order. */
+function seen<T>(rows: T[], pick: (r: T) => [string | null | undefined, string | null | undefined]) {
+  const m = new Map<string, string>();
+  for (const r of rows) {
+    const [v, l] = pick(r);
+    if (v && !m.has(v)) m.set(v, l ?? v);
+  }
+  return [...m].map(([value, label]) => ({ value, label }));
+}
+
+// Shortage / Excess: Shortage and Excess are rows with that quantity above 0, Both has both, and
+// "No shortage or excess" has neither.
+const SE_OPTIONS = [{ value: "shortage", label: "Shortage" }, { value: "excess", label: "Excess" }, { value: "both", label: "Both" }, { value: "none", label: "No shortage or excess" }];
+function seMatch(short: string, excess: string, v: string) {
+  const s = n3(short) > 0, e = n3(excess) > 0;
+  return v === "shortage" ? s : v === "excess" ? e : v === "both" ? s && e : !s && !e;
+}
+
+function RowActions({ onEdit, onDelete, extra, editing }: { onEdit?: () => void; onDelete?: () => void; extra?: React.ReactNode; editing?: boolean }) {
   return (
     <div className="flex justify-end gap-1">
       {extra}
-      {onEdit && <Button size="icon-sm" variant="ghost" aria-label="Edit" onClick={onEdit}><Pencil /></Button>}
+      {onEdit && <Button size="icon-sm" variant="ghost" aria-label="Edit" aria-pressed={editing} onClick={onEdit}><Pencil /></Button>}
       {onDelete && <Button size="icon-sm" variant="ghost" aria-label="Delete" onClick={() => { if (window.confirm("Delete this line?")) onDelete(); }}><Trash2 /></Button>}
     </div>
   );
 }
+
+/** A number box that starts at 0, 0.000 or 0.00 and selects its value on focus, so typing replaces it. */
+function Num(props: React.ComponentProps<typeof Input>) {
+  return <Input inputMode="decimal" {...props} onFocus={(e) => { e.currentTarget.select(); props.onFocus?.(e); }} className={`tabular-nums ${props.className ?? ""}`} />;
+}
+
+/** An entry form's draft with its edit state: Clear empties the form, Cancel Edit leaves an edit unsaved,
+ * and picking another row never silently replaces typed work. */
+function useDraft<F extends { id: string }>(blank: F) {
+  const [f, setF] = useState<F>(blank);
+  const [base, setBase] = useState<F>(blank);
+  const dirty = JSON.stringify(f) !== JSON.stringify(base);
+  useDirty(dirty);
+  const load = (row: F) => { if (!dirty || confirmDiscard()) { setF(row); setBase(row); return true; } return false; };
+  const reset = () => { setF(blank); setBase(blank); };
+  return { f, setF, dirty, editing: !!f.id, load, reset, clear: () => setF(f.id ? base : blank) };
+}
+
+/** Entry actions: Clear (form only), Cancel Edit while editing, Add or Update; a disabled save says why. */
+function EntryActions({ editing, onClear, onCancel, onSave, saving, why, className }: {
+  editing: boolean; onClear: () => void; onCancel: () => void; onSave: () => void; saving: boolean; why?: string; className?: string;
+}) {
+  return (
+    <div className={`space-y-1 ${className ?? ""}`}>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={onClear}>Clear</Button>
+        {editing && <Button size="sm" variant="ghost" onClick={onCancel}>Cancel Edit</Button>}
+        <Button size="sm" loading={saving} disabled={!!why} aria-describedby={why ? "entry-why" : undefined} onClick={onSave}>{editing ? "Update" : "Add"}</Button>
+      </div>
+      {why && <p id="entry-why" className="text-xs text-muted-foreground" data-why>{why}</p>}
+    </div>
+  );
+}
+
+const editRow = (on: boolean) => (on ? "bg-primary/10 outline outline-1 outline-primary/40" : "");
 
 // ---------- Admin Charge ----------
 
 function AdminChargePopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
-  const blank = { id: "", particularId: "", amount: "", remarks: "" };
-  const [f, setF] = useState(blank);
-  useDirty(JSON.stringify(f) !== JSON.stringify(blank));
+  const blank = { id: "", particularId: "", amount: "0.00", remarks: "" };
+  const dr = useDraft(blank);
+  const { f, setF } = dr;
   const save = useMutation({
     mutationFn: () => call(f.id ? `jobs/${j.id}/admin-charges/${f.id}` : `jobs/${j.id}/admin-charges`, f.id ? "PUT" : "POST", f, key.headers),
-    onSuccess: () => { setF(blank); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
+    onSuccess: () => { dr.reset(); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
   });
   const del = useMutation({ mutationFn: (id: string) => call(`jobs/${j.id}/admin-charges/${id}`, "DELETE"), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
   const rows = j.rack?.adminCharges ?? [];
   const particulars = (d?.rakeLookups ?? []).filter((x) => x.kind === "admin_charge" && (x.active || x.id === f.particularId));
+  const why = !f.particularId ? "Select the particular." : !(n3(f.amount) > 0) ? "Give an amount above 0." : undefined;
   return (
     <div className="space-y-3">
       {edit && (
-        <div className="grid items-end gap-3 sm:grid-cols-[2fr_1fr_2fr_auto]">
+        <div className="grid items-start gap-3 sm:grid-cols-[2fr_1fr_2fr_auto]">
           <Field label="Particular Name" htmlFor="ac-item" error={fe.particularId}>
             <Select id="ac-item" value={f.particularId} onChange={(e) => setF({ ...f, particularId: e.target.value })}>
-              <option value="">Select particular</option>{particulars.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              <option value="">Select Particular</option>{particulars.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </Select>
           </Field>
-          <Field label="Amount" htmlFor="ac-amt" error={fe.amount}><Input id="ac-amt" inputMode="decimal" placeholder="0.00" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
-          <Field label="Remarks" htmlFor="ac-rem" error={fe.remarks}><Input id="ac-rem" placeholder="Enter remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
-          <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setF(blank)}>Clear</Button><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button></div>
+          <Field label="Amount" htmlFor="ac-amt" error={fe.amount}><Num id="ac-amt" placeholder="Enter Amount" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
+          <Field label="Remarks" htmlFor="ac-rem" error={fe.remarks}><Input id="ac-rem" placeholder="Enter Remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+          <EntryActions className="pt-5" editing={dr.editing} onClear={dr.clear} onCancel={() => dr.load(blank)} onSave={() => save.mutate()} saving={save.isPending} why={why} />
         </div>
       )}
-      <Table>
-        <THead><tr><TH>SNO</TH><TH>Particular Name</TH><TH>Amount</TH><TH>Remarks</TH>{edit && <TH className="text-right">Action</TH>}</tr></THead>
-        <tbody>
-          {rows.map((r, i) => (
-            <TR key={r.id} data-admin-line={i + 1}><TD>{i + 1}</TD><TD>{r.particular}</TD><TD className="tabular-nums">{r.amount}</TD><TD>{r.remarks ?? ""}</TD>
-              {edit && <TD><RowActions onEdit={() => setF({ id: r.id, particularId: r.particularId, amount: r.amount, remarks: r.remarks ?? "" })} onDelete={() => del.mutate(r.id)} /></TD>}</TR>
-          ))}
-          <TR data-admin-total><TD /><TD className="font-medium">Grand Total Amount:</TD><TD className="tabular-nums font-medium">{rows.length ? j.rack?.totals?.adminAmount : "-"}</TD><TD />{edit && <TD />}</TR>
-        </tbody>
-      </Table>
+      <div className="overflow-x-auto border-t pt-3">
+        <Table>
+          <THead><tr><TH>SNO</TH><TH>Particular Name</TH><TH className="text-right">Amount (₹)</TH><TH>Remarks</TH>{edit && <TH className="text-right">Action</TH>}</tr></THead>
+          <tbody>
+            {rows.length === 0 && <TR><TD colSpan={5} className="text-muted-foreground">No admin charge yet.</TD></TR>}
+            {rows.map((r, i) => (
+              <TR key={r.id} data-admin-line={i + 1} className={editRow(f.id === r.id)} aria-selected={f.id === r.id}><TD>{i + 1}</TD><TD>{r.particular}</TD><TD className="text-right tabular-nums">{r.amount}</TD><TD>{r.remarks ?? ""}</TD>
+                {edit && <TD><RowActions editing={f.id === r.id} onEdit={() => dr.load({ id: r.id, particularId: r.particularId, amount: r.amount, remarks: r.remarks ?? "" })} onDelete={() => del.mutate(r.id)} /></TD>}</TR>
+            ))}
+            <TR data-admin-total><TD /><TD className="font-medium">Grand Total Amount:</TD><TD className="text-right tabular-nums font-medium">{rows.length ? `₹${j.rack?.totals?.adminAmount}` : "-"}</TD><TD />{edit && <TD />}</TR>
+          </tbody>
+        </Table>
+      </div>
+      <p className="text-xs text-muted-foreground">Recorded on the rack only; no journal is posted from here.</p>
     </div>
   );
 }
 
 // ---------- Wagon Entry ----------
 
+/** A rack product line as its pickers show it: product and pack, original quantity with its unit, wagons. */
+function productOptions(j: Job, detail = false, net?: Record<string, number>) {
+  return (j.rack?.products ?? []).map((p) => ({ value: p.id, label: `${p.item}${p.pack ? ` · ${p.pack}` : ""}${detail ? ` (${fmt3(n3(p.quantity))} ${p.unitLabel}, ${p.wagons} ${p.wagons === 1 ? "wagon" : "wagons"})` : ""}${net ? ` (net handled ${fmt3(net[p.id] ?? 0)} ${p.unitLabel})` : ""}` }));
+}
+
 function WagonEntryPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
-  const blank = { id: "", wagonNo: "", productId: "", quantity: "", shortage: "", excess: "", indirect: "", gangId: "", remarks: "" };
-  const [f, setF] = useState(blank);
-  useDirty(JSON.stringify(f) !== JSON.stringify(blank));
+  const blank = { id: "", wagonNo: "", productId: "", quantity: "0.000", shortage: "0.000", excess: "0.000", indirect: "0.000", gangId: "", remarks: "" };
+  const dr = useDraft(blank);
+  const { f, setF } = dr;
   const save = useMutation({
     mutationFn: () => call(f.id ? `jobs/${j.id}/wagon-entries/${f.id}` : `jobs/${j.id}/wagon-entries`, f.id ? "PUT" : "POST", f, key.headers),
-    onSuccess: () => { setF(blank); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
+    onSuccess: () => { dr.reset(); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
   });
   const del = useMutation({ mutationFn: (id: string) => call(`jobs/${j.id}/wagon-entries/${id}`, "DELETE"), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
   const rows = j.rack?.wagonEntries ?? [];
   const gangs = (d?.gangs ?? []).filter((g) => g.active || g.id === f.gangId);
   const total = totalOf(f.quantity, f.shortage, f.excess);
+  const direct = n3(total) - n3(f.indirect);
   const unit = rackUnit(j) || "Unit";
   const lt = useListTools(rows, [
-    { key: "product", label: "Product", options: productOptions(j) },
-    { key: "se", label: "Shortage / Excess", options: [{ value: "shortage", label: "Shortage" }, { value: "excess", label: "Excess" }] },
-    { key: "di", label: "Direct / Indirect", options: [{ value: "direct", label: "Direct" }, { value: "indirect", label: "Indirect" }] },
-    { key: "gang", label: "Labour Method", options: gangs.map((g) => ({ value: g.id, label: `${g.name} (${g.gangType})` })) },
-  ], (r, k, v) => (k === "product" ? r.productId === v : k === "se" ? n3(v === "shortage" ? r.shortage : r.excess) > 0 : k === "di" ? n3(v === "direct" ? r.direct : r.indirect) > 0 : r.gangId === v),
+    { key: "product", label: "Product", all: "All Products", options: seen(rows, (r) => [r.productId, r.product]) },
+    { key: "se", label: "Shortage / Excess", all: "All", options: SE_OPTIONS },
+    { key: "di", label: "Direct / Indirect", all: "Both", options: [{ value: "direct", label: "Direct" }, { value: "indirect", label: "Indirect" }] },
+    { key: "gang", label: "Labour Method", all: "All Methods", options: seen(rows, (r) => [r.gangId, r.gang]) },
+  ], (r, k, v) => (k === "product" ? r.productId === v : k === "se" ? seMatch(r.shortage, r.excess, v) : k === "di" ? n3(v === "direct" ? r.direct : r.indirect) > 0 : r.gangId === v),
   (r) => [r.wagonNo, r.product, r.gang, r.remarks].join(" "));
   const sum = (k: "quantity" | "altQuantity" | "shortage" | "excess" | "total" | "direct" | "indirect") => fmt3(lt.shown.reduce((a, r) => a + n3(r[k]), 0));
-  const ro = (id: string, label: string, value: string) => <Field label={label} htmlFor={id}><Input id={id} value={value} disabled readOnly /></Field>;
-  const inp = (k: keyof typeof blank, label: string, ph = "0.000") => (
-    <Field label={label} htmlFor={`we-${k}`} error={fe[k]}><Input id={`we-${k}`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: k === "wagonNo" ? e.target.value.toUpperCase() : e.target.value })} /></Field>
+  const ro = (id: string, label: string, value: string, err?: string) => <Field label={label} htmlFor={id} error={err}><Input id={id} className="tabular-nums" value={value} disabled readOnly /></Field>;
+  const num = (k: "quantity" | "shortage" | "excess" | "indirect", label: string) => (
+    <Field label={label} htmlFor={`we-${k}`} error={fe[k]}><Num id={`we-${k}`} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>
   );
+  const why = !f.wagonNo.trim() ? "Enter the wagon no." : !f.productId ? "Select the product." : !(n3(f.quantity) > 0) ? "Give a quantity above 0." : n3(total) < 0 ? "Shortage leaves a negative total."
+    : direct < 0 ? "Indirect is more than the total." : !f.gangId ? "Select the labour method." : undefined;
   const t = j.rack?.totals;
   return (
     <div className="space-y-3">
       {edit && (
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {inp("wagonNo", "Wagon No", "Enter wagon no")}
+        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Wagon No" htmlFor="we-wagonNo" error={fe.wagonNo}><Input id="we-wagonNo" placeholder="Enter Wagon No" value={f.wagonNo} onChange={(e) => setF({ ...f, wagonNo: e.target.value.toUpperCase() })} /></Field>
           <Field label="Product" htmlFor="we-productId" error={fe.productId}>
             <Select id="we-productId" value={f.productId} onChange={(e) => setF({ ...f, productId: e.target.value })}>
-              <option value="">Select product</option>{productOptions(j).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <option value="">Select Product</option>{productOptions(j, true).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </Select>
           </Field>
-          {inp("quantity", `Quantity (${unitOf(j, f.productId) || "Unit"})`)}
+          {num("quantity", `Quantity (${unitOf(j, f.productId) || "Unit"})`)}
           {ro("we-alt", "Quantity (A. Unit, MT)", altOf(j, f.productId, f.quantity))}
-          {inp("shortage", "Shortage")}
-          {inp("excess", "Excess")}
+          {num("shortage", "Shortage")}
+          {num("excess", "Excess")}
           {ro("we-total", "Total Quantity (Net)", total)}
-          {inp("indirect", "Indirect")}
-          {ro("we-direct", "Direct", (n3(total) - n3(f.indirect)).toFixed(3))}
-          <Field label="Labour Meth Name" htmlFor="we-gangId" error={fe.gangId}>
+          {num("indirect", "Indirect")}
+          {ro("we-direct", "Direct", direct.toFixed(3))}
+          <Field label="Labour Method" htmlFor="we-gangId" error={fe.gangId}>
             <Select id="we-gangId" value={f.gangId} onChange={(e) => setF({ ...f, gangId: e.target.value })}>
-              <option value="">Select labour meth</option>{gangs.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.gangType})</option>)}
+              <option value="">Select Labour Method</option>{gangs.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.gangType})</option>)}
             </Select>
           </Field>
-          {inp("remarks", "Remarks", "Enter remarks")}
-          <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setF(blank)}>Clear</Button><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button></div>
+          <Field label="Remarks" htmlFor="we-remarks" error={fe.remarks}><Input id="we-remarks" placeholder="Enter Remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+          <EntryActions className="pt-5" editing={dr.editing} onClear={dr.clear} onCancel={() => dr.load(blank)} onSave={() => save.mutate()} saving={save.isPending} why={why} />
         </div>
       )}
-      {lt.bar("wagon-entry", ["SNO", "Wagon No", "Product Name", `Quantity (${unit})`, "Quantity (MT)", "Shortage", "Excess", "Net Handled Qty", "Direct", "Indirect", "Labour Meth Name", "Remarks"],
+      {lt.bar("wagon-entry", ["SNO", "Wagon No", "Product Name", `Qty (${unit})`, "Qty (MT)", "Shortage", "Excess", "Total Qty (Net)", "Direct", "Indirect", "Labour Method", "Remarks"],
         (r, i) => [i + 1, r.wagonNo, r.product, r.quantity, r.altQuantity, r.shortage, r.excess, r.total, r.direct, r.indirect, r.gang, r.remarks])}
       <div className="overflow-x-auto">
         <Table>
-          <THead><tr><TH>SNO</TH><TH>Wagon No</TH><TH>Product Name</TH><TH>Quantity ({unit})</TH><TH>Quantity (MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Net Handled Qty</TH><TH>Direct</TH><TH>Indirect</TH><TH>Labour Meth Name</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
+          <THead><tr><TH>SNO</TH><TH>Wagon No</TH><TH>Product Name</TH><TH>Qty ({unit})</TH><TH>Qty (A. Unit, MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Total Qty (Net)</TH><TH>Direct</TH><TH>Indirect</TH><TH>Labour Method</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
           <tbody>
-            {lt.shown.length === 0 ? <TR><TD colSpan={13} className="text-muted-foreground">No wagon entered yet.</TD></TR> : lt.shown.map((r, i) => (
-              <TR key={r.id} data-wagon-entry={r.wagonNo}><TD>{i + 1}</TD><TD>{r.wagonNo}</TD><TD>{r.product}</TD><TD className="tabular-nums">{dash(r.quantity)}</TD><TD className="tabular-nums">{dash(r.altQuantity)}</TD>
+            {lt.shown.length === 0 ? <TR><TD colSpan={13} className="text-muted-foreground">No wagon matches.</TD></TR> : lt.shown.map((r, i) => (
+              <TR key={r.id} data-wagon-entry={r.wagonNo} className={editRow(f.id === r.id)} aria-selected={f.id === r.id}><TD>{i + 1}</TD><TD>{r.wagonNo}</TD><TD>{r.product}</TD><TD className="tabular-nums">{dash(r.quantity)}</TD><TD className="tabular-nums">{dash(r.altQuantity)}</TD>
                 <TD className="tabular-nums">{dash(r.shortage)}</TD><TD className="tabular-nums">{dash(r.excess)}</TD><TD className="tabular-nums">{dash(r.total)}</TD><TD className="tabular-nums">{dash(r.direct)}</TD>
                 <TD className="tabular-nums">{dash(r.indirect)}</TD><TD>{r.gang ?? "—"}</TD><TD>{r.remarks ?? ""}</TD>
-                {edit && <TD className="sticky right-0 bg-card">{!r.billed && r.productId && <RowActions onEdit={() => setF({ id: r.id, wagonNo: r.wagonNo, productId: r.productId ?? "", quantity: fmt3(n3(r.quantity)), shortage: fmt3(n3(r.shortage)),
-                  excess: fmt3(n3(r.excess)), indirect: fmt3(n3(r.indirect)), gangId: r.gangId ?? "", remarks: r.remarks ?? "" })} onDelete={() => del.mutate(r.id)} />}</TD>}</TR>
+                {edit && <TD className="sticky right-0 bg-card">{!r.billed && r.productId && <RowActions editing={f.id === r.id} onEdit={() => dr.load({ id: r.id, wagonNo: r.wagonNo, productId: r.productId ?? "", quantity: fmt3n(r.quantity), shortage: fmt3n(r.shortage),
+                  excess: fmt3n(r.excess), indirect: fmt3n(r.indirect), gangId: r.gangId ?? "", remarks: r.remarks ?? "" })} onDelete={() => del.mutate(r.id)} />}</TD>}</TR>
             ))}
             {lt.shown.length > 0 && <TR data-wagon-total className="font-medium"><TD /><TD /><TD>Grand Total:</TD><TD className="tabular-nums">{sum("quantity")}</TD><TD className="tabular-nums">{sum("altQuantity")}</TD><TD className="tabular-nums">{sum("shortage")}</TD>
               <TD className="tabular-nums">{sum("excess")}</TD><TD className="tabular-nums">{sum("total")}</TD><TD className="tabular-nums">{sum("direct")}</TD><TD className="tabular-nums">{sum("indirect")}</TD><TD /><TD />{edit && <TD />}</TR>}
@@ -1468,51 +1592,69 @@ function WagonEntryPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; 
     </div>
   );
 }
+const fmt3n = (v: string | null | undefined) => (Math.round(n3(v) * 1000) / 1000).toFixed(3);
 
-// ---------- Distribution and its Transfer ----------
+// ---------- Distribution: View Transfer and Edit Transfer ----------
 
 type GodownRow = { warehouseId: string; godownId: string; quantity: string };
 
-function TransferDialog({ open, onClose, rows, setRows, net, warehouseName, setup: d, unit }: {
-  open: boolean; onClose: () => void; rows: GodownRow[]; setRows: (r: GodownRow[]) => void; net: number; warehouseName: string; setup?: Setup; unit: string;
+/** Edit Transfer: the parent line's net split by godown of its own warehouse; kept in the parent draft until Add/Update. */
+function TransferEditor({ open, onClose, rows, setRows, net, warehouseId, setup: d, unit }: {
+  open: boolean; onClose: () => void; rows: GodownRow[]; setRows: (r: GodownRow[]) => void; net: number; warehouseId: string; setup?: Setup; unit: string;
 }) {
-  const [x, setX] = useState<GodownRow>({ warehouseId: "", godownId: "", quantity: "" });
+  const [x, setX] = useState({ godownId: "", quantity: "0.000" });
   const [err, setErr] = useState("");
   const sites = d?.sites ?? [];
-  const warehouses = sites.filter((s) => s.kind === "warehouse" && s.active);
-  const godowns = sites.filter((s) => s.kind === "godown" && s.active && s.parentId && s.parentId === x.warehouseId);
-  const used = rows.reduce((a, r) => a + n3(r.quantity), 0);
   const name = (id: string) => sites.find((s) => s.id === id)?.name ?? "";
-  const add = () => {
-    if (!x.warehouseId || !x.godownId || !(n3(x.quantity) > 0)) { setErr("Choose the warehouse and godown and give a quantity above 0."); return; }
-    if (rows.some((r) => r.godownId === x.godownId)) { setErr("This godown is already in the split; change its quantity on its row."); return; }
-    if (used + n3(x.quantity) > net) { setErr(`The split would be ${fmt3(used + n3(x.quantity))}, more than the net ${fmt3(net)}.`); return; }
-    setRows([...rows, x]); setX({ warehouseId: x.warehouseId, godownId: "", quantity: "" }); setErr("");
-  };
-  const close = () => { if ((!x.godownId && !x.quantity) || confirmDiscard()) { setX({ warehouseId: "", godownId: "", quantity: "" }); setErr(""); onClose(); } };
+  const godowns = sites.filter((s) => s.kind === "godown" && s.active && s.parentId === warehouseId && !rows.some((r) => r.godownId === s.id));
+  const used = rows.reduce((a, r) => a + n3(r.quantity), 0);
+  const left = Math.round((net - used) * 1000) / 1000;
+  const why = left <= 0 ? "The whole net quantity is allocated; change a row's quantity or remove a row to add another godown." : !x.godownId ? "Select the godown." : !(n3(x.quantity) > 0) ? "Give a quantity above 0." : n3(x.quantity) > left ? `At most ${fmt3(left)} ${unit} is left to allocate.` : undefined;
+  const add = () => { if (why) { setErr(why); return; } setRows([...rows, { warehouseId, godownId: x.godownId, quantity: x.quantity }]); setX({ godownId: "", quantity: "0.000" }); setErr(""); };
+  const close = () => { if ((!x.godownId && !(n3(x.quantity) > 0)) || confirmDiscard()) { setX({ godownId: "", quantity: "0.000" }); setErr(""); onClose(); } };
   return (
-    <NestedDialog open={open} onClose={close} title="Transfer" head={<><span>Warehouse: {warehouseName || "—"}</span><span>Net Qty to Allocate: {fmt3(net)} {unit}</span><span>Allocated to Godowns: {fmt3(used)} {unit}</span><span>Remaining to Allocate: {fmt3(net - used)} {unit}</span></>}>
-      <div className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]" data-transfer-form>
-        <Field label="Warehouse" htmlFor="tr-wh"><Select id="tr-wh" value={x.warehouseId} onChange={(e) => setX({ ...x, warehouseId: e.target.value, godownId: "" })}>
-          <option value="">Select warehouse</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select></Field>
-        <Field label="Godown" htmlFor="tr-gd"><Select id="tr-gd" value={x.godownId} disabled={!x.warehouseId} onChange={(e) => setX({ ...x, godownId: e.target.value })}>
-          <option value="">{x.warehouseId ? "Select godown" : "Select warehouse first"}</option>{godowns.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></Field>
-        <Field label="Qty" htmlFor="tr-qty"><Input id="tr-qty" placeholder="0.000" value={x.quantity} onChange={(e) => setX({ ...x, quantity: e.target.value })} /></Field>
-        <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setX({ warehouseId: "", godownId: "", quantity: "" })}>Clear</Button><Button size="sm" onClick={add}>Add</Button></div>
+    <NestedDialog open={open} onClose={close} title="Edit Transfer" head={<><span>Warehouse: {name(warehouseId) || "—"}</span><span>Net Qty to Allocate: {fmt3(net)} {unit}</span><span>Allocated to Godowns: {fmt3(used)} {unit}</span><span>Remaining to Allocate: {fmt3(left)} {unit}</span></>}>
+      <div className="grid items-start gap-3 sm:grid-cols-[1fr_1fr_1fr_auto]" data-transfer-form>
+        <Field label="Warehouse" htmlFor="tr-wh"><Input id="tr-wh" value={name(warehouseId)} disabled readOnly /></Field>
+        <Field label="Godown" htmlFor="tr-gd"><Select id="tr-gd" value={x.godownId} onChange={(e) => setX({ ...x, godownId: e.target.value })}>
+          <option value="">{godowns.length ? "Select Godown" : "No other godown under this warehouse"}</option>{godowns.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></Field>
+        <Field label={`Quantity (${unit})`} htmlFor="tr-qty"><Num id="tr-qty" value={x.quantity} disabled={!x.godownId} onChange={(e) => setX({ ...x, quantity: e.target.value })} /></Field>
+        <div className="space-y-1 pt-5"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => { setX({ godownId: "", quantity: "0.000" }); setErr(""); }}>Clear</Button>
+          <Button size="sm" disabled={left <= 0} onClick={add}>Add</Button></div></div>
       </div>
-      {err && <p className="text-sm text-destructive">{err}</p>}
+      {(err || left <= 0) && <p className="text-sm text-muted-foreground" data-transfer-why>{err || why}</p>}
+      <div className="border-t pt-3">
+        <Table>
+          <THead><tr><TH>SNO</TH><TH>Warehouse Name</TH><TH>Godown Name</TH><TH>Qty ({unit})</TH><TH /></tr></THead>
+          <tbody>
+            {rows.length === 0 ? <TR><TD colSpan={5} className="text-muted-foreground">No godown yet.</TD></TR> : rows.map((r, i) => (
+              <TR key={r.godownId} data-transfer-row={i}><TD>{i + 1}</TD><TD>{name(r.warehouseId)}</TD><TD>{name(r.godownId)}</TD>
+                <TD><Num aria-label={`Qty for ${name(r.godownId)}`} className="w-32" value={r.quantity} onChange={(e) => setRows(rows.map((y, k) => (k === i ? { ...y, quantity: e.target.value } : y)))} /></TD>
+                <TD><Button size="sm" variant="ghost" onClick={() => setRows(rows.filter((_, k) => k !== i))}>Remove</Button></TD></TR>
+            ))}
+            {rows.length > 0 && <TR className="font-medium"><TD /><TD colSpan={2}>Total</TD><TD className={`tabular-nums ${used > net ? "text-destructive" : ""}`}>{fmt3(used)} {unit}</TD><TD /></TR>}
+          </tbody>
+        </Table>
+      </div>
+      <p className="text-xs text-muted-foreground">The split is saved with the line when you press Add or Update in Distribution. Warehouse and godown are the destination and handover only.</p>
+    </NestedDialog>
+  );
+}
+
+/** View Transfer: a saved line's split, read only; it does not touch the entry form. */
+function TransferViewer({ row, onClose, unit }: { row: Distribution | null; onClose: () => void; unit: string }) {
+  const total = (row?.godowns ?? []).reduce((a, g) => a + n3(g.quantity), 0);
+  return (
+    <NestedDialog open={!!row} onClose={onClose} title="View Transfer" head={row ? <><span>{row.product}</span><span>Warehouse: {row.warehouse}</span><span>Net: {fmt3(n3(row.total))} {unit}</span></> : null}>
       <Table>
-        <THead><tr><TH>Warehouse</TH><TH>Godown</TH><TH>Qty ({unit})</TH><TH /></tr></THead>
+        <THead><tr><TH>SNO</TH><TH>Warehouse Name</TH><TH>Godown Name</TH><TH>Qty ({unit})</TH></tr></THead>
         <tbody>
-          {rows.length === 0 ? <TR><TD colSpan={4} className="text-muted-foreground">No godown yet.</TD></TR> : rows.map((r, i) => (
-            <TR key={r.godownId} data-transfer-row={i}><TD>{name(r.warehouseId)}</TD><TD>{name(r.godownId)}</TD>
-              <TD><Input aria-label={`Qty for ${name(r.godownId)}`} className="w-32" value={r.quantity} onChange={(e) => setRows(rows.map((y, k) => (k === i ? { ...y, quantity: e.target.value } : y)))} /></TD>
-              <TD><Button size="sm" variant="ghost" onClick={() => setRows(rows.filter((_, k) => k !== i))}>Remove</Button></TD></TR>
+          {(row?.godowns ?? []).length === 0 ? <TR><TD colSpan={4} className="text-muted-foreground">This line has no godown split yet.</TD></TR> : row!.godowns.map((g, i) => (
+            <TR key={g.godownId} data-view-transfer-row={i}><TD>{i + 1}</TD><TD>{g.warehouse}</TD><TD>{g.godown}</TD><TD className="tabular-nums">{fmt3(n3(g.quantity))}</TD></TR>
           ))}
-          {rows.length > 0 && <TR className="font-medium"><TD colSpan={2}>Total</TD><TD className={`tabular-nums ${used > net ? "text-destructive" : ""}`}>{fmt3(used)}</TD><TD /></TR>}
+          <TR className="font-medium"><TD /><TD colSpan={2}>Total</TD><TD className="tabular-nums">{fmt3(total)} {unit}</TD></TR>
         </tbody>
       </Table>
-      <p className="text-xs text-muted-foreground">The split is saved with the distribution line when you press Add or Update in Distribution. Warehouse and godown here are the destination and handover only.</p>
     </NestedDialog>
   );
 }
@@ -1520,78 +1662,88 @@ function TransferDialog({ open, onClose, rows, setRows, net, warehouseName, setu
 function DistributionPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
-  const blank = { id: "", version: 0, productId: "", wagons: "", quantity: "", shortage: "", excess: "", transporterId: "", warehouseId: "", remarks: "", godowns: [] as GodownRow[] };
-  const [f, setF] = useState(blank);
+  const blank = { id: "", version: 0, productId: "", wagons: "0", quantity: "0.000", shortage: "0.000", excess: "0.000", transporterId: "", warehouseId: "", remarks: "", godowns: [] as GodownRow[], savedExcess: false };
+  const dr = useDraft(blank);
+  const { f, setF } = dr;
   const [transfer, setTransfer] = useState(false);
-  useDirty(JSON.stringify(f) !== JSON.stringify(blank));
+  const [viewing, setViewing] = useState<Distribution | null>(null);
   const save = useMutation({
-    mutationFn: () => call(f.id ? `jobs/${j.id}/distributions/${f.id}` : `jobs/${j.id}/distributions`, f.id ? "PUT" : "POST", { ...f, wagons: f.wagons ? Number(f.wagons) : 0 }, key.headers),
-    onSuccess: () => { setF(blank); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: () => call(f.id ? `jobs/${j.id}/distributions/${f.id}` : `jobs/${j.id}/distributions`, f.id ? "PUT" : "POST", { ...f, wagons: Number(f.wagons) || 0 }, key.headers),
+    onSuccess: () => { dr.reset(); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
   });
   const del = useMutation({ mutationFn: (id: string) => call(`jobs/${j.id}/distributions/${id}`, "DELETE"), onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
   const rows = j.rack?.distributions ?? [];
-  const transporters = (d?.transporters ?? []).filter((t) => t.active);
-  const warehouses = (d?.sites ?? []).filter((s) => s.kind === "warehouse" && s.active);
+  const transporters = (d?.transporters ?? []).filter((t) => t.active || t.id === f.transporterId);
+  const warehouses = (d?.sites ?? []).filter((s) => s.kind === "warehouse" && (s.active || s.id === f.warehouseId));
   const unit = rackUnit(j) || "Unit";
+  const net = n3(totalOf(f.quantity, f.shortage, f.excess));
+  const locked = dr.editing;
   const lt = useListTools(rows, [
-    { key: "product", label: "Product", options: productOptions(j) },
-    { key: "se", label: "Shortage / Excess", options: [{ value: "shortage", label: "Shortage" }, { value: "excess", label: "Excess" }] },
-    { key: "tr", label: "Transporter", options: transporters.map((t) => ({ value: t.id, label: t.name })) },
-    { key: "wh", label: "Warehouse", options: warehouses.map((w) => ({ value: w.id, label: w.name })) },
-  ], (r, k, v) => (k === "product" ? r.productId === v : k === "se" ? n3(v === "shortage" ? r.shortage : r.excess) > 0 : k === "tr" ? r.transporterId === v : r.warehouseId === v),
+    { key: "product", label: "Product", all: "All Products", options: seen(rows, (r) => [r.productId, r.product]) },
+    { key: "se", label: "Shortage / Excess", all: "All", options: SE_OPTIONS },
+    { key: "tr", label: "Transporter", all: "All Transporters", options: seen(rows, (r) => [r.transporterId, r.transporter]) },
+    { key: "wh", label: "Warehouse", all: "All Warehouses", options: seen(rows, (r) => [r.warehouseId, r.warehouse]) },
+  ], (r, k, v) => (k === "product" ? r.productId === v : k === "se" ? seMatch(r.shortage, r.excess, v) : k === "tr" ? r.transporterId === v : r.warehouseId === v),
   (r) => [r.product, r.transporter, r.warehouse, r.remarks, ...r.godowns.map((g) => g.godown)].join(" "));
   const sum = (k: "quantity" | "altQuantity" | "shortage" | "excess" | "total") => fmt3(lt.shown.reduce((a, r) => a + n3(r[k]), 0));
-  const inp = (k: "wagons" | "quantity" | "shortage" | "excess" | "remarks", label: string, ph = "0.000") => (
-    <Field label={label} htmlFor={`di-${k}`} error={fe[k]}><Input id={`di-${k}`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>
+  const num = (k: "wagons" | "quantity" | "shortage" | "excess", label: string, disabled = false) => (
+    <Field label={label} htmlFor={`di-${k}`} error={fe[k]}><Num id={`di-${k}`} value={f[k]} disabled={disabled} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>
   );
-  const pick = (id: string, label: string, value: string, set: (v: string) => void, opts: { id: string; name: string }[], err?: string) => (
-    <Field label={label} htmlFor={id} error={err}><Select id={id} value={value} onChange={(e) => set(e.target.value)}><option value="">Select {label.toLowerCase()}</option>{opts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</Select></Field>
+  const pick = (id: string, label: string, ph: string, value: string, set: (v: string) => void, opts: { id: string; name: string }[], err?: string, disabled = false) => (
+    <Field label={label} htmlFor={id} error={err}><Select id={id} value={value} disabled={disabled} onChange={(e) => set(e.target.value)}><option value="">{ph}</option>{opts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</Select></Field>
   );
-  const fromRow = (r: Distribution) => ({ id: r.id, version: r.version, productId: r.productId, wagons: String(r.wagons), quantity: fmt3(n3(r.quantity)), shortage: fmt3(n3(r.shortage)), excess: fmt3(n3(r.excess)),
-    transporterId: r.transporterId, warehouseId: r.warehouseId, remarks: r.remarks ?? "", godowns: r.godowns.map((g) => ({ warehouseId: g.warehouseId, godownId: g.godownId, quantity: fmt3(n3(g.quantity)) })) });
+  const fromRow = (r: Distribution) => ({ id: r.id, version: r.version, productId: r.productId, wagons: String(r.wagons), quantity: fmt3n(r.quantity), shortage: fmt3n(r.shortage), excess: fmt3n(r.excess),
+    transporterId: r.transporterId, warehouseId: r.warehouseId, remarks: r.remarks ?? "", godowns: r.godowns.map((g) => ({ warehouseId: g.warehouseId, godownId: g.godownId, quantity: fmt3n(g.quantity) })), savedExcess: n3(r.excess) > 0 });
+  const missing = !f.productId ? "Select the product." : !(n3(f.quantity) > 0) ? "Give a quantity above 0." : net <= 0 ? "The shortage leaves no net quantity." : !f.transporterId ? "Select the transporter." : !f.warehouseId ? "Select the warehouse." : undefined;
   const t = j.rack?.totals;
+  // While editing, the line's own saved quantity is given back to what remains to distribute.
+  const own = f.id ? n3(rows.find((r) => r.id === f.id)?.quantity) : 0;
+  const product = j.rack?.products.find((p) => p.id === f.productId);
+  const productLeft = product ? n3(product.quantity) - rows.filter((r) => r.productId === f.productId).reduce((a, r) => a + n3(r.quantity), 0) + own : 0;
   return (
     <div className="space-y-3">
       {edit && (
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Product" htmlFor="di-productId" error={fe.productId}>
-            <Select id="di-productId" value={f.productId} onChange={(e) => setF({ ...f, productId: e.target.value })}>
-              <option value="">Select product</option>{productOptions(j, true).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <Select id="di-productId" value={f.productId} disabled={locked} onChange={(e) => setF({ ...f, productId: e.target.value })}>
+              <option value="">Select Product</option>{productOptions(j, true).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </Select>
           </Field>
-          {inp("wagons", "Wagon Quantity", "0")}
-          {inp("quantity", `Quantity (${unitOf(j, f.productId) || "Unit"})`)}
-          <Field label="Quantity (A. Unit, MT)" htmlFor="di-alt"><Input id="di-alt" value={altOf(j, f.productId, f.quantity)} disabled readOnly /></Field>
-          {inp("shortage", "Shortage")}
-          {inp("excess", "Excess")}
-          <Field label="Total Quantity" htmlFor="di-total"><Input id="di-total" value={totalOf(f.quantity, f.shortage, f.excess)} disabled readOnly /></Field>
-          {pick("di-transporterId", "Transporter Name", f.transporterId, (v) => setF({ ...f, transporterId: v }), transporters, fe.transporterId)}
-          {pick("di-warehouseId", "Warehouse Name", f.warehouseId, (v) => setF({ ...f, warehouseId: v }), warehouses, fe.warehouseId)}
+          {num("wagons", "Wagon Quantity", locked)}
+          {num("quantity", `Quantity (${unitOf(j, f.productId) || "Unit"})`, locked)}
+          <Field label="Quantity (A. Unit, MT)" htmlFor="di-alt"><Input id="di-alt" className="tabular-nums" value={altOf(j, f.productId, f.quantity)} disabled readOnly /></Field>
+          {num("shortage", "Shortage")}
+          {num("excess", "Excess", locked && !f.savedExcess)}
+          <Field label="Total Quantity (Net)" htmlFor="di-total"><Input id="di-total" className="tabular-nums" value={net.toFixed(3)} disabled readOnly /></Field>
+          {pick("di-transporterId", "Transporter Name", "Select Transporter", f.transporterId, (v) => setF({ ...f, transporterId: v }), transporters, fe.transporterId, locked)}
+          {pick("di-warehouseId", "Warehouse Name", "Select Warehouse", f.warehouseId, (v) => setF({ ...f, warehouseId: v, godowns: [] }), warehouses, fe.warehouseId, locked)}
           <Field label="Transfer" htmlFor="di-transfer" error={fe.godowns ?? Object.entries(fe).find(([k]) => k.startsWith("godowns."))?.[1]}>
-            <Button id="di-transfer" size="sm" variant="outline" disabled={!f.quantity} onClick={() => setTransfer(true)}>Transfer{f.godowns.length ? ` (${f.godowns.length})` : ""}</Button>
+            <Button id="di-transfer" size="sm" variant="outline" disabled={!!missing} title={missing} onClick={() => setTransfer(true)}>Transfer{f.godowns.length ? ` (${f.godowns.length})` : ""}</Button>
           </Field>
-          {inp("remarks", "Remarks", "Enter remarks")}
-          <div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => setF(blank)}>Clear</Button><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button></div>
+          <Field label="Remarks" htmlFor="di-remarks" error={fe.remarks}><Input id="di-remarks" placeholder="Enter Remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+          <EntryActions className="pt-5" editing={dr.editing} onClear={dr.clear} onCancel={() => dr.load(blank)} onSave={() => save.mutate()} saving={save.isPending} why={missing} />
+          {product && <p className="text-xs text-muted-foreground lg:col-span-4" data-dist-left>{f.id ? "For this edit" : "Left to distribute"} for {product.item}: {fmt3(productLeft)} {product.unitLabel} (original basis{f.id ? ", this line's own quantity given back" : ""}).
+            {locked && " A saved line keeps its product, wagons, quantity, transporter and warehouse; correct the shortage, remarks or godown split here."}</p>}
         </div>
       )}
-      <TransferDialog open={transfer} onClose={() => setTransfer(false)} rows={f.godowns} setRows={(g) => setF({ ...f, godowns: g })} setup={d} unit={unit}
-        net={n3(totalOf(f.quantity, f.shortage, f.excess))} warehouseName={warehouses.find((w) => w.id === f.warehouseId)?.name ?? ""} />
+      <TransferEditor open={transfer} onClose={() => setTransfer(false)} rows={f.godowns} setRows={(g) => setF({ ...f, godowns: g })} setup={d} unit={unit} net={net} warehouseId={f.warehouseId} />
+      <TransferViewer row={viewing} onClose={() => setViewing(null)} unit={unit} />
       {lt.bar("distribution", ["SNO", "Product Name", "Wagon Qty", `Quantity (${unit})`, "Quantity (MT)", "Shortage", "Excess", "Net Qty after Shortage/Excess", "Transporter Name", "Warehouse Name", "Godowns", "Remarks"],
         (r, i) => [i + 1, r.product, r.wagons, r.quantity, r.altQuantity, r.shortage, r.excess, r.total, r.transporter, r.warehouse, r.godowns.map((g) => `${g.godown} ${g.quantity}`).join("; "), r.remarks])}
       <div className="overflow-x-auto">
         <Table>
-          <THead><tr><TH>SNO</TH><TH>Product Name</TH><TH>Wagon Qty</TH><TH>Quantity ({unit})</TH><TH>Quantity (MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Net Qty after Shortage/Excess</TH><TH>Transporter Name</TH><TH>Warehouse Name</TH><TH>Godowns (Transfer)</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
+          <THead><tr><TH>SNO</TH><TH>Product Name</TH><TH>Wagon Qty</TH><TH>Quantity ({unit})</TH><TH>Quantity (A. Unit, MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Total Qty (Net after Shortage/Excess)</TH><TH>Transporter Name</TH><TH>Warehouse Name</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
           <tbody>
-            {lt.shown.length === 0 ? <TR><TD colSpan={13} className="text-muted-foreground">Nothing distributed yet.</TD></TR> : lt.shown.map((r, i) => (
-              <TR key={r.id} data-distribution={i + 1}><TD>{i + 1}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.wagons}</TD><TD className="tabular-nums">{dash(r.quantity)}</TD><TD className="tabular-nums">{dash(r.altQuantity)}</TD>
-                <TD className="tabular-nums">{dash(r.shortage)}</TD><TD className="tabular-nums">{dash(r.excess)}</TD><TD className="tabular-nums">{dash(r.total)}</TD><TD>{r.transporter}</TD><TD>{r.warehouse}</TD>
-                <TD>{r.godowns.length ? r.godowns.map((g) => <div key={g.godownId} className="whitespace-nowrap">{g.godown}: {fmt3(n3(g.quantity))}</div>) : "—"}</TD><TD>{r.remarks ?? ""}</TD>
-                {edit && <TD className="sticky right-0 bg-card"><RowActions extra={<Button size="sm" variant="outline" aria-label={`Transfer line ${i + 1}`} onClick={() => { setF(fromRow(r)); setTransfer(true); }}>Transfer</Button>}
-                  onEdit={() => setF(fromRow(r))} onDelete={() => del.mutate(r.id)} /></TD>}</TR>
+            {lt.shown.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">Nothing distributed yet.</TD></TR> : lt.shown.map((r, i) => (
+              <TR key={r.id} data-distribution={i + 1} className={editRow(f.id === r.id)} aria-selected={f.id === r.id}><TD>{i + 1}</TD><TD>{r.product}</TD><TD className="tabular-nums">{r.wagons}</TD><TD className="tabular-nums">{dash(r.quantity)}</TD><TD className="tabular-nums">{dash(r.altQuantity)}</TD>
+                <TD className="tabular-nums">{dash(r.shortage)}</TD><TD className="tabular-nums">{dash(r.excess)}</TD><TD className="tabular-nums">{dash(r.total)}</TD><TD>{r.transporter}</TD><TD>{r.warehouse}</TD><TD>{r.remarks ?? ""}</TD>
+                {edit ? <TD className="sticky right-0 bg-card"><RowActions editing={f.id === r.id}
+                  extra={<Button size="icon-sm" variant="ghost" aria-label={`View Transfer of line ${i + 1}`} title="View Transfer" onClick={() => setViewing(r)}><ArrowUpRight /></Button>}
+                  onEdit={() => dr.load(fromRow(r))} onDelete={() => del.mutate(r.id)} /></TD> : null}</TR>
             ))}
-            {lt.shown.length > 0 && <TR className="font-medium"><TD /><TD /><TD>Grand Total:</TD><TD className="tabular-nums">{sum("quantity")}</TD><TD className="tabular-nums">{sum("altQuantity")}</TD><TD className="tabular-nums">{sum("shortage")}</TD>
-              <TD className="tabular-nums">{sum("excess")}</TD><TD className="tabular-nums">{sum("total")}</TD><TD /><TD /><TD /><TD />{edit && <TD />}</TR>}
+            {lt.shown.length > 0 && <TR className="font-medium"><TD /><TD /><TD>Grand Total (saved):</TD><TD className="tabular-nums">{sum("quantity")}</TD><TD className="tabular-nums">{sum("altQuantity")}</TD><TD className="tabular-nums">{sum("shortage")}</TD>
+              <TD className="tabular-nums">{sum("excess")}</TD><TD className="tabular-nums">{sum("total")}</TD><TD /><TD /><TD />{edit && <TD />}</TR>}
           </tbody>
         </Table>
       </div>
@@ -1601,49 +1753,68 @@ function DistributionPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup
   );
 }
 
-// ---------- Delivery Challan, its parties and its Match ----------
+// ---------- Delivery Challan: party pickers ----------
 
-/** One of the vendor's parties for a Rack Movement challan, from the H&T masters: a searchable list of the parties kept for the role. */
-function PartyPick({ id, label, role, value, onChange, parties, error }: {
-  id: string; label: string; role: "warehousing" | "consignee" | "consignor"; value: string; onChange: (v: string) => void; parties: Party[]; error?: string;
-}) {
+type Role = "warehousing" | "consignee" | "consignor";
+// Each picker's own layout (Rajan's reference). Only fields DUET's party master holds are shown; the
+// reference's other columns and filters are listed in the handoff as missing mappings.
+const PARTY_VIEW: Record<Role, { title: string; type: string; cols: ("code" | "name" | "address" | "pan" | "gstin" | "status")[]; head: Record<string, string> }> = {
+  warehousing: { title: "Warehousing Party", type: "Warehouse Party", cols: ["name", "address", "pan", "status"], head: { name: "Party Name", address: "Address", pan: "PAN No", status: "Status" } },
+  consignee: { title: "Consignee (Bill To)", type: "Registered Firm", cols: ["name", "gstin", "status"], head: { name: "Company Name", gstin: "GSTIN", status: "Status" } },
+  consignor: { title: "Consignor (Ship To)", type: "Distribution Party", cols: ["name", "address", "status"], head: { name: "Party Name", address: "Address", status: "Status" } },
+};
+const panOf = (gstin: string | null) => (gstin && gstin.length >= 12 ? gstin.slice(2, 12) : "");
+
+function PartyPick({ id, role, value, onChange, parties, error }: { id: string; role: Role; value: string; onChange: (v: string) => void; parties: Party[]; error?: string }) {
+  const v = PARTY_VIEW[role];
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [state, setState] = useState<"active" | "closed" | "">("active");
+  const [state, setState] = useState<"active" | "closed">("active");
+  const [size, setSize] = useState(5);
   const [page, setPage] = useState(0);
-  const list = parties.filter((p) => p[role] && (!state || (state === "active") === p.active) && (!search || `${p.name} ${p.address ?? ""}`.toLowerCase().includes(search.toLowerCase())));
-  const size = 8, pages = Math.max(1, Math.ceil(list.length / size));
+  const [asc, setAsc] = useState(true);
+  const list = parties.filter((p) => p[role] && (state === "active") === p.active && (!search || `${p.name} ${p.address ?? ""} ${p.gstin ?? ""}`.toLowerCase().includes(search.toLowerCase())))
+    .sort((a, b) => (asc ? 1 : -1) * a.name.localeCompare(b.name));
+  const per = size || list.length || 1, pages = Math.max(1, Math.ceil(list.length / per));
   const p = parties.find((x) => x.id === value);
+  const cell = (x: Party, c: string) => (c === "name" ? x.name : c === "address" ? x.address ?? "" : c === "pan" ? panOf(x.gstin) : c === "gstin" ? x.gstin ?? "" : x.active ? "Active" : "Closed");
+  const from = list.length ? page * per + 1 : 0, to = Math.min(list.length, page * per + per);
   return (
     <div className="space-y-2" data-party={role}>
-      <Field label={label} htmlFor={id} error={error}>
+      <Field label={v.title} htmlFor={id} error={error}>
         <div className="flex gap-2">
-          <Button size="sm" onClick={() => setOpen(true)}>Select</Button>
-          <Input id={id} value={p?.name ?? ""} placeholder={`No ${role === "warehousing" ? "warehousing party" : role} selected`} disabled readOnly />
+          <Button size="sm" onClick={() => setOpen(true)} aria-label={`Select ${v.title}`}>Select</Button>
+          <Input id={id} value={p?.name ?? ""} placeholder={`No ${v.title.split(" (")[0]} selected`} disabled readOnly />
         </div>
       </Field>
-      <Field label={`${role === "warehousing" ? "Warehousing Party" : role === "consignee" ? "Consignee" : "Consignor"} Address`} htmlFor={`${id}-addr`}>
+      <Field label={`${v.title.split(" (")[0]} Address`} htmlFor={`${id}-addr`}>
         <textarea id={`${id}-addr`} className="min-h-14 w-full rounded-md border border-input bg-muted px-3 py-2 text-sm" value={p?.address ?? ""} disabled readOnly />
       </Field>
-      <NestedDialog open={open} onClose={() => setOpen(false)} title={label}>
-        <div className="flex flex-wrap items-end gap-2">
-          <Input aria-label={`Search ${label}`} placeholder="Search…" className="w-56" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
-          <Select aria-label="Active or closed" value={state} onChange={(e) => { setState(e.target.value as typeof state); setPage(0); }}>
-            <option value="active">Active</option><option value="closed">Closed</option><option value="">All</option>
-          </Select>
-          <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setState("active"); setPage(0); }}>Reset</Button>
+      <NestedDialog open={open} onClose={() => setOpen(false)} title={v.title} wide>
+        <div className="flex flex-wrap items-end gap-2" data-party-filters>
+          <Field label="Party Type" htmlFor={`${id}-type`}><Select id={`${id}-type`} value={role} disabled><option value={role}>{v.type}</option></Select></Field>
+          <Field label="Status" htmlFor={`${id}-state`}><Select id={`${id}-state`} aria-label="Active or closed" value={state} onChange={(e) => { setState(e.target.value as typeof state); setPage(0); }}>
+            <option value="active">Active</option><option value="closed">Closed</option></Select></Field>
+          <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setState("active"); setPage(0); setSize(5); }}>Reset</Button>
+          <Input aria-label={`Search ${v.title}`} placeholder="Search…" className="w-56" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
+          <Field label="Show" htmlFor={`${id}-show`}><Select id={`${id}-show`} value={String(size)} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}>
+            {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n}</option>)}<option value="0">All</option></Select></Field>
         </div>
-        <Table>
-          <THead><tr><TH>Party</TH><TH>Address</TH><TH>GSTIN</TH><TH /></tr></THead>
-          <tbody>
-            {list.length === 0 ? <TR><TD colSpan={4} className="text-muted-foreground">No party kept for this role. Add one in H&amp;T masters, Parties.</TD></TR>
-              : list.slice(page * size, page * size + size).map((x) => (
-                <TR key={x.id} data-party-row={x.name}><TD>{x.name}{!x.active && <Badge tone="outline" className="ml-2">Closed</Badge>}</TD><TD>{x.address ?? ""}</TD><TD>{x.gstin ?? ""}</TD>
-                  <TD><Button size="sm" disabled={!x.active} onClick={() => { onChange(x.id); setOpen(false); }}>Select</Button></TD></TR>
-              ))}
-          </tbody>
-        </Table>
+        <div className="overflow-x-auto">
+          <Table>
+            <THead><tr>{v.cols.map((c) => <TH key={c}>{c === "name"
+              ? <button type="button" className="inline-flex items-center gap-1" onClick={() => setAsc(!asc)} aria-label={`Sort by ${v.head[c]}`}>{v.head[c]}<ChevronDown className={`size-3 ${asc ? "" : "rotate-180"}`} /></button> : v.head[c]}</TH>)}<TH className="text-right">Action</TH></tr></THead>
+            <tbody>
+              {list.length === 0 ? <TR><TD colSpan={v.cols.length + 1} className="text-muted-foreground">No {state} party kept for this role. Add one in H&amp;T masters, Parties.</TD></TR>
+                : list.slice(page * per, page * per + per).map((x) => (
+                  <TR key={x.id} data-party-row={x.name}>{v.cols.map((c) => <TD key={c}>{cell(x, c)}</TD>)}
+                    <TD className="text-right"><Button size="sm" disabled={!x.active} title={x.active ? undefined : "A closed party can be viewed but not chosen for new work."} onClick={() => { onChange(x.id); setOpen(false); }}>Select</Button></TD></TR>
+                ))}
+            </tbody>
+          </Table>
+        </div>
         <div className="flex items-center justify-end gap-2 text-sm">
+          <span className="text-muted-foreground" data-party-count>Showing {from} to {to} of {list.length}</span>
           <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
           <span>Page {page + 1} of {pages}</span>
           <Button size="sm" variant="outline" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</Button>
@@ -1653,37 +1824,40 @@ function PartyPick({ id, label, role, value, onChange, parties, error }: {
   );
 }
 
+// ---------- Delivery Challan: View and Edit Wagon Match ----------
+
 type MatchRow = { wagonId: string; quantity: string };
 
-function MatchDialog({ open, onClose, job: j, productId, challanId, quantity, rows, setRows }: {
+/** Edit Wagon Match: Load Qty on each wagon of the product; other active challans' matches come off
+ * what is left, this challan's own earlier match is given back. Kept in the draft until Add/Update. */
+function MatchEditor({ open, onClose, job: j, productId, challanId, quantity, rows, setRows }: {
   open: boolean; onClose: () => void; job: Job; productId: string; challanId: string; quantity: string; rows: MatchRow[]; setRows: (r: MatchRow[]) => void;
 }) {
   const prior = (j.rack?.challans ?? []).find((c) => c.id === challanId && c.status === "active");
   const ownBefore = (wagonId: string) => n3(prior?.wagons.find((w) => w.wagonId === wagonId)?.quantity);
   const wagons = (j.rack?.wagonEntries ?? []).filter((w) => w.productId === productId);
-  const load = (id: string) => rows.find((r) => r.wagonId === id)?.quantity ?? "";
+  const load = (id: string) => rows.find((r) => r.wagonId === id)?.quantity ?? "0.000";
   const setLoad = (id: string, v: string) => {
-    const rest = rows.filter((r) => r.wagonId !== id);
-    setRows(v && n3(v) > 0 ? [...rest, { wagonId: id, quantity: v }] : rest);
+    // Keeps what is typed (an emptied box stays empty); zero lines are dropped when the challan saves.
+    setRows(rows.some((r) => r.wagonId === id) ? rows.map((r) => (r.wagonId === id ? { ...r, quantity: v } : r)) : [...rows, { wagonId: id, quantity: v }]);
   };
   const matched = rows.reduce((a, r) => a + n3(r.quantity), 0);
   const unit = unitOf(j, productId);
   return (
-    <NestedDialog open={open} onClose={onClose} wide title="Match" head={<><span>Challan Qty: {fmt3(n3(quantity))} {unit}</span><span>Matched Qty: {fmt3(matched)} {unit}</span>
+    <NestedDialog open={open} onClose={onClose} wide title="Edit Wagon Match" head={<><span>Challan Qty: {fmt3(n3(quantity))} {unit}</span><span>Matched Qty: {fmt3(matched)} {unit}</span>
       <span>Unmatched Qty: {fmt3(n3(quantity) - matched)} {unit}</span></>}>
       <div className="overflow-x-auto">
         <Table>
-          <THead><tr><TH>Wagon No</TH><TH>Product</TH><TH>Qty ({unit})</TH><TH>Qty (MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Total</TH><TH>Direct</TH><TH>Indirect</TH><TH>Labour Method</TH><TH>Load Qty</TH><TH>Remaining Wagon Qty</TH></tr></THead>
+          <THead><tr><TH>SNO</TH><TH>Wagon No</TH><TH>Product</TH><TH>Qty ({unit})</TH><TH>Qty (A. Unit, MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Total</TH><TH>Direct</TH><TH>Indirect</TH><TH>Labour Method</TH><TH>Load Qty</TH><TH>Remaining Wagon Qty</TH></tr></THead>
           <tbody>
-            {wagons.length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">No wagon of this product is entered yet.</TD></TR> : wagons.map((w) => {
-              // What other active challans hold; this challan's own earlier match is given back.
+            {wagons.length === 0 ? <TR><TD colSpan={13} className="text-muted-foreground">No wagon of this product is entered yet.</TD></TR> : wagons.map((w, i) => {
               const others = n3(w.matched) - ownBefore(w.id);
               const remaining = n3(w.total) - others - n3(load(w.id));
               return (
-                <TR key={w.id} data-match-row={w.wagonNo}><TD>{w.wagonNo}</TD><TD>{w.product}</TD><TD className="tabular-nums">{dash(w.quantity)}</TD><TD className="tabular-nums">{dash(w.altQuantity)}</TD>
+                <TR key={w.id} data-match-row={w.wagonNo}><TD>{i + 1}</TD><TD>{w.wagonNo}</TD><TD>{w.product}</TD><TD className="tabular-nums">{dash(w.quantity)}</TD><TD className="tabular-nums">{dash(w.altQuantity)}</TD>
                   <TD className="tabular-nums">{dash(w.shortage)}</TD><TD className="tabular-nums">{dash(w.excess)}</TD><TD className="tabular-nums">{dash(w.total)}</TD><TD className="tabular-nums">{dash(w.direct)}</TD>
                   <TD className="tabular-nums">{dash(w.indirect)}</TD><TD>{w.gang ?? ""}</TD>
-                  <TD><Input aria-label={`Load qty from ${w.wagonNo}`} className="w-28" placeholder="0" value={load(w.id)} onChange={(e) => setLoad(w.id, e.target.value)} /></TD>
+                  <TD><Num aria-label={`Load qty from ${w.wagonNo}`} className="w-28" value={load(w.id)} onChange={(e) => setLoad(w.id, e.target.value)} /></TD>
                   <TD className={`tabular-nums ${remaining < 0 ? "text-destructive" : ""}`} data-remaining-qty>{fmt3(remaining)}</TD></TR>
               );
             })}
@@ -1691,10 +1865,46 @@ function MatchDialog({ open, onClose, job: j, productId, challanId, quantity, ro
         </Table>
       </div>
       {matched > n3(quantity) && <p className="text-sm text-destructive">The wagons are matched for more than the challan&apos;s quantity.</p>}
-      <p className="text-xs text-muted-foreground">The match is saved with the challan when you press Add or Update. A challan matched short or over keeps the rack from closing.</p>
+      <p className="text-xs text-muted-foreground">Saved with the challan when you press Add or Update. A challan matched short or over keeps the rack from closing.</p>
     </NestedDialog>
   );
 }
+
+/** View Wagon Match: a saved challan's wagon allocations, read only; it does not touch the entry form. */
+function MatchViewer({ challan, job: j, onClose }: { challan: Challan | null; job: Job; onClose: () => void }) {
+  const wagons = j.rack?.wagonEntries ?? [];
+  const unit = unitOf(j, challan?.productId);
+  const total = (challan?.wagons ?? []).reduce((a, m) => a + n3(m.quantity), 0);
+  return (
+    <NestedDialog open={!!challan} onClose={onClose} wide title="View Wagon Match" head={challan ? <><span>{challan.challanNo}</span><span>Challan Qty: {fmt3(n3(challan.quantity))} {unit}</span></> : null}>
+      <div className="overflow-x-auto">
+        <Table>
+          <THead><tr><TH>SNO</TH><TH>Wagon No</TH><TH>Product</TH><TH>Qty ({unit})</TH><TH>Qty (A. Unit, MT)</TH><TH>Shortage</TH><TH>Excess</TH><TH>Total</TH><TH>Direct</TH><TH>Indirect</TH><TH>Labour Method</TH><TH>Load Qty</TH></tr></THead>
+          <tbody>
+            {(challan?.wagons ?? []).length === 0 ? <TR><TD colSpan={12} className="text-muted-foreground">This challan has no wagon match.</TD></TR> : challan!.wagons.map((m, i) => {
+              const w = wagons.find((x) => x.id === m.wagonId);
+              return (
+                <TR key={m.wagonId} data-view-match-row={m.wagonNo}><TD>{i + 1}</TD><TD>{m.wagonNo}</TD><TD>{w?.product ?? ""}</TD><TD className="tabular-nums">{dash(w?.quantity)}</TD><TD className="tabular-nums">{dash(w?.altQuantity)}</TD>
+                  <TD className="tabular-nums">{dash(w?.shortage)}</TD><TD className="tabular-nums">{dash(w?.excess)}</TD><TD className="tabular-nums">{dash(w?.total)}</TD><TD className="tabular-nums">{dash(w?.direct)}</TD>
+                  <TD className="tabular-nums">{dash(w?.indirect)}</TD><TD>{w?.gang ?? ""}</TD><TD className="tabular-nums">{fmt3(n3(m.quantity))}</TD></TR>
+              );
+            })}
+            <TR className="font-medium"><TD colSpan={11}>Total Load</TD><TD className="tabular-nums" data-total-load>{fmt3(total)} {unit}</TD></TR>
+          </tbody>
+        </Table>
+      </div>
+    </NestedDialog>
+  );
+}
+
+// ---------- Delivery Challan ----------
+
+type ChallanForm = {
+  id: string; version: number; manualNo: string; productId: string; quantity: string; registered: "" | "yes" | "no"; vehicleId: string; truckNo: string; transporterId: string; warehouseId: string; godownId: string;
+  shortage: string; excess: string; gangId: string; remarks: string; whPartyId: string; consigneeId: string; consignorId: string; wagons: MatchRow[];
+};
+const blankChallan = (): ChallanForm => ({ id: "", version: 0, manualNo: "", productId: "", quantity: "0.000", registered: "yes", vehicleId: "", truckNo: "", transporterId: "", warehouseId: "", godownId: "",
+  shortage: "0.000", excess: "0.000", gangId: "", remarks: "", whPartyId: "", consigneeId: "", consignorId: "", wagons: [] });
 
 function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edit: boolean }) {
   const { companyId } = useCompany();
@@ -1703,12 +1913,38 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   const partiesQ = useHandling<{ parties: Party[] }>("parties");
   const parties = partiesQ.data?.parties ?? [];
   const [tab, setTab] = useState<"local" | "rack">("local");
-  const blank = { id: "", version: 0, manualNo: "", productId: "", quantity: "", registered: "yes", vehicleId: "", truckNo: "", transporterId: "", warehouseId: "", godownId: "",
-    shortage: "", excess: "", gangId: "", remarks: "", whPartyId: "", consigneeId: "", consignorId: "", wagons: [] as MatchRow[] };
-  const [f, setF] = useState(blank);
+  const dr = useDraft<ChallanForm>(blankChallan());
+  const { f } = dr;
   const [matching, setMatching] = useState(false);
-  useDirty(JSON.stringify(f) !== JSON.stringify(blank));
+  const [viewing, setViewing] = useState<Challan | null>(null);
   const all = j.rack?.challans ?? [];
+  const allocations = j.rack?.allocations ?? [];
+  const wagons = j.rack?.wagonEntries ?? [];
+  const self = all.find((c) => c.id === f.id && c.status === "active");
+  // Choices come from this rack's Distribution: its transporters and warehouses for the product, and the
+  // godowns of that Transfer split with room left (this challan's own earlier quantity given back).
+  const fits = (a: Allocation) => (!f.productId || a.productId === f.productId);
+  const transporters = seen(allocations.filter(fits), (a) => [a.transporterId, a.transporter]);
+  const warehouses = seen(allocations.filter((a) => fits(a) && (!f.transporterId || a.transporterId === f.transporterId)), (a) => [a.warehouseId, a.warehouse]);
+  const roomOf = (a: Allocation) => n3(a.allocated) - n3(a.moved) + (self && self.productId === a.productId && self.transporterId === a.transporterId && self.warehouseId === a.warehouseId && self.godownId === a.godownId ? n3(self.quantity) : 0);
+  const godowns = f.productId && f.transporterId && f.warehouseId
+    ? allocations.filter((a) => a.productId === f.productId && a.transporterId === f.transporterId && a.warehouseId === f.warehouseId && (roomOf(a) > 0 || a.godownId === f.godownId)) : [];
+  const slot = godowns.find((a) => a.godownId === f.godownId);
+  const netBy: Record<string, number> = {};
+  for (const w of wagons) if (w.productId) netBy[w.productId] = (netBy[w.productId] ?? 0) + n3(w.total);
+  const movedBy = (p: string) => all.filter((c) => c.status === "active" && c.productId === p && c.id !== f.id).reduce((a, c) => a + n3(c.quantity), 0);
+  const productRoom = f.productId ? (netBy[f.productId] ?? 0) - movedBy(f.productId) : 0;
+  const max = f.productId ? Math.max(0, Math.min(productRoom, slot ? roomOf(slot) : productRoom)) : 0;
+  // A change that leaves a dependent choice invalid clears it.
+  const setF = (n: ChallanForm) => {
+    const okT = allocations.some((a) => (!n.productId || a.productId === n.productId) && a.transporterId === n.transporterId);
+    if (!okT) n = { ...n, transporterId: "" };
+    const okW = allocations.some((a) => (!n.productId || a.productId === n.productId) && (!n.transporterId || a.transporterId === n.transporterId) && a.warehouseId === n.warehouseId);
+    if (!okW) n = { ...n, warehouseId: "" };
+    if (n.godownId && !allocations.some((a) => a.productId === n.productId && a.transporterId === n.transporterId && a.warehouseId === n.warehouseId && a.godownId === n.godownId)) n = { ...n, godownId: "" };
+    if (n.productId !== f.productId) n = { ...n, wagons: [] };
+    dr.setF(n);
+  };
   const nextNo = (mv: "local" | "rack") => {
     const pre = mv === "local" ? "LMV" : "RMV";
     const n = Math.max(0, ...all.filter((c) => c.challanNo.startsWith(pre)).map((c) => Number(c.challanNo.slice(3)))) + 1;
@@ -1716,111 +1952,110 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   };
   const save = useMutation({
     mutationFn: () => call(f.id ? `jobs/${j.id}/challans/${f.id}` : `jobs/${j.id}/challans`, f.id ? "PUT" : "POST",
-      { ...f, movement: tab, vehicleId: f.registered === "yes" ? f.vehicleId : "", truckNo: f.registered === "yes" ? "" : f.truckNo }, key.headers),
-    onSuccess: () => { setF(blank); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
+      { ...f, movement: tab, vehicleId: f.registered === "yes" ? f.vehicleId : "", truckNo: f.registered === "no" ? f.truckNo : "", wagons: f.wagons.filter((w) => n3(w.quantity) > 0) }, key.headers),
+    onSuccess: () => { dr.reset(); key.reset(); refresh(); }, onError: (e) => toast.error(errorMessage(e)),
   });
   const act = useMutation({ mutationFn: ({ id, path }: { id: string; path: string }) => call(`jobs/${j.id}/challans/${id}${path}`, "POST"),
     onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
-  const transporters = (d?.transporters ?? []).filter((t) => t.active);
-  const warehouses = (d?.sites ?? []).filter((s) => s.kind === "warehouse" && s.active);
-  const godowns = (d?.sites ?? []).filter((s) => s.kind === "godown" && s.active && s.parentId && s.parentId === f.warehouseId);
-  const vehicles = (d?.vehicles ?? []).filter((v) => v.active);
-  const gangs = (d?.gangs ?? []).filter((g) => g.active);
+  const vehicles = (d?.vehicles ?? []).filter((v) => v.active || v.id === f.vehicleId);
+  const gangs = (d?.gangs ?? []).filter((g) => g.active || g.id === f.gangId);
   const rows = all.filter((c) => c.movement === tab);
   const rack = tab === "rack";
   const unit = rackUnit(j) || "Unit";
   const lt = useListTools(rows, [
-    { key: "product", label: "Product", options: productOptions(j) },
-    { key: "tr", label: "Transporter", options: transporters.map((t) => ({ value: t.id, label: t.name })) },
-    { key: "wh", label: "Warehouse", options: warehouses.map((w) => ({ value: w.id, label: w.name })) },
-    { key: "gd", label: "Godown", options: (d?.sites ?? []).filter((s) => s.kind === "godown").map((s) => ({ value: s.id, label: s.name })) },
-    { key: "gang", label: "Labour Method", options: gangs.map((g) => ({ value: g.id, label: `${g.name} (${g.gangType})` })) },
+    { key: "product", label: "Product", all: "All Products", options: seen(rows, (r) => [r.productId, r.product]) },
+    { key: "tr", label: "Transporter", all: "All Transporters", options: seen(rows, (r) => [r.transporterId, r.transporter]) },
+    { key: "wh", label: "Warehouse", all: "All Warehouses", options: seen(rows, (r) => [r.warehouseId, r.warehouse]) },
+    { key: "gd", label: "Godown", all: "All Godowns", options: seen(rows, (r) => [r.godownId, r.godown]) },
+    { key: "gang", label: "Labour Method", all: "All Methods", options: seen(rows, (r) => [r.gangId, r.gang]) },
   ], (r, k, v) => (k === "product" ? r.productId === v : k === "tr" ? r.transporterId === v : k === "wh" ? r.warehouseId === v : k === "gd" ? r.godownId === v : r.gangId === v),
   (r) => [r.challanNo, r.manualNo, r.product, r.truckNo, r.transporter, r.warehouse, r.godown, r.gang, r.whParty, r.consignee, r.consignor, r.remarks].join(" "));
   const active = lt.shown.filter((r) => r.status === "active");
   const sum = (k: "quantity" | "altQuantity" | "shortage" | "excess" | "total") => fmt3(active.reduce((a, r) => a + n3(r[k]), 0));
-  const cols = (withParties: boolean) => ["SNO", "Movement", "Delivery No.", "Manual No.", "Product Name", `Qty (${unit})`, "Qty (MT)", "Vehicle No", "Transporter", "Warehouse", "Godown", "Shortage", "Excess", "Total Qty",
-    "Meth Name", ...(withParties ? ["Warehousing Party", "Consignee Name", "Consignor Name"] : []), "Matched", "Remarks", "Status"];
+  const cols = (withParties: boolean) => ["SNO", "Movement", "Delivery No.", "Manual No.", "Product Name", `Qty (${unit})`, "Qty (MT)", "Vehicle No.", "Transporter", "Warehouse", "Godown", "Shortage", "Excess", "Total Qty",
+    "Labour Method", ...(withParties ? ["Warehousing Party", "Consignee Name", "Consignor Name"] : []), "Matched", "Remarks", "Status"];
   const cells = (withParties: boolean) => (r: Challan, i: number) => [i + 1, r.movement === "local" ? "Local Movement" : "Rack Movement", r.challanNo, r.manualNo, r.product, r.quantity, r.altQuantity, r.truckNo, r.transporter,
-    r.warehouse, r.godown, r.shortage, r.excess, r.total, r.gang, ...(withParties ? [r.whParty, r.consignee, r.consignor] : []), r.matched, r.remarks, r.status];
-  const pick = (id: string, label: string, value: string, set: (v: string) => void, opts: { id: string; name: string }[], err?: string, ph?: string, disabled?: boolean) => (
-    <Field label={label} htmlFor={id} error={err}><Select id={id} value={value} disabled={disabled} onChange={(e) => set(e.target.value)}><option value="">{ph ?? `Select ${label.toLowerCase()}`}</option>{opts.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</Select></Field>
+    r.warehouse, r.godown, r.shortage, r.excess, r.total, r.gang, ...(withParties ? [r.whParty, r.consignee, r.consignor] : []), r.matched, r.remarks, r.status === "active" ? "Active" : "Cancelled"];
+  const sel = (id: string, label: string, ph: string, value: string, set: (v: string) => void, opts: { value: string; label: string }[], err?: string, disabled = false, empty?: string) => (
+    <Field label={label} htmlFor={id} error={err}><Select id={id} value={value} disabled={disabled} onChange={(e) => set(e.target.value)}>
+      <option value="">{disabled ? ph : opts.length ? ph : empty ?? ph}</option>{opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></Field>
   );
-  const inp = (k: "manualNo" | "quantity" | "shortage" | "excess" | "remarks" | "truckNo", label: string, ph = "0.000") => (
-    <Field label={label} htmlFor={`ch-${k}`} error={fe[k]}><Input id={`ch-${k}`} placeholder={ph} value={f[k]} onChange={(e) => setF({ ...f, [k]: k === "truckNo" ? e.target.value.toUpperCase() : e.target.value })} /></Field>
-  );
-  const switchTab = (k: "local" | "rack") => { if (JSON.stringify(f) === JSON.stringify(blank) || confirmDiscard()) { setTab(k); setF(blank); } };
+  const switchTab = (k: "local" | "rack") => { if (!dr.dirty || confirmDiscard()) { setTab(k); dr.reset(); } };
+  const matchWhy = !f.productId ? "Select the product." : !(n3(f.quantity) > 0) ? "Give a quantity above 0." : undefined;
+  const why = matchWhy ?? (!f.transporterId ? "Select the transporter." : !f.warehouseId ? "Select the warehouse." : !f.godownId ? "Select the godown." : n3(f.quantity) > max + 1e-9 ? `At most ${fmt3(max)} ${unitOf(j, f.productId)} can move here.`
+    : f.registered === "" ? "Choose whether the vehicle is registered." : f.registered === "yes" && !f.vehicleId ? "Select the truck." : f.registered === "no" && !f.truckNo.trim() ? "Enter the vehicle no."
+    : rack && (!f.whPartyId || !f.consigneeId || !f.consignorId) ? "Select the three parties." : undefined);
   const t = j.rack?.totals;
   return (
     <div className="space-y-3">
-      <div className="flex gap-1 border-b" role="tablist">
+      <div className="flex gap-1 border-b" role="tablist" aria-label="Movement">
         {([["local", "Local Movement"], ["rack", "Rack Movement"]] as const).map(([k, label]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} className={`rounded-t-md px-4 py-2 text-sm ${tab === k ? "border border-b-card bg-card font-medium" : "text-muted-foreground"}`}
             onClick={() => switchTab(k)}>{label}</button>
         ))}
       </div>
       {edit && (
-        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {rack && (<>
-            <PartyPick id="ch-wh-party" label="Warehousing Party Selection" role="warehousing" value={f.whPartyId} onChange={(v) => setF({ ...f, whPartyId: v })} parties={parties} error={fe.whPartyId} />
-            <PartyPick id="ch-consignee" label="Consignee Name / Bill to Party Name" role="consignee" value={f.consigneeId} onChange={(v) => setF({ ...f, consigneeId: v })} parties={parties} error={fe.consigneeId} />
-            <PartyPick id="ch-consignor" label="Consignor / Ship to Party Name" role="consignor" value={f.consignorId} onChange={(v) => setF({ ...f, consignorId: v })} parties={parties} error={fe.consignorId} />
-            <div />
+            <PartyPick id="ch-wh-party" role="warehousing" value={f.whPartyId} onChange={(v) => setF({ ...f, whPartyId: v })} parties={parties} error={fe.whPartyId} />
+            <PartyPick id="ch-consignee" role="consignee" value={f.consigneeId} onChange={(v) => setF({ ...f, consigneeId: v })} parties={parties} error={fe.consigneeId} />
+            <PartyPick id="ch-consignor" role="consignor" value={f.consignorId} onChange={(v) => setF({ ...f, consignorId: v })} parties={parties} error={fe.consignorId} />
+            <div className="hidden lg:block" />
           </>)}
           <Field label="Delivery CH. No." htmlFor="ch-no"><Input id="ch-no" value={f.id ? all.find((c) => c.id === f.id)?.challanNo ?? "" : nextNo(tab)} disabled readOnly /></Field>
-          {inp("manualNo", "Manual Challan No.", f.id ? "" : nextNo(tab))}
-          <Field label="Product" htmlFor="ch-productId" error={fe.productId}>
-            <Select id="ch-productId" value={f.productId} onChange={(e) => setF({ ...f, productId: e.target.value, wagons: [] })}>
-              <option value="">Select product</option>{productOptions(j).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </Select>
+          <Field label="Manual Challan No." htmlFor="ch-manualNo" error={fe.manualNo}><Input id="ch-manualNo" placeholder={f.id ? "" : nextNo(tab)} value={f.manualNo} onChange={(e) => setF({ ...f, manualNo: e.target.value })} /></Field>
+          {sel("ch-productId", "Product", "Select Product", f.productId, (v) => setF({ ...f, productId: v }), productOptions(j, false, netBy), fe.productId)}
+          <Field label={`Quantity (${unitOf(j, f.productId) || "Unit"})`} htmlFor="ch-quantity" error={fe.quantity}>
+            <Num id="ch-quantity" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} aria-describedby="ch-max" />
+            <span id="ch-max" className="mt-1 block text-xs text-muted-foreground" data-max>{f.productId ? `Max ${fmt3(max)} ${unitOf(j, f.productId)}` : "Max shows after the product"}</span>
           </Field>
-          {inp("quantity", `Quantity (${unitOf(j, f.productId) || "Unit"})`)}
-          <Field label="Quantity (A. Unit, MT)" htmlFor="ch-alt"><Input id="ch-alt" value={altOf(j, f.productId, f.quantity)} disabled readOnly /></Field>
+          <Field label="Quantity (A. Unit, MT)" htmlFor="ch-alt"><Input id="ch-alt" className="tabular-nums" value={altOf(j, f.productId, f.quantity)} disabled readOnly /></Field>
           <Field label="Registered Vehicle" htmlFor="ch-reg">
-            <Select id="ch-reg" value={f.registered} onChange={(e) => setF({ ...f, registered: e.target.value })}><option value="yes">Yes</option><option value="no">No</option></Select>
+            <Select id="ch-reg" value={f.registered} onChange={(e) => setF({ ...f, registered: e.target.value as ChallanForm["registered"], vehicleId: "", truckNo: "" })}><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></Select>
           </Field>
-          {f.registered === "yes"
-            ? pick("ch-vehicleId", "Vehicle No / Truck Code", f.vehicleId, (v) => setF({ ...f, vehicleId: v }), vehicles.map((v) => ({ id: v.id, name: v.vehicleNo })), fe.vehicleId ?? fe.truckNo, "Select truck")
-            : inp("truckNo", "Vehicle No / Truck Code", "Enter truck no")}
-          {pick("ch-transporterId", "Transporter Name", f.transporterId, (v) => setF({ ...f, transporterId: v }), transporters, fe.transporterId)}
-          {pick("ch-warehouseId", "Warehouse Name", f.warehouseId, (v) => setF({ ...f, warehouseId: v, godownId: "" }), warehouses, fe.warehouseId)}
-          {pick("ch-godownId", "Godown Name", f.godownId, (v) => setF({ ...f, godownId: v }), godowns, fe.godownId,
-            f.transporterId && f.warehouseId ? "Select godown" : "Select transporter and warehouse first", !f.transporterId || !f.warehouseId)}
-          {inp("shortage", "Shortage")}
-          {inp("excess", "Excess")}
-          <Field label="Total Quantity" htmlFor="ch-total"><Input id="ch-total" value={totalOf(f.quantity, f.shortage, f.excess)} disabled readOnly /></Field>
-          {pick("ch-gangId", "Unloading Labour Meth Name", f.gangId, (v) => setF({ ...f, gangId: v }), gangs.map((g) => ({ id: g.id, name: `${g.name} (${g.gangType})` })), fe.gangId, "Select labour meth")}
-          <Field label="Transfer" htmlFor="ch-match" error={fe.wagons ?? Object.entries(fe).find(([k]) => k.startsWith("wagons."))?.[1]}>
-            <Button id="ch-match" size="sm" variant="outline" disabled={!f.productId || !f.quantity} onClick={() => setMatching(true)}>
-              Match{f.wagons.length ? ` (${fmt3(f.wagons.reduce((a, w) => a + n3(w.quantity), 0))})` : ""}</Button>
+          {f.registered === "no"
+            ? <Field label="Vehicle No / Truck Code" htmlFor="ch-truckNo" error={fe.truckNo}><Input id="ch-truckNo" placeholder="Enter Vehicle No / Truck Code" value={f.truckNo} onChange={(e) => setF({ ...f, truckNo: e.target.value.toUpperCase() })} /></Field>
+            : sel("ch-vehicleId", "Vehicle No / Truck Code", f.registered === "yes" ? "Select Truck" : "Choose Registered Vehicle first", f.vehicleId, (v) => setF({ ...f, vehicleId: v }), vehicles.map((v) => ({ value: v.id, label: v.vehicleNo })), fe.vehicleId ?? fe.truckNo, f.registered !== "yes")}
+          {sel("ch-transporterId", "Transporter Name", "Select Transporter", f.transporterId, (v) => setF({ ...f, transporterId: v }), transporters, fe.transporterId, false, "No Distribution on this rack yet")}
+          {sel("ch-warehouseId", "Warehouse Name", "Select Warehouse", f.warehouseId, (v) => setF({ ...f, warehouseId: v }), warehouses, fe.warehouseId)}
+          {sel("ch-godownId", "Godown Name", f.transporterId && f.warehouseId ? (f.productId ? "Select Godown" : "Select the product first") : "Select Transporter and Warehouse First", f.godownId, (v) => setF({ ...f, godownId: v }),
+            godowns.map((a) => ({ value: a.godownId, label: `${a.godown} (left ${fmt3(roomOf(a))})` })), fe.godownId, !f.transporterId || !f.warehouseId || !f.productId, "No results found: no godown of this split has room left")}
+          <Field label="Shortage" htmlFor="ch-shortage" error={fe.shortage}><Num id="ch-shortage" value={f.shortage} onChange={(e) => setF({ ...f, shortage: e.target.value })} /></Field>
+          <Field label="Excess" htmlFor="ch-excess" error={fe.excess}><Num id="ch-excess" value={f.excess} onChange={(e) => setF({ ...f, excess: e.target.value })} /></Field>
+          <Field label="Total Quantity" htmlFor="ch-total"><Input id="ch-total" className="tabular-nums" value={totalOf(f.quantity, f.shortage, f.excess)} disabled readOnly /></Field>
+          {sel("ch-gangId", "Unloading Labour Method", "Select Labour Method", f.gangId, (v) => setF({ ...f, gangId: v }), gangs.map((g) => ({ value: g.id, label: `${g.name} (${g.gangType})` })), fe.gangId)}
+          <Field label="Wagon Match" htmlFor="ch-match" error={fe.wagons ?? Object.entries(fe).find(([k]) => k.startsWith("wagons."))?.[1]}>
+            <Button id="ch-match" size="sm" variant="outline" disabled={!!matchWhy} title={matchWhy} onClick={() => setMatching(true)}>
+              Wagon Match{f.wagons.some((w) => n3(w.quantity) > 0) ? ` (${fmt3(f.wagons.reduce((a, w) => a + n3(w.quantity), 0))})` : ""}</Button>
           </Field>
-          {inp("remarks", "Remarks", "Enter remarks")}
-          <div className="flex gap-2 lg:col-start-4"><Button size="sm" variant="outline" onClick={() => setF(blank)}>Clear</Button><Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>{f.id ? "Update" : "Add"}</Button></div>
+          <Field label="Remarks" htmlFor="ch-remarks" error={fe.remarks}><Input id="ch-remarks" placeholder="Enter Remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></Field>
+          <EntryActions className="pt-5 lg:col-span-2" editing={dr.editing} onClear={dr.clear} onCancel={() => dr.load(blankChallan())} onSave={() => save.mutate()} saving={save.isPending} why={why} />
         </div>
       )}
-      <MatchDialog open={matching} onClose={() => setMatching(false)} job={j} productId={f.productId} challanId={f.id} quantity={f.quantity} rows={f.wagons} setRows={(w) => setF({ ...f, wagons: w })} />
+      <MatchEditor open={matching} onClose={() => setMatching(false)} job={j} productId={f.productId} challanId={f.id} quantity={f.quantity} rows={f.wagons} setRows={(w) => setF({ ...f, wagons: w })} />
+      <MatchViewer challan={viewing} job={j} onClose={() => setViewing(null)} />
       {lt.bar(`delivery-challan-${tab}`, cols(rack), cells(rack),
         <Button size="sm" variant="destructive" title="Excel workbook of Local and Rack Movement together"
           onClick={() => downloadFile(`/c/${companyId}/handling/jobs/${j.id}/challans/export?format=xlsx`, j.branchId).catch((e) => toast.error(errorMessage(e)))}>Export Local + Rack</Button>)}
       <div className="overflow-x-auto">
         <Table>
-          <THead><tr><TH>SNO</TH><TH>Delivery No.</TH><TH>Manual No.</TH><TH>Product Name</TH><TH>Qty ({unit})</TH><TH>Qty (MT)</TH><TH>Vehicle No</TH><TH>Transporter</TH><TH>Warehouse</TH><TH>Godown</TH>
-            <TH>Shortage</TH><TH>Excess</TH><TH>Total Qty</TH><TH>Meth Name</TH>{rack && <><TH>Warehousing Party</TH><TH>Consignee Name</TH><TH>Consignor Name</TH></>}<TH>Matched</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
+          <THead><tr><TH>SNO</TH><TH>Delivery No.</TH><TH>Manual No.</TH><TH>Product Name</TH><TH>Qty ({unit})</TH><TH>Qty (A. Unit, MT)</TH><TH>Vehicle No.</TH><TH>Transporter</TH><TH>Warehouse</TH><TH>Godown</TH>
+            <TH>Shortage</TH><TH>Excess</TH><TH>Total Qty</TH><TH>Labour Method</TH>{rack && <><TH>Warehousing Party</TH><TH>Consignee Name</TH><TH>Consignor Name</TH></>}<TH>Matched</TH><TH>Remarks</TH>{edit && <TH className="sticky right-0 bg-card text-right">Action</TH>}</tr></THead>
           <tbody>
             {lt.shown.length === 0 ? <TR><TD colSpan={rack ? 20 : 17} className="text-muted-foreground">No challan yet.</TD></TR> : lt.shown.map((r, i) => (
-              <TR key={r.id} data-challan={r.challanNo} className={r.status === "cancelled" ? "bg-warning/15" : ""}>
+              <TR key={r.id} data-challan={r.challanNo} className={r.status === "cancelled" ? "bg-warning/15" : editRow(f.id === r.id)} aria-selected={f.id === r.id}>
                 <TD>{i + 1}</TD><TD>{r.challanNo}</TD><TD>{r.manualNo}</TD><TD>{r.product}</TD><TD className="tabular-nums">{fmt3(n3(r.quantity))}</TD><TD className="tabular-nums">{dash(r.altQuantity)}</TD><TD>{r.truckNo}</TD>
                 <TD>{r.transporter}</TD><TD>{r.warehouse}</TD><TD>{r.godown}</TD><TD className="tabular-nums">{dash(r.shortage)}</TD><TD className="tabular-nums">{dash(r.excess)}</TD><TD className="tabular-nums">{fmt3(n3(r.total))}</TD>
                 <TD>{r.gang ?? ""}</TD>{rack && <><TD>{r.whParty ?? ""}</TD><TD>{r.consignee ?? ""}</TD><TD>{r.consignor ?? ""}</TD></>}
                 <TD className={`tabular-nums ${r.status === "active" && r.matched !== r.quantity ? "text-destructive" : ""}`}>{fmt3(n3(r.matched))}</TD>
                 <TD>{r.status === "cancelled" ? <Badge tone="outline">Cancelled</Badge> : null} {r.remarks ?? ""}</TD>
-                {edit && <TD className="sticky right-0 bg-card"><RowActions extra={<>
+                {edit && <TD className="sticky right-0 bg-card"><RowActions editing={f.id === r.id} extra={<>
+                  <Button size="icon-sm" variant="ghost" aria-label={`View Wagon Match of ${r.challanNo}`} title="View Wagon Match" onClick={() => setViewing(r)}><ArrowUpRight /></Button>
                   {r.status === "active"
-                    ? <Button size="sm" variant="destructive" aria-label={`Cancel ${r.challanNo}`} onClick={() => act.mutate({ id: r.id, path: "/cancel" })}>Cancel</Button>
+                    ? <Button size="sm" variant="destructive" aria-label={`Cancel ${r.challanNo}`} onClick={() => { if (window.confirm(`Cancel challan ${r.challanNo}? It stays in the register under its number and counts for nothing.`)) act.mutate({ id: r.id, path: "/cancel" }); }}>Cancel</Button>
                     : <Button size="sm" aria-label={`Activate ${r.challanNo}`} onClick={() => act.mutate({ id: r.id, path: "/activate" })}>Activate</Button>}
-                  {r.status === "active" && <Button size="sm" variant="outline" aria-label={`Match ${r.challanNo}`} onClick={() => { setF(fromChallan(r)); setMatching(true); }}>Match</Button>}
-                </>} onEdit={r.status === "active" ? () => setF(fromChallan(r)) : undefined} /></TD>}
+                </>} onEdit={r.status === "active" ? () => dr.load(fromChallan(r)) : undefined} /></TD>}
               </TR>
             ))}
             {active.length > 0 && <TR className="font-medium" data-challan-total><TD /><TD /><TD /><TD>{rack ? "Rack Movement" : "Local Movement"} Total</TD><TD className="tabular-nums">{sum("quantity")}</TD><TD className="tabular-nums">{sum("altQuantity")}</TD><TD /><TD /><TD /><TD />
@@ -1834,11 +2069,11 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   );
 }
 
-function fromChallan(r: Challan) {
-  return { id: r.id, version: r.version, manualNo: r.manualNo, productId: r.productId, quantity: fmt3(n3(r.quantity)), registered: r.vehicleId ? "yes" : "no", vehicleId: r.vehicleId ?? "",
-    truckNo: r.vehicleId ? "" : r.truckNo, transporterId: r.transporterId, warehouseId: r.warehouseId, godownId: r.godownId, shortage: fmt3(n3(r.shortage)), excess: fmt3(n3(r.excess)),
+function fromChallan(r: Challan): ChallanForm {
+  return { id: r.id, version: r.version, manualNo: r.manualNo, productId: r.productId, quantity: fmt3n(r.quantity), registered: r.vehicleId ? "yes" : "no", vehicleId: r.vehicleId ?? "",
+    truckNo: r.vehicleId ? "" : r.truckNo, transporterId: r.transporterId, warehouseId: r.warehouseId, godownId: r.godownId, shortage: fmt3n(r.shortage), excess: fmt3n(r.excess),
     gangId: r.gangId ?? "", remarks: r.remarks ?? "", whPartyId: r.whPartyId ?? "", consigneeId: r.consigneeId ?? "", consignorId: r.consignorId ?? "",
-    wagons: r.wagons.map((w) => ({ wagonId: w.wagonId, quantity: fmt3(n3(w.quantity)) })) };
+    wagons: r.wagons.map((w) => ({ wagonId: w.wagonId, quantity: fmt3n(w.quantity) })) };
 }
 
 // Demurrage and wharfage paid to the railway for a rake, at the circular's rate: a bill to the railway's ledger.
