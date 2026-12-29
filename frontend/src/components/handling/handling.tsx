@@ -99,7 +99,10 @@ type Challan = { id: string; movement: "local" | "rack"; challanNo: string; manu
   consigneeId: string | null; consignee: string | null; consignorId: string | null; consignor: string | null; status: "active" | "cancelled"; version: number;
   wagons: { wagonId: string; wagonNo: string; quantity: string }[]; matched: string };
 type Allocation = { productId: string; transporterId: string; transporter: string; warehouseId: string; warehouse: string; godownId: string; godown: string; allocated: string; moved: string };
-type Party = { id: string; name: string; address: string | null; gstin: string | null; warehousing: boolean; consignee: boolean; consignor: boolean; active: boolean };
+type Party = { id: string; name: string; address: string | null; gstin: string | null; warehousing: boolean; consignee: boolean; consignor: boolean; active: boolean;
+  // From the group Party master when the H&T party is linked to one (contact and PAN only with its view right).
+  partyId?: string | null; code?: string | null; pan?: string | null; mobile?: string | null; email?: string | null;
+  stateId?: string | null; state?: string | null; districtId?: string | null; district?: string | null; blockId?: string | null; block?: string | null; pin?: string | null };
 type Tile = "admin" | "wagon" | "distribution" | "challan";
 
 const KIND: Record<string, string> = { rake_point: "Rake point", warehouse: "Warehouse", godown: "Godown" };
@@ -216,24 +219,43 @@ function QuickForm({ id, fields, button, submit, onDone, extra }: {
 // A master switched off stays on old records but cannot be chosen for new work.
 const LOOKUP: Record<string, string> = { rake_type: "Rack type", demurrage_type: "Demurrage type", admin_charge: "Admin charge particular" };
 
-/** The vendor's parties a Rack Movement challan names: warehousing party, consignee (bill to), consignor (ship to). */
+/** The vendor's parties a Rack Movement challan names: warehousing party, consignee (bill to), consignor (ship to).
+ * Each may point to an approved Party of the group's Party master, from which the pickers read its code, PAN,
+ * mobile, email and place; the link needs the Party master's view right. */
 function PartiesCard({ edit, change }: { edit: boolean; change: boolean }) {
+  const { companyId, perms } = useCompany();
   const q = useHandling<{ parties: Party[] }>("parties");
   const { call, refresh } = useHandlingCall();
+  const mayLink = can(perms, "master.party", "VIEW");
+  const masters = useQuery({
+    queryKey: ["handling", companyId, "party-masters"], enabled: mayLink && (edit || change),
+    queryFn: () => api<{ parties: { id: string; code: string; legalName: string }[] }>(`/c/${companyId}/masters/parties?approval=approved&pageSize=500`),
+  });
+  const options = (masters.data?.parties ?? []).map((m) => ({ value: m.id, label: `${m.code} · ${m.legalName}` }));
+  const link = useMutation({ mutationFn: ({ id, partyId }: { id: string; partyId: string }) => call(`parties/${id}/master`, "PUT", { partyId }),
+    onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const yesNo = [{ value: "no", label: "No" }, { value: "yes", label: "Yes" }];
   const roles = (p: Party) => [p.warehousing && "Warehousing party", p.consignee && "Consignee", p.consignor && "Consignor"].filter(Boolean).join(", ");
   return (
     <Card className="p-3" id="parties" data-master="parties">
       <h2 className="mb-2 font-medium">Parties for Rack Movement</h2>
       {(q.data?.parties ?? []).length === 0 ? <p className="text-sm text-muted-foreground">None yet.</p> : (q.data?.parties ?? []).map((p) => (
-        <div key={p.id} className="text-sm" data-party-master={p.name}>{p.name} · {roles(p)}{p.gstin ? ` · ${p.gstin}` : ""}<ActiveToggle kind="parties" id={p.id} active={p.active} edit={change} /></div>
+        <div key={p.id} className="flex flex-wrap items-center gap-2 text-sm" data-party-master={p.name}>
+          <span>{p.name} · {roles(p)}{p.gstin ? ` · ${p.gstin}` : ""}{p.code ? ` · Party master ${p.code}` : " · not linked to the Party master"}
+            {p.district ? ` · ${[p.block, p.district, p.state].filter(Boolean).join(", ")}` : ""}</span>
+          {change && mayLink && <Select aria-label={`Party master of ${p.name}`} className="h-8 w-60" value={p.partyId ?? ""} onChange={(e) => link.mutate({ id: p.id, partyId: e.target.value })}>
+            <option value="">Not linked</option>{options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select>}
+          <ActiveToggle kind="parties" id={p.id} active={p.active} edit={change} />
+        </div>
       ))}
       {edit && <QuickForm id="hs-party" button="Add party" submit={(b) => call("parties", "POST", b)} onDone={refresh} fields={[
         { name: "name", label: "Name" }, { name: "address", label: "Address" }, { name: "gstin", label: "GSTIN", upper: true },
         { name: "warehousing", label: "Warehousing party", type: "select", bool: true, options: yesNo },
         { name: "consignee", label: "Consignee (bill to)", type: "select", bool: true, options: yesNo },
         { name: "consignor", label: "Consignor (ship to)", type: "select", bool: true, options: yesNo },
+        ...(mayLink ? [{ name: "partyId", label: "Party master (approved)", type: "select" as const, options }] : []),
       ]} />}
+      {(edit || change) && !mayLink && <p className="mt-2 text-xs text-muted-foreground">Linking a party to the Party master needs the right to view the Party master.</p>}
     </Card>
   );
 }
@@ -1756,29 +1778,59 @@ function DistributionPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup
 // ---------- Delivery Challan: party pickers ----------
 
 type Role = "warehousing" | "consignee" | "consignor";
-// Each picker's own layout (Rajan's reference). Only fields DUET's party master holds are shown; the
-// reference's other columns and filters are listed in the handoff as missing mappings.
-const PARTY_VIEW: Record<Role, { title: string; type: string; cols: ("code" | "name" | "address" | "pan" | "gstin" | "status")[]; head: Record<string, string> }> = {
-  warehousing: { title: "Warehousing Party", type: "Warehouse Party", cols: ["name", "address", "pan", "status"], head: { name: "Party Name", address: "Address", pan: "PAN No", status: "Status" } },
-  consignee: { title: "Consignee (Bill To)", type: "Registered Firm", cols: ["name", "gstin", "status"], head: { name: "Company Name", gstin: "GSTIN", status: "Status" } },
-  consignor: { title: "Consignor (Ship To)", type: "Distribution Party", cols: ["name", "address", "status"], head: { name: "Party Name", address: "Address", status: "Status" } },
+type PartyCol = "code" | "name" | "address" | "pan" | "mobile" | "email" | "state" | "district" | "block" | "pin" | "status";
+type GeoFilter = "state" | "district" | "block";
+// Each picker's own layout (Rajan's Rack Receive brief). Code, PAN, mobile, email, State, District, Block and
+// PIN come from the group Party master the H&T party is linked to. The brief's other columns and filters have
+// no source in DUET yet; each picker names them (missing) and the handoff lists the mapping they need.
+const PARTY_VIEW: Record<Role, { title: string; type: string; cols: PartyCol[]; head: Partial<Record<PartyCol, string>>; geo: GeoFilter[]; missing: string[]; missingFilters: string[] }> = {
+  warehousing: { title: "Warehousing Party", type: "Warehouse Party", cols: ["code", "name", "address", "pan", "mobile", "district", "block", "pin"],
+    head: { code: "Party Code", name: "Party Name", address: "Address", pan: "Pan No", mobile: "Mobile No", district: "District", block: "Block", pin: "Pin Code" },
+    geo: ["state", "district", "block"], missing: ["Under FO Area", "Retailer Id", "Wholesaler Id"], missingFilters: ["FO Area"] },
+  consignee: { title: "Consignee (Bill To)", type: "Registered Firm", cols: ["code", "name", "email", "mobile", "state", "district", "status"],
+    head: { code: "Company Code", name: "Company Name", email: "Email", mobile: "Mobile No", state: "State", district: "District", status: "Status" },
+    geo: [], missing: [], missingFilters: [] },
+  consignor: { title: "Consignor (Ship To)", type: "Distribution Party", cols: ["code", "name", "state", "district", "address", "status"],
+    head: { code: "Party Code", name: "Party Name", state: "State", district: "District", address: "Address", status: "Status" },
+    geo: ["state", "district", "block"], missing: ["Registered In Firm", "Agency Class", "Agency Nature", "Retail Licence No", "Wholesale Licence No"], missingFilters: ["Registered Firm"] },
 };
-const panOf = (gstin: string | null) => (gstin && gstin.length >= 12 ? gstin.slice(2, 12) : "");
+const GEO_LABEL: Record<GeoFilter, string> = { state: "State", district: "District", block: "Block" };
 
-function PartyPick({ id, role, value, onChange, parties, error }: { id: string; role: Role; value: string; onChange: (v: string) => void; parties: Party[]; error?: string }) {
+function PartyPick({ id, role, value, onChange, parties, error, contactsShown = true }: {
+  id: string; role: Role; value: string; onChange: (v: string) => void; parties: Party[]; error?: string; contactsShown?: boolean;
+}) {
   const v = PARTY_VIEW[role];
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [state, setState] = useState<"active" | "closed">("active");
+  const [geo, setGeo] = useState<Record<GeoFilter, string>>({ state: "", district: "", block: "" });
   const [size, setSize] = useState(5);
   const [page, setPage] = useState(0);
   const [asc, setAsc] = useState(true);
-  const list = parties.filter((p) => p[role] && (state === "active") === p.active && (!search || `${p.name} ${p.address ?? ""} ${p.gstin ?? ""}`.toLowerCase().includes(search.toLowerCase())))
+  const inRole = parties.filter((p) => p[role]);
+  // State > District > Block from the parties' own places: a child list follows its parent, and changing a
+  // parent clears a child that no longer fits.
+  const geoOpts = (k: GeoFilter) => seen(inRole.filter((p) => (k === "state" || !geo.state || p.stateId === geo.state) && (k !== "block" || !geo.district || p.districtId === geo.district)),
+    (p) => (k === "state" ? [p.stateId ?? "", p.state ?? ""] : k === "district" ? [p.districtId ?? "", p.district ?? ""] : [p.blockId ?? "", p.block ?? ""])).filter((o) => o.value);
+  const setGeoAt = (k: GeoFilter, val: string) => {
+    const n = { ...geo, [k]: val };
+    if (k === "state" && n.district && !inRole.some((p) => (!n.state || p.stateId === n.state) && p.districtId === n.district)) n.district = "";
+    if (k !== "block" && n.block && !inRole.some((p) => (!n.state || p.stateId === n.state) && (!n.district || p.districtId === n.district) && p.blockId === n.block)) n.block = "";
+    setGeo(n); setPage(0);
+  };
+  const text = (x: Party) => [x.code, x.name, x.address, x.gstin, x.pan, x.mobile, x.email, x.state, x.district, x.block, x.pin].filter(Boolean).join(" ").toLowerCase();
+  const list = inRole.filter((p) => (state === "active") === p.active && (!geo.state || p.stateId === geo.state) && (!geo.district || p.districtId === geo.district) && (!geo.block || p.blockId === geo.block)
+    && (!search || text(p).includes(search.toLowerCase())))
     .sort((a, b) => (asc ? 1 : -1) * a.name.localeCompare(b.name));
   const per = size || list.length || 1, pages = Math.max(1, Math.ceil(list.length / per));
   const p = parties.find((x) => x.id === value);
-  const cell = (x: Party, c: string) => (c === "name" ? x.name : c === "address" ? x.address ?? "" : c === "pan" ? panOf(x.gstin) : c === "gstin" ? x.gstin ?? "" : x.active ? "Active" : "Closed");
+  const hidden = "Needs the right to view the Party master";
+  const cell = (x: Party, c: PartyCol) => {
+    if ((c === "pan" || c === "mobile" || c === "email") && !contactsShown) return <span className="text-muted-foreground" title={hidden}>Hidden</span>;
+    return c === "status" ? (x.active ? "Active" : "Closed") : c === "pan" ? x.pan ?? "" : (x[c] as string | null | undefined) ?? "";
+  };
   const from = list.length ? page * per + 1 : 0, to = Math.min(list.length, page * per + per);
+  const reset = () => { setSearch(""); setState("active"); setGeo({ state: "", district: "", block: "" }); setPage(0); setSize(5); };
   return (
     <div className="space-y-2" data-party={role}>
       <Field label={v.title} htmlFor={id} error={error}>
@@ -1795,7 +1847,19 @@ function PartyPick({ id, role, value, onChange, parties, error }: { id: string; 
           <Field label="Party Type" htmlFor={`${id}-type`}><Select id={`${id}-type`} value={role} disabled><option value={role}>{v.type}</option></Select></Field>
           <Field label="Status" htmlFor={`${id}-state`}><Select id={`${id}-state`} aria-label="Active or closed" value={state} onChange={(e) => { setState(e.target.value as typeof state); setPage(0); }}>
             <option value="active">Active</option><option value="closed">Closed</option></Select></Field>
-          <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setState("active"); setPage(0); setSize(5); }}>Reset</Button>
+          <Button size="sm" variant="secondary" onClick={reset}>Reset</Button>
+          {v.missingFilters.map((m) => (
+            <Field key={m} label={m} htmlFor={`${id}-${m.replace(/\s+/g, "-").toLowerCase()}`}>
+              <Select id={`${id}-${m.replace(/\s+/g, "-").toLowerCase()}`} disabled title={`No ${m} in the party master yet`} data-missing-filter={m}><option value="">Not in master yet</option></Select>
+            </Field>
+          ))}
+          {v.geo.map((k) => (
+            <Field key={k} label={GEO_LABEL[k]} htmlFor={`${id}-geo-${k}`}>
+              <Select id={`${id}-geo-${k}`} value={geo[k]} onChange={(e) => setGeoAt(k, e.target.value)} data-geo={k}>
+                <option value="">All</option>{geoOpts(k).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Select>
+            </Field>
+          ))}
           <Input aria-label={`Search ${v.title}`} placeholder="Search…" className="w-56" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
           <Field label="Show" htmlFor={`${id}-show`}><Select id={`${id}-show`} value={String(size)} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}>
             {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n}</option>)}<option value="0">All</option></Select></Field>
@@ -1803,24 +1867,93 @@ function PartyPick({ id, role, value, onChange, parties, error }: { id: string; 
         <div className="overflow-x-auto">
           <Table>
             <THead><tr>{v.cols.map((c) => <TH key={c}>{c === "name"
-              ? <button type="button" className="inline-flex items-center gap-1" onClick={() => setAsc(!asc)} aria-label={`Sort by ${v.head[c]}`}>{v.head[c]}<ChevronDown className={`size-3 ${asc ? "" : "rotate-180"}`} /></button> : v.head[c]}</TH>)}<TH className="text-right">Action</TH></tr></THead>
+              ? <button type="button" className="inline-flex items-center gap-1" onClick={() => setAsc(!asc)} aria-label={`Sort by ${v.head[c]}`}>{v.head[c]}<ChevronDown className={`size-3 ${asc ? "" : "rotate-180"}`} /></button> : v.head[c]}</TH>)}
+              <TH className="sticky right-0 bg-card text-right">Action</TH></tr></THead>
             <tbody>
-              {list.length === 0 ? <TR><TD colSpan={v.cols.length + 1} className="text-muted-foreground">No {state} party kept for this role. Add one in H&amp;T masters, Parties.</TD></TR>
+              {list.length === 0 ? <TR><TD colSpan={v.cols.length + 1} className="text-muted-foreground">No {state} party kept for this role{geo.state || geo.district || geo.block ? " in this place" : ""}. Add one in H&amp;T masters, Parties.</TD></TR>
                 : list.slice(page * per, page * per + per).map((x) => (
-                  <TR key={x.id} data-party-row={x.name}>{v.cols.map((c) => <TD key={c}>{cell(x, c)}</TD>)}
-                    <TD className="text-right"><Button size="sm" disabled={!x.active} title={x.active ? undefined : "A closed party can be viewed but not chosen for new work."} onClick={() => { onChange(x.id); setOpen(false); }}>Select</Button></TD></TR>
+                  <TR key={x.id} data-party-row={x.name}>{v.cols.map((c) => <TD key={c} data-col={c}>{cell(x, c)}</TD>)}
+                    <TD className="sticky right-0 bg-card text-right"><Button size="sm" disabled={!x.active} title={x.active ? undefined : "A closed party can be viewed but not chosen for new work."} onClick={() => { onChange(x.id); setOpen(false); }}>Select</Button></TD></TR>
                 ))}
             </tbody>
           </Table>
         </div>
-        <div className="flex items-center justify-end gap-2 text-sm">
+        <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <span className="text-muted-foreground" data-party-count>Showing {from} to {to} of {list.length}</span>
           <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
           <span>Page {page + 1} of {pages}</span>
           <Button size="sm" variant="outline" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</Button>
         </div>
+        {(v.missing.length > 0 || v.missingFilters.length > 0) && <p className="text-xs text-muted-foreground" data-party-missing>
+          Not in the party master yet, so not shown: {[...v.missingFilters.map((m) => `${m} filter`), ...v.missing].join(", ")}.</p>}
+        {!contactsShown && <p className="text-xs text-muted-foreground">PAN, mobile and email show to users who may view the Party master.</p>}
       </NestedDialog>
     </div>
+  );
+}
+
+// ---------- Delivery Challan: Truck Master picker ----------
+
+type Truck = Setup["vehicles"][number];
+const KIND_TRUCK: Record<string, string> = { own: "Own", transporter: "Transporter", direct: "Direct supplier", vendor: "Vendor" };
+const truckKey = (s: string) => s.toUpperCase().replace(/[\s-]/g, "");
+
+/** Registered Vehicle = Yes: the rack branch's active trucks from the Truck Master. Type the number (an exact
+ * match picks it) or open the list to search and select. A saved challan's own truck stays shown even if the
+ * master has since closed it. */
+function TruckPick({ id, value, trucks, onChange, error }: { id: string; value: string; trucks: Truck[]; onChange: (v: string) => void; error?: string }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [size, setSize] = useState(5);
+  const [page, setPage] = useState(0);
+  const chosen = trucks.find((t) => t.id === value);
+  const type = (text: string) => {
+    const hit = trucks.find((t) => truckKey(t.vehicleNo) === truckKey(text));
+    if (hit) { onChange(hit.id); setTyped(null); } else { onChange(""); setTyped(text.toUpperCase()); }
+  };
+  const list = trucks.filter((t) => !search || `${t.vehicleNo} ${t.transporter ?? ""} ${t.owner ?? ""} ${t.party ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const per = size || list.length || 1, pages = Math.max(1, Math.ceil(list.length / per));
+  const from = list.length ? page * per + 1 : 0, to = Math.min(list.length, page * per + per);
+  const hint = typed && !chosen ? "Not in the Truck Master of this branch: select one, or choose No to type the number." : undefined;
+  return (
+    <Field label="Vehicle No / Truck Code" htmlFor={id} error={error ?? hint}>
+      <div className="flex gap-2" data-truck-pick>
+        <Input id={id} placeholder="Enter or Select Truck" value={typed ?? chosen?.vehicleNo ?? ""} onChange={(e) => type(e.target.value)} />
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)} aria-label="Select Truck">Select</Button>
+      </div>
+      {chosen && !chosen.active && <span className="mt-1 block text-xs text-muted-foreground">Closed in the Truck Master; kept because this challan saved it.</span>}
+      <NestedDialog open={open} onClose={() => setOpen(false)} title="Select Truck" wide>
+        <div className="flex flex-wrap items-end gap-2">
+          <Input aria-label="Search trucks" placeholder="Search…" className="w-56" value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} />
+          <Button size="sm" variant="secondary" onClick={() => { setSearch(""); setPage(0); setSize(5); }}>Reset</Button>
+          <Field label="Show" htmlFor={`${id}-show`}><Select id={`${id}-show`} value={String(size)} onChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}>
+            {[5, 10, 25, 50].map((n) => <option key={n} value={n}>{n}</option>)}<option value="0">All</option></Select></Field>
+        </div>
+        <div className="overflow-x-auto">
+          <Table>
+            <THead><tr><TH>Truck No</TH><TH>Kind</TH><TH>Transporter / Owner</TH><TH>Capacity (MT)</TH><TH>Papers valid up to</TH><TH className="sticky right-0 bg-card text-right">Action</TH></tr></THead>
+            <tbody>
+              {list.length === 0 ? <TR><TD colSpan={6} className="text-muted-foreground">No active truck of this branch{search ? " matches" : ""}. Add one in H&amp;T masters, Vehicles.</TD></TR>
+                : list.slice(page * per, page * per + per).map((t) => {
+                  const papers = [t.insuranceUpto && `Insurance ${dmy(t.insuranceUpto)}`, t.fitnessUpto && `Fitness ${dmy(t.fitnessUpto)}`, t.permitUpto && `Permit ${dmy(t.permitUpto)}`].filter(Boolean).join(", ");
+                  return (
+                    <TR key={t.id} data-truck-row={t.vehicleNo} aria-selected={t.id === value}><TD>{t.vehicleNo}</TD><TD>{KIND_TRUCK[t.kind] ?? t.kind}</TD><TD>{t.transporter ?? t.owner ?? t.party ?? ""}</TD>
+                      <TD className="tabular-nums">{t.capacity ?? ""}</TD><TD>{papers}</TD>
+                      <TD className="sticky right-0 bg-card text-right"><Button size="sm" onClick={() => { onChange(t.id); setTyped(null); setOpen(false); }}>Select</Button></TD></TR>
+                  );
+                })}
+            </tbody>
+          </Table>
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
+          <span className="text-muted-foreground">Showing {from} to {to} of {list.length}</span>
+          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
+          <span>Page {page + 1} of {pages}</span>
+          <Button size="sm" variant="outline" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>
+      </NestedDialog>
+    </Field>
   );
 }
 
@@ -1910,8 +2043,9 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   const { companyId } = useCompany();
   const { call, refresh } = useRackCall();
   const key = useDraftKey();
-  const partiesQ = useHandling<{ parties: Party[] }>("parties");
+  const partiesQ = useHandling<{ parties: Party[]; contactsShown?: boolean }>("parties");
   const parties = partiesQ.data?.parties ?? [];
+  const contactsShown = partiesQ.data?.contactsShown ?? false;
   const [tab, setTab] = useState<"local" | "rack">("local");
   const dr = useDraft<ChallanForm>(blankChallan());
   const { f } = dr;
@@ -1958,7 +2092,14 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
   const act = useMutation({ mutationFn: ({ id, path }: { id: string; path: string }) => call(`jobs/${j.id}/challans/${id}${path}`, "POST"),
     onSuccess: refresh, onError: (e) => toast.error(errorMessage(e)) });
   const fe = fieldErrors(save.error);
-  const vehicles = (d?.vehicles ?? []).filter((v) => v.active || v.id === f.vehicleId);
+  // The rack branch's active trucks; an edited challan keeps its own saved truck even if since closed.
+  const vehicles = (d?.vehicles ?? []).filter((v) => v.active || (!!self && v.id === self.vehicleId));
+  // Switching Registered Vehicle clears the other mode's input; switching back to the mode a challan was saved
+  // with brings its saved truck back.
+  const setRegistered = (m: ChallanForm["registered"]) => {
+    const saved = self ? fromChallan(self) : null;
+    setF({ ...f, registered: m, vehicleId: saved && saved.registered === m ? saved.vehicleId : "", truckNo: saved && saved.registered === m ? saved.truckNo : "" });
+  };
   const gangs = (d?.gangs ?? []).filter((g) => g.active || g.id === f.gangId);
   const rows = all.filter((c) => c.movement === tab);
   const rack = tab === "rack";
@@ -1998,9 +2139,9 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
       {edit && (
         <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {rack && (<>
-            <PartyPick id="ch-wh-party" role="warehousing" value={f.whPartyId} onChange={(v) => setF({ ...f, whPartyId: v })} parties={parties} error={fe.whPartyId} />
-            <PartyPick id="ch-consignee" role="consignee" value={f.consigneeId} onChange={(v) => setF({ ...f, consigneeId: v })} parties={parties} error={fe.consigneeId} />
-            <PartyPick id="ch-consignor" role="consignor" value={f.consignorId} onChange={(v) => setF({ ...f, consignorId: v })} parties={parties} error={fe.consignorId} />
+            <PartyPick id="ch-wh-party" role="warehousing" value={f.whPartyId} onChange={(v) => setF({ ...f, whPartyId: v })} parties={parties} error={fe.whPartyId} contactsShown={contactsShown} />
+            <PartyPick id="ch-consignee" role="consignee" value={f.consigneeId} onChange={(v) => setF({ ...f, consigneeId: v })} parties={parties} error={fe.consigneeId} contactsShown={contactsShown} />
+            <PartyPick id="ch-consignor" role="consignor" value={f.consignorId} onChange={(v) => setF({ ...f, consignorId: v })} parties={parties} error={fe.consignorId} contactsShown={contactsShown} />
             <div className="hidden lg:block" />
           </>)}
           <Field label="Delivery CH. No." htmlFor="ch-no"><Input id="ch-no" value={f.id ? all.find((c) => c.id === f.id)?.challanNo ?? "" : nextNo(tab)} disabled readOnly /></Field>
@@ -2012,11 +2153,13 @@ function ChallanPopup({ job: j, setup: d, edit }: { job: Job; setup?: Setup; edi
           </Field>
           <Field label="Quantity (A. Unit, MT)" htmlFor="ch-alt"><Input id="ch-alt" className="tabular-nums" value={altOf(j, f.productId, f.quantity)} disabled readOnly /></Field>
           <Field label="Registered Vehicle" htmlFor="ch-reg">
-            <Select id="ch-reg" value={f.registered} onChange={(e) => setF({ ...f, registered: e.target.value as ChallanForm["registered"], vehicleId: "", truckNo: "" })}><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></Select>
+            <Select id="ch-reg" value={f.registered} onChange={(e) => setRegistered(e.target.value as ChallanForm["registered"])}><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></Select>
           </Field>
           {f.registered === "no"
             ? <Field label="Vehicle No / Truck Code" htmlFor="ch-truckNo" error={fe.truckNo}><Input id="ch-truckNo" placeholder="Enter Vehicle No / Truck Code" value={f.truckNo} onChange={(e) => setF({ ...f, truckNo: e.target.value.toUpperCase() })} /></Field>
-            : sel("ch-vehicleId", "Vehicle No / Truck Code", f.registered === "yes" ? "Select Truck" : "Choose Registered Vehicle first", f.vehicleId, (v) => setF({ ...f, vehicleId: v }), vehicles.map((v) => ({ value: v.id, label: v.vehicleNo })), fe.vehicleId ?? fe.truckNo, f.registered !== "yes")}
+            : f.registered === "yes"
+              ? <TruckPick key={f.id || "new"} id="ch-vehicleId" value={f.vehicleId} trucks={vehicles} onChange={(v) => setF({ ...f, vehicleId: v })} error={fe.vehicleId ?? fe.truckNo} />
+              : sel("ch-vehicleId", "Vehicle No / Truck Code", "Choose Registered Vehicle first", "", () => {}, [], fe.vehicleId ?? fe.truckNo, true)}
           {sel("ch-transporterId", "Transporter Name", "Select Transporter", f.transporterId, (v) => setF({ ...f, transporterId: v }), transporters, fe.transporterId, false, "No Distribution on this rack yet")}
           {sel("ch-warehouseId", "Warehouse Name", "Select Warehouse", f.warehouseId, (v) => setF({ ...f, warehouseId: v }), warehouses, fe.warehouseId)}
           {sel("ch-godownId", "Godown Name", f.transporterId && f.warehouseId ? (f.productId ? "Select Godown" : "Select the product first") : "Select Transporter and Warehouse First", f.godownId, (v) => setF({ ...f, godownId: v }),

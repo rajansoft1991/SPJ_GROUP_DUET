@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-758 routes are registered under /api/v1; 21 are in the contract. 65 frontend call sites name a path whose module could not be worked out and are not checked.
+759 routes are registered under /api/v1; 21 are in the contract. 66 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -21,7 +21,7 @@ is a hint, not proof.
 | c/business-modules | 4 | 0 | 2 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
-| c/handling | 79 | 0 | 38 |
+| c/handling | 80 | 0 | 38 |
 | c/hr | 23 | 0 | 19 |
 | c/intercompany | 3 | 0 | 2 |
 | c/inventory | 46 | 0 | 44 |
@@ -242,6 +242,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/handling/other-expenses/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/handling/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | POST | `/c/{companyID}/handling/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
+| PUT | `/c/{companyID}/handling/parties/{partyID}/master` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/railway-charges/{billID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/handling/rake-lookups` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx |
 | GET | `/c/{companyID}/handling/reports/clients` | mfa-ready | company | yes | not yet | none found |
@@ -363,8 +364,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/masters/packing-sizes/units` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx |
 | PUT | `/c/{companyID}/masters/packing-sizes/{entryID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx |
 | GET | `/c/{companyID}/masters/packing-sizes/{entryID}/history` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/masters/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/parties.tsx |
-| POST | `/c/{companyID}/masters/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/masters/parties.tsx |
+| GET | `/c/{companyID}/masters/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx, components/masters/parties.tsx |
+| POST | `/c/{companyID}/masters/parties` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/handling/handling.tsx, components/masters/parties.tsx |
 | GET | `/c/{companyID}/masters/parties/account-review` | mfa-ready | company | yes | not yet | components/masters/catalogue.tsx, components/masters/parties.tsx |
 | PUT | `/c/{companyID}/masters/parties/{partyID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx, components/masters/parties.tsx |
 | GET | `/c/{companyID}/masters/parties/{partyID}/accounts` | mfa-ready | company | yes | not yet | components/masters/parties.tsx |

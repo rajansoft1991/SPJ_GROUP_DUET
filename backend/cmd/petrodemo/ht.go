@@ -425,16 +425,50 @@ func htPlay(ctx context.Context, e env) error {
 		w2 := sup.id(201, "POST", hb+"/jobs/"+j4+"/wagon-entries", map[string]any{"wagonNo": "BCN-SYN-2", "productId": pl, "quantity": "500", "excess": "2", "indirect": "0", "gangId": g2})
 		sup.id(201, "POST", hb+"/jobs/"+j4+"/distributions", map[string]any{"productId": pl, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2",
 			"transporterId": cht, "warehouseId": wh2, "godowns": []map[string]any{{"warehouseId": wh2, "godownId": bzs, "quantity": "600"}, {"warehouseId": wh2, "godownId": rkd, "quantity": "392"}}})
-		pty := func(name, addr string, roles ...string) string {
+		// The group's geography and Party master, which the Rack Movement pickers read for code, PAN,
+		// mobile, email, State, District, Block and PIN (synthetic).
+		ref := base + "/masters/ref"
+		india := adm.id(201, "POST", ref+"/countries", map[string]any{"code": "IN", "name": "India"})
+		jh := adm.id(201, "POST", ref+"/states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": india, "ref": "20"})
+		bih := adm.id(201, "POST", ref+"/states", map[string]any{"code": "BR", "name": "Bihar", "parentId": india, "ref": "10"})
+		plm := adm.id(201, "POST", ref+"/districts", map[string]any{"code": "PLM", "name": "Palamu", "parentId": jh})
+		grw := adm.id(201, "POST", ref+"/districts", map[string]any{"code": "GRW", "name": "Garhwa", "parentId": jh})
+		gya := adm.id(201, "POST", ref+"/districts", map[string]any{"code": "GAYA", "name": "Gaya", "parentId": bih})
+		dtg := adm.id(201, "POST", ref+"/blocks", map[string]any{"code": "DTG", "name": "Daltonganj", "parentId": plm})
+		chp := adm.id(201, "POST", ref+"/blocks", map[string]any{"code": "CHNP", "name": "Chainpur", "parentId": plm})
+		gwb := adm.id(201, "POST", ref+"/blocks", map[string]any{"code": "GRWB", "name": "Garhwa Sadar", "parentId": grw})
+		shg := adm.id(201, "POST", ref+"/blocks", map[string]any{"code": "SHRG", "name": "Sherghati", "parentId": gya})
+		master := func(code, name, pan, line, state, district, block, pin, mobile, email string) string {
+			id := uuid.New()
+			exec(`INSERT INTO parties (id, group_id, code, legal_name, pan, approval_status) VALUES ($1, $2, $3, $4, NULLIF($5, ''), 'approved')`, id, grp, code, name, pan)
+			pb := base + "/masters/parties/" + id.String()
+			adm.id(201, "POST", pb+"/addresses", map[string]any{"purpose": "registered", "line1": line, "area": "urban", "stateId": state, "districtId": district, "blockId": block, "pin": pin})
+			if mobile != "" {
+				adm.id(201, "POST", pb+"/contacts", map[string]any{"name": "Synthetic contact", "mobile1": mobile, "email": email})
+			}
+			return id.String()
+		}
+		mStore := master("HTWP01", "Synthetic eBazar Store, Garhwa", "AAAFS1001A", "1 Synthetic Market", jh, grw, gwb, "822114", "9431000001", "store@synthetic.example")
+		mDtg := master("HTWP02", "Synthetic Daltonganj Warehouse", "AAAFS1002B", "Synthetic Godown Road", jh, plm, dtg, "822101", "9431000002", "")
+		mFirm := master("HTRF01", "Synthetic Agro Firm Pvt Ltd", "AAACS1003C", "Synthetic Tower", jh, plm, dtg, "822102", "9431000003", "accounts@agrofirm.example")
+		mPacs := master("HTDP01", "Synthetic Primary Agricultural Society", "", "2 Synthetic Village Road", jh, plm, chp, "822110", "9431000004", "")
+		mGaya := master("HTDP02", "Synthetic Gaya Distributor", "AAAFS1005E", "Synthetic Bazar", bih, gya, shg, "824211", "9431000005", "")
+		pty := func(name, addr, link string, roles ...string) string {
 			b := map[string]any{"name": name, "address": addr}
+			if link != "" {
+				b["partyId"] = link
+			}
 			for _, r := range roles {
 				b[r] = true
 			}
 			return adm.id(201, "POST", hb+"/parties", b)
 		}
-		pStore := pty("Synthetic eBazar Store, Garhwa", "1 Synthetic Market, Garhwa", "warehousing", "consignee")
-		pPacs := pty("Synthetic Primary Agricultural Society", "2 Synthetic Village Road", "consignor")
-		pty("Synthetic Kisan Kendra", "3 Synthetic Chowk", "consignee")
+		pStore := pty("Synthetic eBazar Store, Garhwa", "1 Synthetic Market, Garhwa", mStore, "warehousing", "consignee")
+		pPacs := pty("Synthetic Primary Agricultural Society", "2 Synthetic Village Road", mPacs, "consignor")
+		pty("Synthetic Kisan Kendra", "3 Synthetic Chowk", "", "consignee")
+		pty("Synthetic Daltonganj Warehouse", "Synthetic Godown Road, Daltonganj", mDtg, "warehousing")
+		pty("Synthetic Agro Firm Pvt Ltd", "Synthetic Tower, Daltonganj", mFirm, "consignee")
+		pty("Synthetic Gaya Distributor", "Synthetic Bazar, Sherghati", mGaya, "consignor")
 		ch := func(c map[string]any, match ...any) string {
 			c["productId"], c["transporterId"], c["warehouseId"] = pl, cht, wh2
 			var wm []map[string]any
@@ -448,7 +482,7 @@ func htPlay(ctx context.Context, e env) error {
 		wrong := ch(map[string]any{"movement": "local", "quantity": "50", "truckNo": "JH19SYN9", "godownId": bzs, "gangId": g3})
 		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+wrong+"/cancel", nil, nil)
 		ch(map[string]any{"movement": "local", "quantity": "600", "truckNo": "BR09504", "godownId": bzs, "gangId": g3}, w1, "490", w2, "110")
-		ch(map[string]any{"movement": "rack", "quantity": "300", "truckNo": "JH19A3790", "godownId": rkd, "whPartyId": pStore, "consigneeId": pStore, "consignorId": pPacs}, w2, "300")
+		ch(map[string]any{"movement": "rack", "quantity": "300", "vehicleId": t2, "godownId": rkd, "whPartyId": pStore, "consigneeId": pStore, "consignorId": pPacs}, w2, "300")
 		l2 := ch(map[string]any{"movement": "local", "quantity": "92", "truckNo": "JH19A1133", "godownId": rkd, "gangId": g3}, w2, "92")
 		// Cancelled and activated again: the second press counts once, activation checks the wagons again.
 		sup.must(204, "POST", hb+"/jobs/"+j4+"/challans/"+l2+"/cancel", nil, nil)

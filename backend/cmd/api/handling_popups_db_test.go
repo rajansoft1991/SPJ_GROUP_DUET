@@ -281,6 +281,97 @@ func TestHandlingRackPopups(t *testing.T) {
 			t.Fatalf("after the other branch's try: %+v", v.Rack.Challans[2])
 		}
 	}
+	// Registered Vehicle: an edit keeps the truck it saved even after the Truck Master closes it; a new
+	// challan cannot take a closed truck.
+	{
+		veh := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH03SYN7001", "kind": "own"}), "id")
+		edit := ch("rack", "300", gd2, wh1, []map[string]any{{"wagonId": w2, "quantity": "300"}}, rackParties)
+		edit["vehicleId"], edit["truckNo"] = veh, ""
+		w.must(200, "PUT", jb+"/challans/"+r1, edit)
+		w.must(204, "PUT", base+"/masters/vehicles/"+veh+"/active", map[string]any{"active": false})
+		edit["remarks"] = "Same truck after it was closed"
+		w.must(200, "PUT", jb+"/challans/"+r1, edit)
+		fresh := ch("local", "1", gd1, wh1, nil, nil)
+		fresh["vehicleId"], fresh["truckNo"] = veh, ""
+		refuse(422, "active registered vehicle", "POST", jb+"/challans", fresh)
+	}
+	// Party master link: an H&T party may point to one approved Party of the group; the picker list
+	// carries its code, current address's State, District, Block and PIN, and for a user who may view
+	// the Party master its PAN, mobile and email.
+	{
+		ref := w.base + "/masters/ref"
+		id := func(b []byte) string { return w.field(b, "id") }
+		in := id(w.must(201, "POST", ref+"/countries", map[string]any{"code": "IN", "name": "India"}))
+		jh := id(w.must(201, "POST", ref+"/states", map[string]any{"code": "JH", "name": "Jharkhand", "parentId": in, "ref": "20"}))
+		plm := id(w.must(201, "POST", ref+"/districts", map[string]any{"code": "PLM", "name": "Palamu", "parentId": jh}))
+		dtg := id(w.must(201, "POST", ref+"/blocks", map[string]any{"code": "DTG", "name": "Daltonganj", "parentId": plm}))
+		approved, pending := uuid.New(), uuid.New()
+		w.run(`INSERT INTO parties (id, group_id, code, legal_name, pan, approval_status) VALUES ($1, $2, 'HTWP01', 'Synthetic Daltonganj Warehouse', 'AAAFS1002B', 'approved')`, approved, g)
+		w.run(`INSERT INTO parties (id, group_id, code, legal_name, approval_status) VALUES ($1, $2, 'HTWP02', 'Synthetic pending firm', 'pending')`, pending, g)
+		pm := w.base + "/masters/parties/" + approved.String()
+		w.must(201, "POST", pm+"/addresses", map[string]any{"purpose": "registered", "line1": "Synthetic Godown Road", "area": "urban", "stateId": jh, "districtId": plm, "blockId": dtg, "pin": "822101"})
+		w.must(201, "POST", pm+"/contacts", map[string]any{"name": "Synthetic contact", "mobile1": "9431000002", "email": "wh@synthetic.example"})
+		refuse(422, "approved, active Party", "POST", base+"/parties", map[string]any{"name": "Synthetic pending", "warehousing": true, "partyId": pending.String()})
+		refuse(422, "group", "POST", base+"/parties", map[string]any{"name": "Synthetic stray", "warehousing": true, "partyId": uuid.NewString()})
+		linked := w.field(w.must(201, "POST", base+"/parties", map[string]any{"name": "Synthetic Daltonganj Warehouse", "address": "Synthetic Godown Road", "warehousing": true, "partyId": approved.String()}), "id")
+		if st, _ := w.call("PUT", base+"/parties/"+pb+"/master", map[string]any{"partyId": approved.String()}); st != 409 && st != 422 {
+			t.Fatalf("second H&T party on one Party: %d", st)
+		}
+		type pickerParty struct {
+			ID, Name                                              string
+			Code, Pan, Mobile, Email, State, District, Block, Pin *string
+			StateID, DistrictID, BlockID                          *string
+		}
+		var list struct {
+			Parties       []pickerParty
+			ContactsShown bool
+		}
+		if err := json.Unmarshal(w.must(200, "GET", base+"/parties", nil), &list); err != nil {
+			t.Fatal(err)
+		}
+		var got *pickerParty
+		for i := range list.Parties {
+			if list.Parties[i].ID == linked {
+				got = &list.Parties[i]
+			}
+		}
+		str := func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		}
+		if got == nil || !list.ContactsShown || str(got.Code) != "HTWP01" || str(got.Pan) != "AAAFS1002B" || str(got.Mobile) != "9431000002" || str(got.Email) != "wh@synthetic.example" ||
+			str(got.State) != "Jharkhand" || str(got.District) != "Palamu" || str(got.Block) != "Daltonganj" || str(got.Pin) != "822101" || str(got.DistrictID) != plm {
+			t.Fatalf("linked party: %+v shown=%v", got, list.ContactsShown)
+		}
+		// The link can be cleared; the challans that named the party keep their saved names.
+		w.must(200, "PUT", base+"/parties/"+linked+"/master", map[string]any{"partyId": ""})
+		w.must(200, "PUT", base+"/parties/"+linked+"/master", map[string]any{"partyId": approved.String()})
+		// A rake clerk without the Party master's view right sees the place, not the PAN, mobile or email.
+		role, uid := uuid.New(), uuid.New()
+		w.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, 'HT_VIEW', 'Synthetic H&T viewer')`, role, g)
+		w.run(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'handling.job' AND a.code = 'VIEW'`, role)
+		hash, err := auth.HashPassword("Synthetic-HT-Viewer-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.run(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, 'ht.viewer@example.invalid', 'Synthetic H&T viewer', $2)`, uid, hash)
+		w.run(`INSERT INTO role_assignments (id, user_id, role_id, branch_id, valid_from) VALUES ($1, $2, $3, $4, '2026-04-01')`, uuid.New(), uid, role, w.br)
+		jar, _ := cookiejar.New(nil)
+		viewer := &http.Client{Jar: jar}
+		if st, b := call(t, viewer, w.baseURL, "POST", "/auth/login", map[string]string{"email": "ht.viewer@example.invalid", "password": "Synthetic-HT-Viewer-1"}, nil); st != 200 {
+			t.Fatalf("viewer login: %d %s", st, b)
+		}
+		st, b := call(t, viewer, w.baseURL, "GET", base+"/parties", nil, nil)
+		if st != 200 || strings.Contains(string(b), "AAAFS1002B") || strings.Contains(string(b), "9431000002") || strings.Contains(string(b), "wh@synthetic") ||
+			!strings.Contains(string(b), "Daltonganj") || !strings.Contains(string(b), `"contactsShown":false`) {
+			t.Fatalf("viewer list: %d %s", st, b)
+		}
+		if st, _ := call(t, viewer, w.baseURL, "PUT", base+"/parties/"+linked+"/master", map[string]any{"partyId": ""}, nil); st != 403 {
+			t.Fatalf("viewer link: %d", st)
+		}
+	}
 	// The Distribution cannot be cut or removed under the challans that move against it.
 	refuse(409, "more than this change leaves", "DELETE", jb+"/distributions/"+d1, nil)
 	refuse(409, "more than this change leaves", "PUT", jb+"/distributions/"+d1, map[string]any{"productId": line, "wagons": 2, "quantity": "1000", "shortage": "10", "excess": "2", "transporterId": t1, "warehouseId": wh1,

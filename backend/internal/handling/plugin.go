@@ -37,7 +37,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Handling & Transporting (H&T) package's version.
-const Version = "0.6.0"
+const Version = "0.7.0"
 
 // Code is the module's code in the modules table.
 const Code = "handling"
@@ -125,6 +125,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResJob, authz.Edit)).Post("/jobs/{jobID}/challans/{challanID}/activate", h.setChallanStatus("active"))
 		r.With(authz.Require(ResJob, authz.View)).Get("/parties", h.listParties)
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/parties", h.createParty)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/parties/{partyID}/master", h.linkParty)
 		r.With(authz.Require(ResJob, authz.View), authz.ProtectDownload).Get("/jobs/{jobID}/crr", h.downloadCRR)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/close", h.closeJob)
 		r.With(authz.Require(ResJob, authz.Approve)).Post("/jobs/{jobID}/railway-charges", h.addRailwayCharge)
@@ -429,6 +430,10 @@ func duplicateField(constraint string) fieldErrors {
 		return fieldErrors{"loadId": "A shortage claim is already made on this truck; cancel it to make another."}
 	case "handling_claims_move_key":
 		return fieldErrors{"moveId": "A shortage claim is already made on this shortage; cancel it to make another."}
+	case "handling_parties_party_key":
+		return fieldErrors{"partyId": "This Party is already linked to another H&T party; one firm shows once in the pickers."}
+	case "handling_parties_name_key":
+		return fieldErrors{"name": "A party of this name is already kept."}
 	case "handling_wagons_job_id_wagon_no_key":
 		return fieldErrors{"wagonNo": "This wagon is already on the rake."}
 	}

@@ -232,11 +232,17 @@ const vSetup = { ...setup,
   gangs: [{ id: "g1", code: "G1", name: "Synthetic gang", gangTypeId: "gt", gangType: "Fci", party: "x", leader: null, headcount: 5, active: true }],
   transporters: [{ id: "t9", code: "SYT", name: "Synthetic transporter", phone: null, party: "x", active: true }, { id: "t8", code: "SYU", name: "Synthetic unrelated transporter", phone: null, party: "x", active: true }],
   rakeLookups: [...setup.rakeLookups, { id: "ac1", kind: "admin_charge", name: "Synthetic siding fee", active: true }] };
-const parties = { parties: [
-  { id: "pa1", name: "Synthetic warehousing party", address: "Plot 1, Synthetic Nagar", gstin: null, warehousing: true, consignee: false, consignor: false, active: true },
-  { id: "pa2", name: "Synthetic consignee", address: "Shop 2, Synthetic Bazar", gstin: null, warehousing: false, consignee: true, consignor: false, active: true },
+const geoJH = { stateId: "st-jh", state: "Jharkhand" }, geoBR = { stateId: "st-br", state: "Bihar" };
+const parties = { contactsShown: true, parties: [
+  { id: "pa1", name: "Synthetic warehousing party", address: "Plot 1, Synthetic Nagar", gstin: null, warehousing: true, consignee: false, consignor: false, active: true,
+    partyId: "m1", code: "HTWP01", pan: "AAAFS1001A", mobile: "9431000001", email: null, ...geoJH, districtId: "di-plm", district: "Palamu", blockId: "bl-dtg", block: "Daltonganj", pin: "822101" },
+  { id: "pa5", name: "Synthetic Garhwa warehouse", address: "Synthetic Market, Garhwa", gstin: null, warehousing: true, consignee: false, consignor: false, active: true,
+    partyId: "m5", code: "HTWP02", pan: null, mobile: "9431000005", email: null, ...geoJH, districtId: "di-grw", district: "Garhwa", blockId: "bl-gs", block: "Garhwa Sadar", pin: "822114" },
+  { id: "pa2", name: "Synthetic consignee", address: "Shop 2, Synthetic Bazar", gstin: null, warehousing: false, consignee: true, consignor: false, active: true,
+    partyId: "m2", code: "HTRF01", pan: "AAACS1003C", mobile: "9431000003", email: "accounts@agrofirm.example", ...geoJH, districtId: "di-plm", district: "Palamu", blockId: null, block: null, pin: null },
   { id: "pa3", name: "Synthetic closed consignee", address: null, gstin: null, warehousing: false, consignee: true, consignor: false, active: false },
-  { id: "pa4", name: "Synthetic consignor", address: "Depot 3", gstin: null, warehousing: false, consignee: false, consignor: true, active: true },
+  { id: "pa4", name: "Synthetic consignor", address: "Depot 3", gstin: null, warehousing: false, consignee: false, consignor: true, active: true,
+    partyId: "m4", code: "HTDP02", pan: null, mobile: null, email: null, ...geoBR, districtId: "di-gya", district: "Gaya", blockId: "bl-shg", block: "Sherghati", pin: "824211" },
 ] };
 
 describe("H&T Rack Receive voucher", () => {
@@ -439,14 +445,33 @@ describe("H&T Rack Receive voucher", () => {
     // A product change clears a godown that no longer fits.
     await userEvent.selectOptions(byId("ch-productId"), "");
     expect((byId("ch-godownId") as HTMLSelectElement).value).toBe("");
-    // Vehicle modes: registered picker, or a typed number.
+    // Vehicle modes: a new challan starts at Registered Vehicle = Yes with the branch's Truck Master picker;
+    // typing a master number picks it, the list selects one, No gives a typed number.
     expect((byId("ch-reg") as HTMLSelectElement).value).toBe("yes");
-    expect(byId("ch-vehicleId").tagName).toBe("SELECT");
+    expect((byId("ch-vehicleId") as HTMLInputElement).placeholder).toBe("Enter or Select Truck");
+    await userEvent.type(byId("ch-vehicleId"), "jh02 ab1001");
+    expect((byId("ch-vehicleId") as HTMLInputElement).value).toBe("JH02AB1001");
+    await fill(byId("ch-vehicleId"), "JH99ZZ0001");
+    expect(screen.getByText(/Not in the Truck Master of this branch/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Select Truck" }));
+    expect(document.querySelector("[data-truck-row=JH02AB1001]")?.textContent).toContain("Own");
+    await userEvent.click(within(document.querySelector("[data-truck-row=JH02AB1001]") as HTMLElement).getByRole("button", { name: "Select" }));
+    expect((byId("ch-vehicleId") as HTMLInputElement).value).toBe("JH02AB1001");
     await userEvent.selectOptions(byId("ch-reg"), "no");
-    expect(byId("ch-truckNo").tagName).toBe("INPUT");
+    expect((byId("ch-truckNo") as HTMLInputElement).placeholder).toBe("Enter Vehicle No / Truck Code");
+    await userEvent.selectOptions(byId("ch-reg"), "yes");
+    expect((byId("ch-vehicleId") as HTMLInputElement).value).toBe("");
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect((byId("ch-reg") as HTMLSelectElement).value).toBe("yes");
     // Edit keeps the challan's own destination and its own room.
     await userEvent.click(within(document.querySelector("[data-challan=LMV01]") as HTMLElement).getByRole("button", { name: "Edit" }));
+    // ... and the vehicle mode it was saved with: LMV01 typed its number (No); Yes and back restores it.
+    expect((byId("ch-reg") as HTMLSelectElement).value).toBe("no");
+    expect((byId("ch-truckNo") as HTMLInputElement).value).toBe("JH01SYN1");
+    await userEvent.selectOptions(byId("ch-reg"), "yes");
+    expect((byId("ch-vehicleId") as HTMLInputElement).value).toBe("");
+    await userEvent.selectOptions(byId("ch-reg"), "no");
+    expect((byId("ch-truckNo") as HTMLInputElement).value).toBe("JH01SYN1");
     expect(document.querySelector("[data-challan=LMV01]")?.getAttribute("aria-selected")).toBe("true");
     expect((byId("ch-godownId") as HTMLSelectElement).value).toBe("gd1");
     expect(document.querySelector("[data-max]")?.textContent).toBe("Max 600 Bag");
@@ -467,18 +492,39 @@ describe("H&T Rack Receive voucher", () => {
     expect(document.activeElement).toBe(byId("ch-match"));
     await userEvent.click(screen.getByRole("button", { name: "Update" }));
     await waitFor(() => expect(server.mutations().length).toBe(1));
-    expect(server.mutations()[0].body).toMatchObject({ movement: "local", quantity: "600.000", godownId: "gd1", wagons: [{ wagonId: "we1", quantity: "400" }, { wagonId: "we2", quantity: "200" }] });
+    expect(server.mutations()[0].body).toMatchObject({ movement: "local", quantity: "600.000", godownId: "gd1", vehicleId: "", truckNo: "JH01SYN1", wagons: [{ wagonId: "we1", quantity: "400" }, { wagonId: "we2", quantity: "200" }] });
     // Rack Movement: three pickers, each its own layout, by role; one choice leaves the others alone.
     await userEvent.click(screen.getByRole("tab", { name: "Rack Movement" }));
     expect((byId("ch-no") as HTMLInputElement).value).toBe("RMV01");
+    expect((byId("ch-reg") as HTMLSelectElement).value).toBe("yes");
+    expect((byId("ch-vehicleId") as HTMLInputElement).placeholder).toBe("Enter or Select Truck");
     const open = async (role: string) => userEvent.click(within(document.querySelector(`[data-party=${role}]`) as HTMLElement).getAllByRole("button")[0]);
+    const heads = () => screen.getAllByRole("columnheader").map((h) => h.textContent);
+    const rows = () => [...document.querySelectorAll("[data-party-row]")].map((r) => r.getAttribute("data-party-row"));
+    // Warehousing Party: Warehouse Party, code, PAN, mobile and place from the Party master; State > District > Block.
     await open("warehousing");
-    expect(screen.getByRole("columnheader", { name: "PAN No" })).toBeTruthy();
+    expect(heads()).toEqual(["Party Code", "Party Name", "Address", "Pan No", "Mobile No", "District", "Block", "Pin Code", "Action"]);
     expect((screen.getByRole("combobox", { name: "Party Type" }) as HTMLSelectElement).selectedOptions[0].text).toBe("Warehouse Party");
     expect((screen.getByRole("combobox", { name: "Show" }) as HTMLSelectElement).value).toBe("5");
+    expect((byId("ch-wh-party-fo-area") as HTMLSelectElement).disabled).toBe(true);
+    expect(document.querySelector("[data-party-missing]")?.textContent).toContain("FO Area filter, Under FO Area, Retailer Id, Wholesaler Id");
+    expect(document.querySelector("[data-party-row='Synthetic warehousing party']")?.textContent).toContain("HTWP01");
+    expect(document.querySelector("[data-party-row='Synthetic warehousing party']")?.textContent).toContain("AAAFS1001A");
+    await userEvent.selectOptions(byId("ch-wh-party-geo-state"), "st-jh");
+    await userEvent.selectOptions(byId("ch-wh-party-geo-district"), "di-grw");
+    expect([...(byId("ch-wh-party-geo-block") as HTMLSelectElement).options].map((o) => o.text)).toEqual(["All", "Garhwa Sadar"]);
+    await userEvent.selectOptions(byId("ch-wh-party-geo-block"), "bl-gs");
+    expect(rows()).toEqual(["Synthetic Garhwa warehouse"]);
+    // A district change clears a block that no longer fits.
+    await userEvent.selectOptions(byId("ch-wh-party-geo-district"), "di-plm");
+    expect((byId("ch-wh-party-geo-block") as HTMLSelectElement).value).toBe("");
+    expect(rows()).toEqual(["Synthetic warehousing party"]);
     await userEvent.click(within(document.querySelector("[data-party-row='Synthetic warehousing party']") as HTMLElement).getByRole("button", { name: "Select" }));
+    // Consignee: Registered Firm, its own columns and no place filter.
     await open("consignee");
-    expect(screen.getByRole("columnheader", { name: "Company Name" })).toBeTruthy();
+    expect(heads()).toEqual(["Company Code", "Company Name", "Email", "Mobile No", "State", "District", "Status", "Action"]);
+    expect(document.querySelector("[data-party=consignee] [data-geo]") ?? document.querySelector("[data-geo]")).toBeNull();
+    expect(document.querySelector("[data-party-row='Synthetic consignee']")?.textContent).toContain("accounts@agrofirm.example");
     expect(document.querySelector("[data-party-row='Synthetic warehousing party']")).toBeNull();
     expect(document.querySelector("[data-party-row='Synthetic closed consignee']")).toBeNull();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Active or closed" }), "closed");
@@ -487,10 +533,33 @@ describe("H&T Rack Receive voucher", () => {
     await userEvent.click(within(document.querySelector("[data-party-row='Synthetic consignee']") as HTMLElement).getByRole("button", { name: "Select" }));
     expect((byId("ch-consignee-addr") as HTMLTextAreaElement).value).toBe("Shop 2, Synthetic Bazar");
     expect((byId("ch-wh-party-addr") as HTMLTextAreaElement).value).toBe("Plot 1, Synthetic Nagar");
+    // Consignor: Distribution Party, Registered Firm filter has no source yet, State > District > Block from the master.
     await open("consignor");
-    expect(screen.getByRole("columnheader", { name: "Address" })).toBeTruthy();
-    await userEvent.keyboard("{Escape}");
+    expect(heads()).toEqual(["Party Code", "Party Name", "State", "District", "Address", "Status", "Action"]);
+    expect((byId("ch-consignor-registered-firm") as HTMLSelectElement).disabled).toBe(true);
+    expect(document.querySelector("[data-party-missing]")?.textContent).toContain("Registered Firm filter, Registered In Firm, Agency Class, Agency Nature, Retail Licence No, Wholesale Licence No");
+    await userEvent.selectOptions(byId("ch-consignor-geo-state"), "st-br");
+    expect([...(byId("ch-consignor-geo-district") as HTMLSelectElement).options].map((o) => o.text)).toEqual(["All", "Gaya"]);
+    expect(rows()).toEqual(["Synthetic consignor"]);
+    await userEvent.click(within(document.querySelector("[data-party-row='Synthetic consignor']") as HTMLElement).getByRole("button", { name: "Select" }));
+    expect((byId("ch-consignor-addr") as HTMLTextAreaElement).value).toBe("Depot 3");
     expect((byId("ch-wh-party") as HTMLInputElement).value).toBe("Synthetic warehousing party");
+    expect((byId("ch-consignee") as HTMLInputElement).value).toBe("Synthetic consignee");
+  });
+
+  it("party pickers hide PAN, mobile and email from a user without the Party master's view right", async () => {
+    nav.query = "popup=challan";
+    server.on("GET", /\/handling\/jobs\/j1$/, voucher);
+    server.on("GET", /\/handling\/setup\?branch=b1$/, vSetup);
+    server.on("GET", /\/handling\/parties$/, { contactsShown: false, parties: parties.parties.map((p) => ({ ...p, pan: null, mobile: null, email: null })) });
+    show({ "handling.job": ["VIEW", "EDIT"] });
+    await waitFor(() => expect(document.querySelector("[data-challan=LMV01]")).toBeTruthy());
+    await userEvent.click(screen.getByRole("tab", { name: "Rack Movement" }));
+    await userEvent.click(within(document.querySelector("[data-party=warehousing]") as HTMLElement).getAllByRole("button")[0]);
+    const row = document.querySelector("[data-party-row='Synthetic warehousing party']")!;
+    expect(row.querySelector("[data-col=pan]")?.textContent).toBe("Hidden");
+    expect(row.querySelector("[data-col=mobile]")?.textContent).toBe("Hidden");
+    expect(row.querySelector("[data-col=district]")?.textContent).toBe("Palamu");
   });
 
   it("a cancelled challan stays listed under its number, can be activated, and is never deleted; Export Local + Rack asks for Excel", async () => {

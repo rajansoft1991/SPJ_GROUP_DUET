@@ -527,7 +527,7 @@ flowchart TD
 | sales | purchase | purchase_bills, suppliers | H&T (local demo): gang, truck and railway expense bills and their party ledgers |
 | sales | tax-compliance | ewaybill_settings | H&T (local demo): the company's e-way bill limit for trucks and deliveries |
 | sales | accounting | payment_allocations, payments | H&T (local demo): gang weekly settlement lists the Common payments allocated to each gang wage bill |
-| sales | masters | manufacturers, packing_sizes, units_of_measure | Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit |
+| sales | masters | manufacturers, packing_sizes, parties, party_addresses, party_contacts, reference_entries, units_of_measure | Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit; the Rack Movement party pickers read a linked group Party's code, PAN, current address (State, District, Block, PIN from the geography catalogue) and main contact, PAN and contact only with the Party master's view right |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -628,6 +628,7 @@ flowchart TD
 | cmd/petrodemo | packing_sizes | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
 | cmd/petrodemo | product_groups | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
 | cmd/petrodemo | products | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
+| cmd/petrodemo | parties | masters | H&T demo walkthrough (synthetic data only): seeds approved synthetic group Parties for the Rack Movement party pickers to link, as the party tests do; their addresses and contacts go through the Party master API; never run on a real database. |
 
 ### Writes whose table is chosen at run time
 

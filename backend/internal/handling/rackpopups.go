@@ -1151,6 +1151,7 @@ type match struct {
 }
 
 type challanRow struct {
+	id                                         *uuid.UUID // the challan being edited; nil for a new one
 	movement                                   string
 	product, transporter, warehouse, godown    uuid.UUID
 	vehicle, gang, whParty, consignee, consign *uuid.UUID
@@ -1284,7 +1285,12 @@ func checkChallanMasters(q *req, tx pgx.Tx, branch uuid.UUID, c *challanRow) (*s
 	}
 	if c.vehicle != nil {
 		var no string
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, vehicle_no, is_active FROM handling_vehicles WHERE id = $1`, *c.vehicle).Scan(&gb, &no, &active); err != nil || gb != branch || !active {
+		// An edit may keep the truck it saved even if the Truck Master has since closed it.
+		var kept bool
+		if c.id != nil {
+			_ = tx.QueryRow(q.ctx, `SELECT vehicle_id IS NOT DISTINCT FROM $2 FROM handling_challans WHERE id = $1`, *c.id, *c.vehicle).Scan(&kept)
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, vehicle_no, is_active FROM handling_vehicles WHERE id = $1`, *c.vehicle).Scan(&gb, &no, &active); err != nil || gb != branch || (!active && !kept) {
 			return nil, fieldErrors{"vehicleId": "Choose an active registered vehicle of the rake's branch."}
 		}
 		c.truck = no
@@ -1346,6 +1352,7 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		c.id = line
 		snap, err := checkChallanMasters(q, tx, branch, &c)
 		if err != nil {
 			return err
@@ -1545,6 +1552,7 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name, Address, Gstin              string
 		Warehousing, Consignee, Consignor bool
+		PartyID                           string `json:"partyId"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -1559,6 +1567,7 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	if !in.Warehousing && !in.Consignee && !in.Consignor {
 		f["roles"] = "Tick at least one role: warehousing party, consignee or consignor."
 	}
+	master := partyMasterID(in.PartyID, f)
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -1566,11 +1575,14 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	var id uuid.UUID
 	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_parties (company_id, name, address, gstin, is_warehousing, is_consignee, is_consignor, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, q.company, name, addr, gstin, in.Warehousing, in.Consignee, in.Consignor, q.p.UserID).Scan(&id); err != nil {
+		if err := checkPartyMaster(q, tx, master); err != nil {
 			return err
 		}
-		q.audit(tx, "delivery_party_created", "handling_party", id.String(), map[string]any{"name": name})
+		if err := tx.QueryRow(q.ctx, `INSERT INTO handling_parties (company_id, name, address, gstin, is_warehousing, is_consignee, is_consignor, party_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`, q.company, name, addr, gstin, in.Warehousing, in.Consignee, in.Consignor, master, q.p.UserID).Scan(&id); err != nil {
+			return err
+		}
+		q.audit(tx, "delivery_party_created", "handling_party", id.String(), map[string]any{"name": name, "partyId": master})
 		return nil
 	})
 	if err != nil {
@@ -1580,22 +1592,137 @@ func (h *Handler) createParty(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
+// partyMasterID reads the optional group Party an H&T party points to.
+func partyMasterID(s string, f fieldErrors) *uuid.UUID {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		f["partyId"] = "Choose a Party from the Party master."
+		return nil
+	}
+	return &id
+}
+
+// checkPartyMaster lets an H&T party point only to an approved, active Party of the company's group,
+// and only for a user who may see the Party master.
+func checkPartyMaster(q *req, tx pgx.Tx, id *uuid.UUID) error {
+	if id == nil {
+		return nil
+	}
+	if !mayReadPartyMaster(q) {
+		return fieldErrors{"partyId": "Linking to the Party master needs the right to view it."}
+	}
+	var status string
+	var active bool
+	if err := tx.QueryRow(q.ctx, `SELECT p.approval_status, p.is_active FROM parties p JOIN companies c ON c.group_id = p.group_id
+		WHERE p.id = $1 AND c.id = $2`, *id, q.company).Scan(&status, &active); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fieldErrors{"partyId": "Choose a Party of this company's group."}
+		}
+		return err
+	}
+	if status != "approved" || !active {
+		return fieldErrors{"partyId": "Choose an approved, active Party; this one is " + map[bool]string{true: status, false: "closed"}[active] + "."}
+	}
+	return nil
+}
+
+// mayReadPartyMaster: contact details and PAN from the Party master show only to a user with its view right.
+func mayReadPartyMaster(q *req) bool {
+	all, ids := q.perms.Branches("master.party", authz.View)
+	return all || len(ids) > 0
+}
+
+// linkParty points an H&T party to a group Party, or clears the link; saved challans keep their names.
+func (h *Handler) linkParty(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "partyID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		PartyID string `json:"partyId"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	master := partyMasterID(in.PartyID, f)
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResSetup, authz.Edit, func(tx pgx.Tx) error {
+		if err := checkPartyMaster(q, tx, master); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(q.ctx, `UPDATE handling_parties SET party_id = $3 WHERE id = $1 AND company_id = $2`, id, q.company, master)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		q.audit(tx, "delivery_party_linked", "handling_party", id.String(), map[string]any{"partyId": master})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
+}
+
 // listParties lists the vendor's parties, active and closed, for the party pickers and the masters.
+// A party linked to the group Party master also carries the Party's code, its current address's
+// State, District, Block and PIN (from the geography catalogue) and, for a user who may view the
+// Party master, its PAN and main contact's mobile and email.
 func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	type party struct {
-		ID          uuid.UUID `json:"id"`
-		Name        string    `json:"name"`
-		Address     *string   `json:"address"`
-		Gstin       *string   `json:"gstin"`
-		Warehousing bool      `json:"warehousing"`
-		Consignee   bool      `json:"consignee"`
-		Consignor   bool      `json:"consignor"`
-		Active      bool      `json:"active"`
+		ID          uuid.UUID  `json:"id"`
+		Name        string     `json:"name"`
+		Address     *string    `json:"address"`
+		Gstin       *string    `json:"gstin"`
+		Warehousing bool       `json:"warehousing"`
+		Consignee   bool       `json:"consignee"`
+		Consignor   bool       `json:"consignor"`
+		Active      bool       `json:"active"`
+		PartyID     *uuid.UUID `json:"partyId"`
+		Code        *string    `json:"code"`
+		Pan         *string    `json:"pan"`
+		Mobile      *string    `json:"mobile"`
+		Email       *string    `json:"email"`
+		StateID     *uuid.UUID `json:"stateId"`
+		State       *string    `json:"state"`
+		DistrictID  *uuid.UUID `json:"districtId"`
+		District    *string    `json:"district"`
+		BlockID     *uuid.UUID `json:"blockId"`
+		Block       *string    `json:"block"`
+		Pin         *string    `json:"pin"`
 	}
 	var out []party
+	contacts := mayReadPartyMaster(q)
 	err := h.tx(q, ResJob, authz.View, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT id, name, address, gstin, is_warehousing, is_consignee, is_consignor, is_active FROM handling_parties WHERE company_id = $1 ORDER BY name`, q.company)
+		rows, err := tx.Query(q.ctx, `SELECT hp.id, hp.name, hp.address, hp.gstin, hp.is_warehousing, hp.is_consignee, hp.is_consignor, hp.is_active,
+			hp.party_id, p.code, CASE WHEN $2 THEN p.pan END, CASE WHEN $2 THEN ct.mobile1 END, CASE WHEN $2 THEN ct.email END,
+			ad.state_id, st.name, ad.district_id, di.name, ad.block_id, bl.name, ad.pin
+			FROM handling_parties hp
+			LEFT JOIN parties p ON p.id = hp.party_id
+			LEFT JOIN LATERAL (SELECT a.state_id, a.district_id, a.block_id, a.pin FROM party_addresses a
+				WHERE a.party_id = p.id AND a.valid_from <= (now() AT TIME ZONE 'Asia/Kolkata')::date AND (a.valid_to IS NULL OR a.valid_to >= (now() AT TIME ZONE 'Asia/Kolkata')::date)
+				ORDER BY array_position(ARRAY['registered', 'billing', 'office', 'delivery', 'other'], a.purpose), a.created_at LIMIT 1) ad ON true
+			LEFT JOIN reference_entries st ON st.id = ad.state_id
+			LEFT JOIN reference_entries di ON di.id = ad.district_id
+			LEFT JOIN reference_entries bl ON bl.id = ad.block_id
+			LEFT JOIN LATERAL (SELECT c.mobile1, c.email FROM party_contacts c
+				WHERE c.party_id = p.id AND c.valid_from <= (now() AT TIME ZONE 'Asia/Kolkata')::date AND (c.valid_to IS NULL OR c.valid_to >= (now() AT TIME ZONE 'Asia/Kolkata')::date)
+				ORDER BY c.purpose <> 'main', c.created_at LIMIT 1) ct ON true
+			WHERE hp.company_id = $1 ORDER BY hp.name`, q.company, contacts)
 		if err != nil {
 			return err
 		}
@@ -1609,7 +1736,7 @@ func (h *Handler) listParties(w http.ResponseWriter, r *http.Request) {
 	if out == nil {
 		out = []party{}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"parties": out})
+	httpx.JSON(w, http.StatusOK, map[string]any{"parties": out, "contactsShown": contacts})
 }
 
 // rackProblems is what keeps an open rake from closing on its Rack Receive entries: every wagon
