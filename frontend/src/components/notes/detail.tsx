@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -191,6 +192,7 @@ function Detail({ k, n }: { k: NoteKind; n: Note }) {
                   <span className="text-muted-foreground">Unregistered</span>
                 )}
               </p>
+              <PartySnapshot party={p} />
             </div>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
               <Row label="Date" value={formatDate(n.noteDate)} />

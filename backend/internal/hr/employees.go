@@ -122,12 +122,12 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(v.Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	from, to := httpx.ListDates(r)
 	args := []any{search, status, q.pickBranch(v.Get("branch")), from, to}
 	var list []employee
 	var total int
-	var departments []string
+	var departments, designations []string
 	err := h.tx(q, resEmployee, authz.View, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) `+employeeFrom, args...).Scan(&total); err != nil {
 			return err
@@ -140,11 +140,32 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 		if list, err = pgx.CollectRows(rows, scanEmployee(q.paySeen())); err != nil {
 			return err
 		}
-		rows, err = tx.Query(q.ctx, `SELECT DISTINCT department FROM employees WHERE department <> '' ORDER BY 1`)
+		rows, err = tx.Query(q.ctx, `
+			SELECT name FROM (
+			  SELECT department AS name FROM employees WHERE department <> ''
+			  UNION
+			  SELECT name FROM reference_entries
+			   WHERE group_id = (SELECT group_id FROM companies WHERE id = $1)
+			     AND catalogue = 'department' AND deleted_at IS NULL AND is_active
+			) s ORDER BY 1`, q.company)
 		if err != nil {
 			return err
 		}
-		departments, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if departments, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		rows, err = tx.Query(q.ctx, `
+			SELECT name FROM (
+			  SELECT designation AS name FROM employees WHERE designation <> ''
+			  UNION
+			  SELECT name FROM reference_entries
+			   WHERE group_id = (SELECT group_id FROM companies WHERE id = $1)
+			     AND catalogue = 'designation' AND deleted_at IS NULL AND is_active
+			) s ORDER BY 1`, q.company)
+		if err != nil {
+			return err
+		}
+		designations, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})
 	if err != nil {
@@ -167,7 +188,7 @@ func (h *Handler) listEmployees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"employees": list, "total": total, "page": page, "pageSize": size, "departments": departments,
+		"employees": list, "total": total, "page": page, "pageSize": size, "departments": departments, "designations": designations,
 		"branches": view, "createBranches": create, "editBranches": edit,
 		"can": map[string]bool{
 			"create":     len(create) > 0,

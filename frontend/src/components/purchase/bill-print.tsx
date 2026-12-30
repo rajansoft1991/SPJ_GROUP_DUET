@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -130,6 +131,7 @@ function PaperVoucher({ d, copy }: { d: BillPrint; copy: number }) {
                 "Unregistered"
               )}
             </p>
+            <PartySnapshot party={s} print />
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
             <dt className="text-neutral-500">Bill no.</dt>

@@ -1,11 +1,26 @@
 # Field catalogue of the View Lists and registers (Duet D2.6, T-standards)
 
 Owner: Duet. Each register lists here the fields its screen shows, the filters and sorting it
-takes, and the fields its export writes. The export is the server's own: CSV by default, XLSX with
-`?format=xlsx` (the same rows, permission check, audit and file name), and Print prints the screen
-as it stands. Rows: 5, 10, 15, 20, 25, 50, 100, 500, Custom (1 to 500) and All. All answers every
-row on one page, up to 10,000, and the screen says when a list is longer. Lists default to the
-current quarter; dates of a list never pass today.
+takes, and the fields its export writes.
+
+T24: Common master and voucher forms, lists and this catalogue read labels and order from
+`frontend/src/lib/fields.ts`. An eligible field added, removed or reordered there changes every
+surface that shows it. Required fields stay on the form. A field definition grants no right.
+Covered screens: customers, suppliers, items, units, product catalogues, reference catalogues,
+sales invoices and purchase bills.
+
+| Covered list | Columns from the shared definitions |
+|---|---|
+| Customers | Customer, GSTIN, State, Credit, Approved invoices, Status |
+| Suppliers | Supplier, GSTIN, State, Credit, Approved bills, Status |
+| Items | Item, Kind, Sale price, Purchase price (cost right only), GST, On hand, Status |
+| Units of measure | Code, Name, Measures, Items here, Status |
+| Product catalogues | Code, Name, Product group or Pack where the catalogue has one, Status |
+| Reference catalogues | Code, Name, Under where the catalogue has a parent, Type and capital for a state, Short code and LGD for a district, Status |
+| Sales invoices | Number, Date, Customer, Branch, Taxable, GST, Total, Status |
+| Purchase bills | Bill no., Booked, Supplier, Branch, Taxable, GST, Payable, Due, Status |
+
+The export is the server's own: CSV by default, XLSX with `?format=xlsx` (the same rows, permission check, audit and file name), and Print prints the screen as it stands. Rows: 5, 10, 15, 20, 25, 50, 100, 500, Custom (1 to 500) and All. All answers every row on one page, up to 10,000, and the screen says when a list is longer. Lists default to the current quarter; dates of a list never pass today.
 
 ## Common to every register
 
@@ -18,14 +33,14 @@ current quarter; dates of a list never pass today.
 
 ## Sales invoices (`/sales/invoices`)
 
-| Screen columns | Number, Date, Customer, Branch, Status, Total |
+| Screen columns | Number, Date, Customer, Branch, Taxable, GST, Total, Status |
 |---|---|
 | Sort | Number, Date, Customer, Total |
 | Export fields | Invoice number, Status, Invoice date, Due date, Customer, Customer GSTIN, Place of supply, Branch, Taxable value, CGST, SGST, IGST, Round off, Total, Reference, Quantity, audit columns |
 
 ## Purchase bills (`/purchase/bills`)
 
-| Screen columns | Number, Bill date, Supplier, Supplier bill number, Branch, Status, Total |
+| Screen columns | Bill no., Booked, Supplier, Branch, Taxable, GST, Payable, Due, Status |
 |---|---|
 | Export fields | As sales invoices, with Supplier and Supplier GSTIN and the supplier's bill number |
 

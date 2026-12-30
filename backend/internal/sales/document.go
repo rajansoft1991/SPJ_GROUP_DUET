@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
 	"spjerp/internal/mail"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/pdfdoc"
 	"spjerp/internal/tax"
 )
@@ -141,7 +142,7 @@ func (d *printData) pdfDoc() pdfdoc.Doc {
 		Title:  "Tax invoice",
 		Seller: pdfdoc.Party{Name: d.Company.LegalName, Address: addressLine(d.Company.Address, true), GSTIN: d.Company.GSTIN},
 		BillTo: pdfdoc.Party{Name: c.Name, Address: addressLine(c.Address, false), GSTIN: c.GSTIN,
-			Extra: []string{fmt.Sprintf("State: %s, code %s", c.State, c.StateCode)}},
+			Extra: append([]string{fmt.Sprintf("State: %s, code %s", c.State, c.StateCode)}, partysnap.Lines(inv.Customer)...)},
 		Intra:  inv.SupplyType == "intra",
 		Total:  inv.Total,
 		Notes:  inv.Notes,

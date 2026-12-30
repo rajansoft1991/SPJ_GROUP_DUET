@@ -4,6 +4,8 @@ import { Building2, MapPin, Tags } from "lucide-react";
 import { contextSummary, MENU_STYLES } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { Tooltip } from "@/components/ui/overlay";
+import { usePathname } from "next/navigation";
+import { areaOfPath } from "@/lib/menu";
 import { useCompany, useNav } from "./context";
 
 /**
@@ -13,6 +15,11 @@ import { useCompany, useNav } from "./context";
  */
 export function MenuStyleSwitch({ className, full = false }: { className?: string; full?: boolean }) {
   const { style, setStyle } = useNav();
+  const { companyId } = useCompany();
+  const pathname = usePathname();
+  // Master Dashboard and Admin Dashboard have their own menus. The Business / Modules switch belongs to Business Operations.
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
+  if (area === "masters" || area === "admin") return null;
   return (
     <div className={cn("flex items-center gap-2", className)}>
       {full && <span className="text-[0.75rem] font-medium text-muted-foreground">Menu</span>}

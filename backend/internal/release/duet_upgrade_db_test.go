@@ -52,6 +52,10 @@ var (
 		file: "duet_e828fd6_00104_plugin_registry.sql", pump: []string{"duet_e828fd6_pump_00001.sql"}, pumpVer: "1.0.0"}
 	demo622c = oldDemo{name: "622c4d1", binaryEnv: "SPJ_DUET_OLD105_API", common: 104, registry: 105,
 		file: "duet_622c4d1_00105_plugin_registry.sql", pump: []string{"duet_e828fd6_pump_00001.sql", "duet_622c4d1_pump_00002.sql"}, pumpVer: "1.1.0"}
+	// The last Duet build before Common's own registry (#131, 00112): its registry at 00108, the
+	// number Common left free. Demo databases on PR #126 (713471c) stand here.
+	demo713 = oldDemo{name: "713471c", binaryEnv: "SPJ_DUET_OLD108_API", common: 104, registry: 108,
+		file: "duet_713471c_00108_plugin_registry.sql", pump: []string{"duet_e828fd6_pump_00001.sql", "duet_622c4d1_pump_00002.sql"}, pumpVer: "1.1.0"}
 )
 
 func registryFilename(file string) string { return file[strings.Index(file, "_00")+1:] }
@@ -173,6 +177,8 @@ type dbState struct {
 	goose, checksums, archive, pumpHist string
 	audit                               string
 	counts                              map[string]int64
+	business                            int64  // plugin_installs rows of kind business (Common's registry)
+	businessRows                        string // code:status of those rows
 }
 
 func readState(t *testing.T, url string) dbState {
@@ -206,17 +212,22 @@ func readState(t *testing.T, url string) dbState {
 	if one(`SELECT (to_regclass('public.migration_history_archive') IS NOT NULL)::text`) == "true" {
 		st.archive = one(`SELECT string_agg(version_id || ':' || filename || ':' || sha256, ',' ORDER BY id) FROM migration_history_archive`)
 	}
+	if one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'plugin_installs' AND column_name = 'kind')::text`) == "true" {
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM plugin_installs WHERE kind = 'business'`).Scan(&st.business); err != nil {
+			t.Fatal(err)
+		}
+		st.businessRows = one(`SELECT string_agg(code || ':' || status, ',' ORDER BY code) FROM plugin_installs WHERE kind = 'business'`)
+	}
 	return st
 }
 
 func TestDuetDemoUpgrade(t *testing.T) {
 	e := setupEnv(t)
-	reg := buildRegistry(t)
 	files, err := db.MigrationFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []oldDemo{demoE828, demo622c} {
+	for _, d := range []oldDemo{demoE828, demo622c, demo713} {
 		t.Run("from "+d.name+" registry "+fmt.Sprintf("%05d", d.registry), func(t *testing.T) {
 			url, dir := makeOldDemo(t, e, d)
 			before := readState(t, url)
@@ -266,10 +277,18 @@ func TestDuetDemoUpgrade(t *testing.T) {
 			// registry tables exactly.
 			for table, n := range before.counts {
 				m := after.counts[table]
-				exact := strings.HasPrefix(table, "pump_") || strings.HasPrefix(table, "journal_") || (strings.HasPrefix(table, "plugin_") && !strings.HasSuffix(table, "_db_version")) || table == "stock_moves"
+				exact := strings.HasPrefix(table, "pump_") || strings.HasPrefix(table, "journal_") || (strings.HasPrefix(table, "plugin_") && !strings.HasSuffix(table, "_db_version") && table != "plugin_installs") || table == "stock_moves"
 				if m < n || (exact && m != n) {
 					t.Errorf("%s: %d rows before, %d after", table, n, m)
 				}
+			}
+			// Common's registry now lists Common's own modules too; the earlier Duet rows are carried
+			// over as business modules, the same in number and state, and the old table is kept.
+			if after.business != before.counts["plugin_installs"] || !strings.Contains(after.businessRows, "pump:installed") {
+				t.Errorf("business modules: %d before, %d after (%s)", before.counts["plugin_installs"], after.business, after.businessRows)
+			}
+			if after.counts["plugin_installs_duet_legacy"] != before.counts["plugin_installs"] {
+				t.Errorf("the earlier registry table was not kept: %d rows", after.counts["plugin_installs_duet_legacy"])
 			}
 			// A second release changes nothing: no second archive or audit row, same records.
 			e.mustRun(t, e.api, url, dir, false, "-release")
@@ -279,51 +298,6 @@ func TestDuetDemoUpgrade(t *testing.T) {
 			}
 		})
 	}
-
-	// The registry applied at this build's own number while Common migrations below it are not yet
-	// applied: a database migrated by this Duet build before Common's next migrations landed in
-	// demo. In a build where Common has migrations between 00104 and the registry (as after #124),
-	// the record moves aside so Common's apply in order; otherwise nothing is archived.
-	t.Run("registry ahead of Common migrations below it", func(t *testing.T) {
-		url := e.createDB(t, "duet_up_ahead")
-		dir := t.TempDir()
-		e.mustRun(t, e.previous, url, dir, true, "-migrate-only")
-		if err := db.MigrateTo(url, 104); err != nil {
-			t.Fatal(err)
-		}
-		layRegistry(t, url, filepath.Join("..", "db", "migrations", reg.Filename), reg.Version, reg.Filename, false)
-		gap := 0
-		for _, f := range files {
-			if f.Version > 104 && f.Version < reg.Version {
-				gap++
-			}
-		}
-		before := readState(t, url)
-		e.mustRun(t, e.api, url, dir, false, "-release")
-		after := readState(t, url)
-		for _, f := range files {
-			if !strings.Contains(","+after.checksums+",", fmt.Sprintf(",%d:%s:%s,", f.Version, f.Filename, f.SHA256)) {
-				t.Errorf("version %d is not recorded as %s", f.Version, f.Filename)
-			}
-		}
-		wantArchive := 0
-		if gap > 0 {
-			wantArchive = 1
-		}
-		if n := strings.Count(after.archive, fmt.Sprintf("%d:%s:", reg.Version, reg.Filename)); n != wantArchive {
-			t.Errorf("%d Common migration(s) below the registry; archive: %q", gap, after.archive)
-		}
-		for table, n := range before.counts {
-			if after.counts[table] < n {
-				t.Errorf("%s: %d rows before, %d after", table, n, after.counts[table])
-			}
-		}
-		t.Logf("Common migrations between 00104 and the registry %05d in this build: %d", reg.Version, gap)
-		e.mustRun(t, e.api, url, dir, false, "-release")
-		if again := readState(t, url); again.archive != after.archive || again.checksums != after.checksums {
-			t.Error("a second release changed the records")
-		}
-	})
 
 	// A registry record under a known file name with a checksum no Duet build wrote stops the
 	// release before the safety backup, with nothing changed.
@@ -408,7 +382,7 @@ func TestDuetCleanInstallThenModule(t *testing.T) {
 	if n := count(`SELECT count(*) FROM migration_history_archive`); n != 0 {
 		t.Fatalf("a clean install archived %d records", n)
 	}
-	if _, err := conn.Exec(ctx, `INSERT INTO plugin_installs (code, version, status, requested_at) VALUES ('pump', '1.0.0', 'install_requested', now())`); err != nil {
+	if _, err := conn.Exec(ctx, `INSERT INTO plugin_installs (code, kind, version, status, requested_at) VALUES ('pump', 'business', '1.0.0', 'install_requested', now())`); err != nil {
 		t.Fatal(err)
 	}
 	e.mustRun(t, e.api, url, dir, false, "-release")

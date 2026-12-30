@@ -33,7 +33,7 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	plugin.Register(plugin.Module{Code: "yard", Name: "Sample yard", Version: "0.1.0", Migrations: sub, TablePrefix: "yard_",
+	plugin.RegisterModule(plugin.Module{Code: "yard", Name: "Sample yard", Version: "0.1.0", Migrations: sub, TablePrefix: "yard_", Sort: 90,
 		Mount: func(pool *pgxpool.Pool, r chi.Router) {
 			h := &handler{pool: pool}
 			r.Route("/yard", func(r chi.Router) {

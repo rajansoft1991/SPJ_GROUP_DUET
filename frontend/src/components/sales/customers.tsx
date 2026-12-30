@@ -16,6 +16,9 @@ import { CustomerImportButton } from "./customer-import";
 import { ListDateFilter } from "@/components/documents/list-dates";
 import { resolveListDates } from "@/lib/list-dates";
 import { MasterHistoryDialog, type MasterHistoryEntry } from "@/components/documents/master-history";
+import { ChangedCell, ChangedHead } from "@/components/documents/list-columns";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 
 type StatusFilter = "active" | "inactive" | "all";
 
@@ -38,6 +41,7 @@ export function CustomersView() {
   return (
     <SalesPage
       resource="sales.customer"
+      root="Party Masters"
       title="Customers"
       description="Who you bill. The state of a customer decides whether an invoice carries CGST and SGST or IGST."
       actions={
@@ -104,12 +108,12 @@ export function CustomersView() {
                 <Table>
                   <THead>
                     <tr>
-                      <TH>Customer</TH>
-                      <TH>GSTIN</TH>
-                      <TH>State</TH>
-                      <TH className="text-right">Credit</TH>
-                      <TH className="text-right">Approved invoices</TH>
-                      <TH>Status</TH>
+                      {fieldsOn(liveFields("customers"), "list").map((f) => (
+                        <TH key={f.key} data-field={f.key} className={f.key === "credit" || f.key === "approvedInvoices" ? "text-right" : undefined}>
+                          {f.label}
+                        </TH>
+                      ))}
+                      <ChangedHead />
                       <TH className="w-12">
                         <span className="sr-only">Edit</span>
                       </TH>
@@ -118,34 +122,56 @@ export function CustomersView() {
                   <tbody>
                     {data.items.map((c) => (
                       <TR key={c.id} className={cn(!c.isActive && "text-muted-foreground")}>
-                        <TD>
-                          <div className="font-medium">{c.name}</div>
-                          <div className="text-[0.75rem] text-muted-foreground">
-                            <code>{c.code}</code>
-                            {c.address.city && ` · ${c.address.city}`}
-                            {c.phone && ` · ${c.phone}`}
-                          </div>
-                        </TD>
-                        <TD>
-                          {c.gstin ? <code className="text-[0.8125rem]">{c.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
-                        </TD>
-                        <TD className="text-[0.8125rem]">{c.state}</TD>
-                        <TD className="text-right tabular-nums">{c.creditDays ? `${c.creditDays} days` : "Cash"}</TD>
-                        <TD className="text-right tabular-nums">
-                          {c.invoices > 0 ? (
-                            <>
-                              <div>₹{formatAmount(c.billed)}</div>
-                              <div className="text-[0.75rem] text-muted-foreground">
-                                {c.invoices} invoice{c.invoices === 1 ? "" : "s"}
-                              </div>
-                            </>
-                          ) : (
-                            "—"
-                          )}
-                        </TD>
-                        <TD>
-                          <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
-                        </TD>
+                        {fieldsOn(liveFields("customers"), "list").map((f) => {
+                          if (f.key === "customer") {
+                            return (
+                              <TD key={f.key}>
+                                <div className="font-medium">{c.name}</div>
+                                <div className="text-[0.75rem] text-muted-foreground">
+                                  <code>{c.code}</code>
+                                  {c.address.city && ` · ${c.address.city}`}
+                                  {c.phone && ` · ${c.phone}`}
+                                </div>
+                              </TD>
+                            );
+                          }
+                          if (f.key === "gstin") {
+                            return (
+                              <TD key={f.key}>
+                                {c.gstin ? <code className="text-[0.8125rem]">{c.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "state") return <TD key={f.key} className="text-[0.8125rem]">{c.state}</TD>;
+                          if (f.key === "credit") {
+                            return <TD key={f.key} className="text-right tabular-nums">{c.creditDays ? `${c.creditDays} days` : "Cash"}</TD>;
+                          }
+                          if (f.key === "approvedInvoices") {
+                            return (
+                              <TD key={f.key} className="text-right tabular-nums">
+                                {c.invoices > 0 ? (
+                                  <>
+                                    <div>₹{formatAmount(c.billed)}</div>
+                                    <div className="text-[0.75rem] text-muted-foreground">
+                                      {c.invoices} invoice{c.invoices === 1 ? "" : "s"}
+                                    </div>
+                                  </>
+                                ) : (
+                                  "—"
+                                )}
+                              </TD>
+                            );
+                          }
+                          if (f.key === "status") {
+                            return (
+                              <TD key={f.key}>
+                                <Badge tone={c.isActive ? "success" : "outline"}>{c.isActive ? "Active" : "Inactive"}</Badge>
+                              </TD>
+                            );
+                          }
+                          throw new Error(`missing renderer ${f.key}`);
+                        })}
+                        <ChangedCell by={c.updatedBy} at={c.updatedAt} createdBy={c.createdBy} createdAt={c.createdAt} />
                         <TD>
                           <Button variant="ghost" size="icon-sm" aria-label={`History of ${c.code}`} onClick={() => setHistory(c)}>
                             <History className="text-muted-foreground" />
@@ -246,95 +272,120 @@ export function CustomerDialog({
         }}
       >
         {general && <Alert tone="error">{general}</Alert>}
-        <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">
-          <Field label="Code" htmlFor="cu-code" error={errors.code} hint={customer ? "Fixed" : "Blank for the next number"}>
-            <Input
-              id="cu-code"
-              className="font-mono uppercase"
-              maxLength={20}
-              disabled={!!customer}
-              placeholder="C0008"
-              value={code}
-              aria-invalid={!!errors.code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-            />
-          </Field>
-          <Field label="Name" htmlFor="cu-name" error={errors.name}>
-            <Input id="cu-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="GSTIN" htmlFor="cu-gstin" error={errors.gstin} hint="Leave blank for an unregistered buyer.">
-            <Input
-              id="cu-gstin"
-              className="font-mono uppercase"
-              maxLength={15}
-              placeholder="27AABCS1234F1ZR"
-              value={gstin}
-              aria-invalid={!!errors.gstin}
-              onChange={(e) => {
-                const v = e.target.value.toUpperCase().replace(/\s/g, "");
-                setGstin(v);
-                if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
-              }}
-            />
-          </Field>
-          <Field
-            label="State"
-            htmlFor="cu-state"
-            error={errors.stateCode}
-            hint={gstinState ? "Taken from the GSTIN." : "Of the billing address."}
-          >
-            <Select
-              id="cu-state"
-              required
-              value={stateCode}
-              disabled={!!gstinState}
-              aria-invalid={!!errors.stateCode}
-              onChange={(e) => setStateCode(e.target.value)}
-            >
-              <option value="" disabled>
-                Choose…
-              </option>
-              {STATES.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} · {s.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label="Billing address" htmlFor="cu-line1" error={errors["address.line1"]}>
-          <Input id="cu-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
-        </Field>
-        <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="City" htmlFor="cu-city" error={errors["address.city"]}>
-            <Input id="cu-city" maxLength={120} value={address.city} onChange={addr("city")} />
-          </Field>
-          <Field label="PIN code" htmlFor="cu-pin" error={errors["address.postalCode"]}>
-            <Input id="cu-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
-          </Field>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">
-          <Field label="Email" htmlFor="cu-email" error={errors.email}>
-            <Input id="cu-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
-          </Field>
-          <Field label="Phone" htmlFor="cu-phone" error={errors.phone}>
-            <Input id="cu-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
-          </Field>
-          <Field label="Credit days" htmlFor="cu-credit" error={errors.creditDays}>
-            <Input
-              id="cu-credit"
-              type="number"
-              min={0}
-              max={365}
-              value={creditDays}
-              aria-invalid={!!errors.creditDays}
-              onChange={(e) => setCreditDays(e.target.value)}
-            />
-          </Field>
-        </div>
+        <OrderedFields
+          defs={liveFields("customers")}
+          wrapGroup={(group, children) => {
+            if (group === "identity") return <div className="grid gap-4 sm:grid-cols-[9rem_minmax(0,1fr)]">{children}</div>;
+            if (group === "tax" || group === "place") return <div className="grid gap-4 sm:grid-cols-2">{children}</div>;
+            if (group === "contact") return <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]">{children}</div>;
+            return <>{children}</>;
+          }}
+          render={{
+            code: () => (
+              <Field label={labelOf(liveFields("customers"), "code")} htmlFor="cu-code" error={errors.code} hint={customer ? "Fixed" : "Blank for the next number"}>
+                <Input
+                  id="cu-code"
+                  className="font-mono uppercase"
+                  maxLength={20}
+                  disabled={!!customer}
+                  placeholder="C0008"
+                  value={code}
+                  aria-invalid={!!errors.code}
+                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                />
+              </Field>
+            ),
+            name: () => (
+              <Field label={labelOf(liveFields("customers"), "name")} htmlFor="cu-name" error={errors.name}>
+                <Input id="cu-name" required maxLength={120} autoFocus value={name} aria-invalid={!!errors.name} onChange={(e) => setName(e.target.value)} />
+              </Field>
+            ),
+            gstin: () => (
+              <Field label={labelOf(liveFields("customers"), "gstin")} htmlFor="cu-gstin" error={errors.gstin} hint="Leave blank for an unregistered buyer.">
+                <Input
+                  id="cu-gstin"
+                  className="font-mono uppercase"
+                  maxLength={15}
+                  placeholder="27AABCS1234F1ZR"
+                  value={gstin}
+                  aria-invalid={!!errors.gstin}
+                  onChange={(e) => {
+                    const v = e.target.value.toUpperCase().replace(/\s/g, "");
+                    setGstin(v);
+                    if (GSTIN.test(v) && stateName(v.slice(0, 2))) setStateCode(v.slice(0, 2));
+                  }}
+                />
+              </Field>
+            ),
+            state: () => (
+              <Field
+                label={labelOf(liveFields("customers"), "state")}
+                htmlFor="cu-state"
+                error={errors.stateCode}
+                hint={gstinState ? "Taken from the GSTIN." : "Of the billing address."}
+              >
+                <Select
+                  id="cu-state"
+                  required
+                  value={stateCode}
+                  disabled={!!gstinState}
+                  aria-invalid={!!errors.stateCode}
+                  onChange={(e) => setStateCode(e.target.value)}
+                >
+                  <option value="" disabled>
+                    Choose…
+                  </option>
+                  {STATES.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.code} · {s.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ),
+            address: () => (
+              <>
+                <Field label={labelOf(liveFields("customers"), "address")} htmlFor="cu-line1" error={errors["address.line1"]}>
+                  <Input id="cu-line1" placeholder="Building and street" maxLength={120} value={address.line1} onChange={addr("line1")} />
+                </Field>
+                <Input aria-label="Address line 2" placeholder="Area or landmark (optional)" maxLength={120} value={address.line2} onChange={addr("line2")} />
+              </>
+            ),
+            city: () => (
+              <Field label={labelOf(liveFields("customers"), "city")} htmlFor="cu-city" error={errors["address.city"]}>
+                <Input id="cu-city" maxLength={120} value={address.city} onChange={addr("city")} />
+              </Field>
+            ),
+            pin: () => (
+              <Field label={labelOf(liveFields("customers"), "pin")} htmlFor="cu-pin" error={errors["address.postalCode"]}>
+                <Input id="cu-pin" maxLength={10} value={address.postalCode} onChange={addr("postalCode")} />
+              </Field>
+            ),
+            email: () => (
+              <Field label={labelOf(liveFields("customers"), "email")} htmlFor="cu-email" error={errors.email}>
+                <Input id="cu-email" type="email" maxLength={120} value={email} aria-invalid={!!errors.email} onChange={(e) => setEmail(e.target.value)} />
+              </Field>
+            ),
+            phone: () => (
+              <Field label={labelOf(liveFields("customers"), "phone")} htmlFor="cu-phone" error={errors.phone}>
+                <Input id="cu-phone" type="tel" maxLength={20} value={phone} aria-invalid={!!errors.phone} onChange={(e) => setPhone(e.target.value)} />
+              </Field>
+            ),
+            creditDays: () => (
+              <Field label={labelOf(liveFields("customers"), "creditDays")} htmlFor="cu-credit" error={errors.creditDays}>
+                <Input
+                  id="cu-credit"
+                  type="number"
+                  min={0}
+                  max={365}
+                  value={creditDays}
+                  aria-invalid={!!errors.creditDays}
+                  onChange={(e) => setCreditDays(e.target.value)}
+                />
+              </Field>
+            ),
+          }}
+        />
         {customer && (
           <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
             <div>

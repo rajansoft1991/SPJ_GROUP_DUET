@@ -1,5 +1,7 @@
 "use client";
 
+import type { TaxRule } from "./tax-rules";
+
 import type { UnitQty } from "@/lib/documents";
 import type { BusinessTypeOption } from "./form-context";
 import { formatFixed, parseFixed, useModuleCall, useModuleQuery, type Address, type DocumentStatus, type PaymentStatus, type Settlement, type State, type CallOpts, type QueryOpts } from "./documents";
@@ -24,6 +26,8 @@ export type Supplier = {
   isActive: boolean;
   createdAt: string;
   updatedAt: string | null;
+  createdBy: string;
+  updatedBy: string | null;
   bills: number;
   purchased: string;
 };
@@ -172,6 +176,7 @@ export type BillOptions = {
   enforced: boolean;
   states: State[];
   gstRates: string[];
+  taxRules?: TaxRule[];
   today: string;
 };
 

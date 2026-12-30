@@ -591,6 +591,7 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		              WHERE cbt.company_id = $1 AND tem.module_id = m.id
 		              ORDER BY cbt.is_primary DESC, t.name)
 		  FROM modules m
+		  JOIN plugin_installs pi ON pi.code = m.code AND pi.status = 'installed'
 		  LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = m.id
 		 ORDER BY m.sort_order`, q.company)
 	if err != nil {
@@ -1013,7 +1014,7 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Duet D3 (demo): a plug-in business module is switched on only once it is installed in this
-	// deployment and carried by this build.
+	// deployment (a module with its own schema, once the release step has applied it).
 	for code, v := range in.Modules {
 		if v == nil || !*v {
 			continue
@@ -1025,7 +1026,7 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			httpx.Internal(w, r, err)
 			return
-		case err == nil && (status != "installed" || !compiled), errors.Is(err, pgx.ErrNoRows) && compiled:
+		case err == nil && status != "installed", errors.Is(err, pgx.ErrNoRows) && compiled:
 			invalid(w, map[string]string{"modules": fmt.Sprintf("Install the %q module before switching it on.", code)})
 			return
 		}
@@ -1033,6 +1034,15 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	changes := map[string]any{}
 	var refused string
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Common's module lock first, then each switched module must be installed (Common #131).
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
+		for code := range in.Modules {
+			if err := plugin.RequireInstalled(q.ctx, tx, code); err != nil {
+				return err
+			}
+		}
 		// Duet D3 (demo): a plug-in module's state lock for the company first, so its running work
 		// finishes before the guard below reads it and work that starts later sees the switch; a
 		// module switched on is checked again for being installed, under the same lock.
@@ -1102,6 +1112,10 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
 		return nil
 	})
+	if errors.Is(err, plugin.ErrNotInstalled) {
+		invalid(w, map[string]string{"modules": "That module is not installed in this project."})
+		return
+	}
 	if errors.Is(err, errModuleBusy) {
 		httpx.Fail(w, http.StatusConflict, "module_busy", refused)
 		return

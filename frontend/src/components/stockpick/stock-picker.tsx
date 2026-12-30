@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, PackageOpen } from "lucide-react";
@@ -417,8 +418,9 @@ export function StockPicker({ branchId, asOf, purpose, godownId, onPick, onClose
 
 type Conversion = { id: string; branchId: string; itemId: string; kind: "classify" | "break"; packs: string; looseQty: string; packSize: string; packUnit: string; baseUnit: string };
 
-export function PackOpeningView() {
-  const { company, companyId, branchId: working } = useCompany();
+export function PackOpeningView({ fresh = false }: { fresh?: boolean }) {
+  const { company, companyId, branchId: working, href } = useCompany();
+  const router = useRouter();
   const qc = useQueryClient();
   const [branch, setBranch] = useState(working ?? company.branches[0]?.id ?? "");
   const stock = useStock(branch, "inward", undefined, !!branch);
@@ -436,6 +438,7 @@ export function PackOpeningView() {
       setKey(crypto.randomUUID());
       qc.invalidateQueries({ queryKey: ["pack-conversions", companyId] });
       qc.invalidateQueries({ queryKey: ["product-stock", companyId] });
+      if (fresh) router.push(href("inventory/packs"));
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -446,7 +449,7 @@ export function PackOpeningView() {
   const branchName = (id: string) => company.branches.find((b) => b.id === id)?.name ?? id;
   return (
     <div className="space-y-4">
-      <PageHeader title="Open or count packs" description="Open whole packs into loose stock, or count loose stock back into packs. The item's total quantity and value stay the same." />
+      <PageHeader title={fresh ? "New pack conversion" : "Open or count packs"} description="Open whole packs into loose stock, or count loose stock back into packs. The item's total quantity and value stay the same." />
       <Card className="grid gap-3 p-4 sm:grid-cols-2">
         <Field label="Branch" htmlFor="po-branch">
           <Select id="po-branch" value={branch} onChange={(e) => { setBranch(e.target.value); setItem(""); }}>
@@ -470,7 +473,7 @@ export function PackOpeningView() {
         {confirm.error && !Object.keys(fe).length && <Alert tone="error" className="sm:col-span-2">{errorMessage(confirm.error)}</Alert>}
         <div className="sm:col-span-2"><Button loading={confirm.isPending} disabled={!item || !/^\d+$/.test(packs)} onClick={() => confirm.mutate()}>Confirm</Button></div>
       </Card>
-      <Card className="overflow-x-auto">
+      {!fresh && <Card className="overflow-x-auto">
         <h2 className="border-b px-4 py-3 font-medium">Conversions made</h2>
         {(history.data?.conversions ?? []).length === 0 ? (
           <EmptyState icon={<PackageOpen />} title="No conversion yet">Opened and counted packs show here.</EmptyState>
@@ -485,7 +488,7 @@ export function PackOpeningView() {
             </tbody>
           </Table>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }

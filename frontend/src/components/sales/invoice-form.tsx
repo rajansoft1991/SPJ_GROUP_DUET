@@ -1,5 +1,7 @@
 "use client";
 
+import { defaultGST, slabsOn } from "@/lib/tax-rules";
+import { TaxHint } from "@/components/documents/tax-hint";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -43,6 +45,8 @@ import { CustomerDialog, type PickedCustomer } from "./customers";
 import { KeepOpen } from "@/components/documents/shared";
 import { RequestIdentityAlert } from "@/components/documents/request-identity-alert";
 import { assertRequestIdentity, useRequestIdentity } from "@/lib/request-identity";
+import { labelOf, liveFields, shows } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 import { addDays, fieldErrors, formError, Loaded, Lookup, SalesPage } from "./shared";
 
 /** Duet D2.5: what a posted delivery challan still has to bill (GET .../billable). */
@@ -201,7 +205,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
           challanLineNo: l.challanLineNo ?? null, godownId: l.godownId ?? null, manufacturerId: l.manufacturerId ?? null, packId: l.packId ?? null,
         }))
       : seed
-        ? seed.lines
+        ? seed.lines.map((l) => ({ ...l, gstRate: defaultGST(options.taxRules, l.hsn, yearDates.max, l.gstRate) }))
         : [blankLine()],
   );
   const identity = useRequestIdentity();
@@ -235,7 +239,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       const found = await api<{ items: ItemOption[] }>(`/c/${companyId}/sales/invoices/items?q=${encodeURIComponent(p.row.itemCode)}`);
       const it = found.items.find((x) => x.id === p.row.itemId);
       if (!it) throw new Error("This item cannot be billed here.");
-      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, quantity: p.quantity,
+      const line = { ...blankLine(), itemId: it.id, description: p.note ? `${it.name} (${p.note})` : it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), quantity: p.quantity,
         manufacturerId: p.manufacturerId, packId: p.packId };
       setLines((ls) => [...ls.filter((l) => l.itemId || l.description), line]);
       setPicking(false);
@@ -325,116 +329,135 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
         <Card>
           <CardHeader title="Bill to" />
           <CardBody>
-            {customer ? (
-              <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
-                <div className="min-w-0 space-y-1 text-sm">
-                  <div className="font-medium">{customer.name}</div>
-                  <div className="text-[0.8125rem] text-muted-foreground">
-                    {[customer.address.line1, customer.address.line2, customer.address.city, customer.address.postalCode].filter(Boolean).join(", ")}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[0.8125rem]">
-                    {customer.gstin ? <code>{customer.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
-                    <span className="text-muted-foreground">{customer.state}</span>
-                  </div>
-                </div>
-                {!invoice?.number && (
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setCustomer(null)}>
-                    Change
-                  </Button>
-                )}
-              </div>
-            ) : (
-              <Field label="Customer" htmlFor="inv-customer" error={errors.customerId}>
-                <Lookup<Customer>
-                  module="sales"
-                  id="inv-customer"
-                  autoFocus
-                  placeholder="Search by name, code or GSTIN…"
-                  path={(q) => `invoices/customers?q=${encodeURIComponent(q)}`}
-                  invalid={!!errors.customerId}
-                  onPick={pickCustomer}
-                  render={(c) => (
-                    <>
-                      <div className="font-medium">{c.name}</div>
-                      <div className="text-[0.75rem] text-muted-foreground">
-                        {c.code} · {c.gstin || "Unregistered"} · {c.address.city ? `${c.address.city}, ` : ""}
-                        {c.state}
+            <OrderedFields
+              defs={liveFields("sales-invoices")}
+              only={["customer", "placeOfSupply", "reference"]}
+              wrapGroup={(group, children) => (group === "billTo" ? <div className="grid gap-4">{children}</div> : <>{children}</>)}
+              render={{
+                customer: () =>
+                  customer ? (
+                    <div className="flex items-start justify-between gap-3 rounded-lg border bg-muted/30 p-3">
+                      <div className="min-w-0 space-y-1 text-sm">
+                        <div className="font-medium">{customer.name}</div>
+                        <div className="text-[0.8125rem] text-muted-foreground">
+                          {[customer.address.line1, customer.address.line2, customer.address.city, customer.address.postalCode].filter(Boolean).join(", ")}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[0.8125rem]">
+                          {customer.gstin ? <code>{customer.gstin}</code> : <Badge tone="neutral">Unregistered</Badge>}
+                          <span className="text-muted-foreground">{customer.state}</span>
+                        </div>
                       </div>
-                    </>
-                  )}
-                  footer={
-                    canAddCustomer
-                      ? (close) => (
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm text-primary hover:bg-hover"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              close();
-                              setNewCustomer(true);
-                            }}
-                          >
-                            <Plus className="size-4" />
-                            Add a new customer
-                          </button>
-                        )
-                      : undefined
-                  }
-                  empty={<span className="flex items-center gap-2"><UserRound className="size-4" />No active customer matches.</span>}
-                />
-              </Field>
-            )}
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <Field
-                label="Place of supply"
-                htmlFor="inv-pos"
-                error={errors.placeOfSupply}
-                hint={customer?.gstin ? "Fixed by the customer's GSTIN." : "Where the goods or services are delivered."}
-              >
-                <Select id="inv-pos" value={pos} disabled={!customer || !!customer.gstin} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
-                  <option value="">—</option>
-                  {options.states.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.code} · {s.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Reference" htmlFor="inv-ref" error={errors.reference} hint="The customer's PO number, for example.">
-                <Input id="inv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
-              </Field>
-            </div>
+                      {!invoice?.number && (
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setCustomer(null)}>
+                          Change
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <Field label={labelOf(liveFields("sales-invoices"), "customer")} htmlFor="inv-customer" error={errors.customerId}>
+                      <Lookup<Customer>
+                        module="sales"
+                        id="inv-customer"
+                        autoFocus
+                        placeholder="Search by name, code or GSTIN…"
+                        path={(q) => `invoices/customers?q=${encodeURIComponent(q)}`}
+                        invalid={!!errors.customerId}
+                        onPick={pickCustomer}
+                        render={(c) => (
+                          <>
+                            <div className="font-medium">{c.name}</div>
+                            <div className="text-[0.75rem] text-muted-foreground">
+                              {c.code} · {c.gstin || "Unregistered"} · {c.address.city ? `${c.address.city}, ` : ""}
+                              {c.state}
+                            </div>
+                          </>
+                        )}
+                        footer={
+                          canAddCustomer
+                            ? (close) => (
+                                <button
+                                  type="button"
+                                  className="flex w-full items-center gap-2 border-t px-3 py-2 text-left text-sm text-primary hover:bg-hover"
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() => {
+                                    close();
+                                    setNewCustomer(true);
+                                  }}
+                                >
+                                  <Plus className="size-4" />
+                                  Add a new customer
+                                </button>
+                              )
+                            : undefined
+                        }
+                        empty={<span className="flex items-center gap-2"><UserRound className="size-4" />No active customer matches.</span>}
+                      />
+                    </Field>
+                  ),
+                placeOfSupply: () => (
+                  <Field
+                    label={labelOf(liveFields("sales-invoices"), "placeOfSupply")}
+                    htmlFor="inv-pos"
+                    error={errors.placeOfSupply}
+                    hint={customer?.gstin ? "Fixed by the customer's GSTIN." : "Where the goods or services are delivered."}
+                  >
+                    <Select id="inv-pos" value={pos} disabled={!customer || !!customer.gstin} aria-invalid={!!errors.placeOfSupply} onChange={(e) => setPos(e.target.value)}>
+                      <option value="">—</option>
+                      {options.states.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.code} · {s.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                ),
+                reference: () => (
+                  <Field label={labelOf(liveFields("sales-invoices"), "reference")} htmlFor="inv-ref" error={errors.reference} hint="The customer's PO number, for example.">
+                    <Input id="inv-ref" maxLength={40} value={reference} aria-invalid={!!errors.reference} onChange={(e) => setReference(e.target.value)} />
+                  </Field>
+                ),
+              }}
+            />
           </CardBody>
         </Card>
 
         <Card>
           <CardHeader title="Invoice" description={invoice?.number ?? "The number is given when the invoice is approved."} />
           <CardBody className="grid gap-4 sm:grid-cols-2">
-            <Field label="Issued by branch" htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
-              <Select id="inv-branch" value={branchId} disabled={entry.branchLocked || !!challanId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
-                {branches.length === 0 && <option value="">No branch available</option>}
-                {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            {entry.showType ? (
-              <Field label="Line of business" htmlFor="inv-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
-                <Select id="inv-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
-                  {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
-                  {entry.typeChoices.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            ) : (
-              <div className="hidden sm:block" />
-            )}
+            <OrderedFields
+              defs={liveFields("sales-invoices")}
+              only={["branch", "businessType"]}
+              render={{
+                branch: () => (
+                  <Field label={labelOf(liveFields("sales-invoices"), "branch")} htmlFor="inv-branch" error={errors.branchId} hint={entry.branchLocked ? ENTRY_TEXT.locked : undefined}>
+                    <Select id="inv-branch" value={branchId} disabled={entry.branchLocked || !!challanId} aria-invalid={!!errors.branchId} onChange={(e) => setBranchId(e.target.value)}>
+                      {branches.length === 0 && <option value="">No branch available</option>}
+                      {branches.length > 0 && !branchId && <option value="">Choose a branch</option>}
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                ),
+                businessType: () =>
+                  entry.showType ? (
+                    <Field label={labelOf(liveFields("sales-invoices"), "businessType")} htmlFor="inv-type" error={errors.businessTypeId} hint={entry.typeLocked ? ENTRY_TEXT.locked : undefined}>
+                      <Select id="inv-type" value={typeId} disabled={entry.typeLocked} aria-invalid={!!errors.businessTypeId} onChange={(e) => setTypeId(e.target.value)}>
+                        {!entry.typeChoices.some((t) => t.id === typeId) && <option value="">{entry.typeLocked ? "" : "Choose a line of business"}</option>}
+                        {entry.typeChoices.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  ) : (
+                    <div className="hidden sm:block" />
+                  ),
+              }}
+            />
             {(entry.notReady || entry.noBranch) && (
               <Alert tone="error" className="sm:col-span-2" title={entry.noBranch ? "No branch available" : "This branch is not set up yet"}>
                 {entry.noBranch ? ENTRY_TEXT.noBranch : ENTRY_TEXT.notReady}
@@ -465,41 +488,51 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 {entry.differsText}
               </Alert>
             )}
-            <Field label="Invoice date" htmlFor="inv-date" error={errors.invoiceDate}>
-              <Input
-                id="inv-date"
-                type="date"
-                required
-                min={yearDates.min}
-                max={yearDates.max}
-                value={invoiceDate}
-                aria-invalid={!!errors.invoiceDate}
-                onChange={(e) => {
-                  setInvoiceDate(e.target.value);
-                  if (!dueTouched && customer) setDueDate(addDays(e.target.value, customer.creditDays));
-                  else if (dueDate < e.target.value) setDueDate(e.target.value);
-                }}
-              />
-            </Field>
-            <Field
-              label="Due date"
-              htmlFor="inv-due"
-              error={errors.dueDate}
-              hint={!dueTouched && customer?.creditDays ? `${customer.creditDays} days of credit.` : undefined}
-            >
-              <Input
-                id="inv-due"
-                type="date"
-                required
-                min={invoiceDate}
-                value={dueDate}
-                aria-invalid={!!errors.dueDate}
-                onChange={(e) => {
-                  setDueDate(e.target.value);
-                  setDueTouched(true);
-                }}
-              />
-            </Field>
+            <OrderedFields
+              defs={liveFields("sales-invoices")}
+              only={["invoiceDate", "dueDate"]}
+              render={{
+                invoiceDate: () => (
+                  <Field label={labelOf(liveFields("sales-invoices"), "invoiceDate")} htmlFor="inv-date" error={errors.invoiceDate}>
+                    <Input
+                      id="inv-date"
+                      type="date"
+                      required
+                      min={yearDates.min}
+                      max={yearDates.max}
+                      value={invoiceDate}
+                      aria-invalid={!!errors.invoiceDate}
+                      onChange={(e) => {
+                        setInvoiceDate(e.target.value);
+                        if (!dueTouched && customer) setDueDate(addDays(e.target.value, customer.creditDays));
+                        else if (dueDate < e.target.value) setDueDate(e.target.value);
+                      }}
+                    />
+                  </Field>
+                ),
+                dueDate: () => (
+                  <Field
+                    label={labelOf(liveFields("sales-invoices"), "dueDate")}
+                    htmlFor="inv-due"
+                    error={errors.dueDate}
+                    hint={!dueTouched && customer?.creditDays ? `${customer.creditDays} days of credit.` : undefined}
+                  >
+                    <Input
+                      id="inv-due"
+                      type="date"
+                      required
+                      min={invoiceDate}
+                      value={dueDate}
+                      aria-invalid={!!errors.dueDate}
+                      onChange={(e) => {
+                        setDueDate(e.target.value);
+                        setDueTouched(true);
+                      }}
+                    />
+                  </Field>
+                ),
+              }}
+            />
             <div className="sm:col-span-2">
               {!branch?.stateCode ? (
                 <Alert tone="error" title="GST cannot be worked out yet">
@@ -584,7 +617,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         path={(q) => `invoices/items?q=${encodeURIComponent(q)}`}
                         invalid={!!lineError(i, "description")}
                         onPick={(it) =>
-                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: it.gstRate, manufacturerId: null, packId: null })
+                          setLine(l.key, { itemId: it.id, description: it.name, hsn: it.hsn, unit: it.unit, rate: it.rate, gstRate: defaultGST(options.taxRules, it.hsn, invoiceDate, it.gstRate), manufacturerId: null, packId: null })
                         }
                         render={(it) => (
                           <>
@@ -671,12 +704,14 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                         aria-invalid={!!lineError(i, "gstRate")}
                         onChange={(e) => setLine(l.key, { gstRate: e.target.value })}
                       >
-                        {options.gstRates.map((r) => (
+                        {slabsOn(options.gstRates, options.taxRules, invoiceDate, l.gstRate).map((r) => (
                           <option key={r} value={r}>
                             {trimZeros(r)}%
                           </option>
                         ))}
                       </Select>
+                      <CellError text={lineError(i, "gstRate")} />
+                      <TaxHint rules={options.taxRules} hsn={l.hsn} date={invoiceDate} rate={l.gstRate} onUse={(r) => setLine(l.key, { gstRate: r })} />
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{a ? formatAmount(a.taxable) : "—"}</td>
                     <td className="px-2 py-2.5 text-right font-medium tabular-nums">{a ? formatAmount(a.total) : "—"}</td>
@@ -701,11 +736,12 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        {shows(liveFields("sales-invoices"), "notes", "form") && (
         <Card>
-          <CardHeader title="Notes" description="Printed on the invoice: delivery details, bank account for payment, terms." />
+          <CardHeader title={labelOf(liveFields("sales-invoices"), "notes")} description="Printed on the invoice: delivery details, bank account for payment, terms." />
           <CardBody>
             <Textarea
-              aria-label="Notes"
+              aria-label={labelOf(liveFields("sales-invoices"), "notes")}
               rows={5}
               maxLength={1000}
               value={notes}
@@ -715,6 +751,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
             {errors.notes && <p className="mt-1 text-[0.8125rem] text-destructive">{errors.notes}</p>}
           </CardBody>
         </Card>
+        )}
         <Card>
           <CardBody className="space-y-2 text-sm">
             <TotalRow label="Taxable value" value={totals.subtotal} />

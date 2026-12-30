@@ -327,3 +327,7 @@ points to, so it is done only after Rajan approves MASTER-07 separately.
 - Deactivating a master that saved documents use is allowed and hides it from new entries only; deleting it is refused.
 - A user of group A cannot find group B's masters by search, API, export or a typed address.
 - Printing a document saved before a master changed shows the values it was saved with.
+
+## 8. Dated GST and TDS references (T40)
+
+MR-TAX-02, MR-TAX-03 and MR-TAX-04 have an effective-dated workflow on draft #124 (`tax_reference_rules`). No opening rates are seeded. Behaviour and the tax policy still awaiting owner or accountant approval are in [F56_ALIAS_TAX_SNAPSHOT.md](F56_ALIAS_TAX_SNAPSHOT.md).
