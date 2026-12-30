@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -47,31 +48,121 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 		return err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, ''), l.note
-		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id
+		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, su.name, ''), l.note, l.mode, l.supplier_id
+		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id LEFT JOIN suppliers su ON su.id = l.supplier_id
 		 WHERE l.shift_id = $1 AND l.kind <> 'collection' ORDER BY l.kind, l.id`, shiftID)
 	if err != nil {
 		return err
 	}
 	type out struct {
-		kind, employee, note string
-		amount               int64
-		account              *uuid.UUID
+		kind, employee, note, mode string
+		amount                     int64
+		account, supplier          *uuid.UUID
 	}
 	lines, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (out, error) {
 		var x out
-		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note)
+		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note, &x.mode, &x.supplier)
 	})
-	if err != nil || len(lines) == 0 {
+	if err != nil {
 		return err
 	}
-	if cash == nil {
+	// Rounding off and invoice differences: the summary party's account against profit and loss.
+	type adj struct {
+		kind    string
+		amount  int64
+		account uuid.UUID
+		note    string
+	}
+	rows, err = tx.Query(ctx, `SELECT kind, (amount * 100)::bigint, account_id, COALESCE(note, '') FROM pump_adjustments WHERE shift_id = $1 ORDER BY kind, id`, shiftID)
+	if err != nil {
+		return err
+	}
+	adjs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (adj, error) {
+		var x adj
+		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.note)
+	})
+	if err != nil {
+		return err
+	}
+	// Own Party draws and Cash Loading: both with the oil company's fleet card clearing account.
+	type fl struct {
+		kind, mode, card string
+		amount           int64
+	}
+	rows, err = tx.Query(ctx, `SELECT l.kind, COALESCE(l.mode, ''), f.card_name || ' ' || f.card_no, (l.amount * 100)::bigint FROM pump_fleet_lines l JOIN pump_fleet_cards f ON f.id = l.card_id
+		WHERE l.shift_id = $1 AND l.kind IN ('own', 'loading') ORDER BY l.kind, l.id`, shiftID)
+	if err != nil {
+		return err
+	}
+	fleet, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fl, error) {
+		var x fl
+		return x, r.Scan(&x.kind, &x.mode, &x.card, &x.amount)
+	})
+	if err != nil || len(lines) == 0 && len(adjs) == 0 && len(fleet) == 0 {
+		return err
+	}
+	if cash == nil && len(lines) > 0 {
 		return errors.New("fuel station: the branch has no cash account for its Fuel station shifts")
 	}
 	b := e.Branch
 	e.Number = fmt.Sprintf("%s/PUMP/%s/S%d", e.Number, e.Date.Format("20060102"), shiftNo)
 	e.Source, e.SourceID = SourcePumpShift, shiftID
 	e.Narration = fmt.Sprintf("Fuel station shift %d of %s: cash paid out", shiftNo, e.Date.Format("02 Jan 2006"))
+	if len(lines) == 0 {
+		e.Narration = fmt.Sprintf("Fuel station shift %d of %s: fleet cards and differences", shiftNo, e.Date.Format("02 Jan 2006"))
+	}
+	if len(fleet) > 0 {
+		var clearing, bank, own *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT fleet_account_id, bank_account_id, own_card_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&clearing, &bank, &own); err != nil {
+			return err
+		}
+		if clearing == nil {
+			return problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; own card draws and Cash Loading go through it.")
+		}
+		for _, l := range fleet {
+			if l.kind == "own" { // the oil company will pay for the fuel; the money on the own card is spent
+				if own == nil {
+					return problem(http.StatusConflict, "own_card_account_missing", "Choose the account that keeps the money on your own fleet cards (Fleet cards) first.")
+				}
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: *clearing, Branch: b, Debit: l.amount, Narration: "Own card " + l.card},
+					ledger.JournalLine{Account: *own, Branch: b, Credit: l.amount, Narration: "Own card " + l.card})
+				continue
+			}
+			// Cash Loading: the money comes in; the oil company takes it from the pump next day.
+			into := cash
+			if l.mode != "cash" {
+				into = bank
+			}
+			if into == nil {
+				return problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; Cash Loading is received there.")
+			}
+			e.Lines = append(e.Lines, ledger.JournalLine{Account: *into, Branch: b, Debit: l.amount, Narration: "Cash Loading " + l.card},
+				ledger.JournalLine{Account: *clearing, Branch: b, Credit: l.amount, Narration: "Cash Loading " + l.card})
+		}
+	}
+	if len(adjs) > 0 {
+		var party uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT customer_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&party); err != nil {
+			return err
+		}
+		for _, a := range adjs {
+			what := "Rounding off"
+			if a.kind == "difference" {
+				what = "Oil company invoice difference"
+			}
+			if a.note != "" {
+				what += ": " + a.note
+			}
+			p := party
+			if a.amount > 0 { // collected less than the nozzle sale: an expense, and the summary party owes it no more
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: a.account, Branch: b, Debit: a.amount, Narration: what},
+					ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Credit: a.amount, Narration: what, PartyType: "customer", PartyID: &p})
+			} else { // collected more: an income, and the summary party's account takes it back
+				e.Lines = append(e.Lines, ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Debit: -a.amount, Narration: what, PartyType: "customer", PartyID: &p},
+					ledger.JournalLine{Account: a.account, Branch: b, Credit: -a.amount, Narration: what})
+			}
+		}
+	}
 	var total int64 // paid out less cash over: what leaves the cash account
 	for _, l := range lines {
 		d := ledger.JournalLine{Branch: b, Debit: l.amount}
@@ -83,6 +174,19 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			e.Lines = append(e.Lines, ledger.JournalLine{Account: *l.account, Branch: b, Credit: l.amount, Narration: "Cash over: " + l.note})
 			total -= l.amount
 			continue
+		case "party_payment": // Payment Made: on the party's account; cash from the drawer, else from the bank
+			d.Key, d.Narration, d.PartyType, d.PartyID = ledger.KeyPayables, "Paid to "+l.employee+": "+l.note, "supplier", l.supplier
+			if l.mode != "cash" {
+				var bank *uuid.UUID
+				if err := tx.QueryRow(ctx, `SELECT bank_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&bank); err != nil {
+					return err
+				}
+				if bank == nil {
+					return problem(http.StatusConflict, "tender_account_missing", "Choose the bank account in Fuel station setup first; payments not in cash go out of it.")
+				}
+				e.Lines = append(e.Lines, d, ledger.JournalLine{Account: *bank, Branch: b, Credit: l.amount, Narration: d.Narration})
+				continue
+			}
 		case "shortage":
 			d.Key, d.Narration = ledger.KeySalaryAdvances, "Cash shortage: "+l.employee
 		case "employee_payment":

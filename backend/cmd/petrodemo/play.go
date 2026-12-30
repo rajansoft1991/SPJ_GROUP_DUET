@@ -110,8 +110,8 @@ func flow2(ctx context.Context, w *world, s, d, a *client) {
 	expect("sales invoice %s, ₹49,800.00, no tax line", invNo)
 
 	step(2, 4, "open the pump day and shift 1 with ₹1,000 opening cash and the meter readings")
-	dayID := s.id(201, "POST", pump+"/days", map[string]any{"branchId": w.pmp, "day": day1})
-	sh := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"openingCash": "1000", "openings": map[string]string{w.n1: "10000", w.n2: "20000", w.n3: "5000"}})
+	dayID := s.id(201, "POST", pump+"/days", dayStart(s, w, w.pmp, day1, 1))
+	sh := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"supervisorId": w.supEmp, "openingCash": "1000", "openings": map[string]string{w.n1: "10000", w.n2: "20000", w.n3: "5000"}})
 
 	type check struct {
 		Products []struct{ ItemID, Sold, Billed, Left, Tanks string }
@@ -310,8 +310,8 @@ func flow3(ctx context.Context, w *world, s, d *client) {
 	o2 := order(w.cust1, "Synthetic transport yard", "Truck 7", "200")
 
 	step(3, 3, "trip 1: 300 L delivered against the 600 L order (partial delivery)")
-	dayID := s.id(201, "POST", pump+"/days", map[string]any{"branchId": w.foc, "day": day})
-	t1 := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{w.bm: "0"}})
+	dayID := s.id(201, "POST", pump+"/days", dayStart(s, w, w.foc, day, 2))
+	t1 := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"supervisorId": w.supEmp, "openingCash": "0", "openings": map[string]string{w.bm: "0"}})
 	var v struct {
 		Version int
 		Check   struct{ Problems []string }
@@ -328,7 +328,7 @@ func flow3(ctx context.Context, w *world, s, d *client) {
 	expect("invoice to the brick kiln: %s (300 L at ₹90 = ₹27,000 + delivery charge 300 × ₹1.18 = ₹354); order 1: %s", inv, ost)
 
 	step(3, 4, "trip 2: the transport company refuses the drop (200 L comes back on the bowser) and a second try fails; no bill")
-	t2 := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"openingCash": "0"})
+	t2 := s.id(201, "POST", pump+"/days/"+dayID+"/shifts", map[string]any{"supervisorId": w.supEmp, "openingCash": "0"})
 	att := s.id(201, "POST", pump+"/orders/"+o2+"/attempts", map[string]any{"shiftId": t2, "outcome": "returned", "litres": "200", "reason": "Customer refused the drop: yard closed for audit"})
 	s.id(201, "POST", pump+"/orders/"+o2+"/attempts", map[string]any{"shiftId": t2, "outcome": "failed", "reason": "Second try, gate locked"})
 	s.must(200, "GET", pump+"/shifts/"+t2, nil, &v)
@@ -405,4 +405,21 @@ func check(ctx context.Context, e env) error {
 			FROM (SELECT branch_id, item_id, sum(qty) AS q FROM stock_moves WHERE company_id = $1 GROUP BY 1, 2) x
 			JOIN branches b ON b.id = x.branch_id JOIN items i ON i.id = x.item_id`, w.co))
 	})
+}
+
+// dayStart is Day Start as the screen fills it (GET /pump/days/new: next EOD number, 06:00 to 05:59,
+// the rates in force), with the synthetic day manager and the shifts this walkthrough runs.
+func dayStart(s *client, w *world, branch, day string, shifts int) map[string]any {
+	var n struct {
+		EODNo              int
+		StartTime, EndTime string
+		Rates              []struct{ ItemID, Rate string }
+	}
+	s.must(200, "GET", "/c/"+w.co+"/pump/days/new?branch="+branch, nil, &n)
+	rates := map[string]string{}
+	for _, r := range n.Rates {
+		rates[r.ItemID] = r.Rate
+	}
+	return map[string]any{"branchId": branch, "day": day, "eodNo": n.EODNo, "managerId": w.mgrEmp, "startTime": n.StartTime, "endTime": n.EndTime,
+		"shifts": shifts, "rates": rates}
 }

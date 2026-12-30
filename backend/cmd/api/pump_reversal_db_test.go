@@ -51,7 +51,7 @@ func TestPumpShiftReversal(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc})
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 3)), "id")
 
 	type view struct {
 		Version  int
@@ -61,7 +61,7 @@ func TestPumpShiftReversal(t *testing.T) {
 	}
 	runShift := func(closing, litres, amount string, openings map[string]string) string {
 		t.Helper()
-		body := map[string]any{"openingCash": "0"}
+		body := map[string]any{"openingCash": "0", "supervisorId": pumpSup(t, w)}
 		if openings != nil {
 			body["openings"] = openings
 		}
@@ -135,7 +135,7 @@ func TestPumpShiftReversal(t *testing.T) {
 		t.Fatalf("shift 2 receipt: %d", n)
 	}
 	// The correcting shift opens from shift 1's closing (100), links back, and sells 40 L.
-	s3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	s3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	var v3 view
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+s3, nil), &v3); err != nil || len(v3.Readings) != 1 || v3.Readings[0].Opening != "100" {
 		t.Fatalf("correcting shift opening: %v %+v", err, v3)

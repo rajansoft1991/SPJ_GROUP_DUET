@@ -140,14 +140,14 @@ func TestFixedPumpShift(t *testing.T) {
 	invA, _ := invoice(fuel(hsd, "High speed diesel", "500", "90"), fuel(ms, "Motor spirit", "48", "100"))
 	invB, _ := invoice(fuel(hsd, "High speed diesel", "200", "90"))
 
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 2)), "id")
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "at least one shift") {
 		t.Fatalf("day without shift closed: %d %s", st, b)
 	}
-	if st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "1000"}); st != 422 || !strings.Contains(string(b), "first meter reading") {
+	if st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "1000"}); st != 422 || !strings.Contains(string(b), "first meter reading") {
 		t.Fatalf("first readings missing: %d %s", st, b)
 	}
-	shift := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "1000", "openings": map[string]string{n1: "10000", n2: "20000", n3: "5000"}}), "id")
+	shift := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "1000", "openings": map[string]string{n1: "10000", n2: "20000", n3: "5000"}}), "id")
 	type shiftView struct {
 		Version     int
 		CashCount   map[string]int
@@ -510,7 +510,7 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// The next shift: 100 L HSD through N1 and 5 L of testing fuel from it poured back into T2, not T1;
 	// nothing through N2 and N3.
-	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{}), "id")
+	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), }), "id")
 	// A dip is not taken while a shift is running: it counts each shift wholly before or after it.
 	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "7390"}); st != 422 || !strings.Contains(string(b), "was running at that time") {
 		t.Fatalf("dip during a shift: %d %s", st, b)
@@ -1430,8 +1430,8 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	}
 
 	// A trip: 300 L delivered on credit to a customer's machine at a site.
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": fb, "day": today}), "id")
-	trip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{meter: "0"}}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, fb, today, 4)), "id")
+	trip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0", "openings": map[string]string{meter: "0"}}), "id")
 	var v struct {
 		Version  int
 		Delivery bool
@@ -1564,7 +1564,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 
 	// A second trip in which the bowser's meter was replaced: 50 L on the old meter (300 to 350) and
 	// 100 L on the new one (0 to 100) make 150 L.
-	trip2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	trip2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip2, nil), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -1605,7 +1605,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	// A third trip: order 3 (200 L) is refused at the site, and its fuel comes back on the bowser. The
 	// trip shows it brought back and not yet in a pump tank; nothing is billed.
 	o3 := w.field(w.must(201, "POST", base+"/orders", order), "id")
-	returnTrip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	returnTrip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+returnTrip, nil), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -1710,7 +1710,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	var trip3 struct {
 		Readings []struct{ Opening string }
 	}
-	t3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	t3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+t3, nil), &trip3); err != nil || len(trip3.Readings) != 1 || trip3.Readings[0].Opening != "100" {
 		t.Fatalf("next trip opens on the new meter: %v %+v", err, trip3)
 	}
@@ -1790,7 +1790,7 @@ func TestPumpModuleSwitch(t *testing.T) {
 		t.Fatalf("day under an expired licence: %d %s", st, b)
 	}
 	w.must(200, "PUT", base+"/compliance/"+lic, map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": today})
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 1)), "id")
 	// The complaint register: a complaint is closed with the action taken.
 	comp := w.field(w.must(201, "POST", base+"/complaints", map[string]any{"branchId": br, "kind": "quantity", "customer": "Synthetic walk-in", "details": "Felt short by half a litre"}), "id")
 	if st, b := w.call("POST", base+"/complaints/"+comp+"/close", map[string]any{"action": " "}); st != 422 || !strings.Contains(string(b), "action taken") {

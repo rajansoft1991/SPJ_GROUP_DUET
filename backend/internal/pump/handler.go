@@ -49,7 +49,24 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Create)).Post("/rates", h.createRate)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}", h.setBranch)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days", h.listDays)
+		r.With(authz.Require(ResDay, authz.Create)).Get("/days/new", h.newDay)
+		r.With(authz.Require(ResDay, authz.View)).Get("/staff", h.staff)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/tanks", h.dayTanks)
+		r.With(authz.Require(ResDip, authz.Create)).Put("/days/{dayID}/tanks", h.saveDayTanks)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/meters", h.dayMeters)
+		r.With(authz.Require(ResShift, authz.Create)).Put("/days/{dayID}/meters", h.saveDayMeters)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/mis", h.dayMIS)
+		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}/mis", h.saveDayMIS)
+		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}/header", h.saveShiftHeader)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shift-records", h.shiftRecords)
+		r.With(authz.Require(ResShift, authz.View)).Get("/mops", h.listMops)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/mops", h.saveMops)
+		r.With(authz.Require(ResShift, authz.View)).Get("/fleet-cards", h.listFleetCards)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/fleet-cards", h.saveFleetCards)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/mop", h.shiftMop)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/reconciliation", h.shiftReconciliation)
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
+		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}", h.updateDay)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)
 		r.With(authz.Require(ResShift, authz.Create)).Post("/days/{dayID}/shifts", h.openShift)
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/approve", h.approveVariances)
@@ -745,26 +762,42 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 		Status string    `json:"status"`
 	}
 	type dayRow struct {
-		ID       uuid.UUID  `json:"id"`
-		Day      string     `json:"day"`
-		Status   string     `json:"status"`
-		OpenedBy *string    `json:"openedBy"`
-		ClosedBy *string    `json:"closedBy"`
-		ClosedAt *time.Time `json:"closedAt"`
-		Shifts   []shiftRow `json:"shifts"`
+		ID        uuid.UUID  `json:"id"`
+		Day       string     `json:"day"`
+		Status    string     `json:"status"`
+		OpenedBy  *string    `json:"openedBy"`
+		OpenedAt  time.Time  `json:"openedAt"`
+		ClosedBy  *string    `json:"closedBy"`
+		ClosedAt  *time.Time `json:"closedAt"`
+		Shifts    []shiftRow `json:"shifts"`
+		Ref       *string    `json:"ref"`
+		EODNo     *int       `json:"eodNo"`
+		ManagerID *string    `json:"managerId"`
+		Manager   *string    `json:"manager"`
+		StartAt   *time.Time `json:"startAt"`
+		EndAt     *time.Time `json:"endAt"`
+		Planned   *int       `json:"shiftsPlanned"`
+		Rates     []dayRate  `json:"rates"`
+		UpdatedBy *string    `json:"updatedBy"`
+		UpdatedAt *time.Time `json:"updatedAt"`
 	}
 	var out []dayRow
 	err = h.tx(q, ResDay, authz.View, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT d.id, d.day::text, d.status, ou.full_name, cu.full_name, d.closed_at,
-			COALESCE((SELECT json_agg(json_build_object('id', s.id, 'no', s.shift_no, 'status', s.status) ORDER BY s.shift_no) FROM pump_shifts s WHERE s.day_id = d.id), '[]')
+		rows, err := tx.Query(q.ctx, `SELECT d.id, d.day::text, d.status, ou.full_name, d.opened_at, cu.full_name, d.closed_at,
+			COALESCE((SELECT json_agg(json_build_object('id', s.id, 'no', s.shift_no, 'status', s.status) ORDER BY s.shift_no) FROM pump_shifts s WHERE s.day_id = d.id), '[]'),
+			d.ref_no, d.eod_no, d.manager_id::text, e.name, d.start_at, d.end_at, d.shifts_planned,
+			COALESCE((SELECT json_agg(json_build_object('itemId', r.item_id, 'item', i.name, 'rate', r.rate::text) ORDER BY i.name) FROM pump_day_rates r JOIN items i ON i.id = r.item_id WHERE r.day_id = d.id), '[]'),
+			uu.full_name, d.updated_at
 			FROM pump_days d LEFT JOIN users ou ON ou.id = d.opened_by LEFT JOIN users cu ON cu.id = d.closed_by
-			WHERE d.branch_id = $1 ORDER BY d.day DESC LIMIT 62`, branch)
+			LEFT JOIN users uu ON uu.id = d.updated_by LEFT JOIN employees e ON e.id = d.manager_id
+			WHERE d.branch_id = $1 ORDER BY d.day DESC LIMIT 400`, branch)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayRow, error) {
 			var x dayRow
-			return x, r.Scan(&x.ID, &x.Day, &x.Status, &x.OpenedBy, &x.ClosedBy, &x.ClosedAt, &x.Shifts)
+			return x, r.Scan(&x.ID, &x.Day, &x.Status, &x.OpenedBy, &x.OpenedAt, &x.ClosedBy, &x.ClosedAt, &x.Shifts,
+				&x.Ref, &x.EODNo, &x.ManagerID, &x.Manager, &x.StartAt, &x.EndAt, &x.Planned, &x.Rates, &x.UpdatedBy, &x.UpdatedAt)
 		})
 		return err
 	})
@@ -779,10 +812,7 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openDay(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		BranchID string `json:"branchId"`
-		Day      string `json:"day"`
-	}
+	var in dayHeader
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -823,15 +853,31 @@ func (h *Handler) openDay(w http.ResponseWriter, r *http.Request) {
 		if until != nil && until.Before(day) {
 			return problem(http.StatusConflict, "licence_expired", "The explosives (PESO) licence ran out on "+until.Format("02/01/2006")+"; renew it in the compliance register, then open the day.")
 		}
+		from, to, manager, rates, err := checkHeader(q, tx, in, branch, day, nil)
+		if err != nil {
+			return err
+		}
+		ref, err := dayRef(q, tx, branch, day)
+		if err != nil {
+			return err
+		}
 		id = uuid.New()
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_days (id, company_id, branch_id, day, opened_by) VALUES ($1, $2, $3, $4, $5)`, id, q.company, branch, day, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_days (id, company_id, branch_id, day, opened_by, ref_no, eod_no, manager_id, start_at, end_at, shifts_planned)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, id, q.company, branch, day, q.p.UserID, ref, in.EODNo, manager, from, to, in.Shifts); err != nil {
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
+				if strings.Contains(pg.ConstraintName, "eod_no") {
+					return fieldErrors{"eodNo": fmt.Sprintf("EOD number %d is already used at this pump.", in.EODNo)}
+				}
 				return fieldErrors{"day": "This day is already open or closed here."}
 			}
 			return err
 		}
-		q.audit(tx, "day_opened", "pump_day", id.String(), map[string]any{"branch": branch, "day": in.Day})
+		if err := saveDayRates(q, tx, id, rates); err != nil {
+			return err
+		}
+		q.audit(tx, "day_opened", "pump_day", id.String(), map[string]any{"branch": branch, "day": in.Day, "ref": ref, "eodNo": in.EODNo,
+			"start": from, "end": to, "shifts": in.Shifts})
 		return nil
 	})
 	if err != nil {
@@ -866,6 +912,14 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))
 		}
+		// Day Start named the shifts the day runs: each of them is opened and closed first.
+		var planned *int
+		if err := tx.QueryRow(q.ctx, `SELECT shifts_planned FROM pump_days WHERE id = $1`, id).Scan(&planned); err != nil {
+			return err
+		}
+		if planned != nil && shifts < *planned {
+			return problem(http.StatusConflict, "shift_missing", fmt.Sprintf("This day runs %d shift(s) and %d are closed. Run the rest, or reduce the shifts on Day Start, then close the day.", *planned, shifts))
+		}
 		var dips, receipts int
 		if err := tx.QueryRow(q.ctx, `SELECT
 			(SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN pump_days d ON d.branch_id = t.branch_id WHERE d.id = $1 AND p.status = 'pending'),
@@ -884,7 +938,7 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			SELECT t.code FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id AND t.is_active
 			 WHERE d.id = $1 AND NOT EXISTS (
 			   SELECT 1 FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
-			      AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date = d.day
+			      AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN d.day AND COALESCE((d.end_at AT TIME ZONE 'Asia/Kolkata')::date, d.day)
 			      AND p.measured_at >= COALESCE((SELECT max(s.closed_at) FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
 			 ORDER BY t.code`, id)
 		if err != nil {
@@ -916,7 +970,7 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			SELECT DISTINCT n.code FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_nozzles n ON n.id = r.nozzle_id
 			 JOIN pump_days d ON d.id = s.day_id
 			 WHERE s.day_id = $1 AND r.closing > r.opening AND NOT EXISTS (SELECT 1 FROM pump_measure_checks m WHERE m.nozzle_id = r.nozzle_id AND m.passed
-			   AND (m.checked_at AT TIME ZONE 'Asia/Kolkata')::date = d.day)
+			   AND (m.checked_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN d.day AND COALESCE((d.end_at AT TIME ZONE 'Asia/Kolkata')::date, d.day))
 			 ORDER BY n.code`, id)
 		if err != nil {
 			return err

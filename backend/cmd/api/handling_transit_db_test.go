@@ -66,7 +66,7 @@ func TestHandlingTransitFlow(t *testing.T) {
 	// One contract in force for a vendor on any day: an overlapping one is refused.
 	refuse(422, "is in force for this vendor", "POST", base+"/contracts", map[string]any{"branchId": br, "customerId": w.cust, "code": "CF2", "name": "Overlap",
 		"validFrom": today, "rates": []map[string]any{{"serviceId": direct, "basis": "MT", "clientRate": "110"}}})
-	placed := time.Now().Add(-50 * time.Hour).UTC().Format(time.RFC3339)
+	placed := time.Now().Add(-36 * time.Hour).UTC().Format(time.RFC3339) // one or two days back in India time, after the contract starts three days back
 	job := w.field(w.must(201, "POST", base+"/jobs", map[string]any{"branchId": br, "contractId": contract, "siteId": rp, "rrNo": "RR-SYN-CF1", "placedAt": placed,
 		"wagons": []map[string]any{{"wagonNo": "W1", "goods": "Rice", "rrQty": "60", "rrBags": 1200}}}), "id")
 	jp := base + "/jobs/" + job
@@ -141,7 +141,7 @@ func TestHandlingTransitFlow(t *testing.T) {
 
 	// The rake closes and is billed; the gang's wage bill is posted to the sardar's ledger.
 	// The wagons leave with the release: it cannot be dated before the last wagon work.
-	refuse(422, "after this release", "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-49 * time.Hour).UTC().Format(time.RFC3339)})
+	refuse(422, "after this release", "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-35 * time.Hour).UTC().Format(time.RFC3339)})
 	w.must(204, "POST", jp+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
 	w.must(200, "POST", jp+"/close", nil)
 	// A closed rake waits for its tax invoice, due within 30 days of the service (Rule 47).

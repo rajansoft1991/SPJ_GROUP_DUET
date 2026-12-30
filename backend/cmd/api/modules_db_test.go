@@ -81,7 +81,7 @@ func TestBusinessModules(t *testing.T) {
 	// 1. Common alone: the build carries the Fuel station and Sample yard, but neither is installed,
 	// so no table of theirs exists and their routes answer "not installed".
 	m := modules()
-	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.2.0" || m["pump"].PackageSchema != 3 || m["yard"].Status != "not_installed" {
+	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.3.0" || m["pump"].PackageSchema != 4 || m["yard"].Status != "not_installed" {
 		t.Fatalf("modules before install: %+v", m)
 	}
 	if hasModule("pump") || hasModule("yard") {
@@ -109,7 +109,7 @@ func TestBusinessModules(t *testing.T) {
 	if !exists("pump_shifts") || exists("yard_notes") {
 		t.Fatal("pump schema not applied, or yard applied without being asked")
 	}
-	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 3 {
+	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 4 {
 		t.Fatalf("pump installed: %+v", m["pump"])
 	}
 
@@ -167,7 +167,7 @@ func TestBusinessModules(t *testing.T) {
 
 	// 5. Work in flight holds the switch: an open pump day keeps it on for the company and the branch.
 	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
-	day := w.field(w.must(201, "POST", w.base+"/pump/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", w.base+"/pump/days", pumpDayBody(t, w, br, today, 1)), "id")
 	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": false}}); st != 409 || !strings.Contains(string(b), "open day") {
 		t.Fatalf("company off with an open day: %d %s", st, b)
 	}

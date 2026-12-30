@@ -45,12 +45,13 @@ const LEGACY = [
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
     // Petroleum (plug-in, Duet D3): vouchers and reports by the kind of work, masters apart. The
   // routes pump/days, pump/orders, pump/dips, pump/report and pump/setup are unchanged.
-  "Fixed Pump:pump/days",
+  "Daily Update:pump/day-start,pump/tank-position,pump/meter-reading,pump/daily-mis",
+  "Fixed Pump:pump/days,pump/shift-records",
   "Shift Closing:pump/closing",
   "Tank Dip:pump/dips",
   "Fuel On Call:pump/orders",
   "Petroleum reports:pump/dsr,pump/settlements,pump/stock-check,pump/report",
-  "Petroleum masters:pump/setup",
+  "Petroleum masters:pump/mops,pump/fleet-cards,pump/setup",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups,admin/business-modules",
 ];
@@ -120,7 +121,7 @@ describe("one table of pages", () => {
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
       "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
       // Petroleum (plug-in): its kinds of work, after Common's groups.
-      "Fixed Pump", "Shift Closing", "Tank Dip", "Fuel On Call", "Petroleum reports",
+      "Daily Update", "Fixed Pump", "Shift Closing", "Tank Dip", "Fuel On Call", "Petroleum reports",
     ]);
     expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Sales")!.items.map((i) => i.key)).toEqual([
       "sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes",
@@ -156,7 +157,7 @@ describe("one table of pages", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
       "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Group Business", "Administration",
-      "Fixed Pump", "Shift Closing", "Tank Dip", "Fuel On Call", "Petroleum reports",
+      "Daily Update", "Fixed Pump", "Shift Closing", "Tank Dip", "Fuel On Call", "Petroleum reports",
     ]);
     expect(b.find((g) => g.title === "Registers")!.items.find((i) => i.key === "sales.invoices")!.creates?.map((c) => c.title)).toEqual(["Sales invoice"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -414,7 +415,7 @@ describe("sections by stable id (point 3)", () => {
     const s = navSections(reordered);
     expect(s.map((x) => x.id)).toEqual(["operations", "modules", "insights", "setup", "organisation", "system"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
-    expect(s[0].groups.map((g) => g.key)).toEqual(["pump.fixed", "pump.closing", "pump.dip", "pump.foc", "pump.reports"]);
+    expect(s[0].groups.map((g) => g.key)).toEqual(["pump.daily", "pump.fixed", "pump.closing", "pump.dip", "pump.foc", "pump.reports"]);
     expect(s[1].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
   });

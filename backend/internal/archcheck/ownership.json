@@ -361,6 +361,13 @@
   "plugin_backup_checks": "organisation",
   "pump_opening_allocations": "inventory",
   "pump_return_links": "inventory",
+  "pump_day_rates": "inventory",
+  "pump_day_tanks": "inventory",
+  "pump_day_meters": "inventory",
+  "pump_mops": "inventory",
+  "pump_adjustments": "inventory",
+  "pump_fleet_cards": "inventory",
+  "pump_fleet_lines": "inventory",
   "handling_services": "sales",
   "handling_sites": "sales",
   "handling_gangs": "sales",
@@ -1904,10 +1911,11 @@
   {
    "from": "inventory",
    "to": "purchase",
-   "via": "Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line",
+   "via": "Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line, and Payment Made names the party (supplier) paid",
    "tables": [
     "purchase_bill_lines",
-    "purchase_bills"
+    "purchase_bills",
+    "suppliers"
    ]
   },
   {
