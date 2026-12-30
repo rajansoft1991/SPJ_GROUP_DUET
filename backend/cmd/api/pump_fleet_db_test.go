@@ -130,6 +130,18 @@ func TestPumpFleetCards(t *testing.T) {
 	if p := strings.Join(v.Check.Problems, " "); strings.Contains(p, "Apna Card") || strings.Contains(p, "Tenders total") {
 		t.Fatalf("problems after reconcile: %v", v.Check.Problems)
 	}
+	var rc struct {
+		NozzleSale, CashLoading, DuesReceipt, CollectionTotal, PaymentMade, GrandTotal string
+		Overview                                                                       []struct {
+			Title, Total string
+			Rows         []struct{ Particular, Amount string }
+		}
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh+"/reconciliation", nil), &rc); err != nil || rc.NozzleSale != "9000.00" || rc.CashLoading != "5000.00" ||
+		rc.DuesReceipt != "300.00" || rc.CollectionTotal != "14300.00" || rc.PaymentMade != "500.00" || rc.GrandTotal != "13800.00" || len(rc.Overview) != 10 ||
+		rc.Overview[2].Title != "Fleet Sale Customer" || rc.Overview[2].Total != "1800.00" || rc.Overview[4].Total != "2700.00" || rc.Overview[9].Total != "1800.00" {
+		t.Fatalf("shift reconciliation: %v %+v", err, rc)
+	}
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "11700", "counted": "11700"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_fleet_lines l ON l.payment_id = p.id WHERE p.account_id = '` + clearing + `' AND p.amount = 1800`); n != 1 {

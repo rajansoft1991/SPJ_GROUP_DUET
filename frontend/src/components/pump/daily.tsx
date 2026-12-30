@@ -361,7 +361,7 @@ export function DailyMisView() {
 }
 
 type ShiftRec = { id: string; dayId: string; status: string; ref: string | null; eodNo: number | null; no: number; day: string; startAt: string | null; endAt: string | null; supervisor: string | null;
-  products: { item: string; litres: string }[]; nozzleSale: string; fleetSale: string; duesReceipt: string; paymentMade: string; entryUser: string | null; entryAt: string; modifiedUser: string | null; modifiedAt: string | null };
+  products: { item: string; litres: string }[]; nozzleSale: string; cashLoading: string; duesReceipt: string; paymentMade: string; entryUser: string | null; entryAt: string; modifiedUser: string | null; modifiedAt: string | null };
 
 /** Shift Sale Records: one row a shift, each opening its shift (and so its child entries). */
 export function ShiftRecordsView() {
@@ -389,7 +389,7 @@ export function ShiftRecordsView() {
     { label: "Supervisor", cell: (r) => r.supervisor ?? "" },
     ...products.map((p): RecordCol<ShiftRec> => ({ label: `${p} Sale Ltr`, cell: (r) => r.products.find((x) => x.item === p)?.litres ?? "", numeric: true })),
     { label: "Nozzle Sale", cell: (r) => r.nozzleSale, numeric: true },
-    { label: "Net Loading (fleet card)", cell: (r) => r.fleetSale, numeric: true },
+    { label: "Cash Loading", cell: (r) => r.cashLoading, numeric: true },
     { label: "Dues Receipt", cell: (r) => r.duesReceipt, numeric: true },
     { label: "Payment Made", cell: (r) => r.paymentMade, numeric: true },
     { label: "Entry User", cell: (r) => r.entryUser ?? "" },
@@ -413,7 +413,6 @@ export function ShiftRecordsView() {
       </div>
       <RecordsTable name="Shift Sale Records" rows={rows} cols={cols} rowKey={(r) => r.id} empty="No shift in these dates." loading={q.isLoading}
         action={(r) => <Link className="text-primary underline" href={href(`pump/shifts/${r.id}`)}>View</Link>} />
-      <p className="text-xs text-muted-foreground">Cash Loading in the old ERP&apos;s register waits for Rajan&apos;s answer on what it holds; Net Loading here is the fleet card sale at the nozzle, which the oil company credits the next day.</p>
     </div>
   );
 }

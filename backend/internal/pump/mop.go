@@ -316,3 +316,131 @@ func (h *Handler) shiftMop(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, out)
 }
+
+type overviewRow struct {
+	Particular string `json:"particular"`
+	Detail     string `json:"detail"`
+	Amount     string `json:"amount"`
+}
+type overviewGroup struct {
+	Title string        `json:"title"`
+	Total string        `json:"total"`
+	Rows  []overviewRow `json:"rows"`
+}
+
+// shiftReconciliation answers GET /pump/shifts/{shiftID}/reconciliation: the shift's final summary
+// (Rajan, 30 Dec 2026): Collection Total = Nozzle Sale + Cash Loading + Dues Receipt, and Grand Shift
+// Total = Collection Total - Payment Made; and the Sales Overview, each group with its lines.
+func (h *Handler) shiftReconciliation(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	q := begin(r)
+	out := map[string]any{}
+	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		v, _, err := loadShift(q, tx, id, false)
+		if err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResShift, authz.View, v.BranchID) {
+			return errNoAccess
+		}
+		amt := func(s string) int64 {
+			n, _ := tax.ParseFixed(strings.TrimPrefix(s, "-"), 2)
+			if strings.HasPrefix(s, "-") {
+				return -n
+			}
+			return n
+		}
+		groups := []*overviewGroup{}
+		group := func(title string) *overviewGroup {
+			g := &overviewGroup{Title: title, Rows: []overviewRow{}}
+			groups = append(groups, g)
+			return g
+		}
+		add := func(g *overviewGroup, p, d, a string) { g.Rows = append(g.Rows, overviewRow{Particular: p, Detail: d, Amount: a}) }
+		var nozzle int64
+		for _, rd := range v.Readings {
+			nozzle += amt(rd.Amount)
+		}
+		mop, credit, fleetC, fleetOwn, rec, dsm, exp, recv, party, net := group("Sale by MOP"), group("Credit Sale"), group("Fleet Sale Customer"), group("Fleet Sale Apna Card"),
+			group("Apna Card Reconcile"), group("DSM Shortage"), group("Expenses"), group("Credit Received"), group("Payment Party"), group("Net Loading")
+		for _, t := range v.Tenders {
+			name := strings.ToUpper(t.Mode)
+			if t.Mop != nil {
+				name = *t.Mop
+			}
+			d := ""
+			if t.Salesman != nil {
+				d = *t.Salesman
+			}
+			add(mop, name, d, t.Amount)
+		}
+		for _, sl := range v.Slips {
+			add(credit, sl.Customer, fmt.Sprintf("%s · %s L at ₹%s · challan %s", sl.Vehicle, sl.Litres, sl.Rate, sl.SlipNo), sl.Amount)
+		}
+		perCard := map[string]int64{}
+		cardOrder := []string{}
+		str := func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		}
+		var loading int64
+		for _, l := range v.FleetLines {
+			card := strings.TrimSpace(str(l.CardNo) + " " + str(l.CardName))
+			switch l.Kind {
+			case "fleet":
+				add(fleetC, card, fmt.Sprintf("%s · %s L at ₹%s · challan %s", str(l.Vehicle), str(l.Litres), str(l.Rate), str(l.ChallanNo)), l.Amount)
+				if _, ok := perCard[card]; !ok {
+					cardOrder = append(cardOrder, card)
+				}
+				perCard[card] += amt(l.Amount)
+			case "own":
+				add(fleetOwn, card, fmt.Sprintf("%s L at ₹%s · challan %s", str(l.Litres), str(l.Rate), str(l.ChallanNo)), l.Amount)
+			case "reconcile":
+				add(rec, str(l.Particular), str(l.Mode), l.Amount)
+			case "loading":
+				loading += amt(l.Amount)
+			}
+		}
+		for _, c := range cardOrder {
+			add(net, c, "credited by the oil company next day, less TDS", tax.Money(perCard[c]))
+		}
+		var dues, paid int64
+		for _, c := range v.CashLines {
+			switch c.Kind {
+			case "shortage":
+				add(dsm, c.For, c.Note, c.Amount)
+			case "expense":
+				add(exp, c.For, c.Note, c.Amount)
+			case "collection":
+				add(recv, c.For, c.Mode+" · "+c.Note, c.Amount)
+				dues += amt(c.Amount)
+			case "party_payment", "employee_payment", "transfer_out", "return":
+				add(party, c.For, c.Mode+" · "+c.Note, c.Amount)
+				paid += amt(c.Amount)
+			}
+		}
+		for _, g := range groups {
+			var t int64
+			for _, x := range g.Rows {
+				t += amt(x.Amount)
+			}
+			g.Total = tax.Money(t)
+		}
+		collection := nozzle + loading + dues
+		out["nozzleSale"], out["cashLoading"], out["duesReceipt"] = tax.Money(nozzle), tax.Money(loading), tax.Money(dues)
+		out["collectionTotal"], out["paymentMade"], out["grandTotal"] = tax.Money(collection), tax.Money(paid), tax.Money(collection-paid)
+		out["overview"] = groups
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}

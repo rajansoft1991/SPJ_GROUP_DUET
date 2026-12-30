@@ -155,7 +155,7 @@ func (h *Handler) shiftRecords(w http.ResponseWriter, r *http.Request) {
 		Supervisor *string    `json:"supervisor"`
 		Products   []product  `json:"products"`
 		NozzleSale string     `json:"nozzleSale"`
-		FleetSale  string     `json:"fleetSale"`
+		FleetSale  string     `json:"cashLoading"` // Cash Loading: customers topping up their fleet cards
 		Dues       string     `json:"duesReceipt"`
 		Payments   string     `json:"paymentMade"`
 		OpenedBy   *string    `json:"entryUser"`
@@ -173,7 +173,7 @@ func (h *Handler) shiftRecords(w http.ResponseWriter, r *http.Request) {
 			  COALESCE((SELECT sum(CASE WHEN rd.closing IS NULL THEN 0 ELSE (rd.closing - rd.opening + rd.jump - rd.testing) *
 			      COALESCE((SELECT x.rate FROM pump_rates x WHERE x.branch_id = s.branch_id AND x.item_id = rd.item_id AND x.effective_from <= s.opened_at ORDER BY x.effective_from DESC LIMIT 1), 0) END)
 			    FROM pump_readings rd WHERE rd.shift_id = s.id), 0)::numeric(14,2)::text,
-			  COALESCE((SELECT sum(amount) FROM pump_tenders WHERE shift_id = s.id AND mode = 'fleet'), 0)::numeric(14,2)::text,
+			  COALESCE((SELECT sum(amount) FROM pump_fleet_lines WHERE shift_id = s.id AND kind = 'loading'), 0)::numeric(14,2)::text,
 			  COALESCE((SELECT sum(amount) FROM pump_cash_lines WHERE shift_id = s.id AND kind = 'collection'), 0)::numeric(14,2)::text,
 			  COALESCE((SELECT sum(amount) FROM pump_cash_lines WHERE shift_id = s.id AND kind IN ('employee_payment', 'transfer_out', 'return', 'party_payment')), 0)::numeric(14,2)::text,
 			  ou.full_name, s.opened_at, uu.full_name, s.updated_at

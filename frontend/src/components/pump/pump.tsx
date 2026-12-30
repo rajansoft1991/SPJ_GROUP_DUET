@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fuel, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -1219,6 +1219,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       {Object.entries(fe).filter(([k]) => k.startsWith("counterSales") || k.startsWith("tenders") || k.startsWith("adjustments")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       <FleetLinesCard shift={shift} open={open} items={items} rows={fleetLines} onChange={setFleetLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("fleetLines")).map(([, v]) => v)} />
       <SalesMopCard shift={shift} />
+      <ShiftReconciliationCard shift={shift} />
       {(shift.settlement ?? []).length > 0 && (
         <Card className="overflow-x-auto p-3">
           <h2 className="mb-2 font-medium">Salesman settlement</h2>
@@ -2576,5 +2577,37 @@ export function MopsView() {
         </div>}
       </Card>
     </div>
+  );
+}
+
+type Recon = { nozzleSale: string; cashLoading: string; duesReceipt: string; collectionTotal: string; paymentMade: string; grandTotal: string;
+  overview: { title: string; total: string; rows: { particular: string; detail: string; amount: string }[] }[] };
+
+/** Shift Reconciliation: the final summary and the Sales Overview, group by group. */
+function ShiftReconciliationCard({ shift }: { shift: Shift }) {
+  const q = usePump<Recon>(`shifts/${shift.id}/reconciliation`, true);
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const d = q.data;
+  if (!d) return null;
+  const cell = (label: string, value: string, strong = false) => <div><div className="text-xs text-muted-foreground">{label}</div><div className={`tabular-nums ${strong ? "font-semibold" : "font-medium"}`}>₹{value}</div></div>;
+  return (
+    <Card className="space-y-3 p-3" data-reconciliation>
+      <h2 className="font-medium">Shift Reconciliation</h2>
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {cell("Total Nozzle Sale", d.nozzleSale)}{cell("Total Cash Loading", d.cashLoading)}{cell("Total Dues Receipt", d.duesReceipt)}
+        {cell("Collection Total", d.collectionTotal, true)}{cell("Total Payment Made", d.paymentMade)}{cell("Grand Shift Total", d.grandTotal, true)}
+      </div>
+      <h3 className="text-sm font-medium">Sales Overview</h3>
+      <Table>
+        <THead><tr><TH>Group</TH><TH className="text-right">Total ₹</TH><TH /></tr></THead>
+        <tbody>
+          {d.overview.map((g) => (<Fragment key={g.title}>
+            <TR><TD>{g.title}</TD><TD className="text-right tabular-nums">{g.total}</TD>
+              <TD>{g.rows.length > 0 && <Button size="sm" variant="ghost" className="print:hidden" onClick={() => setOpenGroup(openGroup === g.title ? null : g.title)}>{openGroup === g.title ? "Hide" : `View ${g.rows.length}`}</Button>}</TD></TR>
+            {openGroup === g.title && g.rows.map((r, i) => <TR key={`${g.title}-${i}`} className="bg-muted/40"><TD className="pl-6 text-sm">{r.particular}</TD><TD className="text-right text-sm tabular-nums">{r.amount}</TD><TD className="text-xs text-muted-foreground">{r.detail}</TD></TR>)}
+          </Fragment>))}
+        </tbody>
+      </Table>
+    </Card>
   );
 }
