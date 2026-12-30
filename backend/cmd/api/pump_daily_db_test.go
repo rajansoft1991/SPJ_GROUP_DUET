@@ -61,12 +61,47 @@ func TestPumpDailyUpdate(t *testing.T) {
 		t.Fatalf("negative opening: %d %s", st, b)
 	}
 	w.must(204, "PUT", base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"nozzleId": nozzle, "opening": "12345.5"}}})
-	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0"}), "id")
+	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	if n := w.count(`SELECT count(*) FROM pump_readings WHERE shift_id = '` + sh + `' AND opening = 12345.5`); n != 1 {
 		t.Fatal("the shift did not open from the morning reading")
 	}
 	if st, b := w.call("PUT", base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"nozzleId": nozzle, "opening": "12345.5"}}}); st != 409 || !strings.Contains(string(b), "first shift has opened") {
 		t.Fatalf("meter reading after the shift opened: %d %s", st, b)
+	}
+	// Shift header: supervisor and times inside the day; Nozzle Sale amount against the company's.
+	var hdr struct {
+		Header struct {
+			Ref, DayRef, Supervisor *string
+			Sequence                int
+		}
+		Readings []struct {
+			NozzleID, NetSale, Amount       string
+			Rate, CompanyAmount, Difference *string
+		}
+		Version int
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh, nil), &hdr); err != nil || hdr.Header.Ref == nil || hdr.Header.DayRef == nil ||
+		!strings.HasPrefix(*hdr.Header.Ref, *hdr.Header.DayRef+"/S1") || hdr.Header.Supervisor == nil || hdr.Header.Sequence != 1 {
+		t.Fatalf("shift header: %v %+v", err, hdr.Header)
+	}
+	if st, b := w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"supervisorId": pumpSup(t, w), "startTime": ""}); st != 422 || !strings.Contains(string(b), "start time") {
+		t.Fatalf("header without start: %d %s", st, b)
+	}
+	w.must(200, "PUT", base+"/shifts/"+sh, map[string]any{"version": hdr.Version, "readings": []map[string]any{{"nozzleId": nozzle, "closing": "12445.5", "testing": "5", "companyAmount": "8500"}}})
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh, nil), &hdr); err != nil || len(hdr.Readings) != 1 || hdr.Readings[0].NetSale != "95" ||
+		hdr.Readings[0].Amount != "8550.00" || hdr.Readings[0].CompanyAmount == nil || hdr.Readings[0].Difference == nil || *hdr.Readings[0].Difference != "50.00" {
+		t.Fatalf("nozzle sale: %v %+v", err, hdr.Readings)
+	}
+	var recs struct {
+		Shifts []struct {
+			Ref, Supervisor *string
+			NozzleSale      string
+			Products        []struct{ Item, Litres string }
+		}
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shift-records?branch="+br, nil), &recs); err != nil || len(recs.Shifts) != 1 || recs.Shifts[0].NozzleSale != "8550.00" ||
+		len(recs.Shifts[0].Products) != 1 || recs.Shifts[0].Products[0].Litres != "95" {
+		t.Fatalf("shift sale records: %v %+v", err, recs)
 	}
 	// Daily MIS.
 	w.must(204, "PUT", base+"/days/"+day+"/mis", map[string]any{"narration": "Synthetic day", "remark": "No remark"})

@@ -57,10 +57,17 @@ Built parts never post these until he answers; the screens record them and the r
    sale lands in the fleet card clearing account (a receivable from the oil company, the account the
    fleet tender already uses); when the oil company credits it, the settlement records the 0.10% TDS
    as TDS receivable and clears the rest.
-2. **Own Party.** Fuel taken on own-party cards: a credit sale to the own party (another company of the
-   group), or the company's own consumption (an expense)?
-3. **Fleet Reconcile (Apna Card Reconcile).** What is reconciled against what: the oil company's fleet
-   statement against the shift's fleet lines, or own-party card slips against their bills?
+2. **Own Party.** Answered by Rajan (30 Dec): own-party cards are the oil company's fleet cards that
+   Rajan holds himself, loaded like a customer's. Fuel drawn on them at the pump is then given to cash,
+   PhonePe or his own credit customers, and the oil company credits the pump's ledger the next day, as
+   for Net Loading. Duet's reading for the posting (to confirm in review): an own-card line moves the
+   amount from the own fleet card balance (an asset, Rajan's money on the cards) to the fleet card
+   clearing account (receivable from the oil company); the litres themselves are sold once, to the
+   customer who received them.
+3. **Fleet Reconcile (Apna Card Reconcile).** Answered by Rajan (30 Dec): it matches the fuel drawn on
+   own-party cards with how that fuel was disposed of: cash, PhonePe, card or credit to named customers
+   (for example ₹1,00,000 drawn = ₹10,000 cash + ₹30,000 PhonePe + ₹20,000 card + ₹40,000 credit). Each
+   part posts to its own account or customer ledger, and the parts must add up to what was drawn.
 4. **Sales MOP kinds.** "Cash Reliance Office" (cash deposited at the oil company's office?) and
    "Reliance System Invoice Difference": what each one is and which account it posts to.
 5. **Cash Loading in the shift summary.** Is it the Net Loading total? Collection Total = Nozzle Sale +

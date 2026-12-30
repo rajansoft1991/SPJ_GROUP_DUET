@@ -57,6 +57,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Create)).Put("/days/{dayID}/meters", h.saveDayMeters)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/mis", h.dayMIS)
 		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}/mis", h.saveDayMIS)
+		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}/header", h.saveShiftHeader)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shift-records", h.shiftRecords)
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
 		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}", h.updateDay)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)

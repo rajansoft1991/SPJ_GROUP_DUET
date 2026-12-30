@@ -47,6 +47,9 @@ ALTER TABLE pump_shifts
   ADD COLUMN updated_at    timestamptz,
   ADD CONSTRAINT pump_shifts_window CHECK (end_at IS NULL OR (start_at IS NOT NULL AND end_at > start_at));
 CREATE UNIQUE INDEX pump_shifts_ref_no ON pump_shifts (company_id, ref_no) WHERE ref_no IS NOT NULL;
+-- Nozzle Sale (B1): the amount the oil company's system shows for the nozzle; the difference against
+-- the litres at the rate is shown and reviewed, never posted by itself.
+ALTER TABLE pump_readings ADD COLUMN company_amount numeric(14,2) CHECK (company_amount IS NULL OR company_amount >= 0);
 
 -- Tank Position (Daily Update A2): each active tank's morning position on the day: the automatic tank
 -- gauge's (ATG) temperature, height (mm), stock (L) and water level (mm), the manual dip (cm) and the
@@ -99,6 +102,7 @@ CREATE POLICY company_isolation ON pump_day_meters
 GRANT SELECT, INSERT, UPDATE, DELETE ON pump_day_meters TO erp_app;
 
 -- +goose Down
+ALTER TABLE pump_readings DROP COLUMN IF EXISTS company_amount;
 ALTER TABLE pump_days DROP COLUMN IF EXISTS mis_narration, DROP COLUMN IF EXISTS mis_remark;
 DROP TABLE IF EXISTS pump_day_meters;
 DROP TABLE IF EXISTS pump_day_tanks;

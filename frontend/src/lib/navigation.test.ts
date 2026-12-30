@@ -46,7 +46,7 @@ const LEGACY = [
     // Petroleum (plug-in, Duet D3): vouchers and reports by the kind of work, masters apart. The
   // routes pump/days, pump/orders, pump/dips, pump/report and pump/setup are unchanged.
   "Daily Update:pump/day-start,pump/tank-position,pump/meter-reading,pump/daily-mis",
-  "Fixed Pump:pump/days",
+  "Fixed Pump:pump/days,pump/shift-records",
   "Shift Closing:pump/closing",
   "Tank Dip:pump/dips",
   "Fuel On Call:pump/orders",

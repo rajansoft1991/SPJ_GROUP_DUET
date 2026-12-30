@@ -359,3 +359,61 @@ export function DailyMisView() {
     </div>
   );
 }
+
+type ShiftRec = { id: string; dayId: string; status: string; ref: string | null; eodNo: number | null; no: number; day: string; startAt: string | null; endAt: string | null; supervisor: string | null;
+  products: { item: string; litres: string }[]; nozzleSale: string; fleetSale: string; duesReceipt: string; paymentMade: string; entryUser: string | null; entryAt: string; modifiedUser: string | null; modifiedAt: string | null };
+
+/** Shift Sale Records: one row a shift, each opening its shift (and so its child entries). */
+export function ShiftRecordsView() {
+  const { company, branchId, href } = useCompany();
+  const allowed = useAllowed("pump.shift");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const [today] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()));
+  const [from, setFrom] = useState(() => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(new Date().getTime() - 30 * 86400000)));
+  const [to, setTo] = useState(today);
+  const [sup, setSup] = useState("");
+  const q = usePump<{ shifts: ShiftRec[] }>(`shift-records?branch=${branch}&from=${from}&to=${to}`, allowed && !!branch);
+  if (!allowed) return <NoAccess />;
+  const all = q.data?.shifts ?? [];
+  const rows = all.filter((r) => !sup || r.supervisor === sup);
+  const products = Array.from(new Set(all.flatMap((r) => r.products.map((p) => p.item)))).sort();
+  const status = (s: string) => (s === "open" ? "Open" : s === "closed" ? "Closed" : s === "reversed" ? "Taken back" : s);
+  const cols: RecordCol<ShiftRec>[] = [
+    { label: "Shift Status", cell: (r) => <Badge tone={r.status === "open" ? "warning" : r.status === "closed" ? "success" : "neutral"}>{status(r.status)}</Badge>, text: (r) => status(r.status) },
+    { label: "Shift Sale Ref No", cell: (r) => r.ref ?? "" },
+    { label: "EOD No.", cell: (r) => (r.eodNo ? String(r.eodNo) : ""), numeric: true },
+    { label: "Shift No.", cell: (r) => String(r.no), numeric: true },
+    { label: "Shift Date", cell: (r) => dmy(r.day), sort: (r) => r.day },
+    { label: "Start Time", cell: (r) => istTime(r.startAt), sort: (r) => r.startAt ?? "" },
+    { label: "End Time", cell: (r) => istTime(r.endAt), sort: (r) => r.endAt ?? "" },
+    { label: "Supervisor", cell: (r) => r.supervisor ?? "" },
+    ...products.map((p): RecordCol<ShiftRec> => ({ label: `${p} Sale Ltr`, cell: (r) => r.products.find((x) => x.item === p)?.litres ?? "", numeric: true })),
+    { label: "Nozzle Sale", cell: (r) => r.nozzleSale, numeric: true },
+    { label: "Net Loading (fleet card)", cell: (r) => r.fleetSale, numeric: true },
+    { label: "Dues Receipt", cell: (r) => r.duesReceipt, numeric: true },
+    { label: "Payment Made", cell: (r) => r.paymentMade, numeric: true },
+    { label: "Entry User", cell: (r) => r.entryUser ?? "" },
+    { label: "Entry Date & Time", cell: (r) => istTime(r.entryAt), sort: (r) => r.entryAt },
+    { label: "Modified User", cell: (r) => r.modifiedUser ?? "" },
+    { label: "Modified Date & Time", cell: (r) => istTime(r.modifiedAt), sort: (r) => r.modifiedAt ?? "" },
+  ];
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Shift Sale Records" description="Every shift of the pump with its litres, nozzle sale, dues received and payments made. View opens the shift with all its entries." />
+      <div className="flex flex-wrap items-end gap-3">
+        <BranchPick value={branch} onChange={setBranch} />
+        <Field label="From" htmlFor="sr-from"><Input id="sr-from" type="date" max={today} value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" htmlFor="sr-to"><Input id="sr-to" type="date" max={today} value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+        <Field label="Supervisor" htmlFor="sr-sup">
+          <Select id="sr-sup" value={sup} onChange={(e) => setSup(e.target.value)}>
+            <option value="">All</option>
+            {Array.from(new Set(all.map((r) => r.supervisor).filter(Boolean))).map((s) => <option key={s!} value={s!}>{s}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <RecordsTable name="Shift Sale Records" rows={rows} cols={cols} rowKey={(r) => r.id} empty="No shift in these dates." loading={q.isLoading}
+        action={(r) => <Link className="text-primary underline" href={href(`pump/shifts/${r.id}`)}>View</Link>} />
+      <p className="text-xs text-muted-foreground">Cash Loading in the old ERP&apos;s register waits for Rajan&apos;s answer on what it holds; Net Loading here is the fleet card sale at the nozzle, which the oil company credits the next day.</p>
+    </div>
+  );
+}

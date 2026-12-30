@@ -106,7 +106,7 @@ func TestPumpDayStart(t *testing.T) {
 		t.Fatalf("corrected day: %+v", x)
 	}
 	// Two shifts, no third; the day closes only after both.
-	w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{nozzle: "1000"}})
+	w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0", "openings": map[string]string{nozzle: "1000"}})
 	sh := w.count(`SELECT count(*) FROM pump_shifts`)
 	if sh != 1 {
 		t.Fatalf("shifts: %d", sh)
@@ -115,9 +115,9 @@ func TestPumpDayStart(t *testing.T) {
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "runs 2 shift(s) and 1 are closed") {
 		t.Fatalf("close after one of two shifts: %d %s", st, b)
 	}
-	w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{nozzle: "1000"}})
+	w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0", "openings": map[string]string{nozzle: "1000"}})
 	w.run(`UPDATE pump_shifts SET status = 'closed', closed_at = now()`)
-	if st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{nozzle: "1000"}}); st != 409 || !strings.Contains(string(b), "runs 2 shift(s)") {
+	if st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0", "openings": map[string]string{nozzle: "1000"}}); st != 409 || !strings.Contains(string(b), "runs 2 shift(s)") {
 		t.Fatalf("third shift: %d %s", st, b)
 	}
 	// With shifts made, the shift count cannot go below them.

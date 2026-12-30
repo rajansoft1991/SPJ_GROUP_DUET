@@ -50,7 +50,10 @@ type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
   cashCount?: Record<string, number> | null;
   readings: { nozzleId: string; nozzle: string; tankId: string; itemId: string; item: string; opening: string; closing: string | null; testing: string; operator: string | null;
-    meterChange?: { oldReading: string; newReading: string; reason: string } | null; handovers?: { atReading: string; salesman: string }[]; testingTankId?: string | null }[];
+    meterChange?: { oldReading: string; newReading: string; reason: string } | null; handovers?: { atReading: string; salesman: string }[]; testingTankId?: string | null;
+    dispenser?: string | null; dispensed?: string; netSale?: string; rate?: string | null; amount?: string; companyAmount?: string | null; difference?: string | null }[];
+  header?: { ref: string | null; dayRef: string | null; eodNo: number | null; day: string; manager: string | null; dayStart: string | null; dayEnd: string | null; sequence: number;
+    shiftsPlanned: number | null; supervisorId: string | null; supervisor: string | null; startAt: string | null; endAt: string | null; rates: { itemId: string; item: string; rate: string }[] };
   handovers?: Handover[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
   resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
@@ -593,7 +596,8 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
   const asked = useSearchParams().get("day") ?? "";
   const [picked, setSummary] = useState<string | null>(null);
   const summary = picked ?? (closing ? asked : "");
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const [opening, setOpening] = useState<{ day: string; supervisorId: string; startTime: string } | null>(null);
+  const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${branch}`, allowed && !!branch && !!opening);
   const act = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => call(path, "POST", body ?? {}),
     onSuccess: () => refresh(),
@@ -606,12 +610,25 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
         <PageHeader title="Shift and day closing" description="Close each shift from its page once its stock, tenders and cash agree, then close the day. Each day lists the vouchers it posted." />
       ) : (
         <PageHeader title="Pump days and shifts" description="The Day Manager opens each day and its shifts; the Shift Manager enters meter readings, bills, tenders and credit slips on the shift."
-          actions={<Button loading={act.isPending} onClick={() => act.mutate({ path: "days", body: { branchId: branch, day: today } })}>Open today</Button>} />
+          actions={<Link className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-sm text-primary-foreground" href={href("pump/day-start")}>Day Start</Link>} />
       )}
       <BranchPick value={branch} onChange={setBranch} />
+      {opening && (
+        <Card className="flex flex-wrap items-end gap-3 p-3" data-open-shift>
+          <Field label="Shift Supervisor Incharge" htmlFor="os-sup">
+            <Select id="os-sup" value={opening.supervisorId} onChange={(e) => setOpening({ ...opening, supervisorId: e.target.value })}>
+              <option value="">Choose…</option>
+              {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
+            </Select>
+          </Field>
+          <Field label="Shift Start Time (empty: now)" htmlFor="os-start"><Input id="os-start" type="time" value={opening.startTime} onChange={(e) => setOpening({ ...opening, startTime: e.target.value })} /></Field>
+          <Button loading={act.isPending} onClick={() => act.mutate({ path: `days/${opening.day}/shifts`, body: { supervisorId: opening.supervisorId, startTime: opening.startTime } }, { onSuccess: () => setOpening(null) })}>Open shift</Button>
+          <Button variant="outline" onClick={() => setOpening(null)}>Cancel</Button>
+        </Card>
+      )}
       <Loaded query={q}>
         {(d) => d.days.length === 0 ? (
-          <Card><EmptyState icon={<Fuel />} title="No pump day yet">Open today to start the first shift.</EmptyState></Card>
+          <Card><EmptyState icon={<Fuel />} title="No pump day yet">Start the day on Day Start, then open its first shift here.</EmptyState></Card>
         ) : (
           <Card className="overflow-x-auto">
             <Table>
@@ -632,7 +649,7 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
                       {closing && <Button variant="ghost" size="sm" onClick={() => setSummary(summary === day.id ? "" : day.id)}>{summary === day.id ? "Hide summary" : "Summary and vouchers"}</Button>}
                       {day.status === "open" && (
                         <div className="flex gap-1">
-                          {!closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/shifts` })}>Open shift</Button>}
+                          {!closing && <Button variant="ghost" size="sm" onClick={() => setOpening({ day: day.id, supervisorId: "", startTime: "" })}>Open shift</Button>}
                           {closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>Close day</Button>}
                         </div>
                       )}
@@ -946,7 +963,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const { call, refresh } = usePumpCall();
   const open = shift.status === "open";
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
-    meterChange: r.meterChange ?? null, handovers: r.handovers ?? [], testingTankId: r.testingTankId ?? "" })));
+    meterChange: r.meterChange ?? null, handovers: r.handovers ?? [], testingTankId: r.testingTankId ?? "", companyAmount: r.companyAmount ?? "" })));
   // Testing goes back into the nozzle's tank, or another active tank of the same product.
   const branchSetup = usePump<Setup>(`setup?branch=${shift.branchId}`, open);
   const sameProductTanks = (r: Shift["readings"][number]) => (branchSetup.data?.tanks ?? []).filter((t) => t.active && t.itemId === r.itemId);
@@ -1026,15 +1043,18 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           }}>Take back</Button>}</> : <><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button><Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>Close shift</Button></>} />
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
+      {shift.header && <ShiftHeaderCard shift={shift} />}
       <Card className="overflow-x-auto p-3">
-        <h2 className="mb-2 font-medium">Meter readings</h2>
+        <h2 className="mb-2 font-medium">Nozzle Sale</h2>
         <Table>
-          <THead><tr><TH>Nozzle</TH><TH>Product</TH><TH>Opening</TH><TH>Closing</TH><TH>Testing returned</TH><TH>Salesman</TH><TH>Meter replaced or reset</TH></tr></THead>
+          <THead><tr><TH>Sr. – DU – Nozzle</TH><TH>Product</TH><TH>Opening</TH><TH>Closing</TH><TH>Total Dispensed</TH><TH>Pump Test (returned)</TH><TH>Net Sales Qty</TH><TH>EOD Rate</TH><TH>Total Amount ₹</TH>
+            <TH>Amount As Per Company ₹</TH><TH>Difference ₹</TH><TH>DSM Name</TH><TH>Meter replaced or reset</TH></tr></THead>
           <tbody>
             {shift.readings.map((r, i) => (
               <TR key={r.nozzleId} data-nozzle={r.nozzle}>
-                <TD className="font-mono">{r.nozzle}</TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
+                <TD className="font-mono whitespace-nowrap"><span className="text-muted-foreground">{i + 1} – {r.dispenser ?? "—"} – </span><span>{r.nozzle}</span></TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
                 <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
+                <TD className="tabular-nums">{r.dispensed ?? ""}</TD>
                 <TD>
                   <Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
                   {sameProductTanks(r).length > 1 && (
@@ -1043,6 +1063,11 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                     </Select>
                   )}
                 </TD>
+                <TD className="tabular-nums">{r.netSale ?? ""}</TD>
+                <TD className="tabular-nums">{r.rate ?? ""}</TD>
+                <TD className="tabular-nums">{r.amount ?? ""}</TD>
+                <TD><Input aria-label={`Amount as per company ${r.nozzle}`} disabled={!open} inputMode="decimal" className="w-28" value={readings[i].companyAmount} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, companyAmount: e.target.value } : x))} /></TD>
+                <TD className={`tabular-nums ${r.difference && r.difference !== "0.00" ? "text-amber-600" : ""}`}>{r.difference ?? ""}</TD>
                 <TD>
                   <Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} />
                   {/* A salesman who took the nozzle over: from this meter reading on, the litres are theirs. */}
@@ -1069,6 +1094,23 @@ function ShiftEditor({ shift }: { shift: Shift }) {
               </TR>
             ))}
           </tbody>
+          <tfoot>
+            {[...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()].map(([id, item]) => {
+              const rs = shift.readings.filter((r) => r.itemId === id);
+              const sum = (f: (r: (typeof rs)[number]) => string | null | undefined) => rs.reduce((a, r) => a + (Number(f(r) ?? 0) || 0), 0);
+              return (
+                <tr key={id} className="border-t font-medium" data-total={item}>
+                  <td className="p-2" colSpan={4}>{item} Total</td><td className="p-2 tabular-nums">{sum((r) => r.dispensed).toFixed(3)}</td><td className="p-2 tabular-nums">{sum((r) => r.testing).toFixed(3)}</td>
+                  <td className="p-2 tabular-nums">{sum((r) => r.netSale).toFixed(3)}</td><td /><td className="p-2 tabular-nums">{sum((r) => r.amount).toFixed(2)}</td>
+                  <td className="p-2 tabular-nums">{sum((r) => r.companyAmount).toFixed(2)}</td><td className="p-2 tabular-nums">{sum((r) => r.difference).toFixed(2)}</td><td colSpan={2} />
+                </tr>
+              );
+            })}
+            <tr className="border-t font-semibold"><td className="p-2" colSpan={8}>Grand Total</td>
+              <td className="p-2 tabular-nums">{shift.readings.reduce((a, r) => a + (Number(r.amount ?? 0) || 0), 0).toFixed(2)}</td>
+              <td className="p-2 tabular-nums">{shift.readings.reduce((a, r) => a + (Number(r.companyAmount ?? 0) || 0), 0).toFixed(2)}</td>
+              <td className="p-2 tabular-nums">{shift.readings.reduce((a, r) => a + (Number(r.difference ?? 0) || 0), 0).toFixed(2)}</td><td colSpan={2} /></tr>
+          </tfoot>
         </Table>
         {Object.entries(fe).filter(([k]) => k.startsWith("readings")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       </Card>
@@ -2265,6 +2307,44 @@ function Complaints({ branch }: { branch: string }) {
         <Field label="Complaint" htmlFor="cm-details" error={fe.details}><Input id="cm-details" value={f.details} onChange={(e) => setF({ ...f, details: e.target.value })} /></Field>
         <Button size="sm" loading={add.isPending} disabled={!f.customer.trim() || !f.details.trim()} onClick={() => add.mutate()}>Record</Button>
       </div>
+    </Card>
+  );
+}
+
+/** Shift header (Shift Update): the day's header, read-only, and the shift's supervisor and times. */
+function ShiftHeaderCard({ shift }: { shift: Shift }) {
+  const h = shift.header!;
+  const { perms } = useCompany();
+  const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${shift.branchId}&day=${h.day}`, true);
+  const { call, refresh } = usePumpCall();
+  const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
+  const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
+  const [f, setF] = useState({ supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) });
+  const save = useMutation({ mutationFn: () => call(`shifts/${shift.id}/header`, "PUT", f), onSuccess: () => { toast.success("Shift header saved."); refresh(); } });
+  const fe = fieldErrors(save.error);
+  const edit = shift.status === "open" && can(perms, "pump.shift", "EDIT");
+  const ro = (label: string, value: string) => <div><div className="text-xs text-muted-foreground">{label}</div><div className="font-medium">{value || "—"}</div></div>;
+  return (
+    <Card className="space-y-3 p-3" data-shift-header>
+      <h2 className="font-medium">Shift Details</h2>
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {ro("Shift Sale Reference Number", h.ref ?? "")}{ro("EOD Number", h.eodNo ? String(h.eodNo) : "")}{ro("EOD Date", h.day.split("-").reverse().join("/"))}
+        {ro("Day Manager Incharge", h.manager ?? "")}{ro("EOD Start Time", stamp(h.dayStart))}{ro("EOD End Time", stamp(h.dayEnd))}
+        {ro("Shift Sequence", `${h.sequence}${h.shiftsPlanned ? ` of ${h.shiftsPlanned}` : ""}`)}{ro("Shift Number", String(shift.no))}
+        {h.rates.map((r) => <div key={r.itemId}>{ro(`${r.item} Rate`, r.rate)}</div>)}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Shift Supervisor Incharge" htmlFor="sh-sup" error={fe.supervisorId}>
+          <Select id="sh-sup" value={f.supervisorId} disabled={!edit} onChange={(e) => setF({ ...f, supervisorId: e.target.value })}>
+            <option value="">Choose…</option>
+            {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
+          </Select>
+        </Field>
+        <Field label="Shift Start Time" htmlFor="sh-start" error={fe.startTime}><Input id="sh-start" type="time" value={f.startTime} disabled={!edit} onChange={(e) => setF({ ...f, startTime: e.target.value })} /></Field>
+        <Field label="Shift End Time" htmlFor="sh-end" error={fe.endTime}><Input id="sh-end" type="time" value={f.endTime} disabled={!edit} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
+      </div>
+      {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not saved">{errorMessage(save.error)}</Alert>}
+      {edit && <Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate()}>Save shift details</Button>}
     </Card>
   );
 }

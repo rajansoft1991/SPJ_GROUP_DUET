@@ -45,3 +45,16 @@ func pumpDayBody(t *testing.T, w *billingWorld, branch, day string, shifts int) 
 	return map[string]any{"branchId": branch, "day": day, "eodNo": eod, "managerId": manager,
 		"startTime": start.Format("15:04"), "endTime": start.Add(-time.Minute).Format("15:04"), "shifts": shifts, "rates": rates}
 }
+
+// pumpSup is a synthetic shift supervisor (an employee of the world's company).
+func pumpSup(t *testing.T, w *billingWorld) string {
+	t.Helper()
+	var id string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM employees WHERE company_id = $1 AND code = 'SV01'`, w.co).Scan(&id); err == nil {
+		return id
+	}
+	id = uuid.NewString()
+	w.run(`INSERT INTO employees (id, company_id, branch_id, code, name, joining_date, created_by)
+		VALUES ($1, $2, $3, 'SV01', 'Synthetic shift supervisor', '2020-04-01', (SELECT id FROM users ORDER BY created_at LIMIT 1))`, id, w.co, w.br)
+	return id
+}

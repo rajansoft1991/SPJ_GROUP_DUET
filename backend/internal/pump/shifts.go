@@ -28,8 +28,10 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		OpeningCash tax.Dec            `json:"openingCash"`
-		Openings    map[string]tax.Dec `json:"openings"` // nozzle id -> first meter reading, for a nozzle never read before
+		OpeningCash  tax.Dec            `json:"openingCash"`
+		Openings     map[string]tax.Dec `json:"openings"`     // nozzle id -> first meter reading, for a nozzle never read before
+		SupervisorID string             `json:"supervisorId"` // the shift supervisor in charge (an employee); needed on a day with Day Start
+		StartTime    string             `json:"startTime"`    // HH:MM; empty: now
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -67,6 +69,54 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		}
 		if planned != nil && next > *planned {
 			return problem(http.StatusConflict, "shift_limit", fmt.Sprintf("This day runs %d shift(s) by its Day Start; change the count there to open another.", *planned))
+		}
+		// Shift header: reference (the day's, with the shift number), supervisor, start time.
+		var dayRefNo *string
+		var dayDate time.Time
+		var dayStart, dayEnd *time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT ref_no, day, start_at, end_at FROM pump_days WHERE id = $1`, day).Scan(&dayRefNo, &dayDate, &dayStart, &dayEnd); err != nil {
+			return err
+		}
+		var sup *uuid.UUID
+		startAt := time.Now()
+		var shiftRef *string
+		if dayRefNo != nil {
+			hf := fieldErrors{}
+			if s, err := uuid.Parse(in.SupervisorID); err != nil {
+				hf["supervisorId"] = "Choose the shift supervisor in charge."
+			} else {
+				var ok bool
+				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND company_id = $2 AND joining_date <= $3 AND (leaving_date IS NULL OR leaving_date >= $3))`,
+					s, q.company, dayDate).Scan(&ok); err != nil {
+					return err
+				}
+				if !ok {
+					hf["supervisorId"] = "Choose an employee of this company working on the EOD date."
+				}
+				sup = &s
+			}
+			if t := strings.TrimSpace(in.StartTime); t != "" {
+				from, _ := window(dayDate, t, t, hf)
+				if dayStart != nil && from.Before(*dayStart) {
+					from = from.AddDate(0, 0, 1) // after midnight on an overnight day
+				}
+				if dayStart != nil && dayEnd != nil && (from.Before(*dayStart) || !from.Before(*dayEnd)) {
+					hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04") + " to " + dayEnd.In(istZone).Format("15:04") + ")."
+				}
+				startAt = from
+			}
+			var prevEnd *time.Time
+			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
+				return err
+			}
+			if prevEnd != nil && startAt.Before(*prevEnd) && strings.TrimSpace(in.StartTime) != "" {
+				hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04") + "; shifts do not overlap."
+			}
+			if len(hf) > 0 {
+				return hf
+			}
+			r := fmt.Sprintf("%s/S%d", *dayRefNo, next)
+			shiftRef = &r
 		}
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id, n.code, m.tank_id, t.item_id,
@@ -124,10 +174,10 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		id = uuid.New()
 		// The first shift opened after one was taken back corrects it: it opens from the same meter
 		// readings (the last closed shift's) and links back to it.
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shifts (id, company_id, day_id, branch_id, shift_no, opening_cash, opened_by, corrects_shift_id)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shifts (id, company_id, day_id, branch_id, shift_no, opening_cash, opened_by, corrects_shift_id, ref_no, supervisor_id, start_at)
 			VALUES ($1, $2, $3, $4, $5, $6::numeric / 100, $7, (SELECT r.id FROM pump_shifts r WHERE r.day_id = $3 AND r.status = 'reversed'
-			  AND NOT EXISTS (SELECT 1 FROM pump_shifts c WHERE c.corrects_shift_id = r.id) ORDER BY r.reversed_at DESC LIMIT 1))`,
-			id, q.company, day, branch, next, cash, q.p.UserID); err != nil {
+			  AND NOT EXISTS (SELECT 1 FROM pump_shifts c WHERE c.corrects_shift_id = r.id) ORDER BY r.reversed_at DESC LIMIT 1), $8, $9, $10)`,
+			id, q.company, day, branch, next, cash, q.p.UserID, shiftRef, sup, startAt); err != nil {
 			return err
 		}
 		for _, n := range list {
@@ -200,6 +250,25 @@ type shiftView struct {
 	RateReadings []rateReadingView `json:"rateReadings"`
 	Check        Check             `json:"check"`
 	rates        map[uuid.UUID][]shiftRate
+	// Shift header (Shift Update): the day's header and the shift's own.
+	Header shiftHeader `json:"header"`
+}
+
+type shiftHeader struct {
+	Ref          *string    `json:"ref"`
+	DayRef       *string    `json:"dayRef"`
+	EODNo        *int       `json:"eodNo"`
+	Day          string     `json:"day"`
+	Manager      *string    `json:"manager"`
+	DayStart     *time.Time `json:"dayStart"`
+	DayEnd       *time.Time `json:"dayEnd"`
+	Sequence     int        `json:"sequence"`
+	Planned      *int       `json:"shiftsPlanned"`
+	SupervisorID *string    `json:"supervisorId"`
+	Supervisor   *string    `json:"supervisor"`
+	StartAt      *time.Time `json:"startAt"`
+	EndAt        *time.Time `json:"endAt"`
+	Rates        []dayRate  `json:"rates"`
 }
 
 type settleView struct {
@@ -263,6 +332,16 @@ type readingView struct {
 	MeterChange *meterChange `json:"meterChange"`
 	// Salesmen who took the nozzle over during the shift, from a meter reading on.
 	Handovers []handoverView `json:"handovers"`
+	// Nozzle Sale: dispensed (closing less opening, with a meter change), net of testing, the rate at
+	// the shift's start, the amount (with any rate change inside the shift), the amount as per the
+	// company and the difference.
+	Dispenser     *string `json:"dispenser"`
+	Dispensed     string  `json:"dispensed"`
+	NetSale       string  `json:"netSale"`
+	Rate          *string `json:"rate"`
+	Amount        string  `json:"amount"`
+	CompanyAmount *string `json:"companyAmount"`
+	Difference    *string `json:"difference"`
 }
 type handoverView struct {
 	AtReading string `json:"atReading"`
@@ -370,6 +449,54 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		v.Readings = append(v.Readings, x)
 		return nil
 	})
+	if err == nil {
+		// Nozzle Sale amounts: the litres at the rate in force when the shift opened, plus what a rate
+		// change inside the shift adds from its meter reading on (as the salesman settlement counts it).
+		amounts := map[uuid.UUID]int{}
+		for i, rv := range v.Readings {
+			amounts[rv.NozzleID] = i
+		}
+		err = collect(`
+			SELECT r.nozzle_id, dp.code,
+			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump END)::text,
+			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump - r.testing END)::text,
+			       pr.rate::text,
+			       (round(CASE WHEN r.closing IS NULL THEN 0 ELSE (r.closing - r.opening + r.jump - r.testing) * COALESCE(pr.rate, 0)
+			          + COALESCE((SELECT sum(GREATEST(r.closing - GREATEST(r.opening, rr.reading), 0) * (p1.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = p1.branch_id
+			              AND p0.item_id = p1.item_id AND p0.effective_from < p1.effective_from ORDER BY p0.effective_from DESC LIMIT 1)))
+			             FROM pump_rate_readings rr JOIN pump_rates p1 ON p1.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id), 0) END, 2) * 100)::bigint,
+			       r.company_amount::text
+			  FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_nozzles n ON n.id = r.nozzle_id
+			  LEFT JOIN pump_dispensers dp ON dp.id = n.dispenser_id
+			  LEFT JOIN LATERAL (SELECT x.rate FROM pump_rates x WHERE x.branch_id = s.branch_id AND x.item_id = r.item_id AND x.effective_from <= s.opened_at
+			                     ORDER BY x.effective_from DESC LIMIT 1) pr ON true
+			 WHERE r.shift_id = $1`, func(rows pgx.Rows) error {
+			var nz uuid.UUID
+			var disp, rate, company *string
+			var dispensed, net string
+			var amount int64
+			if err := rows.Scan(&nz, &disp, &dispensed, &net, &rate, &amount, &company); err != nil {
+				return err
+			}
+			if i, ok := amounts[nz]; ok {
+				x := &v.Readings[i]
+				x.Dispenser, x.Dispensed, x.NetSale, x.Rate, x.Amount, x.CompanyAmount = disp, dispensed, net, rate, tax.Money(amount), company
+				if company != nil {
+					c, _ := tax.ParseFixed(*company, tax.ScaleMoney)
+					d := tax.Money(amount - c)
+					x.Difference = &d
+				}
+			}
+			return nil
+		})
+	}
+	if err == nil {
+		h := &v.Header
+		err = tx.QueryRow(q.ctx, `SELECT s.ref_no, d.ref_no, d.eod_no, d.day::text, e.name, d.start_at, d.end_at, s.shift_no, d.shifts_planned, s.supervisor_id::text, se.name, s.start_at, s.end_at,
+			COALESCE((SELECT json_agg(json_build_object('itemId', r.item_id, 'item', i.name, 'rate', r.rate::text) ORDER BY i.name) FROM pump_day_rates r JOIN items i ON i.id = r.item_id WHERE r.day_id = d.id), '[]')
+			FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id LEFT JOIN employees e ON e.id = d.manager_id LEFT JOIN employees se ON se.id = s.supervisor_id WHERE s.id = $1`, id).
+			Scan(&h.Ref, &h.DayRef, &h.EODNo, &h.Day, &h.Manager, &h.DayStart, &h.DayEnd, &h.Sequence, &h.Planned, &h.SupervisorID, &h.Supervisor, &h.StartAt, &h.EndAt, &h.Rates)
+	}
 	if err == nil {
 		at := map[uuid.UUID]int{}
 		for i, rv := range v.Readings {
@@ -828,6 +955,8 @@ type shiftInput struct {
 		Closing  tax.Dec `json:"closing"`
 		Testing  tax.Dec `json:"testing"`
 		Operator string  `json:"operator"`
+		// Amount As Per Company: what the oil company's system shows for the nozzle this shift.
+		CompanyAmount tax.Dec `json:"companyAmount"`
 		// The tank the testing litres went back into, when not the nozzle's own.
 		TestingTankID string `json:"testingTankId"`
 		// Salesmen who took the nozzle over during the shift: from this meter reading on, it is theirs.
@@ -996,6 +1125,17 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					return fieldErrors{key: "The old meter's last reading is not below the opening, the closing is not below the new meter's first reading, and testing fits inside the litres pumped."}
 				}
 				return fieldErrors{key: "The closing reading must not be below the opening, and testing must fit inside the litres pumped."}
+			}
+			var company any
+			if strings.TrimSpace(string(rd.CompanyAmount)) != "" {
+				ff := fieldErrors{}
+				company = money(rd.CompanyAmount, ff, key)
+				if len(ff) > 0 || company.(int64) < 0 {
+					return fieldErrors{key + ".companyAmount": "Give the amount as per the company with up to 2 decimals, not below zero."}
+				}
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE pump_readings SET company_amount = $3::numeric / 100 WHERE shift_id = $1 AND nozzle_id = $2`, id, nz, company); err != nil {
+				return err
 			}
 			if rd.MeterChange != nil {
 				q.audit(tx, "meter_changed", "pump_nozzle", nz.String(), map[string]any{"shift": id, "old": tax.FormatFixed(oldR.(int64), tax.ScaleQty),
@@ -1646,7 +1786,7 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return postErr(err)
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), end_at = COALESCE(end_at, GREATEST(now(), start_at + interval '1 minute')), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers, "receipts": receipts})
