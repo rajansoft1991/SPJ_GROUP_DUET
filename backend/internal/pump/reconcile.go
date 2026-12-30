@@ -49,6 +49,7 @@ type Shift struct {
 	Allocations []Allocation
 	Tenders     map[string]int64 // cash, upi, card, credit (paise)
 	Counter     int64            // other products sold over the counter (paise)
+	Adjust      int64            // rounding off and invoice differences: collected less (+) or more (-) than the sales
 	OpeningCash int64
 	CashIn      int64 // previous collections
 	CashOut     int64 // expenses, employee payments, returns, transfers out
@@ -150,12 +151,17 @@ func Reconcile(s Shift, name func(uuid.UUID) string) Check {
 		c := m(s.Counter)
 		out.CounterSales = &c
 	}
-	if tendered != summary+s.Counter {
+	if tendered+s.Adjust != summary+s.Counter {
 		what := "summary sales"
 		if s.Counter > 0 {
 			what = "summary and counter sales"
 		}
-		out.Problems = append(out.Problems, fmt.Sprintf("Tenders total ₹%s but %s total ₹%s.", m(tendered), what, m(summary+s.Counter)))
+		if s.Adjust != 0 {
+			what += " less rounding off and invoice differences"
+			out.Problems = append(out.Problems, fmt.Sprintf("Tenders total ₹%s but %s total ₹%s.", m(tendered), what, m(summary+s.Counter-s.Adjust)))
+		} else {
+			out.Problems = append(out.Problems, fmt.Sprintf("Tenders total ₹%s but %s total ₹%s.", m(tendered), what, m(summary+s.Counter)))
+		}
 	}
 	expected := s.OpeningCash + s.Tenders["cash"] + s.CashIn - s.CashOut
 	out.ExpectedCash = m(expected)

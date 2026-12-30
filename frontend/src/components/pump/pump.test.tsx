@@ -69,7 +69,7 @@ describe("Fixed Pump shift", () => {
     // Only the fields the server takes go back: amounts, invoice and receipt numbers are its own.
     const body = server.mutations()[0].body as { resolutions: object[]; tenders: object[] };
     expect(body.resolutions).toEqual([{ itemId: "hsd", kind: "summary_sale", litres: "290", rate: "90.00", reason: "Walk-in sales" }]);
-    expect(body.tenders).toEqual([{ mode: "cash", amount: "26100.00", reference: "", salesman: "" }]);
+    expect(body.tenders).toEqual([{ mopId: "", mode: "cash", amount: "26100.00", reference: "", salesman: "" }]);
     expect((server.mutations()[0].body as { counterSales: object[] }).counterSales).toEqual([]);
     expect((server.mutations()[0].body as { slips: object[] }).slips).toEqual([]);
     expect((server.mutations()[0].body as { rateReadings: object[] }).rateReadings).toEqual([]);
