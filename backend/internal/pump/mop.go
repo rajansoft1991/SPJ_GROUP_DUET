@@ -360,7 +360,9 @@ func (h *Handler) shiftReconciliation(w http.ResponseWriter, r *http.Request) {
 			groups = append(groups, g)
 			return g
 		}
-		add := func(g *overviewGroup, p, d, a string) { g.Rows = append(g.Rows, overviewRow{Particular: p, Detail: d, Amount: a}) }
+		add := func(g *overviewGroup, p, d, a string) {
+			g.Rows = append(g.Rows, overviewRow{Particular: p, Detail: d, Amount: a})
+		}
 		var nozzle int64
 		for _, rd := range v.Readings {
 			nozzle += amt(rd.Amount)
