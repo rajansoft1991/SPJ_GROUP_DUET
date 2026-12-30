@@ -25,27 +25,27 @@ stock check, margin, Petroleum MIS, settlements, complaints, claims, compliance 
 
 Columns: Had = in #126 before this work; Build = what this work adds. Status is updated as slices land.
 
-| # | Screen | Had | Build | Status |
+| # | Screen | Had | Built | Status |
 | --- | --- | --- | --- | --- |
-| A1 | Day Start | Day open by date only | EOD no, reference no, manager in charge, start and end time (overnight 06:00 to 05:59 next day), shifts operated 1 to 5, HSD and MS rate snapshot; carry forward from the last day; Past Days Records (15 columns) | Slice 1 |
-| A2 | Tank Position | Dips (any time) | Morning position per active tank: ATG temp, ATG height, ATG stock, manual dip (cm), manual stock from the chart, water, morning density; ATG vs manual difference; tank and product totals | Slice 2 |
-| A3 | Meter Reading | Shift opening readings | Morning opening per nozzle grouped by dispenser, from the last valid closing | Slice 2 |
-| A4 | MIS Report | Petroleum MIS (period) | Daily MIS: RO code and name, previous day HSD and MS sale, opening stock, today's rates, narration, remark; PDF and export | Slice 2 |
-| B0 | Shift header | Shift no, status, opening cash | Reference no, sequence, supervisor, start and end time, rates; summary of six totals | Slice 3 |
-| B1 | Nozzle Sale | Readings, testing, salesman | Amount as per company and difference per nozzle; HSD, MS and grand totals | Slice 3 |
-| B2 | Sales MOP | Tenders (5 modes) | Configurable MOP types by kind (tender, receivable, shortage, expense, adjustment) with account; grand total vs nozzle sale | Slice 4 |
-| B3 | Credit Customer | Credit slips | Rate type; challan duplicate check (exists); credit hold waits for Common C-HOLD-1 | Slice 4 |
-| B4 | Fleet Customer | Fleet tender (amount only) | Fleet card master (card no, name, customer, own party flag); fleet sale lines per card | Slice 5 |
-| B5 | Own Party | none | Own-party card lines, kept apart from customer fleet lines | Slice 5 |
-| B6 | Fleet Reconcile (Apna Card Reconcile) | none | Reconcile lines linked to a fleet or own-party line; no second sale or stock issue | Slice 5 |
-| B7 | DSM Shortage | Cash line kind shortage, to Salary advances | Shown as its own grid with remarks; payroll recovery waits for Common C-PAY-1 | Slice 6 |
-| B8 | Shift Expenses | Cash line kind expense with account | Expense head grid | Slice 6 |
-| B9 | Credit Receipt | Cash line kind collection | Mode of receipt; allocation through Common's receipt | Slice 6 |
-| B10 | Payment Made | Employee payment, transfer out | Payment to a party with mode of payment | Slice 6 |
-| B11 | Net Loading | none | Fund loading to a fleet card: card, amount, mode; not a fuel sale | Slice 5 |
-| B12 | Reconciliation | Shift check and close | Summary (nozzle sale, cash loading, dues receipt, payment made, collection total, grand shift total) and Sales Overview of the ten groups with drill-down and PDF | Slice 7 |
-| R1 | Past Days Records | Day list | 15 columns, search, sort, rows, export | Slice 1 |
-| R2 | Shift Sale Records | none | 19 columns, filters, export, links | Slice 3 |
+| A1 | Day Start | Day open by date only | EOD no, reference no, manager in charge, start and end time (06:00:01 to 05:59:59 next date by default), shifts operated 1 to 5, rate snapshot per product; carry forward from the last day | Done, 625ce7dd |
+| A2 | Tank Position | Dips (any time) | Morning position per active tank: ATG temp, height, stock, water, manual dip (cm) or stock, morning density; manual stock becomes the tank's dip (book comparison, second-person check) | Done, e827054d |
+| A3 | Meter Reading | Shift opening readings | Morning opening per nozzle, from the last closing; opens the first shift | Done, e827054d |
+| A4 | MIS Report | Petroleum MIS (period) | Daily MIS: RO code and name, previous day sale, opening stock, today's rates, narration, remark; print and export | Done, e827054d |
+| B0 | Shift header | Shift no, status, opening cash | Reference no, sequence, supervisor, start and end time (first shift starts with the day, last ends with it), day header and rates | Done, 208bd15e, cb4baafa |
+| B1 | Nozzle Sale | Readings, testing, salesman | 12 columns: Sr-DU-Nozzle, product, opening, closing, dispensed, pump test, net qty, EOD rate, amount, Amount As Per Company (filled with litres × rate until changed), difference, DSM; product and grand totals | Done, 208bd15e, 06aa41c8 |
+| B2 | Sales MOP | Tenders (5 modes) | Branch MOP master (cash, UPI, card, fleet card, cash or bank ledger such as Cash Reliance Office), tenders by MOP posted into its account; Rounding Off (up to ₹10) and Reliance System Invoice Difference to Direct Income or Expense; Sales MOP view against the nozzle sale | Done, 82a51cda |
+| B3 | Credit Customer | Credit slips | Rate type (pump or customer rate); challan once per branch (existing) | Done, 82a51cda |
+| B4 | Fleet Customer | Fleet tender (amount only) | Fleet card master (card no, name, customer, own flag); fleet sale lines (card, vehicle, product, rate, qty, amount, challan) posted as receipts into fleet card clearing | Done, 06aa41c8 |
+| B5 | Own Party | none | Own card draws: Dr fleet card clearing, Cr own card account; the litres are sold once, to whoever took them | Done, 06aa41c8 |
+| B6 | Apna Card Reconcile | none | How own-card fuel went (cash, PhonePe, card, credit); the shift cannot close until it meets the own draws | Done, 06aa41c8 |
+| B7 | DSM Shortage | Cash line shortage to Salary advances | Named DSM Shortage; payroll recovery waits for Common C-PAY-1 | Done (label), cb4baafa |
+| B8 | Shift Expenses | Cash line expense with account | Named Shift Expense (expense head = account) | Done (label), cb4baafa |
+| B9 | Credit Receipt | Collection, cash only | Mode of receipt (cash, UPI, card, cheque, transfer); only cash in the drawer; receipt through Common | Done, cb4baafa |
+| B10 | Payment Made | Employee payment, transfer out | Payment to a party (supplier) by any mode, on the party's account | Done, cb4baafa |
+| B11 | Net Loading and Cash Loading | none | Net Loading = fleet card sale at the nozzle (B4), summed by card; Cash Loading = customer tops up a card: Dr cash or bank, Cr fleet card clearing | Done, 06aa41c8 |
+| B12 | Reconciliation | Shift check and close | Total Nozzle Sale, Cash Loading, Dues Receipt, Collection Total, Payment Made, Grand Shift Total; Sales Overview of ten groups with drill-down; print | Done, e254a1be |
+| R1 | Past Days Records | Day list | 15 columns, search, sort, rows, export | Done, 625ce7dd |
+| R2 | Shift Sale Records | none | 19 columns (products as columns), supervisor and date filters, export, View | Done, 208bd15e, e254a1be |
 
 ## 3. Decisions waiting for Rajan
 
@@ -88,4 +88,22 @@ Built parts never post these until he answers; the screens record them and the r
 
 ## 4. Slices and evidence
 
-(Filled in as each slice lands: commit, tests, screenshots.)
+Pump schema 4 (`internal/pump/migrations/00004_fixed_pump_screens.sql`, module 1.3.0), not applied
+anywhere live. Database tests (synthetic data, isolated test databases):
+
+- `TestPumpDayStart`: header rules, EOD number once per branch, rates equal the master's, overnight day.
+- `TestPumpDailyUpdate`: tank position, meter reading, MIS, shift header, nozzle sale amounts, Shift Sale Records.
+- `TestPumpSalesMOP`: MOP master, tenders by MOP posted into the MOP account, rounding off journal, Sales MOP, rate type, one-shift day runs with the day.
+- `TestPumpFleetCards`: fleet cards, fleet sale receipts, own card journal, Apna Card Reconcile check, Cash Loading, Credit Receipt by UPI, Payment Made, Shift Reconciliation totals.
+- Existing Fixed Pump, reversal, module install and plug-in tests still pass.
+
+Local run on e254a1be: `go test ./...` (all packages, with the readiness, release, roles and backup
+suites given their databases), archcheck, route inventory, `tsc`, `vitest` (706 tests) and `eslint`
+all pass.
+
+## 5. Left open
+
+- Payroll recovery of a DSM shortage (Common C-PAY-1) and credit-limit hold on credit slips (Common C-HOLD-1).
+- Payment Made and the rounding off post on the party's account through Duet's plug-in journal; they are
+  not allocated to particular bills (Common allocation API).
+- Screens were checked by tests; screenshots on a running demo come with the petrodemo walkthrough.
