@@ -101,7 +101,71 @@ CREATE POLICY company_isolation ON pump_day_meters
   WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
 GRANT SELECT, INSERT, UPDATE, DELETE ON pump_day_meters TO erp_app;
 
+-- Sales MOP (Shift Update B2): a branch's modes of payment, each a kind of tender with the account it
+-- is received in. Cash, UPI, card and fleet card follow the branch's setup accounts unless the MOP
+-- names its own (a PhonePe settlement account, say); an "account" MOP (cash deposited at the oil
+-- company's office, say) is received straight into the cash, bank or clearing account it names.
+CREATE TABLE pump_mops (
+  id         uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+  company_id uuid NOT NULL REFERENCES companies(id),
+  branch_id  uuid NOT NULL,
+  name       text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 40),
+  kind       text NOT NULL CHECK (kind IN ('cash', 'upi', 'card', 'fleet', 'account')),
+  account_id uuid REFERENCES accounts(id),
+  active     boolean NOT NULL DEFAULT true,
+  sort       int NOT NULL DEFAULT 0,
+  updated_by uuid REFERENCES users(id),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (kind <> 'account' OR account_id IS NOT NULL),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  UNIQUE (company_id, id)
+);
+CREATE UNIQUE INDEX pump_mops_name ON pump_mops (branch_id, lower(btrim(name)));
+ALTER TABLE pump_mops ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_mops FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_mops
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+GRANT SELECT, INSERT, UPDATE ON pump_mops TO erp_app;
+ALTER TABLE pump_tenders ADD COLUMN mop_id uuid,
+  ADD CONSTRAINT pump_tenders_mop FOREIGN KEY (company_id, mop_id) REFERENCES pump_mops (company_id, id),
+  DROP CONSTRAINT pump_tenders_mode_check,
+  ADD CONSTRAINT pump_tenders_mode_check CHECK (mode IN ('cash', 'upi', 'card', 'fleet', 'credit', 'account')),
+  ADD CONSTRAINT pump_tenders_account_mop CHECK (mode <> 'account' OR mop_id IS NOT NULL);
+-- Credit Customer (B3): the rate a slip billed at: the pump rate, or the customer's agreed rate (the
+-- pump rate less their discount a litre).
+ALTER TABLE pump_credit_slips ADD COLUMN rate_type text NOT NULL DEFAULT 'pump' CHECK (rate_type IN ('pump', 'customer'));
+
+-- Sales MOP differences (Rajan, 30 Dec 2026): what the oil company's system shows for the shift and
+-- what the litres at the rate come to can differ. A small one goes to Rounding Off, a larger one to
+-- the Reliance System Invoice Difference head; each posts to the income or expense account it names
+-- against the summary party when the shift closes. A positive amount is collected less than the
+-- nozzle sale (an expense), a negative one more (an income).
+CREATE TABLE pump_adjustments (
+  id         uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+  company_id uuid NOT NULL,
+  shift_id   uuid NOT NULL,
+  kind       text NOT NULL CHECK (kind IN ('rounding', 'difference')),
+  amount     numeric(14,2) NOT NULL CHECK (amount <> 0),
+  account_id uuid NOT NULL REFERENCES accounts(id),
+  note       text CHECK (note IS NULL OR char_length(btrim(note)) BETWEEN 1 AND 120),
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
+);
+ALTER TABLE pump_adjustments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_adjustments FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_adjustments
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+GRANT SELECT, INSERT, UPDATE, DELETE ON pump_adjustments TO erp_app;
+
 -- +goose Down
+DROP TABLE IF EXISTS pump_adjustments;
+ALTER TABLE pump_credit_slips DROP COLUMN IF EXISTS rate_type;
+DELETE FROM pump_tenders WHERE mode = 'account';
+ALTER TABLE pump_tenders DROP CONSTRAINT IF EXISTS pump_tenders_account_mop, DROP CONSTRAINT IF EXISTS pump_tenders_mop,
+  DROP CONSTRAINT IF EXISTS pump_tenders_mode_check, DROP COLUMN IF EXISTS mop_id,
+  ADD CONSTRAINT pump_tenders_mode_check CHECK (mode IN ('cash', 'upi', 'card', 'fleet', 'credit'));
+DROP TABLE IF EXISTS pump_mops;
 ALTER TABLE pump_readings DROP COLUMN IF EXISTS company_amount;
 ALTER TABLE pump_days DROP COLUMN IF EXISTS mis_narration, DROP COLUMN IF EXISTS mis_remark;
 DROP TABLE IF EXISTS pump_day_meters;

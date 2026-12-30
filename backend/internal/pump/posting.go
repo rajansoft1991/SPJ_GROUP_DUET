@@ -773,15 +773,18 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		id        uuid.UUID
 		mode, ref string
 		amount    int64
+		account   *uuid.UUID // the MOP's own account, when it names one
+		mop       string
 	}
-	rows, err := tx.Query(q.ctx, `SELECT id, mode, (amount * 100)::bigint, COALESCE(reference, '') FROM pump_tenders
-		WHERE shift_id = $1 AND mode <> 'credit' AND payment_id IS NULL ORDER BY mode, id FOR UPDATE`, shift)
+	rows, err := tx.Query(q.ctx, `SELECT t.id, t.mode, (t.amount * 100)::bigint, COALESCE(t.reference, ''), m.account_id, COALESCE(m.name, '') FROM pump_tenders t
+		LEFT JOIN pump_mops m ON m.id = t.mop_id
+		WHERE t.shift_id = $1 AND t.mode <> 'credit' AND t.payment_id IS NULL ORDER BY t.mode, t.id FOR UPDATE OF t`, shift)
 	if err != nil {
 		return nil, err
 	}
 	tenders, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (tender, error) {
 		var x tender
-		return x, r.Scan(&x.id, &x.mode, &x.amount, &x.ref)
+		return x, r.Scan(&x.id, &x.mode, &x.amount, &x.ref, &x.account, &x.mop)
 	})
 	if err != nil {
 		return nil, err
@@ -803,11 +806,11 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	if err != nil {
 		return nil, err
 	}
-	var paidOut int
-	if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'`, shift).Scan(&paidOut); err != nil {
+	var paidOut, adjusted int
+	if err := tx.QueryRow(q.ctx, `SELECT (SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'), (SELECT count(*) FROM pump_adjustments WHERE shift_id = $1)`, shift).Scan(&paidOut, &adjusted); err != nil {
 		return nil, err
 	}
-	if len(tenders) == 0 && len(collections) == 0 && paidOut == 0 {
+	if len(tenders) == 0 && len(collections) == 0 && paidOut == 0 && adjusted == 0 {
 		return nil, nil
 	}
 	var party struct {
@@ -831,6 +834,9 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	}
 	needCash := len(collections) > 0 || paidOut > 0
 	for _, t := range tenders {
+		if t.account != nil {
+			continue // received in the MOP's own account
+		}
 		if t.mode == "cash" {
 			needCash = true
 		} else if t.mode == "fleet" {
@@ -869,10 +875,19 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 			account = party.card
 		case "fleet": // a card the oil company settles later: received into its clearing account
 			account, mode = party.fleet, "card"
+		case "account": // cash deposited at the oil company's office, a rounding off: straight to its account
+			mode = "transfer"
+		}
+		if t.account != nil {
+			account = t.account
+		}
+		label := strings.ToUpper(t.mode)
+		if t.mop != "" {
+			label = t.mop
 		}
 		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *account,
 			day: day, amount: t.amount, mode: mode, ref: t.ref, key: pumpKey("tender", t.id),
-			narration: fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, strings.ToUpper(t.mode))}, dues)
+			narration: fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, label)}, dues)
 		if err != nil {
 			return nil, err
 		}
@@ -899,6 +914,8 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		} else if msg != "" {
 			return nil, problem(http.StatusConflict, "tender_account", msg+" Choose another in Fuel station setup.")
 		}
+	}
+	if paidOut > 0 || adjusted > 0 {
 		if err := journalShift(q.ctx, tx, shift, q.p.UserID); err != nil {
 			return nil, err
 		}

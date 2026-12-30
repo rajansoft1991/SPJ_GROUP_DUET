@@ -362,7 +362,9 @@
   "pump_return_links": "inventory",
   "pump_day_rates": "inventory",
   "pump_day_tanks": "inventory",
-  "pump_day_meters": "inventory"
+  "pump_day_meters": "inventory",
+  "pump_mops": "inventory",
+  "pump_adjustments": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

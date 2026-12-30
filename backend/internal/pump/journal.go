@@ -62,16 +62,60 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 		var x out
 		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note)
 	})
-	if err != nil || len(lines) == 0 {
+	if err != nil {
 		return err
 	}
-	if cash == nil {
+	// Rounding off and invoice differences: the summary party's account against profit and loss.
+	type adj struct {
+		kind    string
+		amount  int64
+		account uuid.UUID
+		note    string
+	}
+	rows, err = tx.Query(ctx, `SELECT kind, (amount * 100)::bigint, account_id, COALESCE(note, '') FROM pump_adjustments WHERE shift_id = $1 ORDER BY kind, id`, shiftID)
+	if err != nil {
+		return err
+	}
+	adjs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (adj, error) {
+		var x adj
+		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.note)
+	})
+	if err != nil || len(lines) == 0 && len(adjs) == 0 {
+		return err
+	}
+	if cash == nil && len(lines) > 0 {
 		return errors.New("fuel station: the branch has no cash account for its Fuel station shifts")
 	}
 	b := e.Branch
 	e.Number = fmt.Sprintf("%s/PUMP/%s/S%d", e.Number, e.Date.Format("20060102"), shiftNo)
 	e.Source, e.SourceID = SourcePumpShift, shiftID
 	e.Narration = fmt.Sprintf("Fuel station shift %d of %s: cash paid out", shiftNo, e.Date.Format("02 Jan 2006"))
+	if len(lines) == 0 {
+		e.Narration = fmt.Sprintf("Fuel station shift %d of %s: rounding off and invoice difference", shiftNo, e.Date.Format("02 Jan 2006"))
+	}
+	if len(adjs) > 0 {
+		var party uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT customer_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&party); err != nil {
+			return err
+		}
+		for _, a := range adjs {
+			what := "Rounding off"
+			if a.kind == "difference" {
+				what = "Oil company invoice difference"
+			}
+			if a.note != "" {
+				what += ": " + a.note
+			}
+			p := party
+			if a.amount > 0 { // collected less than the nozzle sale: an expense, and the summary party owes it no more
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: a.account, Branch: b, Debit: a.amount, Narration: what},
+					ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Credit: a.amount, Narration: what, PartyType: "customer", PartyID: &p})
+			} else { // collected more: an income, and the summary party's account takes it back
+				e.Lines = append(e.Lines, ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Debit: -a.amount, Narration: what, PartyType: "customer", PartyID: &p},
+					ledger.JournalLine{Account: a.account, Branch: b, Credit: -a.amount, Narration: what})
+			}
+		}
+	}
 	var total int64 // paid out less cash over: what leaves the cash account
 	for _, l := range lines {
 		d := ledger.JournalLine{Branch: b, Debit: l.amount}

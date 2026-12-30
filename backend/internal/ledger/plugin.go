@@ -29,6 +29,10 @@ type JournalLine struct {
 	Debit     int64 // paise
 	Credit    int64 // paise
 	Narration string
+	// A line on a party's account (a receivable from a customer): its kind (customer or supplier)
+	// and id. None for any other line.
+	PartyType string
+	PartyID   *uuid.UUID
 }
 
 // Journal is a plug-in module's balanced entry.
@@ -57,7 +61,8 @@ func PostJournal(ctx context.Context, tx pgx.Tx, j Journal, userID uuid.UUID) er
 	}
 	e := entry{company: j.Company, branch: j.Branch, source: j.Source, sourceID: j.SourceID, number: j.Number, date: j.Date, narration: j.Narration}
 	for _, l := range j.Lines {
-		e.lines = append(e.lines, line{key: l.Key, account: l.Account, branch: l.Branch, debit: l.Debit, credit: l.Credit, narration: l.Narration})
+		e.lines = append(e.lines, line{key: l.Key, account: l.Account, branch: l.Branch, debit: l.Debit, credit: l.Credit, narration: l.Narration,
+			partyType: l.PartyType, partyID: l.PartyID})
 	}
 	return post(ctx, tx, e, userID)
 }
