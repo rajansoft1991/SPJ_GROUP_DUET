@@ -28,6 +28,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
 )
 
 const resource = "admin.recycle_bin"
@@ -328,6 +329,15 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 			}
 			return &problem{http.StatusForbidden, "forbidden", "You need the right to delete " + k.Label + " records to put this back."}
 		}
+		if k.Group == "voucher" {
+			var day time.Time
+			if err := tx.QueryRow(q.ctx, `SELECT (`+k.Date+`)::date FROM `+k.Table+` t WHERE t.id = $1`, id).Scan(&day); err != nil {
+				return err
+			}
+			if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
+				return err
+			}
+		}
 		if k.check != nil {
 			if err := k.check(q.ctx, tx, id); err != nil {
 				return err
@@ -377,7 +387,19 @@ func (h *Handler) restore(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, pgx.ErrNoRows):
 			httpx.Fail(w, http.StatusNotFound, "not_found", "It is no longer in the Recycle Bin.")
 		default:
-			httpx.Internal(w, r, err)
+			var locked *ledger.LockedError
+			var yearErr *ledger.YearError
+			var closed *ledger.ClosedError
+			switch {
+			case errors.As(err, &closed):
+				httpx.Fail(w, http.StatusConflict, "ledger_closed", closed.Error())
+			case errors.As(err, &locked):
+				httpx.Fail(w, http.StatusConflict, "period_closed", locked.Error())
+			case errors.As(err, &yearErr):
+				httpx.Fail(w, http.StatusConflict, yearErr.Code, yearErr.Error())
+			default:
+				httpx.Internal(w, r, err)
+			}
 		}
 		return
 	}

@@ -144,9 +144,9 @@ func latestMigration(t *testing.T) int64 {
 	return versions[len(versions)-1]
 }
 
-// previousMigration is the migration before the latest one. Numbers can have a gap while another
-// developer's migration is still unmerged (Duet D3's 00104 waits for Cursor's 00103), so it is the
-// second highest version, not the latest minus one.
+// previousMigration is the highest version in this binary that is strictly below the latest file.
+// Numbers are not contiguous: GEO-01 is 00109, source identity is 00110, manual names are 00111, 00108 is
+// not in this build, and Duet's 00113 adds business modules to Common's registry (00112).
 func previousMigration(t *testing.T) int64 {
 	t.Helper()
 	versions, err := MigrationVersions()

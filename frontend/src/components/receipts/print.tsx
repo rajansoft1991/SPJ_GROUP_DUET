@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
@@ -98,6 +99,7 @@ function Paper({ d }: { d: ReceiptPrint }) {
             <p className="mt-0.5 font-semibold">{s.name}</p>
             <p className="text-neutral-700">{addressLines({ ...s.address, state: s.state ?? "" })}</p>
             <p>{s.gstin ? <>GSTIN <span className="font-mono font-semibold">{s.gstin}</span></> : "Unregistered"}</p>
+            <PartySnapshot party={s} print />
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
             <dt className="text-neutral-500">Number</dt>

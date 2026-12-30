@@ -60,8 +60,8 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	plugin.Register(plugin.Module{
-		Code: Code, Name: "Warehouse (CNF)", Version: Version, Migrations: sub, TablePrefix: "cnf_",
+	plugin.RegisterModule(plugin.Module{
+		Code: Code, Name: "Warehouse (CNF)", Version: Version, Migrations: sub, TablePrefix: "cnf_", Sort: 40,
 		Mount: func(pool *pgxpool.Pool, r chi.Router) { (&Handler{pool: pool}).Routes(r) },
 		Guard: offGuard, BranchGuard: branchGuard,
 	})

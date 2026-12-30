@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
-import { DASHBOARD, ENTRY_HINT, ENTRY_LABEL, type MenuGroup, type MenuItem } from "@/lib/menu";
-import { navSections, resolveActive } from "@/lib/navigation";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
+import { adminMenu, masterMenu, navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -63,13 +63,68 @@ export function EntryTag({ item, id, className }: { item: MenuItem; id: string; 
   );
 }
 
+function CreateIcons({ item, href, onNavigate }: { item: MenuItem; href: (path: string) => string; onNavigate?: () => void }) {
+  const c = item.creates?.[0];
+  return (
+    <span className="flex size-7 shrink-0 items-center justify-center">
+      {c && (
+        <Link
+          href={href(c.path)}
+          onClick={onNavigate}
+          aria-label={c.title.startsWith("New ") ? c.title : `New ${c.title}`}
+          title={`${ENTRY_LABEL[c.entry]}. ${ENTRY_HINT[c.entry]}`}
+          data-testid={`entry-${c.key}`}
+          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 hover:bg-background hover:text-foreground"
+        >
+          <Plus className="size-3.5" />
+        </Link>
+      )}
+    </span>
+  );
+}
+
+function MenuRow({
+  item,
+  active,
+  href,
+  open,
+  onNavigate,
+}: {
+  item: MenuItem;
+  active: boolean;
+  href: (path: string) => string;
+  open: boolean;
+  onNavigate?: () => void;
+}) {
+  return (
+    <div
+      className={cn(
+        "group/row relative flex h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md pr-0.5 text-[0.84375rem] text-muted-foreground hover:bg-hover hover:text-foreground",
+        active && "bg-primary/8 font-medium text-primary hover:text-primary",
+      )}
+    >
+      {active && <span className="absolute -left-[0.72rem] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary" />}
+      <Link
+        href={href(item.path)}
+        onClick={onNavigate}
+        tabIndex={open ? undefined : -1}
+        aria-current={active ? "page" : undefined}
+        className="flex min-w-0 flex-1 items-center px-2.5"
+      >
+        <span className="truncate">{item.title}</span>
+      </Link>
+      <CreateIcons item={item} href={href} onNavigate={onNavigate} />
+    </div>
+  );
+}
+
 const itemBase =
   "group/item flex h-[var(--nav-item-h)] w-full items-center gap-3 rounded-md px-2.5 text-sm text-sidebar-foreground transition-colors hover:bg-hover hover:text-foreground";
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
 export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
-  const { href } = useCompany();
+  const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
   const pathname = usePathname();
@@ -91,24 +146,28 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
       return n;
     });
 
-  const DashIcon = DASHBOARD.icon;
-  const dashActive = isActive(DASHBOARD.path);
+  const masterInMenu = menu.some((g) => g.items.some((i) => i.path === "masters"));
+  const showMasters = !masterInMenu && masterMenu(perms).length > 0;
+  const adminInMenu = menu.some((g) => g.items.some((i) => i.path === "admin"));
+  const showAdmin = !adminInMenu && adminMenu(perms).length > 0;
+  const homes = [
+    DASHBOARD,
+    ...(showAdmin ? [ADMIN_HOME] : []),
+    ...(showMasters ? [MASTER_HOME] : []),
+    OPERATIONS_HOME,
+  ];
+  const homeActive = homes.find((h) => isActive(h.path))?.path ?? null;
+  const [dashOpen, setDashOpen] = useState(true);
 
   return (
     <div className="space-y-5">
       <div className="space-y-1">
         {!collapsed && <SectionLabel>Main</SectionLabel>}
-        <Tooltip content={DASHBOARD.title} disabled={!collapsed}>
-          <Link
-            href={href(DASHBOARD.path)}
-            onClick={onNavigate}
-            className={cn(itemBase, dashActive && itemActive, collapsed && "justify-center px-0")}
-            aria-current={dashActive ? "page" : undefined}
-          >
-            <DashIcon className="size-[1.125rem] shrink-0" />
-            {!collapsed && <span className="truncate">{DASHBOARD.title}</span>}
-          </Link>
-        </Tooltip>
+        {collapsed ? (
+          <CollapsedHomes homes={homes} current={homeActive} onNavigate={onNavigate} />
+        ) : (
+          <ExpandedHomes homes={homes} current={homeActive} open={dashOpen} onToggle={() => setDashOpen((v) => !v)} onNavigate={onNavigate} />
+        )}
       </div>
 
       {navSections(menu).map((section) => (
@@ -137,6 +196,106 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
     <p className="px-2.5 pb-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">{children}</p>
+  );
+}
+
+type HomeLink = { title: string; path: string; icon: typeof DASHBOARD.icon };
+
+function ExpandedHomes({
+  homes,
+  current,
+  open,
+  onToggle,
+  onNavigate,
+}: {
+  homes: HomeLink[];
+  current: string | null;
+  open: boolean;
+  onToggle: () => void;
+  onNavigate?: () => void;
+}) {
+  const { href } = useCompany();
+  const Icon = DASHBOARD.icon;
+  const hasActive = current !== null;
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        data-active-group={hasActive ? "" : undefined}
+        className={cn(itemBase, hasActive && !open && "text-primary")}
+      >
+        <Icon className={cn("size-[1.125rem] shrink-0", hasActive && "text-primary")} />
+        <span className="flex-1 truncate text-left">{DASHBOARD.title}</span>
+        <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-90")} />
+      </button>
+      <div className={cn("grid transition-[grid-template-rows] duration-200 ease-out", open ? "grid-rows-[1fr]" : "grid-rows-[0fr]")}>
+        <ul className="ml-[1.3rem] overflow-hidden border-l pl-2.5">
+          {homes.map((item) => {
+            const active = item.path === current;
+            return (
+              <li key={item.path} className="first:mt-1 last:mb-1">
+                <Link
+                  href={href(item.path)}
+                  onClick={onNavigate}
+                  tabIndex={open ? undefined : -1}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "relative flex h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2.5 text-[0.84375rem] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
+                    active && "bg-primary/8 font-medium text-primary hover:text-primary",
+                  )}
+                >
+                  {active && <span className="absolute -left-[0.72rem] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary" />}
+                  <span className="truncate">{item.title}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function CollapsedHomes({ homes, current, onNavigate }: { homes: HomeLink[]; current: string | null; onNavigate?: () => void }) {
+  const { href } = useCompany();
+  const Icon = DASHBOARD.icon;
+  const hasActive = current !== null;
+  return (
+    <DropdownMenu modal={false}>
+      <Tooltip content={DASHBOARD.title}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label={DASHBOARD.title}
+            data-active-group={hasActive ? "" : undefined}
+            className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover", hasActive && itemActive)}
+          >
+            <Icon className="size-[1.125rem]" />
+          </button>
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <NavMenuContent side="right" align="start" sideOffset={14} className="w-60">
+        <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
+          <Icon className="size-4 text-muted-foreground" />
+          {DASHBOARD.title}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {homes.map((item) => {
+          const ItemIcon = item.icon;
+          const active = item.path === current;
+          return (
+            <DropdownMenuItem key={item.path} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
+              <Link href={href(item.path)} onClick={onNavigate} aria-current={active ? "page" : undefined}>
+                <ItemIcon />
+                <span className="truncate">{item.title}</span>
+              </Link>
+            </DropdownMenuItem>
+          );
+        })}
+      </NavMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -183,28 +342,13 @@ function ExpandedGroup({
               {group.note}
             </li>
           )}
-          {group.items.map((item) => {
+          {group.items.map((item, index) => {
             const active = item.key === current;
+            const heading = menuHeading(group.items, index, group.key);
             return (
               <li key={item.key} className="first:mt-1 last:mb-1">
-                <Link
-                  href={href(item.path)}
-                  onClick={onNavigate}
-                  tabIndex={open ? undefined : -1}
-                  aria-current={active ? "page" : undefined}
-                  aria-describedby={item.entry ? `${uid}-${item.key}` : undefined}
-                  className={cn(
-                    "relative flex items-center rounded-md px-2.5 text-[0.84375rem] text-muted-foreground transition-colors hover:bg-hover hover:text-foreground",
-                    item.entry ? "min-h-[calc(var(--nav-item-h)-0.25rem)] py-1" : "h-[calc(var(--nav-item-h)-0.25rem)]",
-                    active && "bg-primary/8 font-medium text-primary hover:text-primary",
-                  )}
-                >
-                  {active && <span className="absolute -left-[0.72rem] top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-primary" />}
-                  <span className="min-w-0">
-                    <span className="block truncate">{item.title}</span>
-                    <EntryTag item={item} id={`${uid}-${item.key}`} className="font-normal" />
-                  </span>
-                </Link>
+                {heading && <div className="px-2.5 pb-0.5 pt-2 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">{heading}</div>}
+                <MenuRow item={item} active={active} href={href} open={open} onNavigate={onNavigate} />
               </li>
             );
           })}
@@ -234,30 +378,34 @@ function CollapsedGroup({ group, current, onNavigate }: { group: MenuGroup; curr
           </button>
         </DropdownMenuTrigger>
       </Tooltip>
-      <NavMenuContent side="right" align="start" sideOffset={14} className="w-60">
+      <NavMenuContent side="right" align="start" sideOffset={14} className="w-64">
         <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
           <Icon className="size-4 text-muted-foreground" />
           {group.title}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {group.items.map((item) => {
+        {group.items.map((item, index) => {
           const ItemIcon = item.icon;
           const active = item.key === current;
+          const heading = menuHeading(group.items, index, group.key);
           return (
-            <DropdownMenuItem key={item.key} asChild className={cn(active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
-              <Link
-                href={href(item.path)}
-                onClick={onNavigate}
-                aria-current={active ? "page" : undefined}
-                aria-describedby={item.entry ? `${uid}-${item.key}` : undefined}
-              >
-                <ItemIcon />
-                <span className="min-w-0">
-                  <span className="block truncate">{item.title}</span>
-                  <EntryTag item={item} id={`${uid}-${item.key}`} />
-                </span>
-              </Link>
+            <div key={item.key}>
+            {heading && <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>}
+            <DropdownMenuItem asChild className={cn("gap-1", active && "bg-primary/10 text-primary [&_svg]:text-primary")}>
+              <div className="group/row flex w-full items-center gap-1">
+                <Link
+                  href={href(item.path)}
+                  onClick={onNavigate}
+                  aria-current={active ? "page" : undefined}
+                  className="flex min-w-0 flex-1 items-center gap-2"
+                >
+                  <ItemIcon />
+                  <span className="truncate">{item.title}</span>
+                </Link>
+                <CreateIcons item={item} href={href} onNavigate={onNavigate} />
+              </div>
             </DropdownMenuItem>
+            </div>
           );
         })}
       </NavMenuContent>

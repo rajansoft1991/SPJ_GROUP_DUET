@@ -39,12 +39,13 @@ export function EmployeesView() {
   const [status, setStatus] = useState<StatusFilter>("active");
   const [branch, setBranch] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("50");
   const [range, setRange] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const q = useDebounced(search.trim());
   const dates = resolveListDates({ range, from, to });
-  const params = new URLSearchParams({ q, status, branch, page: String(page), from: dates.from, to: dates.to });
+  const params = new URLSearchParams({ q, status, branch, page: String(page), pageSize, from: dates.from, to: dates.to });
   const list = useHr<EmployeesResponse>(`employees?${params}`, { keepPrevious: true });
   const [editing, setEditing] = useState<Employee | "new" | null>(null);
 
@@ -182,7 +183,7 @@ export function EmployeesView() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }
@@ -193,6 +194,7 @@ export function EmployeesView() {
           employee={editing === "new" ? null : editing}
           branches={editing === "new" ? list.data.createBranches : list.data.editBranches}
           departments={list.data.departments}
+          designations={list.data.designations ?? []}
           seeSalary={list.data.can.seeSalary}
           editSalary={list.data.can.editSalary}
           onClose={() => setEditing(null)}
@@ -217,6 +219,7 @@ export function EmployeeDialog({
   employee,
   branches,
   departments,
+  designations = [],
   seeSalary,
   editSalary,
   onClose,
@@ -224,6 +227,7 @@ export function EmployeeDialog({
   employee: Employee | null;
   branches: BranchRef[];
   departments: string[];
+  designations?: string[];
   seeSalary: boolean;
   editSalary: boolean;
   onClose: () => void;
@@ -366,7 +370,12 @@ export function EmployeeDialog({
             </Select>
           </Field>
           <Field label="Designation" htmlFor="emp-designation" error={errors.designation}>
-            {input("designation", { maxLength: 80, placeholder: "Accountant" })}
+            {input("designation", { maxLength: 80, list: "emp-designations", placeholder: "Accountant" })}
+            <datalist id="emp-designations">
+              {designations.map((d) => (
+                <option key={d} value={d} />
+              ))}
+            </datalist>
           </Field>
           <Field label="Department" htmlFor="emp-department" error={errors.department}>
             {input("department", { maxLength: 80, list: "emp-departments", placeholder: "Accounts" })}

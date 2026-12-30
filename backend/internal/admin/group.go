@@ -20,6 +20,7 @@ import (
 	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/plugin"
 )
 
 func (h *Handler) groupRoutes(r chi.Router) {
@@ -817,6 +818,9 @@ func (h *Handler) saveNodeModules(w http.ResponseWriter, r *http.Request) {
 	keyCol := map[string]string{"category": "category_id", "subCategory": "sub_category_id", "type": "business_type_id"}[level]
 	changes := map[string]any{}
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
 		codes := make([]string, 0, len(in.Modules))
 		for c := range in.Modules {
 			codes = append(codes, c)
@@ -824,6 +828,11 @@ func (h *Handler) saveNodeModules(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(codes)
 		for _, code := range codes {
 			v := in.Modules[code]
+			if v != nil && *v {
+				if err := plugin.RequireInstalled(q.ctx, tx, code); err != nil {
+					return err
+				}
+			}
 			if level == "category" {
 				if v != nil && *v {
 					_, err = tx.Exec(q.ctx, `INSERT INTO business_category_modules (category_id, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, id, ids[code])
@@ -847,6 +856,10 @@ func (h *Handler) saveNodeModules(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "group.modules_saved", level, id.String(), map[string]any{"changes": changes})
 		return nil
 	})
+	if errors.Is(err, plugin.ErrNotInstalled) {
+		invalid(w, map[string]string{"modules": "That module is not installed in this project."})
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -997,6 +1010,9 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = db.InCompanyTx(q.ctx, h.pool, q.p.UserID, scope, nil, func(tx pgx.Tx) error {
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO companies (id, group_id, code, legal_name, short_name, tax_id, base_currency, fiscal_year_start)
 			VALUES ($1, $2, $3, $4, $5, $6, 'INR', $7)`,
@@ -1007,6 +1023,9 @@ func (h *Handler) createCompany(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := writeTypes(q, tx, id, in.companyTypesInput); err != nil {
+			return err
+		}
+		if err := plugin.HoldNewCompanyOff(q.ctx, tx, id, &q.p.UserID); err != nil {
 			return err
 		}
 		if ho == nil {
@@ -1132,6 +1151,9 @@ func (h *Handler) saveCompanyTypes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
 		if err := writeTypes(q, tx, id, in); err != nil {
 			return err
 		}

@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
@@ -134,6 +135,7 @@ function Paper({ d, copy }: { d: PaymentPrint; copy: number }) {
                 GSTIN <span className="font-mono">{d.party.gstin}</span>
               </p>
             )}
+            {p.partySnapshot && <PartySnapshot party={p.partySnapshot} print />}
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] content-start gap-x-3 gap-y-0.5 py-2 pl-3">
             <dt className="text-neutral-500">{receipt ? "Receipt no." : "Voucher no."}</dt>

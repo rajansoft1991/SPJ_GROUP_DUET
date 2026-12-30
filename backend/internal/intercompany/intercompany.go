@@ -112,7 +112,7 @@ func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Reference = strings.TrimSpace(in.Reference)
-	if in.Reference == "" || len(in.Reference) > 40 {
+	if in.Reference == "" || httpx.CharCount(in.Reference) > 40 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{"reference": "Enter this company's own document reference."})
 		return
 	}

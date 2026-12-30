@@ -47,4 +47,10 @@ describe("list columns", () => {
     table(<ChangedCell by={null} at={null} />);
     expect(screen.getByText("Not changed")).toBeTruthy();
   });
+
+  it("names who created a master that nobody has edited", () => {
+    table(<ChangedCell by={null} at={null} createdBy="Synthetic maker" createdAt="2026-12-26T04:00:00Z" />);
+    expect(screen.getByText("Synthetic maker")).toBeTruthy();
+    expect(screen.getByText(/Created /)).toBeTruthy();
+  });
 });

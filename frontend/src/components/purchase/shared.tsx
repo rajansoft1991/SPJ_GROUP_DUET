@@ -18,6 +18,7 @@ export function PurchasePage(props: {
   bare?: boolean;
   /** An entry form: opens with View at any branch, because the form keeps its own branch. */
   entry?: boolean;
+  root?: string;
 }) {
   return <ModulePage module="purchase" {...props} />;
 }

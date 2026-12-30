@@ -1,6 +1,7 @@
 package sales
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -39,7 +41,7 @@ func (h *Handler) listChallans(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]any
 	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT id, status, challan_no, version, branch_id, customer_id, challan_date
+			SELECT id, status, challan_no, version, branch_id, customer_id, challan_date, COALESCE(customer->>'name', '')
 			  FROM delivery_challans ORDER BY challan_date DESC, created_at DESC LIMIT 100`)
 		if err != nil {
 			return err
@@ -51,13 +53,14 @@ func (h *Handler) listChallans(w http.ResponseWriter, r *http.Request) {
 			var number *string
 			var version int
 			var day time.Time
-			if err := rows.Scan(&id, &status, &number, &version, &branch, &customer, &day); err != nil {
+			var customerName string
+			if err := rows.Scan(&id, &status, &number, &version, &branch, &customer, &day, &customerName); err != nil {
 				return err
 			}
 			if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
 				continue
 			}
-			list = append(list, map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout)})
+			list = append(list, map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "customerName": customerName, "challanDate": day.Format(tax.DateLayout)})
 		}
 		return rows.Err()
 	})
@@ -230,8 +233,9 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 		var version int
 		var branch, customer uuid.UUID
 		var day time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT status, challan_no, version, branch_id, customer_id, challan_date
-			FROM delivery_challans WHERE id = $1`, id).Scan(&status, &number, &version, &branch, &customer, &day); err != nil {
+		var snap json.RawMessage
+		if err := tx.QueryRow(q.ctx, `SELECT status, challan_no, version, branch_id, customer_id, challan_date, customer
+			FROM delivery_challans WHERE id = $1`, id).Scan(&status, &number, &version, &branch, &customer, &day, &snap); err != nil {
 			return err
 		}
 		if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
@@ -256,7 +260,8 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		out = map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout), "lines": lines}
+		out = map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout), "lines": lines,
+			"customer": partysnap.Whole(snap, q.perms.Can(partysnap.Resource, authz.View))}
 		return nil
 	})
 	if err != nil {

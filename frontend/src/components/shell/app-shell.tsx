@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, usePathname, useRouter } from "next/navigation";
 import { ShieldAlert, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
-import { visibleMenu } from "@/lib/menu";
+import { areaOfPath, visibleMenu } from "@/lib/menu";
 import { DEFAULT_MENU_STYLE, loadMenuStyle, menuFor, saveMenuStyle, type MenuStyle } from "@/lib/navigation";
 import { loadContext, revalidate, saveContext, type OperationalContext } from "@/lib/operational-context";
 import { usePreferences } from "@/lib/preferences";
@@ -25,6 +25,7 @@ import { TopNav } from "./top-nav";
 /** Everything inside /c/{companyId}: sidebar or horizontal menu, top bar, drawers and dialogs. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { companyId } = useParams<{ companyId: string }>();
+  const pathname = usePathname();
   const router = useRouter();
   const me = useMe();
   const perms = usePermissions(companyId);
@@ -141,9 +142,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     [userId, groupId],
   );
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
   const nav = useMemo<NavValue>(
-    () => ({ style, chosen: savedStyle !== null, setStyle, menu: menuFor(style, perms.data, operational ? { branchId } : null) }),
-    [style, savedStyle, setStyle, perms.data, operational, branchId],
+    () => ({ style, chosen: savedStyle !== null, setStyle, menu: menuFor(style, perms.data, operational ? { branchId } : null, area) }),
+    [style, savedStyle, setStyle, perms.data, operational, branchId, area],
   );
 
   // A pending password change or two-step setup also makes company calls fail with 403; the effect above

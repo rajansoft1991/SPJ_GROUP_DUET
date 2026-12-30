@@ -151,7 +151,7 @@ func (h *Handler) tdsRegister(q *req, r *http.Request) (map[string]any, error) {
 	err := h.companyTx(q, func(tx pgx.Tx) error {
 		res, err := tx.Query(q.ctx, `
 			SELECT p.id::text, COALESCE(p.payment_no, ''), to_char(p.payment_date, 'YYYY-MM-DD'), b.code, p.party_name,
-			       COALESCE(p.party_pan, s.pan, ''), p.tds_section, p.tds_base::text, p.tds_rate::text, p.tds_amount::text,
+			       CASE WHEN p.party_snapshot IS NULL THEN COALESCE(p.party_pan, s.pan, '') ELSE COALESCE(p.party_pan, '') END, p.tds_section, p.tds_base::text, p.tds_rate::text, p.tds_amount::text,
 			       (p.amount - p.tds_amount)::text, (p.tds_amount * 100)::bigint, (p.tds_base * 100)::bigint
 			  FROM payments p JOIN branches b ON b.id = p.branch_id LEFT JOIN suppliers s ON s.id = p.party_id
 			 WHERE p.status = 'posted' AND p.deleted_at IS NULL AND p.tds_amount > 0
