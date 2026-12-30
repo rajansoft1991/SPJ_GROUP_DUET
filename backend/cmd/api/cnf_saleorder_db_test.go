@@ -169,8 +169,11 @@ func TestCNFSaleOrder(t *testing.T) {
 	ld := id(w.must(201, "POST", base+"/sale-orders/"+so.ID+"/lines", map[string]any{"productId": dap, "batchDate": day(-5), "godownId": g1, "quantity": "100"}))
 	lu2 := id(w.must(201, "POST", base+"/sale-orders/"+so.ID+"/lines", map[string]any{"productId": urea, "godownId": g2, "quantity": "50"}))
 	var o struct {
-		Quantity  string
-		Lines     []struct{ ID, Quantity, Issued string; Bags int }
+		Quantity string
+		Lines    []struct {
+			ID, Quantity, Issued string
+			Bags                 int
+		}
 		UpdatedAt string `json:"updatedAtRaw"`
 	}
 	get(base+"/sale-orders/"+so.ID, &o)
@@ -212,8 +215,8 @@ func TestCNFSaleOrder(t *testing.T) {
 	var gps struct {
 		GatePasses []struct {
 			ID, GPNo, DocNo, Quantity, GPRate, GPAmount, TotalReceipt, IssueMode, Lifted string
-			Bags                                                                       int
-			Transport                                                                  map[string]any
+			Bags                                                                         int
+			Transport                                                                    map[string]any
 		}
 	}
 	get(base+"/sale-orders/"+so.ID, &gps)
