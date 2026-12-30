@@ -51,7 +51,7 @@ func TestPumpShiftReversal(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc})
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 3)), "id")
 
 	type view struct {
 		Version  int

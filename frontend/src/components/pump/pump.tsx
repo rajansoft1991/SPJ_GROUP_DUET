@@ -69,11 +69,11 @@ type Shift = {
     summarySales: string; counterSales?: string | null; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
 };
 
-function usePump<T>(path: string, enabled = true) {
+export function usePump<T>(path: string, enabled = true) {
   const { companyId } = useCompany();
   return useQuery({ queryKey: ["pump", companyId, path], queryFn: ({ signal }) => api<T>(`/c/${companyId}/pump/${path}`, { signal }), enabled });
 }
-function usePumpCall() {
+export function usePumpCall() {
   const { companyId } = useCompany();
   const qc = useQueryClient();
   return {
@@ -82,16 +82,16 @@ function usePumpCall() {
   };
 }
 
-function useAllowed(res: string) {
+export function useAllowed(res: string) {
   const { perms } = useCompany();
   return perms.modules.includes("pump") && !!perms.permissions[res]?.includes("VIEW");
 }
 
-function NoAccess() {
+export function NoAccess() {
   return <Card className="mx-auto mt-10 max-w-lg"><EmptyState icon={<Lock />} title="No access">The fuel station module is off here, or you have no right to view it.</EmptyState></Card>;
 }
 
-function BranchPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function BranchPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { company } = useCompany();
   return (
     <div className="max-w-xs">

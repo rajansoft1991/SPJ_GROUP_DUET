@@ -140,7 +140,7 @@ func TestFixedPumpShift(t *testing.T) {
 	invA, _ := invoice(fuel(hsd, "High speed diesel", "500", "90"), fuel(ms, "Motor spirit", "48", "100"))
 	invB, _ := invoice(fuel(hsd, "High speed diesel", "200", "90"))
 
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 2)), "id")
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "at least one shift") {
 		t.Fatalf("day without shift closed: %d %s", st, b)
 	}
@@ -1430,7 +1430,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	}
 
 	// A trip: 300 L delivered on credit to a customer's machine at a site.
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": fb, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, fb, today, 4)), "id")
 	trip := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "openings": map[string]string{meter: "0"}}), "id")
 	var v struct {
 		Version  int
@@ -1790,7 +1790,7 @@ func TestPumpModuleSwitch(t *testing.T) {
 		t.Fatalf("day under an expired licence: %d %s", st, b)
 	}
 	w.must(200, "PUT", base+"/compliance/"+lic, map[string]any{"branchId": br, "kind": "explosives_licence", "reference": "PESO/P/9", "validUntil": today})
-	day := w.field(w.must(201, "POST", base+"/days", map[string]any{"branchId": br, "day": today}), "id")
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 1)), "id")
 	// The complaint register: a complaint is closed with the action taken.
 	comp := w.field(w.must(201, "POST", base+"/complaints", map[string]any{"branchId": br, "kind": "quantity", "customer": "Synthetic walk-in", "details": "Felt short by half a litre"}), "id")
 	if st, b := w.call("POST", base+"/complaints/"+comp+"/close", map[string]any{"action": " "}); st != 422 || !strings.Contains(string(b), "action taken") {

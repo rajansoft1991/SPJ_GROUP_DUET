@@ -61,6 +61,13 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", "Close the open shift of this day first.")
 		}
+		var planned *int
+		if err := tx.QueryRow(q.ctx, `SELECT shifts_planned FROM pump_days WHERE id = $1`, day).Scan(&planned); err != nil {
+			return err
+		}
+		if planned != nil && next > *planned {
+			return problem(http.StatusConflict, "shift_limit", fmt.Sprintf("This day runs %d shift(s) by its Day Start; change the count there to open another.", *planned))
+		}
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id, n.code, m.tank_id, t.item_id,
 			       (SELECT r.closing FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id

@@ -1,4 +1,4 @@
-import { BookOpenCheck, ClipboardCheck, Fuel, Gauge, Landmark, Scale, Truck } from "lucide-react";
+import { BookOpenCheck, CalendarClock, ClipboardCheck, Fuel, Gauge, Landmark, Scale, Truck } from "lucide-react";
 
 import type { BusinessSection, MenuItem, SectionId } from "./menu";
 
@@ -11,10 +11,11 @@ import type { BusinessSection, MenuItem, SectionId } from "./menu";
  * vouchers and reports, grouped by the kind of work. Every page keeps its own VIEW right, and the
  * menu only hides a page: the server still checks the module and the right on every call.
  */
-export type PumpWork = "fixed" | "closing" | "dip" | "foc" | "reports";
+export type PumpWork = "daily" | "fixed" | "closing" | "dip" | "foc" | "reports";
 
 /** The work groups of Business operations, in menu order. */
 export const PUMP_WORK_GROUPS: { work: PumpWork; key: string; title: string; icon: typeof Fuel; sectionId: SectionId; note: string }[] = [
+  { work: "daily", key: "pump.daily", title: "Daily Update", icon: CalendarClock, sectionId: "operations", note: "Day Start, the morning tank position and meter reading, and the daily MIS of the pump." },
   { work: "fixed", key: "pump.fixed", title: "Fixed Pump", icon: Fuel, sectionId: "operations", note: "Pump days, shifts, meter readings and bills at the branch you are working at." },
   { work: "closing", key: "pump.closing", title: "Shift Closing", icon: ClipboardCheck, sectionId: "operations", note: "Cash handed over, shifts and days closed, and the vouchers they posted." },
   { work: "dip", key: "pump.dip", title: "Tank Dip", icon: Gauge, sectionId: "operations", note: "Dips, density, tanker receipts and their checks." },
@@ -26,6 +27,7 @@ type Page = Omit<MenuItem, "scope" | "create">;
 
 /** Every Petroleum page once: [Business menu section, work group or none for a master, page]. */
 export const PUMP_DESTINATIONS: [BusinessSection, PumpWork | null, Page][] = [
+  ["vouchers", "daily", { key: "pump.day-start", title: "Day Start", path: "pump/day-start", resource: "pump.day", icon: CalendarClock, description: "Start the operating day: EOD number, manager in charge, hours, shifts and rates; Past Days Records." }],
   ["vouchers", "fixed", { key: "pump.days", title: "Pump days and shifts", path: "pump/days", resource: "pump.day", icon: Fuel, description: "Open the day and its shifts, enter meter readings, bills, tenders and credit slips." }],
   ["vouchers", "closing", { key: "pump.closing", title: "Shift and day closing", path: "pump/closing", resource: "pump.day", icon: ClipboardCheck, description: "Close shifts and the day, accept cash handed over and see the vouchers each posted." }],
   ["vouchers", "dip", { key: "pump.dips", title: "Tank dips", path: "pump/dips", resource: "pump.dip", icon: Gauge, description: "Tank dips against the book, checked by a second person; density and tanker receipts." }],

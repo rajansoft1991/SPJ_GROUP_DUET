@@ -579,6 +579,7 @@ type world struct {
 	cashAcc, bankAcc, clearAcc, feeAcc   string
 	t1, t2, t3, b1, n1, n2, n3, bm       string
 	emp1, emp2, driver, dayMgr, shiftMgr string
+	mgrEmp, supEmp                       string // the day manager and shift supervisor in charge (employees)
 }
 
 func open(ctx context.Context, e env) (*world, error) {
@@ -636,6 +637,7 @@ func (w *world) lookups(ctx context.Context) {
 		return q(`SELECT id::text FROM employees WHERE company_id = $1 AND code = $2`, w.co, code)
 	}
 	w.emp1, w.emp2, w.driver = emp("FS01"), emp("FS02"), emp("FD01")
+	w.mgrEmp, w.supEmp = emp("FM01"), emp("FV01")
 	w.dayMgr = q(`SELECT id::text FROM users WHERE email = 'fuel.day@spj.local'`)
 	w.shiftMgr = q(`SELECT id::text FROM users WHERE email = 'fuel.shift@spj.local'`)
 }
@@ -737,7 +739,8 @@ func masters(ctx context.Context, e env) error {
 		adm.must(204, "PUT", pump+"/branches/"+w.foc, map[string]any{"customerId": cashF, "cashAccountId": w.str(ctx, `SELECT id::text FROM accounts WHERE company_id = $1 AND system_key = 'cash'`, w.co)}, nil)
 		adm.must(204, "PUT", pump+"/branches/"+w.foc+"/delivery", map[string]any{"itemId": charge, "rate": "1.18"}, nil)
 		// Salesmen and the driver are employees (payroll recovers a shortage from them later).
-		for _, emp := range []struct{ code, name, br string }{{"FS01", "Synthetic salesman A", w.pmp}, {"FS02", "Synthetic salesman B", w.pmp}, {"FD01", "Synthetic driver", w.foc}} {
+		for _, emp := range []struct{ code, name, br string }{{"FS01", "Synthetic salesman A", w.pmp}, {"FS02", "Synthetic salesman B", w.pmp}, {"FD01", "Synthetic driver", w.foc},
+			{"FM01", "Synthetic day manager", w.pmp}, {"FV01", "Synthetic shift supervisor", w.pmp}} {
 			if _, err := w.conn.Exec(ctx, `INSERT INTO employees (id, company_id, branch_id, code, name, joining_date, created_by)
 				SELECT gen_random_uuid(), $1, $2, $3, $4, DATE '2026-01-01', id FROM users WHERE email = 'admin@spj.local'`, w.co, emp.br, emp.code, emp.name); err != nil {
 				fail(err)
