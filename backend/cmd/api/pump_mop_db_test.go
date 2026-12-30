@@ -129,7 +129,7 @@ func TestPumpSalesMOP(t *testing.T) {
 		t.Fatalf("shift after MOP tenders: %v %+v", err, v)
 	}
 	var mop struct {
-		Lines                                []struct{ Particular, Kind, Amount string }
+		Lines                              []struct{ Particular, Kind, Amount string }
 		GrandTotal, NozzleSale, Difference string
 	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh+"/mop", nil), &mop); err != nil || mop.NozzleSale != "9000.00" || mop.GrandTotal != "9000.00" ||
