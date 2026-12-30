@@ -374,7 +374,7 @@ func (h *Handler) cashOptions(w http.ResponseWriter, r *http.Request) {
 		Name  string    `json:"name"`
 		Group string    `json:"group,omitempty"`
 	}
-	out := map[string][]option{"employees": {}, "customers": {}, "accounts": {}}
+	out := map[string][]option{"employees": {}, "customers": {}, "accounts": {}, "suppliers": {}}
 	q := begin(r)
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		var branch uuid.UUID
@@ -386,6 +386,8 @@ func (h *Handler) cashOptions(w http.ResponseWriter, r *http.Request) {
 			"employees": `SELECT id, code || ' ' || name, '' FROM employees WHERE company_id = $1 AND joining_date <= $3 AND (leaving_date IS NULL OR leaving_date >= $3)
 				ORDER BY branch_id <> $2, name LIMIT 500`,
 			"customers": `SELECT id, code || ' ' || name, '' FROM customers WHERE company_id = $1 AND is_active AND ($2::uuid IS NOT NULL OR $3::date IS NOT NULL)
+				ORDER BY name LIMIT 500`,
+			"suppliers": `SELECT id, code || ' ' || name, '' FROM suppliers WHERE company_id = $1 AND is_active AND ($2::uuid IS NOT NULL OR $3::date IS NOT NULL)
 				ORDER BY name LIMIT 500`,
 			"accounts": `SELECT id, code || ' ' || name, group_code FROM accounts WHERE company_id = $1 AND is_active
 				AND COALESCE(system_key, '') NOT IN ('receivables', 'payables') AND (owner_branch_id IS NULL OR owner_branch_id = $2) AND $3::date IS NOT NULL

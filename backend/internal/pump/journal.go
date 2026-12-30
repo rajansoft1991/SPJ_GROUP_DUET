@@ -48,20 +48,20 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 		return err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, ''), l.note
-		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id
+		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, su.name, ''), l.note, l.mode, l.supplier_id
+		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id LEFT JOIN suppliers su ON su.id = l.supplier_id
 		 WHERE l.shift_id = $1 AND l.kind <> 'collection' ORDER BY l.kind, l.id`, shiftID)
 	if err != nil {
 		return err
 	}
 	type out struct {
-		kind, employee, note string
-		amount               int64
-		account              *uuid.UUID
+		kind, employee, note, mode string
+		amount                     int64
+		account, supplier          *uuid.UUID
 	}
 	lines, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (out, error) {
 		var x out
-		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note)
+		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note, &x.mode, &x.supplier)
 	})
 	if err != nil {
 		return err
@@ -174,6 +174,19 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			e.Lines = append(e.Lines, ledger.JournalLine{Account: *l.account, Branch: b, Credit: l.amount, Narration: "Cash over: " + l.note})
 			total -= l.amount
 			continue
+		case "party_payment": // Payment Made: on the party's account; cash from the drawer, else from the bank
+			d.Key, d.Narration, d.PartyType, d.PartyID = ledger.KeyPayables, "Paid to "+l.employee+": "+l.note, "supplier", l.supplier
+			if l.mode != "cash" {
+				var bank *uuid.UUID
+				if err := tx.QueryRow(ctx, `SELECT bank_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&bank); err != nil {
+					return err
+				}
+				if bank == nil {
+					return problem(http.StatusConflict, "tender_account_missing", "Choose the bank account in Fuel station setup first; payments not in cash go out of it.")
+				}
+				e.Lines = append(e.Lines, d, ledger.JournalLine{Account: *bank, Branch: b, Credit: l.amount, Narration: d.Narration})
+				continue
+			}
 		case "shortage":
 			d.Key, d.Narration = ledger.KeySalaryAdvances, "Cash shortage: "+l.employee
 		case "employee_payment":

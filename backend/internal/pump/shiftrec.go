@@ -74,12 +74,22 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 			return &x
 		}
 		start, end := at(in.StartTime), at(in.EndTime)
+		var planned *int
+		if err := tx.QueryRow(q.ctx, `SELECT shifts_planned FROM pump_days WHERE id = $1`, day).Scan(&planned); err != nil {
+			return err
+		}
+		if planned != nil && no == *planned && dayEnd != nil { // the day's last shift ends with the day
+			if end != nil && !end.Equal(*dayEnd) {
+				f["endTime"] = "The day's last shift ends with the day, at " + dayEnd.In(istZone).Format("15:04:05") + "."
+			}
+			end = dayEnd
+		}
 		if start == nil {
 			f["startTime"] = "Give the shift's start time."
 		}
 		inDay := func(t *time.Time, field string) {
 			if t != nil && dayStart != nil && dayEnd != nil && (t.Before(*dayStart) || t.After(*dayEnd)) {
-				f[field] = "Keep it inside the day's hours (" + dayStart.In(istZone).Format("15:04") + " to " + dayEnd.In(istZone).Format("15:04") + ")."
+				f[field] = "Keep it inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
 			}
 		}
 		inDay(start, "startTime")
@@ -92,7 +102,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if start != nil && prevEnd != nil && start.Before(*prevEnd) {
-			f["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04") + "; shifts do not overlap."
+			f["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
 		}
 		if len(f) > 0 {
 			return f
@@ -165,7 +175,7 @@ func (h *Handler) shiftRecords(w http.ResponseWriter, r *http.Request) {
 			    FROM pump_readings rd WHERE rd.shift_id = s.id), 0)::numeric(14,2)::text,
 			  COALESCE((SELECT sum(amount) FROM pump_tenders WHERE shift_id = s.id AND mode = 'fleet'), 0)::numeric(14,2)::text,
 			  COALESCE((SELECT sum(amount) FROM pump_cash_lines WHERE shift_id = s.id AND kind = 'collection'), 0)::numeric(14,2)::text,
-			  COALESCE((SELECT sum(amount) FROM pump_cash_lines WHERE shift_id = s.id AND kind IN ('employee_payment', 'transfer_out', 'return')), 0)::numeric(14,2)::text,
+			  COALESCE((SELECT sum(amount) FROM pump_cash_lines WHERE shift_id = s.id AND kind IN ('employee_payment', 'transfer_out', 'return', 'party_payment')), 0)::numeric(14,2)::text,
 			  ou.full_name, s.opened_at, uu.full_name, s.updated_at
 			  FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
 			  LEFT JOIN employees e ON e.id = s.supervisor_id LEFT JOIN users ou ON ou.id = s.opened_by LEFT JOIN users uu ON uu.id = s.updated_by

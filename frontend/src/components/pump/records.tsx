@@ -13,12 +13,12 @@ export const dmy = (d?: string | null) => (d ? d.slice(0, 10).split("-").reverse
 /** DD/MM/YYYY HH:MM in India time from an instant; empty when there is none. */
 export function istTime(v?: string | null): string {
   if (!v) return "";
-  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(v));
+  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(v));
   const g = (t: string) => p.find((x) => x.type === t)?.value ?? "";
-  return `${g("day")}/${g("month")}/${g("year")} ${g("hour")}:${g("minute")}`;
+  return `${g("day")}/${g("month")}/${g("year")} ${g("hour")}:${g("minute")}:${g("second")}`;
 }
 
-/** HH:MM in India time from an instant. */
+/** HH:MM:SS in India time from an instant. */
 export const istClock = (v?: string | null) => istTime(v).split(" ")[1] ?? "";
 
 /** A CSV file of the rows as shown (export of a register). */

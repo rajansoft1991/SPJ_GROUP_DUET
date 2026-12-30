@@ -222,7 +222,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON pump_fleet_lines TO erp_app;
 -- Where the business's money on its own fleet cards is kept (an asset account).
 ALTER TABLE pump_branches ADD COLUMN own_card_account_id uuid REFERENCES accounts(id);
 
+-- Credit Receipt and Payment Made (Shift Update B9, B10): a collection from a credit customer may come
+-- by any mode (only cash goes in the drawer), and a payment to a party (a supplier) is made from the
+-- shift by any mode, on the party's account.
+ALTER TABLE pump_cash_lines
+  ADD COLUMN mode text NOT NULL DEFAULT 'cash' CHECK (mode IN ('cash', 'upi', 'card', 'cheque', 'transfer')),
+  ADD COLUMN supplier_id uuid REFERENCES suppliers(id),
+  DROP CONSTRAINT pump_cash_lines_kind_check,
+  ADD CONSTRAINT pump_cash_lines_kind_check CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out', 'shortage', 'excess', 'party_payment')),
+  ADD CONSTRAINT pump_cash_lines_supplier CHECK ((kind = 'party_payment') = (supplier_id IS NOT NULL)),
+  ADD CONSTRAINT pump_cash_lines_mode CHECK (mode = 'cash' OR kind IN ('collection', 'party_payment'));
+
 -- +goose Down
+DELETE FROM pump_cash_lines WHERE kind = 'party_payment';
+ALTER TABLE pump_cash_lines DROP CONSTRAINT IF EXISTS pump_cash_lines_mode, DROP CONSTRAINT IF EXISTS pump_cash_lines_supplier,
+  DROP CONSTRAINT IF EXISTS pump_cash_lines_kind_check, DROP COLUMN IF EXISTS supplier_id, DROP COLUMN IF EXISTS mode,
+  ADD CONSTRAINT pump_cash_lines_kind_check CHECK (kind IN ('collection', 'expense', 'employee_payment', 'return', 'transfer_out', 'shortage', 'excess'));
 ALTER TABLE pump_branches DROP COLUMN IF EXISTS own_card_account_id;
 DROP TABLE IF EXISTS pump_fleet_lines;
 DROP TABLE IF EXISTS pump_fleet_cards;

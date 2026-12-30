@@ -36,7 +36,7 @@ func TestPumpDayStart(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "GET", base+"/days/new?branch="+br, nil), &n); err != nil {
 		t.Fatal(err)
 	}
-	if n.EODNo != 1 || n.StartTime != "06:00" || n.EndTime != "05:59" || len(n.Rates) != 1 || n.Rates[0].Rate != "90.50" {
+	if n.EODNo != 1 || n.StartTime != "06:00:01" || n.EndTime != "05:59:59" || len(n.Rates) != 1 || n.Rates[0].Rate != "90.50" {
 		t.Fatalf("Day Start prefill: %+v", n)
 	}
 	body := pumpDayBody(t, w, br, today, 2)

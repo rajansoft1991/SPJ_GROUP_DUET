@@ -36,7 +36,7 @@ type Form = { id?: string; ref?: string | null; day: string; eodNo: string; mana
 
 const fromRow = (d: DayRow, readOnly: boolean): Form => ({
   id: d.id, ref: d.ref, day: d.day, eodNo: d.eodNo ? String(d.eodNo) : "", managerId: d.managerId ?? "",
-  startTime: istClock(d.startAt) || "06:00", endTime: istClock(d.endAt) || "05:59", shifts: String(d.shiftsPlanned ?? d.shifts.length ?? 1), rates: d.rates, readOnly,
+  startTime: istClock(d.startAt) || "06:00:01", endTime: istClock(d.endAt) || "05:59:59", shifts: String(d.shiftsPlanned ?? d.shifts.length ?? 1), rates: d.rates, readOnly,
 });
 
 export function DayStartView() {
@@ -106,8 +106,8 @@ export function DayStartView() {
                 {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
               </Select>
             </Field>
-            <Field label="EOD Start Time" htmlFor="ds-start" error={fe.startTime}><Input id="ds-start" type="time" value={form.startTime} disabled={form.readOnly} onChange={(e) => set({ startTime: e.target.value })} /></Field>
-            <Field label={overnight ? "EOD End Time (next date)" : "EOD End Time"} htmlFor="ds-end" error={fe.endTime}><Input id="ds-end" type="time" value={form.endTime} disabled={form.readOnly} onChange={(e) => set({ endTime: e.target.value })} /></Field>
+            <Field label="EOD Start Time" htmlFor="ds-start" error={fe.startTime}><Input id="ds-start" type="time" step={1} value={form.startTime} disabled={form.readOnly} onChange={(e) => set({ startTime: e.target.value })} /></Field>
+            <Field label={overnight ? "EOD End Time (next date)" : "EOD End Time"} htmlFor="ds-end" error={fe.endTime}><Input id="ds-end" type="time" step={1} value={form.endTime} disabled={form.readOnly} onChange={(e) => set({ endTime: e.target.value })} /></Field>
             <Field label="Shift Operated in EOD" htmlFor="ds-shifts" error={fe.shifts}>
               <Select id="ds-shifts" value={form.shifts} disabled={form.readOnly} onChange={(e) => set({ shifts: e.target.value })}>
                 {["1", "2", "3", "4", "5"].map((x) => <option key={x} value={x}>{x}</option>)}

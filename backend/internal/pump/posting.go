@@ -790,18 +790,18 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		return nil, err
 	}
 	type cashLine struct {
-		id, customer uuid.UUID
-		name, note   string
-		amount       int64
+		id, customer     uuid.UUID
+		name, note, mode string
+		amount           int64
 	}
-	rows, err = tx.Query(q.ctx, `SELECT l.id, l.customer_id, c.name, l.note, (l.amount * 100)::bigint FROM pump_cash_lines l
+	rows, err = tx.Query(q.ctx, `SELECT l.id, l.customer_id, c.name, l.note, l.mode, (l.amount * 100)::bigint FROM pump_cash_lines l
 		JOIN customers c ON c.id = l.customer_id WHERE l.shift_id = $1 AND l.kind = 'collection' AND l.payment_id IS NULL ORDER BY l.id FOR UPDATE OF l`, shift)
 	if err != nil {
 		return nil, err
 	}
 	collections, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cashLine, error) {
 		var x cashLine
-		return x, r.Scan(&x.id, &x.customer, &x.name, &x.note, &x.amount)
+		return x, r.Scan(&x.id, &x.customer, &x.name, &x.note, &x.mode, &x.amount)
 	})
 	if err != nil {
 		return nil, err
@@ -927,8 +927,21 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		numbers = append(numbers, no)
 	}
 	for _, c := range collections {
-		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: c.customer, customerName: c.name, account: *party.cash,
-			day: day, amount: c.amount, mode: "cash", key: pumpKey("collection", c.id),
+		// Credit Receipt: cash into the drawer's account; UPI, card, cheque or a transfer into the bank's.
+		account, mode := party.cash, c.mode
+		switch c.mode {
+		case "upi":
+			account = party.upi
+		case "card":
+			account = party.card
+		case "cheque", "transfer":
+			account = party.bank
+		}
+		if account == nil {
+			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; credit receipts are received there.")
+		}
+		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: c.customer, customerName: c.name, account: *account,
+			day: day, amount: c.amount, mode: mode, key: pumpKey("collection", c.id),
 			narration: fmt.Sprintf("Fuel station shift %d collection: %s", shiftNo, c.note)}, nil)
 		if err != nil {
 			return nil, err

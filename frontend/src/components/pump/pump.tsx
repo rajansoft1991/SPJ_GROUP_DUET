@@ -69,7 +69,7 @@ type Shift = {
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
-  cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null }[];
+  cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
     summarySales: string; counterSales?: string | null; tendered: string; expectedCash: string; countedCash: string | null; problems: string[] };
 };
@@ -623,7 +623,7 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
               {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
             </Select>
           </Field>
-          <Field label="Shift Start Time (empty: now)" htmlFor="os-start"><Input id="os-start" type="time" value={opening.startTime} onChange={(e) => setOpening({ ...opening, startTime: e.target.value })} /></Field>
+          <Field label="Shift Start Time (empty: now)" htmlFor="os-start"><Input id="os-start" type="time" step={1} value={opening.startTime} onChange={(e) => setOpening({ ...opening, startTime: e.target.value })} /></Field>
           <Button loading={act.isPending} onClick={() => act.mutate({ path: `days/${opening.day}/shifts`, body: { supervisorId: opening.supervisorId, startTime: opening.startTime } }, { onSuccess: () => setOpening(null) })}>Open shift</Button>
           <Button variant="outline" onClick={() => setOpening(null)}>Cancel</Button>
         </Card>
@@ -994,8 +994,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     const total = Object.entries(next).reduce((t, [k, v]) => t + Number(k) * (Number(v) || 0), 0);
     setCounted(total > 0 ? String(total) : counted);
   };
-  const [cashLines, setCashLines] = useState(shift.cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
-    ref: c.customerId ?? c.employeeId ?? c.accountId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null })));
+  const [cashLines, setCashLines] = useState<CashRow[]>(shift.cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
+    ref: c.customerId ?? c.employeeId ?? c.accountId ?? c.supplierId ?? "", label: c.for ?? "", receiptNo: c.receiptNo ?? null, mode: c.mode ?? "cash" })));
   const [slips, setSlips] = useState((shift.slips ?? []).map((x) => ({ ...x })));
   const changes = shift.rateChanges ?? [];
   const [trip, setTrip] = useState({ driver: shift.trip?.driver ?? "", helper: shift.trip?.helper ?? "", kmStart: shift.trip?.kmStart ?? "", kmEnd: shift.trip?.kmEnd ?? "" });
@@ -1019,7 +1019,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       fleetLines,
       counterSales: counter.map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate })),
       cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
-        ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
+        ...(c.kind === "collection" || c.kind === "party_payment" ? { mode: c.mode ?? "cash" } : {}),
+        ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "party_payment" ? { supplierId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
       countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) }),
     onSuccess: () => { toast.success("Shift saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
@@ -1449,11 +1450,11 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
   );
 }
 
-type CashRow = { kind: string; amount: string; note: string; ref: string; label: string; receiptNo: string | null };
-type CashOptions = { employees: { id: string; name: string }[]; customers: { id: string; name: string }[]; accounts: { id: string; name: string; group?: string }[] };
+type CashRow = { kind: string; amount: string; note: string; ref: string; label: string; receiptNo: string | null; mode?: string };
+type CashOptions = { employees: { id: string; name: string }[]; customers: { id: string; name: string }[]; accounts: { id: string; name: string; group?: string }[]; suppliers?: { id: string; name: string }[] };
 
-const cashKinds: [string, string][] = [["collection", "Collection"], ["expense", "Expense"], ["employee_payment", "Paid to employee"],
-  ["return", "Return"], ["transfer_out", "Transfer out"], ["shortage", "Salesman shortage"], ["excess", "Cash over"]];
+const cashKinds: [string, string][] = [["collection", "Credit Receipt"], ["expense", "Shift Expense"], ["party_payment", "Payment Made (party)"], ["employee_payment", "Paid to employee"],
+  ["return", "Return"], ["transfer_out", "Transfer out"], ["shortage", "DSM Shortage"], ["excess", "Cash over"]];
 
 // Cash in and out of the drawer besides sales. Each line names who or what it is for, and posts
 // when the shift closes: a collection as a receipt, a shortage or employee payment to the employee,
@@ -1461,7 +1462,7 @@ const cashKinds: [string, string][] = [["collection", "Collection"], ["expense",
 function CashLines({ shift, open, rows, onChange, errors }: { shift: Shift; open: boolean; rows: CashRow[]; onChange: (r: CashRow[]) => void; errors: string[] }) {
   const q = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
   const opts = q.data;
-  const choices = (kind: string) => !opts ? [] : kind === "collection" ? opts.customers : kind === "shortage" || kind === "employee_payment" ? opts.employees
+  const choices = (kind: string) => !opts ? [] : kind === "collection" ? opts.customers : kind === "party_payment" ? opts.suppliers ?? [] : kind === "shortage" || kind === "employee_payment" ? opts.employees
     : kind === "transfer_out" ? opts.accounts.filter((a) => a.group === "cash_bank")
     : kind === "excess" ? opts.accounts.filter((a) => a.group === "other_income") : opts.accounts.filter((a) => a.group !== "cash_bank");
   return (
@@ -1479,6 +1480,11 @@ function CashLines({ shift, open, rows, onChange, errors }: { shift: Shift; open
             </Select>
           ) : <span className="text-sm">{c.label}</span>}
           <Input aria-label="Cash line amount" inputMode="decimal" value={c.amount} onChange={(e) => set({ ...c, amount: e.target.value })} />
+          {(c.kind === "collection" || c.kind === "party_payment") && (
+            <Select aria-label="Cash line mode" value={c.mode ?? "cash"} onChange={(e) => set({ ...c, mode: e.target.value })}>
+              <option value="cash">Cash</option><option value="upi">PhonePe / UPI</option><option value="card">Card</option><option value="cheque">Cheque</option><option value="transfer">Bank transfer</option>
+            </Select>
+          )}
           <Input aria-label="Cash line note" value={c.note} onChange={(e) => set({ ...c, note: e.target.value })} />
           {c.receiptNo && <Badge tone="success">Receipt {c.receiptNo}</Badge>}
         </>)} />
@@ -2347,8 +2353,8 @@ function ShiftHeaderCard({ shift }: { shift: Shift }) {
   const { perms } = useCompany();
   const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${shift.branchId}&day=${h.day}`, true);
   const { call, refresh } = usePumpCall();
-  const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
-  const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
+  const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
+  const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
   const [f, setF] = useState({ supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) });
   const save = useMutation({ mutationFn: () => call(`shifts/${shift.id}/header`, "PUT", f), onSuccess: () => { toast.success("Shift header saved."); refresh(); } });
   const fe = fieldErrors(save.error);
@@ -2370,8 +2376,8 @@ function ShiftHeaderCard({ shift }: { shift: Shift }) {
             {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
           </Select>
         </Field>
-        <Field label="Shift Start Time" htmlFor="sh-start" error={fe.startTime}><Input id="sh-start" type="time" value={f.startTime} disabled={!edit} onChange={(e) => setF({ ...f, startTime: e.target.value })} /></Field>
-        <Field label="Shift End Time" htmlFor="sh-end" error={fe.endTime}><Input id="sh-end" type="time" value={f.endTime} disabled={!edit} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
+        <Field label="Shift Start Time" htmlFor="sh-start" error={fe.startTime}><Input id="sh-start" type="time" step={1} value={f.startTime} disabled={!edit} onChange={(e) => setF({ ...f, startTime: e.target.value })} /></Field>
+        <Field label="Shift End Time" htmlFor="sh-end" error={fe.endTime}><Input id="sh-end" type="time" step={1} value={f.endTime} disabled={!edit} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
       </div>
       {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not saved">{errorMessage(save.error)}</Alert>}
       {edit && <Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate()}>Save shift details</Button>}

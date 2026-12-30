@@ -1901,10 +1901,11 @@
   {
    "from": "inventory",
    "to": "purchase",
-   "via": "Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line",
+   "via": "Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line, and Payment Made names the party (supplier) paid",
    "tables": [
     "purchase_bill_lines",
-    "purchase_bills"
+    "purchase_bills",
+    "suppliers"
    ]
   },
   {

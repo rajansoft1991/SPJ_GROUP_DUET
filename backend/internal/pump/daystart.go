@@ -42,21 +42,25 @@ type dayRate struct {
 
 // window turns the EOD date and two clock times into the day's start and end instants.
 func window(day time.Time, start, end string, f fieldErrors) (time.Time, time.Time) {
-	clock := func(s, field string) (int, int, bool) {
-		t, err := time.Parse("15:04", strings.TrimSpace(s))
+	clock := func(s, field string) (time.Time, bool) {
+		s = strings.TrimSpace(s)
+		t, err := time.Parse("15:04:05", s)
 		if err != nil {
-			f[field] = "Give the time as HH:MM (24-hour)."
-			return 0, 0, false
+			t, err = time.Parse("15:04", s)
 		}
-		return t.Hour(), t.Minute(), true
+		if err != nil {
+			f[field] = "Give the time as HH:MM or HH:MM:SS (24-hour)."
+			return t, false
+		}
+		return t, true
 	}
-	sh, sm, ok1 := clock(start, "startTime")
-	eh, em, ok2 := clock(end, "endTime")
+	a, ok1 := clock(start, "startTime")
+	b, ok2 := clock(end, "endTime")
 	if !ok1 || !ok2 {
 		return time.Time{}, time.Time{}
 	}
-	from := time.Date(day.Year(), day.Month(), day.Day(), sh, sm, 0, 0, istZone)
-	to := time.Date(day.Year(), day.Month(), day.Day(), eh, em, 0, 0, istZone)
+	from := time.Date(day.Year(), day.Month(), day.Day(), a.Hour(), a.Minute(), a.Second(), 0, istZone)
+	to := time.Date(day.Year(), day.Month(), day.Day(), b.Hour(), b.Minute(), b.Second(), 0, istZone)
 	if !to.After(from) {
 		to = to.AddDate(0, 0, 1) // an overnight day ends on the next date
 	}
@@ -118,9 +122,10 @@ func (h *Handler) newDay(w http.ResponseWriter, r *http.Request) {
 			}
 			next = n
 		}
-		st, et, ns := "06:00", "05:59", 3
+		// Every pump's day runs 06:00:01 to 05:59:59 the next date (Rajan, 30 Dec 2026).
+		st, et, ns := "06:00:01", "05:59:59", 3
 		if start != nil && end != nil && shifts != nil {
-			st, et, ns = start.In(istZone).Format("15:04"), end.In(istZone).Format("15:04"), *shifts
+			st, et, ns = start.In(istZone).Format("15:04:05"), end.In(istZone).Format("15:04:05"), *shifts
 		}
 		from, _ := window(day, st, et, fieldErrors{})
 		rates, err := ratesAt(q, tx, branch, from)

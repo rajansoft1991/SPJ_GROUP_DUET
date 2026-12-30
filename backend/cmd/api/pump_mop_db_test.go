@@ -151,6 +151,10 @@ func TestPumpSalesMOP(t *testing.T) {
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "4995", "counted": "4995"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	// A one-shift day: the shift runs with the day, start to end.
+	if n := w.count(`SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = '` + sh + `' AND s.start_at = d.start_at AND s.end_at = d.end_at`); n != 1 {
+		t.Fatal("the only shift does not run with the day")
+	}
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id JOIN pump_mops m ON m.id = t.mop_id
 		WHERE m.name = 'Cash Reliance Office' AND p.account_id = '` + bankAcc + `' AND p.mode = 'transfer' AND p.amount = 2000`); n != 1 {
 		t.Fatal("the account MOP did not post into its account")

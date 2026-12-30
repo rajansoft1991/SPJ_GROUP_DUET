@@ -95,22 +95,28 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 				}
 				sup = &s
 			}
+			var prevEnd *time.Time
+			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
+				return err
+			}
+			// The day's first shift starts with the day (06:00:01); a later one where the one before ended.
+			if next == 1 && dayStart != nil {
+				startAt = *dayStart
+			} else if prevEnd != nil && startAt.Before(*prevEnd) {
+				startAt = prevEnd.Add(2 * time.Second)
+			}
 			if t := strings.TrimSpace(in.StartTime); t != "" {
 				from, _ := window(dayDate, t, t, hf)
 				if dayStart != nil && from.Before(*dayStart) {
 					from = from.AddDate(0, 0, 1) // after midnight on an overnight day
 				}
 				if dayStart != nil && dayEnd != nil && (from.Before(*dayStart) || !from.Before(*dayEnd)) {
-					hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04") + " to " + dayEnd.In(istZone).Format("15:04") + ")."
+					hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
 				}
 				startAt = from
 			}
-			var prevEnd *time.Time
-			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
-				return err
-			}
 			if prevEnd != nil && startAt.Before(*prevEnd) && strings.TrimSpace(in.StartTime) != "" {
-				hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04") + "; shifts do not overlap."
+				hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
 			}
 			if len(hf) > 0 {
 				return hf
@@ -423,6 +429,8 @@ type cashView struct {
 	AccountID  *uuid.UUID `json:"accountId"`
 	For        string     `json:"for"`       // the customer, employee or account, by name
 	ReceiptNo  *string    `json:"receiptNo"` // a collection's receipt, once the shift closed
+	Mode       string     `json:"mode"`       // cash, or a credit receipt's or party payment's mode
+	SupplierID *uuid.UUID `json:"supplierId"` // a party payment's party
 }
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
@@ -663,12 +671,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	if err == nil {
 		err = collect(`SELECT l.kind, l.amount::text, l.note, l.customer_id, l.employee_id, l.account_id,
-			       COALESCE(c.name, e.code || ' ' || e.name, a.code || ' ' || a.name, ''), p.payment_no
+			       COALESCE(c.name, e.code || ' ' || e.name, a.code || ' ' || a.name, su.name, ''), p.payment_no, l.mode, l.supplier_id
 			  FROM pump_cash_lines l LEFT JOIN customers c ON c.id = l.customer_id LEFT JOIN employees e ON e.id = l.employee_id
-			  LEFT JOIN accounts a ON a.id = l.account_id LEFT JOIN payments p ON p.id = l.payment_id
+			  LEFT JOIN accounts a ON a.id = l.account_id LEFT JOIN payments p ON p.id = l.payment_id LEFT JOIN suppliers su ON su.id = l.supplier_id
 			 WHERE l.shift_id = $1 ORDER BY l.kind, l.id`, func(rows pgx.Rows) error {
 			var x cashView
-			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo)
+			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo, &x.Mode, &x.SupplierID)
 			v.CashLines = append(v.CashLines, x)
 			return err
 		})
@@ -749,6 +757,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		s.Adjust += n
 	}
 	for _, c := range v.CashLines {
+		if c.Mode != "" && c.Mode != "cash" {
+			continue // a credit receipt or party payment by UPI, card, cheque or transfer: not in the drawer
+		}
 		if c.Kind == "collection" || c.Kind == "excess" {
 			s.CashIn += p(c.Amount, 2)
 		} else {
@@ -1102,6 +1113,8 @@ type shiftInput struct {
 		CustomerID string  `json:"customerId"`
 		EmployeeID string  `json:"employeeId"`
 		AccountID  string  `json:"accountId"`
+		SupplierID string  `json:"supplierId"` // a party payment's party
+		Mode       string  `json:"mode"`       // a collection's or party payment's mode; cash when none
 	} `json:"cashLines"`
 	// Rounding off and invoice differences: kind, a signed amount and the income or expense account.
 	Adjustments []struct {
@@ -1810,13 +1823,41 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = "Give the amount and what it was for."
 				continue
 			}
-			ref, msg, err := cashLineRef(q, tx, v.BranchID, day, c.Kind, c.CustomerID, c.EmployeeID, c.AccountID)
-			if err != nil {
-				return err
+			mode := strings.TrimSpace(c.Mode)
+			if mode == "" {
+				mode = "cash"
 			}
-			if msg != "" {
-				f[key] = msg
+			if mode != "cash" && mode != "upi" && mode != "card" && mode != "cheque" && mode != "transfer" || mode != "cash" && c.Kind != "collection" && c.Kind != "party_payment" {
+				f[key] = "Only a credit receipt or a party payment can be by UPI, card, cheque or transfer."
 				continue
+			}
+			var supplier *uuid.UUID
+			var ref cashRef
+			if c.Kind == "party_payment" {
+				sid, err := uuid.Parse(c.SupplierID)
+				var active bool
+				if err == nil {
+					err = tx.QueryRow(q.ctx, `SELECT is_active FROM suppliers WHERE id = $1 AND company_id = $2`, sid, q.company).Scan(&active)
+				}
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.HasPrefix(err.Error(), "invalid UUID") {
+					return err
+				}
+				if err != nil || !active {
+					f[key] = "Choose an active party (supplier) of this company."
+					continue
+				}
+				supplier = &sid
+			} else {
+				var msg string
+				var err error
+				ref, msg, err = cashLineRef(q, tx, v.BranchID, day, c.Kind, c.CustomerID, c.EmployeeID, c.AccountID)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
 			}
 			prop, appr := &q.p.UserID, (*uuid.UUID)(nil)
 			if c.Kind == "shortage" && ref.employee != nil {
@@ -1824,8 +1865,8 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					prop, appr = m.proposed, m.approved
 				}
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id, proposed_by, approved_by)
-				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8, $9, $10)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account, prop, appr); err != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id, proposed_by, approved_by, mode, supplier_id)
+				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8, $9, $10, $11, $12)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account, prop, appr, mode, supplier); err != nil {
 				return err
 			}
 		}
@@ -1913,7 +1954,10 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return postErr(err)
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), end_at = COALESCE(end_at, GREATEST(now(), start_at + interval '1 minute')), version = version + 1 WHERE id = $1`, id, q.p.UserID); err != nil {
+		// The day's last shift ends with the day (05:59:59); another where it was set, or now.
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = now(),
+			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
+			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers, "receipts": receipts})

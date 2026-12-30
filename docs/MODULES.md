@@ -532,7 +532,7 @@ flowchart TD
 | inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
 | inventory | accounting | payment_allocations, payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1) |
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
-| inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
+| inventory | purchase | purchase_bill_lines, purchase_bills, suppliers | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line, and Payment Made names the party (supplier) paid |
 | shared-libraries | organisation | companies, modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
 | shared-libraries | platform | migration_checksums, migration_history_archive | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum) |
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
