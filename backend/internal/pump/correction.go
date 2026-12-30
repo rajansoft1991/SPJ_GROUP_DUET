@@ -92,7 +92,8 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL
-			UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 AND payment_id IS NOT NULL`, id)
+			UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 AND payment_id IS NOT NULL
+			UNION SELECT payment_id FROM pump_fleet_lines WHERE shift_id = $1 AND payment_id IS NOT NULL`, id)
 		if err != nil {
 			return err
 		}

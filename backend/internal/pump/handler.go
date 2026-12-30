@@ -61,6 +61,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.View)).Get("/shift-records", h.shiftRecords)
 		r.With(authz.Require(ResShift, authz.View)).Get("/mops", h.listMops)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/mops", h.saveMops)
+		r.With(authz.Require(ResShift, authz.View)).Get("/fleet-cards", h.listFleetCards)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/fleet-cards", h.saveFleetCards)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/mop", h.shiftMop)
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
 		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}", h.updateDay)

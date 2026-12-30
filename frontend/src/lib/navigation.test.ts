@@ -51,7 +51,7 @@ const LEGACY = [
   "Tank Dip:pump/dips",
   "Fuel On Call:pump/orders",
   "Petroleum reports:pump/dsr,pump/settlements,pump/stock-check,pump/report",
-  "Petroleum masters:pump/mops,pump/setup",
+  "Petroleum masters:pump/mops,pump/fleet-cards,pump/setup",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups,admin/business-modules",
 ];

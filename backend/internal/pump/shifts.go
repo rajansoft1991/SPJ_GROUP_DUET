@@ -243,6 +243,8 @@ type shiftView struct {
 	CashLines   []cashView     `json:"cashLines"`
 	// Rounding off and the oil company's invoice difference: what makes the MOPs meet the nozzle sale.
 	Adjustments []adjustView `json:"adjustments"`
+	// Fleet Customer, Own Party, Cash Loading and Apna Card Reconcile lines.
+	FleetLines []fleetLineView `json:"fleetLines"`
 	// A Fuel On Call Delivery branch (one with a bowser): each credit slip names the site delivered to,
 	// and the trip names its driver and the km at its start and end.
 	Delivery bool      `json:"delivery"`
@@ -648,6 +650,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
+		v.FleetLines, err = loadFleetLines(q, tx, id)
+	}
+	if err == nil {
 		err = collect(`SELECT j.kind, j.amount::text, j.account_id, a.code || ' ' || a.name, j.note FROM pump_adjustments j JOIN accounts a ON a.id = j.account_id
 			WHERE j.shift_id = $1 ORDER BY j.kind, j.id`, func(rows pgx.Rows) error {
 			var x adjustView
@@ -727,6 +732,14 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	for _, t := range v.Tenders {
 		s.Tenders[t.Mode] += p(t.Amount, 2)
+	}
+	for _, l := range v.FleetLines {
+		switch {
+		case l.Kind == "fleet": // a fleet customer's fuel: the oil company pays for it, like a fleet card tender
+			s.Tenders["fleet"] += p(l.Amount, 2)
+		case l.Kind == "loading" && l.Mode != nil && *l.Mode == "cash": // Cash Loading paid in cash: into the drawer
+			s.CashIn += p(l.Amount, 2)
+		}
 	}
 	for _, a := range v.Adjustments {
 		n := p(a.Amount, 2)
@@ -820,6 +833,21 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		return v, Shift{}, err
 	} else if v.Handovers, err = scanHandovers(rows); err != nil {
 		return v, Shift{}, err
+	}
+	// Apna Card Reconcile: the own-card fuel is accounted for, part by part.
+	if v.Status == "open" {
+		var own, rec int64
+		for _, l := range v.FleetLines {
+			switch l.Kind {
+			case "own":
+				own += p(l.Amount, 2)
+			case "reconcile":
+				rec += p(l.Amount, 2)
+			}
+		}
+		if own != rec {
+			v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own cards drew ₹%s but Apna Card Reconcile accounts for ₹%s: say how all of it went (cash, PhonePe, card or credit).", tax.Money(own), tax.Money(rec)))
+		}
 	}
 	// The drawer's counted cash is what the shift manager took from the salesmen, counted on each
 	// handover.
@@ -1082,7 +1110,8 @@ type shiftInput struct {
 		AccountID string  `json:"accountId"`
 		Note      string  `json:"note"`
 	} `json:"adjustments"`
-	CountedCash tax.Dec `json:"countedCash"`
+	FleetLines  []fleetLineIn `json:"fleetLines"`
+	CountedCash tax.Dec       `json:"countedCash"`
 	// The counted cash by denomination (rupee note or coin -> how many); its total is the counted cash.
 	CashCount map[string]int `json:"cashCount"`
 }
@@ -1769,6 +1798,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				q.company, id, a.Kind, n, acc, strings.TrimSpace(a.Note)); err != nil {
 				return err
 			}
+		}
+		if err := saveFleetLines(q, tx, id, v.BranchID, v.rates, in.FleetLines, f); err != nil {
+			return err
 		}
 		for i, c := range in.CashLines {
 			key := fmt.Sprintf("cashLines.%d", i)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -80,7 +81,24 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 		var x adj
 		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.note)
 	})
-	if err != nil || len(lines) == 0 && len(adjs) == 0 {
+	if err != nil {
+		return err
+	}
+	// Own Party draws and Cash Loading: both with the oil company's fleet card clearing account.
+	type fl struct {
+		kind, mode, card string
+		amount           int64
+	}
+	rows, err = tx.Query(ctx, `SELECT l.kind, COALESCE(l.mode, ''), f.card_name || ' ' || f.card_no, (l.amount * 100)::bigint FROM pump_fleet_lines l JOIN pump_fleet_cards f ON f.id = l.card_id
+		WHERE l.shift_id = $1 AND l.kind IN ('own', 'loading') ORDER BY l.kind, l.id`, shiftID)
+	if err != nil {
+		return err
+	}
+	fleet, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fl, error) {
+		var x fl
+		return x, r.Scan(&x.kind, &x.mode, &x.card, &x.amount)
+	})
+	if err != nil || len(lines) == 0 && len(adjs) == 0 && len(fleet) == 0 {
 		return err
 	}
 	if cash == nil && len(lines) > 0 {
@@ -91,7 +109,36 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 	e.Source, e.SourceID = SourcePumpShift, shiftID
 	e.Narration = fmt.Sprintf("Fuel station shift %d of %s: cash paid out", shiftNo, e.Date.Format("02 Jan 2006"))
 	if len(lines) == 0 {
-		e.Narration = fmt.Sprintf("Fuel station shift %d of %s: rounding off and invoice difference", shiftNo, e.Date.Format("02 Jan 2006"))
+		e.Narration = fmt.Sprintf("Fuel station shift %d of %s: fleet cards and differences", shiftNo, e.Date.Format("02 Jan 2006"))
+	}
+	if len(fleet) > 0 {
+		var clearing, bank, own *uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT fleet_account_id, bank_account_id, own_card_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&clearing, &bank, &own); err != nil {
+			return err
+		}
+		if clearing == nil {
+			return problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; own card draws and Cash Loading go through it.")
+		}
+		for _, l := range fleet {
+			if l.kind == "own" { // the oil company will pay for the fuel; the money on the own card is spent
+				if own == nil {
+					return problem(http.StatusConflict, "own_card_account_missing", "Choose the account that keeps the money on your own fleet cards (Fleet cards) first.")
+				}
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: *clearing, Branch: b, Debit: l.amount, Narration: "Own card " + l.card},
+					ledger.JournalLine{Account: *own, Branch: b, Credit: l.amount, Narration: "Own card " + l.card})
+				continue
+			}
+			// Cash Loading: the money comes in; the oil company takes it from the pump next day.
+			into := cash
+			if l.mode != "cash" {
+				into = bank
+			}
+			if into == nil {
+				return problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; Cash Loading is received there.")
+			}
+			e.Lines = append(e.Lines, ledger.JournalLine{Account: *into, Branch: b, Debit: l.amount, Narration: "Cash Loading " + l.card},
+				ledger.JournalLine{Account: *clearing, Branch: b, Credit: l.amount, Narration: "Cash Loading " + l.card})
+		}
 	}
 	if len(adjs) > 0 {
 		var party uuid.UUID

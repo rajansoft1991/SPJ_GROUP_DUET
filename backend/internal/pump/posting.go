@@ -807,10 +807,25 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		return nil, err
 	}
 	var paidOut, adjusted int
-	if err := tx.QueryRow(q.ctx, `SELECT (SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'), (SELECT count(*) FROM pump_adjustments WHERE shift_id = $1)`, shift).Scan(&paidOut, &adjusted); err != nil {
+	if err := tx.QueryRow(q.ctx, `SELECT (SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'),
+		(SELECT count(*) FROM pump_adjustments WHERE shift_id = $1) + (SELECT count(*) FROM pump_fleet_lines WHERE shift_id = $1 AND kind IN ('own', 'loading'))`, shift).Scan(&paidOut, &adjusted); err != nil {
 		return nil, err
 	}
-	if len(tenders) == 0 && len(collections) == 0 && paidOut == 0 && adjusted == 0 {
+	// A fleet customer's fuel on the card (Net Loading): a receipt into fleet card clearing, like a
+	// fleet card tender, against the summary sales.
+	rows, err = tx.Query(q.ctx, `SELECT l.id, 'fleet', (l.amount * 100)::bigint, COALESCE(f.card_no, ''), NULL::uuid, 'Fleet card ' || f.card_name FROM pump_fleet_lines l
+		JOIN pump_fleet_cards f ON f.id = l.card_id WHERE l.shift_id = $1 AND l.kind = 'fleet' AND l.payment_id IS NULL ORDER BY l.id FOR UPDATE OF l`, shift)
+	if err != nil {
+		return nil, err
+	}
+	fleetSales, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (tender, error) {
+		var x tender
+		return x, r.Scan(&x.id, &x.mode, &x.amount, &x.ref, &x.account, &x.mop)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(tenders) == 0 && len(fleetSales) == 0 && len(collections) == 0 && paidOut == 0 && adjusted == 0 {
 		return nil, nil
 	}
 	var party struct {
@@ -892,6 +907,21 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 			return nil, err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_tenders SET payment_id = $2 WHERE id = $1`, t.id, id); err != nil {
+			return nil, err
+		}
+		numbers = append(numbers, no)
+	}
+	if len(fleetSales) > 0 && party.fleet == nil {
+		return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; fleet card sales wait there until the oil company pays.")
+	}
+	for _, t := range fleetSales {
+		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *party.fleet,
+			day: day, amount: t.amount, mode: "card", ref: t.ref, key: pumpKey("fleetsale", t.id),
+			narration: fmt.Sprintf("Fuel station shift %d %s (Net Loading)", shiftNo, t.mop)}, dues)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_fleet_lines SET payment_id = $2 WHERE id = $1`, t.id, id); err != nil {
 			return nil, err
 		}
 		numbers = append(numbers, no)

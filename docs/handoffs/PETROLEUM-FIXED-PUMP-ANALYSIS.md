@@ -68,12 +68,23 @@ Built parts never post these until he answers; the screens record them and the r
    own-party cards with how that fuel was disposed of: cash, PhonePe, card or credit to named customers
    (for example ₹1,00,000 drawn = ₹10,000 cash + ₹30,000 PhonePe + ₹20,000 card + ₹40,000 credit). Each
    part posts to its own account or customer ledger, and the parts must add up to what was drawn.
-4. **Sales MOP kinds.** "Cash Reliance Office" (cash deposited at the oil company's office?) and
-   "Reliance System Invoice Difference": what each one is and which account it posts to.
-5. **Cash Loading in the shift summary.** Is it the Net Loading total? Collection Total = Nozzle Sale +
-   Cash Loading + Dues Receipt, and Grand Shift Total = Collection Total − Payment Made: confirm.
-6. **Amount As Per Company.** Typed from the oil company's automation report per nozzle, or per product?
-7. **Day start time.** Default 06:00 for every pump branch, or set per branch?
+4. **Sales MOP kinds.** Answered by Rajan (30 Dec): Sales MOP splits the nozzle sale value by how it
+   was received (cash, card, PhonePe, credit) and must meet it. "Cash Reliance Office" is a cash ledger
+   of that name (built as a ledger MOP). "Reliance System Invoice Difference" is the gap between Duet's
+   nozzle sale and the oil company system's total: a small one goes to Rounding Off, a larger one to
+   this head, each to Direct Income or Direct Expense (built: shift adjustments, Rounding Off up to ₹10,
+   posted against the summary party at close).
+5. **Cash Loading in the shift summary.** Answered by Rajan (30 Dec): Cash Loading is the reverse of
+   Net Loading. A customer pays the pump cash or a cheque to top up their fleet card; the pump loads the
+   card and keeps the money, and the oil company debits the pump's ledger the next day. Rajan confirmed
+   Collection Total = Nozzle Sale + Cash Loading + Dues Receipt and Grand Shift Total = Collection Total
+   − Payment Made.
+6. **Amount As Per Company.** Answered by Rajan (30 Dec): nozzle-wise in Nozzle Sale, filled from the
+   shift rate × litres and changed where the oil company's figure differs; the difference is the
+   Reliance System difference (one nozzle carries one product, so nozzle-wise is product-wise). Built:
+   the column shows the litres at the rate until changed, and the Sales MOP shows the total difference
+   to put as Rounding Off or Reliance System Invoice Difference.
+7. **Day start time.** Answered by Rajan (30 Dec): 06:00 on every pump (the Day Start default).
 
 ## 4. Slices and evidence
 

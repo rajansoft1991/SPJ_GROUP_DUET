@@ -41,6 +41,7 @@ export const PUMP_DESTINATIONS: [BusinessSection, PumpWork | null, Page][] = [
   ["reports", "reports", { key: "pump.stock-check", title: "Stock reconciliation", path: "pump/stock-check", resource: "pump.dip", icon: Scale, description: "Book stock against the last accepted dip of each tank." }],
   ["reports", "reports", { key: "pump.report", title: "Petroleum MIS", path: "pump/report", resource: "pump.shift", icon: BookOpenCheck, description: "Closed shifts by product, tank, tender, salesman and trip, margin and shortages; each row opens its shift and vouchers." }],
   ["masters", null, { key: "pump.mops", title: "Modes of payment", path: "pump/mops", resource: "pump.shift", icon: Landmark, description: "Sales MOP: cash, PhonePe, card, fleet card and ledger MOPs of a branch." }],
+  ["masters", null, { key: "pump.fleet-cards", title: "Fleet cards", path: "pump/fleet-cards", resource: "pump.shift", icon: Landmark, description: "Fleet customers' cards and your own (Own Party) cards of a branch." }],
   ["masters", null, { key: "pump.setup", title: "Petroleum masters", path: "pump/setup", resource: "pump.setup", icon: Fuel, description: "Tanks, nozzles, dispensers and pump rates of a branch." }],
 ];
 
@@ -55,5 +56,6 @@ export const PUMP_MASTERS = {
     { title: "Dispensers", path: "pump/setup#dispensers" },
     { title: "Pump rates", path: "pump/setup#rates" },
     { title: "Modes of payment (Sales MOP)", path: "pump/mops" },
+    { title: "Fleet cards", path: "pump/fleet-cards" },
   ],
 };

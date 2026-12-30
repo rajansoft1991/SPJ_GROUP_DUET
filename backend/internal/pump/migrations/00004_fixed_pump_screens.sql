@@ -158,7 +158,74 @@ CREATE POLICY company_isolation ON pump_adjustments
   WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
 GRANT SELECT, INSERT, UPDATE, DELETE ON pump_adjustments TO erp_app;
 
+-- Fleet cards (Shift Update B4 to B6, B11, Rajan 30 Dec 2026): the oil company's fleet cards seen at
+-- the pump, a fleet customer's or the business's own (Own Party). Their shift lines:
+--   fleet     a fleet customer's fuel on the card at the nozzle (Net Loading): the customer pays
+--             nothing, the oil company credits the pump next day, so it waits in fleet card clearing;
+--   own       fuel drawn on an own card, then given to cash, PhonePe or credit customers: the amount
+--             moves from the own card balance to fleet card clearing; the litres are sold once, to
+--             whoever took them;
+--   loading   Cash Loading, the reverse of Net Loading: a customer pays the pump to top up a card, the
+--             pump keeps the money and the oil company debits the pump next day;
+--   reconcile Apna Card Reconcile: how the own-card fuel was disposed of; its total meets the own lines.
+CREATE TABLE pump_fleet_cards (
+  id          uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+  company_id  uuid NOT NULL REFERENCES companies(id),
+  branch_id   uuid NOT NULL,
+  card_no     text NOT NULL CHECK (char_length(btrim(card_no)) BETWEEN 4 AND 30),
+  card_name   text NOT NULL CHECK (char_length(btrim(card_name)) BETWEEN 1 AND 80),
+  own         boolean NOT NULL DEFAULT false,
+  customer_id uuid REFERENCES customers(id),  -- the fleet customer the card belongs to, when known
+  active      boolean NOT NULL DEFAULT true,
+  updated_by  uuid REFERENCES users(id),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  CHECK (NOT own OR customer_id IS NULL),
+  FOREIGN KEY (branch_id, company_id) REFERENCES branches (id, company_id),
+  UNIQUE (company_id, id)
+);
+CREATE UNIQUE INDEX pump_fleet_cards_no ON pump_fleet_cards (branch_id, upper(btrim(card_no)));
+CREATE TABLE pump_fleet_lines (
+  id          uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+  company_id  uuid NOT NULL,
+  shift_id    uuid NOT NULL,
+  kind        text NOT NULL CHECK (kind IN ('fleet', 'own', 'loading', 'reconcile')),
+  card_id     uuid,
+  particular  text CHECK (particular IS NULL OR char_length(btrim(particular)) BETWEEN 1 AND 80),
+  vehicle     text CHECK (vehicle IS NULL OR char_length(btrim(vehicle)) BETWEEN 1 AND 20),
+  item_id     uuid REFERENCES items(id),
+  litres      numeric(14,3) CHECK (litres IS NULL OR litres > 0),
+  rate        numeric(12,2) CHECK (rate IS NULL OR rate > 0),
+  amount      numeric(14,2) NOT NULL CHECK (amount > 0),
+  challan_no  text CHECK (challan_no IS NULL OR char_length(btrim(challan_no)) BETWEEN 1 AND 30),
+  mode        text CHECK (mode IS NULL OR mode IN ('cash', 'upi', 'card', 'cheque', 'transfer', 'credit')),
+  remarks     text CHECK (remarks IS NULL OR char_length(btrim(remarks)) BETWEEN 1 AND 120),
+  payment_id  uuid UNIQUE REFERENCES payments(id),  -- a fleet sale's receipt into fleet card clearing
+  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (company_id, card_id) REFERENCES pump_fleet_cards (company_id, id),
+  CHECK ((kind = 'reconcile') = (card_id IS NULL)),
+  CHECK (kind <> 'reconcile' OR particular IS NOT NULL),
+  CHECK ((kind IN ('loading', 'reconcile')) = (mode IS NOT NULL)),
+  CHECK ((kind IN ('fleet', 'own')) = (item_id IS NOT NULL AND litres IS NOT NULL AND rate IS NOT NULL))
+);
+ALTER TABLE pump_fleet_cards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_fleet_cards FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_fleet_cards
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+ALTER TABLE pump_fleet_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_fleet_lines FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_fleet_lines
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+GRANT SELECT, INSERT, UPDATE ON pump_fleet_cards TO erp_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON pump_fleet_lines TO erp_app;
+-- Where the business's money on its own fleet cards is kept (an asset account).
+ALTER TABLE pump_branches ADD COLUMN own_card_account_id uuid REFERENCES accounts(id);
+
 -- +goose Down
+ALTER TABLE pump_branches DROP COLUMN IF EXISTS own_card_account_id;
+DROP TABLE IF EXISTS pump_fleet_lines;
+DROP TABLE IF EXISTS pump_fleet_cards;
 DROP TABLE IF EXISTS pump_adjustments;
 ALTER TABLE pump_credit_slips DROP COLUMN IF EXISTS rate_type;
 DELETE FROM pump_tenders WHERE mode = 'account';

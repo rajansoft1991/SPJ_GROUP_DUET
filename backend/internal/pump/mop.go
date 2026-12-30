@@ -288,10 +288,19 @@ func (h *Handler) shiftMop(w http.ResponseWriter, r *http.Request) {
 			lines = append(lines, mopLine{Particular: name, Kind: a.Kind, Amount: tax.Money(n)})
 			total += n
 		}
+		var company int64 // Amount As Per Company less the litres at the rate, nozzle by nozzle
 		for _, rd := range v.Readings {
 			n, _ := tax.ParseFixed(rd.Amount, 2)
 			nozzle += n
+			if rd.Difference != nil {
+				d, _ := tax.ParseFixed(strings.TrimPrefix(*rd.Difference, "-"), 2)
+				if strings.HasPrefix(*rd.Difference, "-") {
+					d = -d
+				}
+				company += d
+			}
 		}
+		out["companyDifference"] = tax.Money(company)
 		out["lines"] = lines
 		out["grandTotal"] = tax.Money(total)
 		out["nozzleSale"] = tax.Money(nozzle)

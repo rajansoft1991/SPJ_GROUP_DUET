@@ -60,6 +60,7 @@ type Shift = {
   allocations: { tankId: string; litres: string }[];
   tenders: { mopId?: string | null; mop?: string | null; mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
   adjustments?: { kind: string; amount: string; accountId: string; account: string; note: string | null }[];
+  fleetLines?: FleetLine[];
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
   settlement?: { salesman: string; litres: string; value: string; tendered: string; slips: string; difference: string }[];
   slips?: { slipNo: string; customerId: string; customer: string; vehicle: string; site?: string | null; charge?: string;
@@ -976,6 +977,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const mops = usePump<{ mops: Mop[] }>(`mops?branch=${shift.branchId}`, true);
   const activeMops = (mops.data?.mops ?? []).filter((m) => m.active || tenders.some((t) => t.mopId === m.id));
   const plAccounts = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
+  const [fleetLines, setFleetLines] = useState<FleetRow[]>((shift.fleetLines ?? []).map((l) => ({ kind: l.kind, cardId: l.cardId ?? "", particular: l.particular ?? "", vehicle: l.vehicle ?? "",
+    itemId: l.itemId ?? "", litres: l.litres ?? "", rate: l.rate ?? "", amount: l.amount, challanNo: l.challanNo ?? "", mode: l.mode ?? "", remarks: l.remarks ?? "" })));
   const [counter, setCounter] = useState((shift.counterSales ?? []).map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate, amount: x.amount, invoiceNo: x.invoiceNo })));
   const companyIdForItems = useCompanyId();
   const goods = useQuery({ queryKey: ["pump-items", companyIdForItems], queryFn: () => api<{ items: { id: string; code: string; name: string; kind: string }[] }>(`/c/${companyIdForItems}/inventory/items`) });
@@ -1013,6 +1016,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
       allocations, tenders: tenders.map((t) => ({ mopId: t.mopId, mode: t.mode, amount: t.amount, reference: t.reference, salesman: t.salesman })),
       adjustments: adjustments.map((a) => ({ kind: a.kind, amount: a.amount, accountId: a.accountId, note: a.note })),
+      fleetLines,
       counterSales: counter.map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate })),
       cashLines: cashLines.map((c) => ({ kind: c.kind, amount: c.amount, note: c.note,
         ...(c.kind === "collection" ? { customerId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
@@ -1072,7 +1076,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                 <TD className="tabular-nums">{r.netSale ?? ""}</TD>
                 <TD className="tabular-nums">{r.rate ?? ""}</TD>
                 <TD className="tabular-nums">{r.amount ?? ""}</TD>
-                <TD><Input aria-label={`Amount as per company ${r.nozzle}`} disabled={!open} inputMode="decimal" className="w-28" value={readings[i].companyAmount} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, companyAmount: e.target.value } : x))} /></TD>
+                <TD><Input aria-label={`Amount as per company ${r.nozzle}`} disabled={!open} inputMode="decimal" className="w-28" placeholder={r.amount ?? ""} value={readings[i].companyAmount} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, companyAmount: e.target.value } : x))} /></TD>
                 <TD className={`tabular-nums ${r.difference && r.difference !== "0.00" ? "text-amber-600" : ""}`}>{r.difference ?? ""}</TD>
                 <TD>
                   <Input aria-label={`Salesman ${r.nozzle}`} disabled={!open} value={readings[i].operator} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, operator: e.target.value } : x))} />
@@ -1212,6 +1216,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           <Input aria-label="Adjustment note" placeholder="Note" value={x.note} onChange={(e) => set({ ...x, note: e.target.value })} />
         </>)} />
       {Object.entries(fe).filter(([k]) => k.startsWith("counterSales") || k.startsWith("tenders") || k.startsWith("adjustments")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
+      <FleetLinesCard shift={shift} open={open} items={items} rows={fleetLines} onChange={setFleetLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("fleetLines")).map(([, v]) => v)} />
       <SalesMopCard shift={shift} />
       {(shift.settlement ?? []).length > 0 && (
         <Card className="overflow-x-auto p-3">
@@ -2375,7 +2380,128 @@ function ShiftHeaderCard({ shift }: { shift: Shift }) {
 }
 
 type Mop = { id: string; name: string; kind: string; accountId: string | null; account: string | null; active: boolean };
-type MopSummary = { lines: { particular: string; kind: string; amount: string }[]; grandTotal: string; nozzleSale: string; counterSales: string; difference: string; dsmShortage: string; expenses: string };
+type MopSummary = { lines: { particular: string; kind: string; amount: string }[]; grandTotal: string; nozzleSale: string; counterSales: string; difference: string; dsmShortage: string; expenses: string; companyDifference?: string };
+type FleetLine = { kind: string; cardId: string | null; cardNo: string | null; cardName: string | null; particular: string | null; vehicle: string | null; itemId: string | null; item: string | null;
+  litres: string | null; rate: string | null; amount: string; challanNo: string | null; mode: string | null; remarks: string | null; receiptNo: string | null };
+type FleetRow = { kind: string; cardId: string; particular: string; vehicle: string; itemId: string; litres: string; rate: string; amount: string; challanNo: string; mode: string; remarks: string };
+type FleetCard = { id: string; cardNo: string; cardName: string; own: boolean; customerId: string | null; customer: string | null; active: boolean };
+
+/** Fleet Customer, Own Party, Cash Loading and Apna Card Reconcile, with the Net Loading by card. */
+function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift: Shift; open: boolean; items: [string, string][]; rows: FleetRow[]; onChange: (r: FleetRow[]) => void; errors: string[] }) {
+  const cards = usePump<{ cards: FleetCard[] }>(`fleet-cards?branch=${shift.branchId}`, true);
+  const all = cards.data?.cards ?? [];
+  const pick = (own: boolean, current: string) => all.filter((c) => c.own === own && (c.active || c.id === current));
+  const part = (kind: string) => rows.map((r, i) => [r, i] as const).filter(([r]) => r.kind === kind);
+  const set = (i: number, r: FleetRow) => onChange(rows.map((x, j) => (j === i ? r : x)));
+  const blank = (kind: string): FleetRow => ({ kind, cardId: "", particular: "", vehicle: "", itemId: items[0]?.[0] ?? "", litres: "", rate: "", amount: "", challanNo: "", mode: kind === "loading" ? "cash" : kind === "reconcile" ? "cash" : "", remarks: "" });
+  const total = (kind: string) => part(kind).reduce((a, [r]) => a + (r.kind === "fleet" || r.kind === "own" ? (Number(r.litres) || 0) * (Number(r.rate || (shift.readings.find((x) => x.itemId === r.itemId)?.rate ?? 0)) || 0) : Number(r.amount) || 0), 0);
+  const section = (kind: string, title: string, own: boolean | null) => (
+    <Card className="space-y-2 p-3" data-fleet={kind}>
+      <h2 className="font-medium">{title}</h2>
+      {part(kind).length === 0 && <p className="text-sm text-muted-foreground">None.</p>}
+      {part(kind).map(([r, i]) => (
+        <fieldset key={i} disabled={!open} className="flex flex-wrap items-center gap-2">
+          {own !== null && (
+            <Select aria-label={`${title} card`} value={r.cardId} onChange={(e) => set(i, { ...r, cardId: e.target.value })}>
+              <option value="">Card…</option>
+              {(kind === "loading" ? all.filter((c) => c.active || c.id === r.cardId) : pick(own, r.cardId)).map((c) => <option key={c.id} value={c.id}>{c.cardNo} · {c.cardName}</option>)}
+            </Select>
+          )}
+          {kind === "reconcile" && <Input aria-label="Reconcile particular" placeholder="Cash, PhonePe or the customer" value={r.particular} onChange={(e) => set(i, { ...r, particular: e.target.value })} />}
+          {(kind === "fleet" || kind === "own") && (<>
+            <Input aria-label={`${title} vehicle`} placeholder="Vehicle No." className="w-32" value={r.vehicle} onChange={(e) => set(i, { ...r, vehicle: e.target.value })} />
+            <Select aria-label={`${title} product`} value={r.itemId} onChange={(e) => set(i, { ...r, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
+            <Input aria-label={`${title} litres`} placeholder="Qty (L)" inputMode="decimal" className="w-24" value={r.litres} onChange={(e) => set(i, { ...r, litres: e.target.value })} />
+            <Input aria-label={`${title} rate`} placeholder="Rate (pump)" inputMode="decimal" className="w-24" value={r.rate} onChange={(e) => set(i, { ...r, rate: e.target.value })} />
+            <Input aria-label={`${title} challan`} placeholder="Challan No." className="w-28" value={r.challanNo} onChange={(e) => set(i, { ...r, challanNo: e.target.value })} />
+          </>)}
+          {(kind === "loading" || kind === "reconcile") && (<>
+            <Input aria-label={`${title} amount`} placeholder="Amount" inputMode="decimal" className="w-28" value={r.amount} onChange={(e) => set(i, { ...r, amount: e.target.value })} />
+            <Select aria-label={`${title} mode`} value={r.mode} onChange={(e) => set(i, { ...r, mode: e.target.value })}>
+              <option value="cash">Cash</option><option value="upi">PhonePe / UPI</option><option value="card">Card</option>
+              {kind === "loading" ? <><option value="cheque">Cheque</option><option value="transfer">Bank transfer</option></> : <option value="credit">Credit</option>}
+            </Select>
+          </>)}
+          <Input aria-label={`${title} remarks`} placeholder="Remarks" value={r.remarks} onChange={(e) => set(i, { ...r, remarks: e.target.value })} />
+          {open && <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i))}>Remove</Button>}
+        </fieldset>
+      ))}
+      {open && <Button variant="ghost" size="sm" onClick={() => onChange([...rows, blank(kind)])}>Add line</Button>}
+      <p className="text-sm text-muted-foreground">Total ₹{total(kind).toFixed(2)}</p>
+    </Card>
+  );
+  const net = new Map<string, { name: string; amount: number }>();
+  for (const l of shift.fleetLines ?? []) {
+    if (l.kind !== "fleet") continue;
+    const k = l.cardNo ?? "";
+    const cur = net.get(k) ?? { name: l.cardName ?? "", amount: 0 };
+    net.set(k, { ...cur, amount: cur.amount + Number(l.amount) });
+  }
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {section("fleet", "Fleet Customer", false)}
+      {section("own", "Own Party", true)}
+      {section("reconcile", "Apna Card Reconcile", null)}
+      {section("loading", "Cash Loading", false)}
+      <Card className="p-3" data-net-loading>
+        <h2 className="mb-2 font-medium">Net Loading</h2>
+        <p className="mb-2 text-xs text-muted-foreground">Fleet card sales the oil company credits the next day, less its 0.10% TDS (entered on the settlement).</p>
+        {net.size === 0 ? <p className="text-sm text-muted-foreground">None saved yet.</p> : (
+          <Table><THead><tr><TH>Card No.</TH><TH>Card Name</TH><TH className="text-right">Amount ₹</TH></tr></THead>
+            <tbody>{[...net.entries()].map(([no, x]) => <TR key={no}><TD className="font-mono">{no}</TD><TD>{x.name}</TD><TD className="text-right tabular-nums">{x.amount.toFixed(2)}</TD></TR>)}</tbody></Table>
+        )}
+      </Card>
+      {errors.length > 0 && <div className="lg:col-span-2">{errors.map((e) => <p key={e} className="text-sm text-destructive">{e}</p>)}</div>}
+    </div>
+  );
+}
+
+/** Fleet cards of a branch: customers' and the business's own. */
+export function FleetCardsView() {
+  const { company, branchId, perms } = useCompany();
+  const allowed = useAllowed("pump.shift");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const q = usePump<{ cards: FleetCard[]; ownCardAccountId: string | null; assetAccounts?: { id: string; name: string }[] }>(`fleet-cards?branch=${branch}`, allowed && !!branch);
+  const { call, refresh } = usePumpCall();
+  const [rows, setRows] = useState<FleetCard[] | null>(null);
+  const [ownAcc, setOwnAcc] = useState<string | null>(null);
+  const list = rows ?? q.data?.cards ?? [];
+  const acc = ownAcc ?? q.data?.ownCardAccountId ?? "";
+  const save = useMutation({ mutationFn: () => call(`fleet-cards?branch=${branch}`, "PUT", { ownCardAccountId: acc, cards: list.map((c) => ({ id: c.id, cardNo: c.cardNo, cardName: c.cardName, own: c.own, customerId: c.customerId ?? "", active: c.active })) }),
+    onSuccess: () => { toast.success("Fleet cards saved."); setRows(null); setOwnAcc(null); refresh(); } });
+  const fe = fieldErrors(save.error);
+  const edit = can(perms, "pump.setup", "EDIT");
+  if (!allowed) return <NoAccess />;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Fleet cards" description="The oil company's fleet cards seen at this pump: a fleet customer's, or your own (Own Party). Own card draws spend the money kept in the account below." />
+      <BranchPick value={branch} onChange={(b) => { setBranch(b); setRows(null); setOwnAcc(null); }} />
+      <Card className="space-y-2 p-3">
+        <Field label="Money on own cards is kept in" htmlFor="fc-own" error={fe.ownCardAccountId}>
+          <Select id="fc-own" disabled={!edit} value={acc} onChange={(e) => setOwnAcc(e.target.value)}>
+            <option value="">Choose an asset account…</option>
+            {(q.data?.assetAccounts ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </Select>
+        </Field>
+        {list.length === 0 && <p className="text-sm text-muted-foreground">No card yet.</p>}
+        {list.map((c, i) => (
+          <fieldset key={c.id || i} disabled={!edit} className="flex flex-wrap items-center gap-2" data-card={c.cardNo}>
+            <Input aria-label="Card number" className="w-40" value={c.cardNo} onChange={(e) => setRows(list.map((x, j) => (j === i ? { ...x, cardNo: e.target.value } : x)))} />
+            <Input aria-label="Card name" className="w-56" value={c.cardName} onChange={(e) => setRows(list.map((x, j) => (j === i ? { ...x, cardName: e.target.value } : x)))} />
+            <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={c.own} onChange={(e) => setRows(list.map((x, j) => (j === i ? { ...x, own: e.target.checked } : x)))} /> Own card</label>
+            <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={c.active} onChange={(e) => setRows(list.map((x, j) => (j === i ? { ...x, active: e.target.checked } : x)))} /> Active</label>
+            {c.customer && <Badge tone="neutral">{c.customer}</Badge>}
+            {fe[`cards.${i}`] && <span className="text-sm text-destructive">{fe[`cards.${i}`]}</span>}
+          </fieldset>
+        ))}
+        {edit && <div className="flex gap-2">
+          <Button variant="ghost" size="sm" onClick={() => setRows([...list, { id: "", cardNo: "", cardName: "", own: false, customerId: null, customer: null, active: true }])}>Add card</Button>
+          <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+        </div>}
+      </Card>
+    </div>
+  );
+}
 
 /** Sales MOP: how the nozzle sale was received, mode by mode, against the nozzle sale. */
 function SalesMopCard({ shift }: { shift: Shift }) {
@@ -2396,6 +2522,7 @@ function SalesMopCard({ shift }: { shift: Shift }) {
           <tr className={d.difference !== "0.00" ? "text-amber-600" : ""}><td className="p-2" colSpan={2}>Difference</td><td className="p-2 text-right tabular-nums">{d.difference}</td></tr>
         </tfoot>
       </Table>
+      {d.companyDifference && d.companyDifference !== "0.00" && <p className="mt-2 text-sm text-amber-600">Amount As Per Company differs from the litres at the rate by ₹{d.companyDifference}: put it as Rounding Off or Reliance System Invoice Difference.</p>}
       {(d.dsmShortage !== "0.00" || d.expenses !== "0.00") && <p className="mt-2 text-xs text-muted-foreground">Paid out of the cash besides: DSM shortage ₹{d.dsmShortage}, pump expenses ₹{d.expenses}.</p>}
     </Card>
   );
