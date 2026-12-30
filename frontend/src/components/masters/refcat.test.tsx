@@ -61,7 +61,7 @@ describe("reference catalogue screen", () => {
     const plm = (await screen.findByText("Palamu")).closest("tr") as HTMLElement;
     expect(within(plm).getByText("Also: Daltonganj")).toBeTruthy();
     expect(within(plm).getByText("JH · Jharkhand")).toBeTruthy();
-    expect(within(plm).getByText("26/12/2026 15:30:00")).toBeTruthy();
+    expect(within(plm).getByText(/26 Dec 2026.*IST/)).toBeTruthy();
     expect(within(plm).queryByText("Synthetic editor")).toBeNull();
     const grw = screen.getByText("Garhwa").closest("tr") as HTMLElement;
     expect(within(grw).getByText("Synthetic editor")).toBeTruthy();

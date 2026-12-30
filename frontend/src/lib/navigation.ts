@@ -3,8 +3,8 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Network, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, WORK_GROUPS, mayOpen, visibleMenu, type BusinessSection, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Network, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
+import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, WORK_GROUPS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -27,9 +27,10 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "orders", title: "Orders & workflows", icon: ClipboardList, section: "daily", note: "Quotations and orders take a branch and line of business; a goods receipt takes its order's. Lists follow the working branch." },
   { key: "registers", title: "Registers", icon: ScrollText, section: "daily", note: "Rows follow the working branch, not the line of business." },
   { key: "people", title: "HR & payroll", icon: Users, section: "daily", note: "Rows follow the working branch." },
-  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "E-invoices and e-way bills follow the working branch; bank and closing cover the whole company." },
-  { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business." },
-  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies. Group masters, such as Units of measure, are one list for every company of the group." },
+  { key: "compliance", title: "Compliance & closing", icon: Gavel, section: "daily", note: "Bank reconciliation and year-end closing cover the whole company." },
+  { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice." },
+  { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies." },
+  { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. Parties and Group ledgers are the group's. The same lists open from Master Dashboard." },
   { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
   { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];
@@ -48,29 +49,138 @@ export function mayCreate(p: PermissionsResponse, a: (typeof ACTIONS_NEW)[number
  * No group is empty; nothing appears that the Modules menu (or the page's own Add button) would not
  * also open.
  */
+/** Attach each allowed new-entry shortcut to its list, so the menu shows the page once. */
+export function withCreates(items: MenuItem[], p: PermissionsResponse, branchId: string | null): MenuItem[] {
+  return items.map((item) => {
+    const creates = ACTIONS_NEW.filter((a) => a.of === item.key && mayCreate(p, a, branchId)).map((a) => ({ key: a.key, title: a.title, path: a.path, entry: a.entry }));
+    return creates.length ? { ...item, creates } : item;
+  });
+}
+
 export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
-  const page = (x: (typeof DESTINATIONS)[number]): MenuItem => {
-    const { module: _m, business: _b, work: _w, ...item } = x;
-    void _m;
-    void _b;
-    void _w;
-    return item;
-  };
   const sections = BUSINESS_SECTIONS.map((s) => {
-    const creates: MenuItem[] = ACTIONS_NEW.filter((a) => a.business === s.key && mayCreate(p, a, branchId));
-    // A plug-in module's voucher or report page sits in its Business operations work group instead.
-    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.business === s.key && !x.work && mayOpen(p, x.module, x)).map(page);
-    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: [...creates, ...pages] };
+    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.key !== "masters.dashboard" && x.business === s.key && !x.work && mayOpen(p, x.module, x)).map((x) => {
+      const { module: _m, business: _b, area: _a, place: _p, work: _w, ...item } = x;
+      void _w;
+      void _m;
+      void _b;
+      void _a;
+      void _p;
+      return item;
+    });
+    return { key: `business.${s.key}`, title: s.title, module: "business", icon: s.icon, sectionId: s.section, note: s.note, items: withCreates(pages, p, branchId) };
   });
-  const work = WORK_GROUPS.map((g) => ({ ...g, key: `business.${g.key}`, items: DESTINATIONS.filter((x) => x.module === g.module && x.work && `${x.module}.${x.work}` === g.key && mayOpen(p, x.module, x)).map(page) }));
+  // A plug-in module's voucher and report pages sit in its own work groups (Petroleum), after Common's.
+  const work = WORK_GROUPS.map((g) => ({ ...g, key: `business.${g.key}`,
+    items: withCreates(DESTINATIONS.filter((x) => x.work && `${x.module}.${x.work}` === g.key && mayOpen(p, x.module, x)).map(pageItem), p, branchId) }));
   return [...sections, ...work].filter((g) => g.items.length > 0);
 }
 
-/** The menu shown for a style. Both come from the same table; only the grouping differs. */
-export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
-  return style === "business" ? businessMenu(p, ctx) : visibleMenu(p);
+const REPORT_REGISTER = new Set<string>(REPORT_REGISTERS);
+const REPORT_ORDER = [
+  "reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing", "reports.mis",
+  "reports.inventory", "inventory.godown-stock", "inventory.ledger",
+  "reports.finance", "reports.gst", "finance.daybook", "finance.tds",
+  "reports.consolidated", "sales.einvoices", "sales.ewaybills",
+];
+
+/** Business Operations groups, in daily-work order. Sales stays with sales, purchase with purchase. */
+const BUSINESS_WORK: { key: string; title: string; icon: LucideIcon; sectionId: SectionId; note: string; keys: readonly string[] }[] = [
+  { key: "business.sales", title: "Sales", icon: ShoppingCart, sectionId: "daily", note: "Quotations, orders, challans, invoices and credit notes. Lists follow the working branch.", keys: ["sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes"] },
+  { key: "business.purchase", title: "Purchase", icon: ShoppingBag, sectionId: "daily", note: "Orders, goods receipts, bills and debit notes. Lists follow the working branch.", keys: ["purchase.orders", "purchase.receipts", "purchase.bills", "purchase.debit-notes"] },
+  { key: "business.stock", title: "Stock", icon: Package, sectionId: "daily", note: "Stock movements of this company. Lists follow the working branch.", keys: ["inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers"] },
+  { key: "business.pos", title: "Point of sale", icon: Store, sectionId: "daily", note: "Cash sessions, counter sales and returns. Lists follow the working branch.", keys: ["pos.sessions", "pos.sales", "pos.returns"] },
+  { key: "business.manufacturing", title: "Manufacturing", icon: Factory, sectionId: "daily", note: "Production orders of this company. Lists follow the working branch.", keys: ["manufacturing.production"] },
+  { key: "business.finance", title: "Finance", icon: Landmark, sectionId: "daily", note: "Payments and journals. Lists follow the working branch.", keys: ["finance.payments", "finance.journals"] },
+  { key: "business.people", title: "HR & payroll", icon: Users, sectionId: "daily", note: "Attendance, leave, payroll runs and payslips. Lists follow the working branch.", keys: ["hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips"] },
+  { key: "business.compliance", title: "Compliance & closing", icon: Gavel, sectionId: "daily", note: "Bank reconciliation and year-end closing cover the whole company.", keys: ["finance.bank", "finance.closing"] },
+  { key: "business.reports", title: "Reports", icon: ChartColumn, sectionId: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice.", keys: ["reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing", "reports.mis", "reports.inventory", "inventory.godown-stock", "inventory.ledger", "reports.finance", "reports.gst", "finance.daybook", "finance.tds", "reports.consolidated", "sales.einvoices", "sales.ewaybills"] },
+];
+
+const COMMON_MODULE = new Set<string>(COMMON_MODULES);
+
+/** Business Operations pages of a module that is not one of the common modules. A module that names
+ * its kinds of work (Petroleum: Fixed Pump, Shift Closing, Tank Dip, Fuel On Call, reports) gets one
+ * group for each, under its own title; any other module one group by its code. */
+function pluginOperations(p: PermissionsResponse, branchId: string | null): MenuGroup[] {
+  const work = new Map(WORK_GROUPS.map((g) => [g.key, g]));
+  const byGroup = new Map<string, MenuItem[]>();
+  for (const x of DESTINATIONS) {
+    if (x.area !== "operations" || COMMON_MODULE.has(x.module) || !mayOpen(p, x.module, x)) continue;
+    const key = x.work && work.has(`${x.module}.${x.work}`) ? `${x.module}.${x.work}` : x.module;
+    const list = byGroup.get(key) ?? [];
+    list.push(pageItem(x));
+    byGroup.set(key, list);
+  }
+  return [...byGroup.entries()].flatMap(([key, pages]): MenuGroup[] => {
+    const items = withCreates(pages, p, branchId);
+    const g = work.get(key);
+    if (!items.length) return [];
+    return g ? [{ key: `business.${g.key}`, title: g.title, module: "business", icon: g.icon, sectionId: g.sectionId, note: g.note, items }]
+      : [{ key: `business.plugin.${key}`, title: key.replaceAll("_", " "), module: "business", icon: Package, sectionId: "daily" as const, items }];
+  });
+}
+
+function pageItem(x: (typeof DESTINATIONS)[number]): MenuItem {
+  const { module: _m, business: _b, area: _a, place: _p, work: _w, ...item } = x;
+  void _w;
+  void _m;
+  void _b;
+  void _a;
+  void _p;
+  return item;
+}
+
+/** Business Operations menu: Business groups by the work, Modules by module. Reports keep the reporting registers. */
+export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
+  if (!p) return [];
+  const branchId = ctx?.branchId ?? null;
+  if (style === "business") {
+    const byKey = new Map(DESTINATIONS.map((x) => [x.key, x]));
+    return [...BUSINESS_WORK.flatMap((g) => {
+      const pages = g.keys.flatMap((key) => {
+        const x = byKey.get(key);
+        return x && x.area === "operations" && mayOpen(p, x.module, x) ? [pageItem(x)] : [];
+      });
+      const items = withCreates(pages, p, branchId);
+      return items.length ? [{ key: g.key, title: g.title, module: "business", icon: g.icon, sectionId: g.sectionId, note: g.note, items }] : [];
+    }), ...pluginOperations(p, branchId)];
+  }
+  const registers: MenuItem[] = [];
+  const groups = visibleAreaMenu(p, "operations").flatMap((g) => {
+    const keep = g.items.filter((i) => {
+      if (!REPORT_REGISTER.has(i.key)) return true;
+      registers.push(i);
+      return false;
+    });
+    return keep.length ? [{ ...g, items: keep }] : [];
+  });
+  const reports = groups.find((g) => g.key === "reports");
+  if (reports || registers.length) {
+    const items = [...(reports?.items ?? []), ...registers].sort((a, b) => REPORT_ORDER.indexOf(a.key) - REPORT_ORDER.indexOf(b.key));
+    if (reports) reports.items = items;
+    else groups.push({ key: "reports", title: "Reports", module: "reports", icon: MENU.find((g) => g.key === "reports")!.icon, sectionId: "insights", items });
+  }
+  return groups.map((g) => ({ ...g, items: withCreates(g.items, p, branchId) })).filter((g) => g.items.length > 0);
+}
+
+/** Master Dashboard menu: Party Masters and the group's shared masters. */
+export function masterMenu(p: PermissionsResponse | undefined): MenuGroup[] {
+  return visibleAreaMenu(p, "masters");
+}
+
+/** Admin Dashboard menu: organisation, users, roles, audit, backup and module control. */
+export function adminMenu(p: PermissionsResponse | undefined): MenuGroup[] {
+  return visibleAreaMenu(p, "admin");
+}
+
+/** The menu shown for a style and area. A style never adds a page the other style cannot open. */
+export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null, area: MenuArea = "operations"): MenuGroup[] {
+  if (area === "masters") return masterMenu(p);
+  if (area === "admin") return adminMenu(p);
+  return operationsMenu(style, p, ctx);
 }
 
 /** Search entries: every page and create entry point the user may use, once each, whatever the menu style. */
@@ -78,6 +188,12 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   if (!p) return [];
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
+  const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
+  if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
+    const { module: _m, business: _b, area: _a, place: _p, ...item } = masterHome;
+    void _m; void _b; void _a; void _p;
+    out.push({ item, hint: "Master Dashboard" });
+  }
   for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
   return out;
 }

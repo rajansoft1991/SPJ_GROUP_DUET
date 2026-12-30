@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -125,6 +126,7 @@ export function ReceiptPaper({ d, copy }: { d: SaleResponse; copy: number }) {
         </p>
       )}
       {s.customerGstin && <p>Buyer GSTIN {s.customerGstin}</p>}
+      {s.customerSnapshot && <PartySnapshot party={s.customerSnapshot} print />}
       <div className={dash} />
       <table className="w-full">
         <thead>

@@ -16,11 +16,6 @@ func TestF37MigrationGuard(t *testing.T) {
 	admin := testdb.URL(t, "TEST_DATABASE_URL")
 	ctx := context.Background()
 	latest := latestMigration(t)
-	all, err := MigrationVersions() // a gap in the numbers is allowed while another migration is unmerged
-	if err != nil {
-		t.Fatal(err)
-	}
-	count := len(all)
 
 	edited := openBaselineDB(t, ctx, admin, "f37edit")
 	if err := Migrate(edited.url); err != nil {
@@ -66,8 +61,12 @@ func TestF37MigrationGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Close()
-	if schema != latest || versions != count || checksums != count {
-		t.Fatalf("two runners: schema %d versions %d checksums %d, want %d", schema, versions, checksums, latest)
+	files, err := MigrationVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema != latest || versions != len(files) || checksums != len(files) {
+		t.Fatalf("two runners: schema %d versions %d checksums %d, want schema %d and %d files", schema, versions, checksums, latest, len(files))
 	}
 
 	resume := openBaselineDB(t, ctx, admin, "f37resume")

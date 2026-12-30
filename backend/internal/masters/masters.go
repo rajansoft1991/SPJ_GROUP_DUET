@@ -70,6 +70,7 @@ func (h *Handler) mount(r chi.Router, groupOnly bool) {
 		r.With(need(ResUnit)).Get("/units/{unitID}/history", h.unitHistory)
 		h.catalogueRoutes(r)
 		h.refRoutes(r)
+		h.taxRuleRoutes(r)
 		h.ledgerRoutes(r)
 		h.productRoutes(r, groupOnly)
 		if !groupOnly {

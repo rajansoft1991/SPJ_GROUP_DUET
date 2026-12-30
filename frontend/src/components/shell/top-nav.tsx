@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd, Separator } from "@/components/ui/display";
 import { Tooltip } from "@/components/ui/overlay";
+import { usePathname } from "next/navigation";
+import { hidesCompanyYearSwitch } from "@/lib/menu";
 import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { YearPicker } from "./year-picker";
@@ -17,7 +19,9 @@ import { MenuStyleSwitch } from "./menu-style";
 export function TopNav() {
   const { prefs, update } = usePreferences();
   const { setMobileNavOpen, setPaletteOpen } = useShell();
-  const { href } = useCompany();
+  const { href, companyId } = useCompany();
+  const pathname = usePathname();
+  const hideCompanyYear = hidesCompanyYearSwitch(pathname.replace(`/c/${companyId}/`, ""));
   const vertical = prefs.layout === "vertical";
   const collapsed = prefs.sidebarCollapsed;
 
@@ -47,8 +51,12 @@ export function TopNav() {
         )}
 
         <Separator vertical className="mx-1.5 hidden !h-6 lg:block" />
-        <ContextSelector />
-        <YearPicker />
+        {!hideCompanyYear && (
+          <>
+            <ContextSelector />
+            <YearPicker />
+          </>
+        )}
 
         <div className="flex-1" />
 

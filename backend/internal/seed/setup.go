@@ -18,6 +18,7 @@ import (
 	"spjerp/internal/codes"
 	"spjerp/internal/db"
 	"spjerp/internal/ledger"
+	"spjerp/internal/plugin"
 	"spjerp/internal/tax"
 )
 
@@ -130,6 +131,12 @@ func Setup(ctx context.Context, pool *pgxpool.Pool, in SetupInput) (SetupResult,
 				companyID, ids["type:"+t], i == 0); err != nil {
 				return err
 			}
+		}
+		if err := plugin.LockRegistry(ctx, tx); err != nil {
+			return err
+		}
+		if err := plugin.HoldNewCompanyOff(ctx, tx, companyID, nil); err != nil {
+			return err
 		}
 		if in.HeadOffice {
 			addr := map[string]string{"line1": "", "line2": "", "city": in.City, "state": in.State, "postalCode": ""}

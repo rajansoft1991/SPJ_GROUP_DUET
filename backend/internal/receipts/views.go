@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
 )
 
@@ -113,6 +114,7 @@ func (h *Handler) load(q *req, tx pgx.Tx, id uuid.UUID) (*receiptView, error) {
 	if err != nil {
 		return nil, err
 	}
+	v.Supplier = partysnap.View(v.Supplier, q.perms.Can(partysnap.Resource, authz.View))
 	rows, err := tx.Query(q.ctx, `
 		SELECT g.line_no, g.order_line_no, g.item_id, g.description, g.hsn_code, g.quantity::text, g.unit, g.rate::text, g.value::text,
 		       COALESCE(ol.quantity, 0)::numeric(18,3)::text,
@@ -510,7 +512,7 @@ func (h *Handler) source(w http.ResponseWriter, r *http.Request) {
 				Left: tax.FormatFixed(max(l.qty-l.received, 0), tax.ScaleQty), Rate: tax.Money(l.rate)})
 		}
 		out = map[string]any{"id": o.id, "number": o.number, "date": o.date.Format(tax.DateLayout), "branch": o.branchNm, "branchId": o.branch,
-			"supplier": o.supplier, "lines": lines, "today": tax.Today().Format(tax.DateLayout)}
+			"supplier": partysnap.View(o.supplier, q.perms.Can(partysnap.Resource, authz.View)), "lines": lines, "today": tax.Today().Format(tax.DateLayout)}
 		return nil
 	})
 	if err != nil {

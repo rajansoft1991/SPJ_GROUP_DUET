@@ -41,17 +41,23 @@ export function ChangedHead() {
 export function ChangedCell({
   by,
   at,
+  createdBy,
+  createdAt,
 }: {
   by?: string | null;
   at?: string | null;
+  createdBy?: string | null;
+  createdAt?: string | null;
 }) {
+  const name = by || createdBy;
+  const when = by ? at : createdAt;
   return (
     <TD className="text-[0.8125rem]">
-      {by ? (
+      {name ? (
         <>
-          <div>{by}</div>
+          <div>{name}</div>
           <div className="text-[0.75rem] text-muted-foreground">
-            {formatIST(at)}
+            {by ? formatIST(when) : `Created ${formatIST(when)}`}
           </div>
         </>
       ) : (

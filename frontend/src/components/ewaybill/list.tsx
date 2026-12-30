@@ -62,6 +62,7 @@ export function EWayBillsView() {
   return (
     <SalesPage
       resource="sales.invoice"
+      root="Reports"
       title="E-way bills"
       description="Invoices and stock transfers whose goods need an e-way bill before they move, and the e-way bill each one got."
     >

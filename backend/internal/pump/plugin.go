@@ -32,8 +32,8 @@ func init() {
 	if err != nil {
 		panic(err)
 	}
-	plugin.Register(plugin.Module{
-		Code: "pump", Name: "Fuel station", Version: Version, Migrations: sub, TablePrefix: "pump_",
+	plugin.RegisterModule(plugin.Module{
+		Code: "pump", Name: "Fuel station", Version: Version, Migrations: sub, TablePrefix: "pump_", Sort: 20,
 		Mount: func(pool *pgxpool.Pool, r chi.Router) { New(pool).Routes(r) },
 		Guard: offGuard, BranchGuard: branchGuard,
 	})

@@ -36,7 +36,7 @@ export type Bom = {
 export type BomLine = { lineNo: number; item: ItemRef; qty: string; note: string };
 
 export type BomCan = { create: boolean; edit: boolean; delete: boolean };
-export type BomsResponse = { boms: Bom[]; can: BomCan };
+export type BomsResponse = { boms: Bom[]; total: number; page: number; pageSize: number; can: BomCan };
 export type BomResponse = { bom: Bom; lines: BomLine[]; can: BomCan };
 
 export type OrderStatus = "draft" | "completed" | "cancelled";

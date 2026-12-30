@@ -264,39 +264,33 @@ func (h *Handler) install(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var current string
-		if err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1 FOR UPDATE`, code).Scan(&current); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1`, code).Scan(&current); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if current == "installed" {
 			return &httpx.Problem{Status: http.StatusConflict, Code: "installed", Message: "This module is already installed."}
 		}
-		applied, err := plugin.SchemaVersion(ctx, tx, code)
-		if err != nil {
-			return err
-		}
-		pkg, err := plugin.PackageVersion(m)
-		if err != nil {
-			return err
-		}
-		if applied > pkg {
-			return &httpx.Problem{Status: http.StatusConflict, Code: "newer_schema", Message: "The database holds a newer schema of this module than this build carries; deploy that version or later."}
-		}
-		status = "install_requested"
-		if applied == pkg && pkg > 0 {
-			status = "installed" // a compatible reinstall: the schema and every record are there
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO plugin_installs (code, version, status, requested_by, requested_at, installed_at)
-			VALUES ($1, $2, $3, $4, now(), CASE WHEN $3 = 'installed' THEN now() END)
-			ON CONFLICT (code) DO UPDATE SET version = $2, status = $3, requested_by = $4, requested_at = now(),
-			  installed_at = CASE WHEN $3 = 'installed' THEN now() ELSE plugin_installs.installed_at END, removed_at = NULL, removed_by = NULL`,
-			code, m.Version, status, p.UserID)
-		if err != nil {
-			return err
-		}
-		uid := p.UserID
-		return audit.Record(ctx, tx, audit.Entry{UserID: &uid, Action: "module.install", Entity: "business_module", EntityID: code,
-			Details: map[string]any{"version": m.Version, "status": status}})
+		return nil
 	})
+	if err == nil {
+		// Common's Install: one module lock with the company switches; a module with its own schema
+		// waits for the release step (install_requested), a compatible reinstall is installed at once,
+		// and every company stays off until an admin turns it on.
+		err = plugin.Install(ctx, h.pool, code, p.UserID)
+		if err != nil && err.Error() == "newer" {
+			err = &httpx.Problem{Status: http.StatusConflict, Code: "newer_schema", Message: "The database holds a newer schema of this module than this build carries; deploy that version or later."}
+		}
+	}
+	if err == nil {
+		err = db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `SELECT status FROM plugin_installs WHERE code = $1`, code).Scan(&status); err != nil {
+				return err
+			}
+			uid := p.UserID
+			return audit.Record(ctx, tx, audit.Entry{UserID: &uid, Action: "module.install", Entity: "business_module", EntityID: code,
+				Details: map[string]any{"version": m.Version, "status": status}})
+		})
+	}
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -344,10 +338,14 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err = db.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
+		// Common's module lock, shared with Install and the company and type switches.
+		if err := plugin.LockRegistry(ctx, tx); err != nil {
+			return err
+		}
 		if err := removeBlock(ctx, tx, code); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE plugin_installs SET status = 'removed', removed_by = $2, removed_at = now(), backup_ref = $3, backup_check_id = $4 WHERE code = $1`, code, p.UserID, name, check); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE plugin_installs SET status = 'removed', changed_by = $2, removed_by = $2, removed_at = now(), backup_ref = $3, backup_check_id = $4 WHERE code = $1`, code, p.UserID, name, check); err != nil {
 			return err
 		}
 		uid := p.UserID

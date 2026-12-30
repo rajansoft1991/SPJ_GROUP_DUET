@@ -147,11 +147,13 @@
   "internal/moduleadmin": "organisation",
   "internal/navigation": "identity",
   "internal/notes": "trade-documents",
+  "internal/plugin": "shared-libraries",
+  "internal/places": "masters",
+  "internal/taxref": "masters",
+  "internal/partysnap": "shared-libraries",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
-  "internal/places": "masters",
-  "internal/plugin": "shared-libraries",
   "internal/pos": "sales",
   "internal/pump": "inventory",
   "internal/purchase": "purchase",
@@ -236,6 +238,7 @@
   "note_lines": "trade-documents",
   "notes": "trade-documents",
   "number_series": "organisation",
+  "plugin_installs": "organisation",
   "order_lines": "trade-documents",
   "orders": "trade-documents",
   "password_history": "identity",
@@ -282,6 +285,8 @@
   "units_of_measure": "masters",
   "product_groups": "masters",
   "reference_entries": "masters",
+  "geography_imports": "masters",
+  "geography_import_rows": "masters",
   "product_sub_groups": "masters",
   "product_categories": "masters",
   "manufacturers": "masters",
@@ -305,6 +310,8 @@
   "party_gstins": "masters",
   "party_addresses": "masters",
   "party_contacts": "masters",
+  "party_aliases": "masters",
+  "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",
   "godowns": "masters",
@@ -347,7 +354,6 @@
   "pump_order_amendments": "inventory",
   "pump_reading_handovers": "inventory",
   "pump_cash_handovers": "inventory",
-  "plugin_installs": "organisation",
   "plugin_branches": "organisation",
   "yard_notes": "operations",
   "migration_history_archive": "platform",
@@ -370,6 +376,7 @@
   "app/c/[companyId]/admin/roles": "identity",
   "app/c/[companyId]/admin/users": "identity",
   "app/c/[companyId]/dashboard": "client-shell",
+  "app/c/[companyId]/operations": "client-shell",
   "app/c/[companyId]/finance": "accounting",
   "app/c/[companyId]/hr": "hr",
   "app/c/[companyId]/inventory": "inventory",
@@ -398,6 +405,8 @@
   "app/g/[groupId]/masters/product-sub-groups/page.tsx": "masters",
   "app/g/[groupId]/masters/products/page.tsx": "masters",
   "app/g/[groupId]/masters/ref/[key]/page.tsx": "masters",
+  "app/g/[groupId]/masters/geography-import/page.tsx": "masters",
+  "app/c/[companyId]/masters/geography-import/page.tsx": "masters",
   "app/g/[groupId]/masters/ledgers/page.tsx": "masters",
   "app/g/[groupId]/masters/units/page.tsx": "masters",
   "app/favicon.ico": "client-shell",
@@ -452,6 +461,8 @@
   "lib/ewaybill.ts": "tax-compliance",
   "lib/f21-decision-path.test.ts": "client-shell",
   "lib/f27-audit-time.test.ts": "client-shell",
+  "lib/fields.ts": "client-shell",
+  "lib/fields.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
@@ -461,7 +472,10 @@
   "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
+  "lib/geography-applied.ts": "masters",
+  "lib/geography-applied.test.ts": "masters",
   "lib/refcat.ts": "masters",
+  "lib/tax-rules.ts": "client-shell",
   "lib/menu.ts": "client-shell",
   "lib/navigation.test.ts": "client-shell",
   "lib/navigation.ts": "client-shell",
@@ -498,6 +512,26 @@
   "lib/modules-build.test.ts": "client-shell"
  },
  "calls": [
+  {
+   "from": "accounting",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "trade-documents",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "sales",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "purchase",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
   {
    "from": "accounting",
    "to": "identity",
@@ -710,6 +744,11 @@
   },
   {
    "from": "organisation",
+   "to": "ledger-engine",
+   "via": "recycle restore of a draft voucher checks the closed-year lock"
+  },
+  {
+   "from": "organisation",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
   },
@@ -875,6 +914,15 @@
   }
  ],
  "reads": [
+  {
+   "from": "masters",
+   "to": "accounting",
+   "via": "T40: a dated tax reference cannot change a closed year or a filed GST period",
+   "tables": [
+    "fiscal_closings",
+    "gst_filings"
+   ]
+  },
   {
    "from": "inventory",
    "to": "masters",
@@ -1073,6 +1121,14 @@
   },
   {
    "from": "hr",
+   "to": "masters",
+   "via": "employee form suggests active department and designation names from the group catalogues",
+   "tables": [
+    "reference_entries"
+   ]
+  },
+  {
+   "from": "hr",
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
@@ -1252,9 +1308,17 @@
   {
    "from": "masters",
    "to": "inventory",
-   "via": "units in use by items before a unit is closed",
+   "via": "units in use by items before a unit is closed; a used HSN cannot go to the recycle bin",
    "tables": [
     "items"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "hr",
+   "via": "a used department or designation cannot go to the recycle bin",
+   "tables": [
+    "employees"
    ]
   },
   {
@@ -1841,6 +1905,7 @@
    "to": "organisation",
    "via": "Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches",
    "tables": [
+    "companies",
     "modules",
     "plugin_branches",
     "plugin_installs"
@@ -1870,6 +1935,15 @@
    "tables": [
     "payments"
    ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "identity",
+   "via": "Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it)",
+   "tables": [
+    "actions",
+    "resources"
+   ]
   }
  ],
  "write_exceptions": [
@@ -1882,6 +1956,16 @@
    "package": "internal/seed",
    "table": "company_financial_years",
    "reason": "Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resources",
+   "reason": "Installing a business module adds its screens to the identity catalogue; identity still decides every right."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resource_actions",
+   "reason": "Installing a business module adds the actions of its screens; a module switch still grants none of them."
   },
   {
    "package": "internal/admin",
@@ -2215,11 +2299,6 @@
   },
   {
    "package": "internal/plugin",
-   "table": "plugin_installs",
-   "reason": "Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it."
-  },
-  {
-   "package": "internal/plugin",
    "table": "audit_log",
    "reason": "Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction"
   },
@@ -2312,6 +2391,21 @@
    "package": "cmd/petrodemo",
    "table": "users",
    "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "company_modules",
+   "reason": "Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "modules",
+   "reason": "Common #131: Install puts the business module's row in the module list"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "plugin_installs",
+   "reason": "Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema"
   }
  ],
  "dynamic_writers": [

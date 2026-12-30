@@ -152,6 +152,7 @@ flowchart TD
   end
   accounting --> identity
   accounting --> ledger_engine
+  accounting --> masters
   accounting --> platform
   accounting --> shared_libraries
   accounting --> tax_compliance
@@ -194,12 +195,14 @@ flowchart TD
   operations --> shared_libraries
   operations --> stock_engine
   organisation --> identity
+  organisation --> ledger_engine
   organisation --> platform
   organisation --> shared_libraries
   organisation --> stock_engine
   organisation --> tax_compliance
   purchase --> identity
   purchase --> ledger_engine
+  purchase --> masters
   purchase --> platform
   purchase --> shared_libraries
   purchase --> stock_engine
@@ -210,6 +213,7 @@ flowchart TD
   reports --> stock_engine
   sales --> identity
   sales --> ledger_engine
+  sales --> masters
   sales --> platform
   sales --> shared_libraries
   sales --> stock_engine
@@ -221,6 +225,7 @@ flowchart TD
   tax_compliance --> shared_libraries
   trade_documents --> identity
   trade_documents --> ledger_engine
+  trade_documents --> masters
   trade_documents --> platform
   trade_documents --> shared_libraries
   trade_documents --> stock_engine
@@ -233,7 +238,7 @@ flowchart TD
 
 - Go packages: none
 - Tables: none
-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/modules-build.test.ts`, `lib/modules-build.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/c/[companyId]/operations`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fields.test.ts`, `lib/fields.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/modules-build.test.ts`, `lib/modules-build.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/tax-rules.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
 
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
@@ -243,7 +248,7 @@ flowchart TD
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/pdfdoc`, `internal/plugin`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/partysnap`, `internal/pdfdoc`, `internal/plugin`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -261,9 +266,9 @@ flowchart TD
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
 
-- Go packages: `internal/masters`, `internal/places`
-- Tables: `company_ledger_scopes`, `cost_centres`, `godown_bins`, `godowns`, `group_ledgers`, `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `units_of_measure`
-- Frontend: `app/c/[companyId]/masters`, `app/g/[groupId]/masters/ledgers/page.tsx`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/masters.ts`, `lib/refcat.ts`
+- Go packages: `internal/masters`, `internal/places`, `internal/taxref`
+- Tables: `company_ledger_scopes`, `cost_centres`, `geography_import_rows`, `geography_imports`, `godown_bins`, `godowns`, `group_ledgers`, `identity_attachments`, `manufacturers`, `packing_sizes`, `parties`, `party_addresses`, `party_aliases`, `party_contacts`, `party_gstins`, `product_attribute_choices`, `product_attribute_values`, `product_attributes`, `product_categories`, `product_codes`, `product_groups`, `product_manufacturer_packs`, `product_manufacturers`, `product_sub_groups`, `product_units`, `products`, `reference_entries`, `tax_reference_rules`, `units_of_measure`
+- Frontend: `app/c/[companyId]/masters/geography-import/page.tsx`, `app/c/[companyId]/masters`, `app/g/[groupId]/masters/geography-import/page.tsx`, `app/g/[groupId]/masters/ledgers/page.tsx`, `app/g/[groupId]/masters/manufacturers/page.tsx`, `app/g/[groupId]/masters/packing-sizes/page.tsx`, `app/g/[groupId]/masters/page.tsx`, `app/g/[groupId]/masters/product-categories/page.tsx`, `app/g/[groupId]/masters/product-groups/page.tsx`, `app/g/[groupId]/masters/product-sub-groups/page.tsx`, `app/g/[groupId]/masters/products/page.tsx`, `app/g/[groupId]/masters/ref/[key]/page.tsx`, `app/g/[groupId]/masters/units/page.tsx`, `components/masters`, `components/places`, `lib/geography-applied.test.ts`, `lib/geography-applied.ts`, `lib/masters.ts`, `lib/refcat.ts`
 
 **Stock engine** (`stock-engine`, layer 3). Records stock moves, FIFO layers and costs for every module that moves stock.
 
@@ -341,6 +346,10 @@ flowchart TD
 
 | From | To | For |
 |---|---|---|
+| accounting | masters | T40: dated GST and TDS references resolved on the document's date |
+| trade-documents | masters | T40: dated GST and TDS references resolved on the document's date |
+| sales | masters | T40: dated GST and TDS references resolved on the document's date |
+| purchase | masters | T40: dated GST and TDS references resolved on the document's date |
 | accounting | identity | sign-in, permission and operational scope checks |
 | accounting | ledger-engine | journal posting |
 | accounting | platform | database, HTTP, configuration and audit helpers |
@@ -383,6 +392,7 @@ flowchart TD
 | operations | shared-libraries | money and GST maths, PDF and CSV helpers |
 | operations | stock-engine | release backfill and demo stock adjustments |
 | organisation | identity | sign-in, permission and operational scope checks |
+| organisation | ledger-engine | recycle restore of a draft voucher checks the closed-year lock |
 | organisation | platform | database, HTTP, configuration and audit helpers |
 | organisation | shared-libraries | money and GST maths, PDF and CSV helpers |
 | organisation | stock-engine | company costing method setting (stock.SetCostingMethod) |
@@ -421,6 +431,7 @@ flowchart TD
 
 | From | To | Tables | For |
 |---|---|---|---|
+| masters | accounting | fiscal_closings, gst_filings | T40: a dated tax reference cannot change a closed year or a filed GST period |
 | inventory | masters | godowns | Cursor #122: godown stock and godown transfer name the Duet godown masters |
 | stock-engine | masters | godowns | Cursor #122: a stock move placed in a godown checks the godown master |
 | masters | ledger-engine | accounts | Duet D2.6: the company account linked to a group ledger |
@@ -442,6 +453,7 @@ flowchart TD
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
 | accounting | trade-documents | note_lines, notes, orders | party balances, allocations and GST credit from source documents; posted orders in the Day Book |
 | hr | identity | users | user names on documents and audit views |
+| hr | masters | reference_entries | employee form suggests active department and designation names from the group catalogues |
 | hr | ledger-engine | journal_entries | journal and account balances |
 | hr | organisation | branches, companies | company, branch and business type context |
 | identity | organisation | branch_business_types, branches, business_categories, business_sub_categories, business_types, companies, company_business_types, company_groups, locations, modules | scope resolution: grants by group, category, sub-category, type, company and branch; branch locations for operational view 08 |
@@ -459,7 +471,8 @@ flowchart TD
 | ledger-engine | trade-documents | note_lines, notes | posting sources: reads the documents it turns into journals |
 | platform | identity | users | B05 F27: a security alert names the user an incident is about |
 | masters | identity | actions, resources, role_assignments, role_permissions, users | who may edit shared masters |
-| masters | inventory | items | units in use by items before a unit is closed |
+| masters | inventory | items | units in use by items before a unit is closed; a used HSN cannot go to the recycle bin |
+| masters | hr | employees | a used department or designation cannot go to the recycle bin |
 | masters | ledger-engine | journal_entries, journal_lines | PARTY-03: a party's posted balance per linked account, company by company, for users who may read that company's ledgers |
 | masters | organisation | branches, companies, company_groups | company, branch and business type context |
 | masters | platform | audit_log | audit history |
@@ -520,10 +533,11 @@ flowchart TD
 | inventory | accounting | payment_allocations, payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1) |
 | inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
 | inventory | purchase | purchase_bill_lines, purchase_bills | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line |
-| shared-libraries | organisation | modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
+| shared-libraries | organisation | companies, modules, plugin_branches, plugin_installs | Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches |
 | shared-libraries | platform | migration_checksums, migration_history_archive | Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum) |
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
+| shared-libraries | identity | actions, resources | Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it) |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -531,6 +545,8 @@ flowchart TD
 |---|---|---|---|
 | internal/masters | accounts | ledger-engine | Duet D2.6: opening a group ledger in a company links, or once makes, the company account that carries its postings (accounts.group_ledger_id), in the same transaction as the company's choice; the ledger engine keeps every posting rule. |
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
+| internal/plugin | resources | identity | Installing a business module adds its screens to the identity catalogue; identity still decides every right. |
+| internal/plugin | resource_actions | identity | Installing a business module adds the actions of its screens; a module switch still grants none of them. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |
 | internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
@@ -597,7 +613,6 @@ flowchart TD
 | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
 | internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
 | internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
-| internal/plugin | plugin_installs | organisation | Duet D3 (demo): the release step marks a plug-in business module installed once it has applied its own schema, in the step that applies it. |
 | internal/plugin | audit_log | platform | Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction |
 | internal/plugin | migration_checksums | platform | Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else) |
 | internal/plugin | migration_history_archive | platform | Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason |
@@ -617,6 +632,9 @@ flowchart TD
 | cmd/petrodemo | role_permissions | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
 | cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+| internal/plugin | company_modules | organisation | Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off |
+| internal/plugin | modules | organisation | Common #131: Install puts the business module's row in the module list |
+| internal/plugin | plugin_installs | organisation | Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema |
 
 ### Writes whose table is chosen at run time
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { tdsRule } from "@/lib/tax-rules";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -212,6 +213,7 @@ function PaymentForm({
   const badAlloc = Object.values(allocs).some((v) => amount(v) === null);
   const withTDS = kind === "payment" && tdsSection !== "";
   const section = options.tdsSections.find((t) => t.code === tdsSection);
+  const dated = tdsRule(options.taxRules, tdsSection, date);
   const ratePct = tdsRate.trim() === "" ? null : parseFixed(tdsRate, 2);
   const basePaise = tdsBase.trim() === "" ? totalPaise : amount(tdsBase);
   const suggested = ratePct !== null && basePaise !== null ? tdsOn(basePaise, ratePct) : null;
@@ -505,7 +507,7 @@ function PaymentForm({
               label="TDS"
               htmlFor="pv-tds-section"
               error={errors.tdsSection}
-              hint={section ? `${section.reference} of the Income-tax Act, 2025. Applies above ${section.threshold}.` : "Leave as none when no tax is deducted."}
+              hint={dated.problem ?? (section ? `${section.reference} of the Income-tax Act, 2025. Applies above ${dated.rule?.threshold || section.threshold}.${dated.rule ? ` Dated reference: ${dated.rule.rate}% from ${dated.rule.effectiveFrom} (${dated.rule.source}).` : ""}` : "Leave as none when no tax is deducted.")}
             >
               <Select
                 id="pv-tds-section"
@@ -514,7 +516,7 @@ function PaymentForm({
                 onChange={(e) => {
                   const code = e.target.value;
                   setTdsSection(code);
-                  setTdsRate(options.tdsSections.find((t) => t.code === code)?.rate ?? "");
+                  setTdsRate(tdsRule(options.taxRules, code, date).rule?.rate ?? options.tdsSections.find((t) => t.code === code)?.rate ?? "");
                   setTdsAmount("");
                 }}
               >
