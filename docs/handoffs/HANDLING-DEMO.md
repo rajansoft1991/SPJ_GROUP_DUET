@@ -1,5 +1,7 @@
 # Handling & Transporting (H&T): local demo handoff
 
+> **Scope (Rajan, 29 Dec 2026):** H&T stops at the warehouse's signed receipt. Warehouse custody, storage, dispatch and warehouse billing are the separate Warehouse (CNF) module (branch `duet-cnf`, its own draft PR); nothing here bills or moves goods held in a godown.
+
 Status: **local only**. Full business analysis and the second gap round: docs/handoffs/HANDLING-ANALYSIS.md. (branch `duet-handling`, from `duet-d3` at 713471c). Rajan, 28 Dec 2026: "apne local pe ... git par kucch bhi push nhi krenge even draft me bhi". Nothing here is pushed, merged or deployed. Synthetic data only.
 
 ## 1. What the business does (Rajan's words, 28 Dec)

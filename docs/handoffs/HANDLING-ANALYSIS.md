@@ -2,6 +2,8 @@
 
 Local only (branch `duet-handling`). Written 28 Dec 2026 on Rajan's ask: "pahle is business ka pura analysis krein uske bad apne bnaye gye project ka deep analysis kijiye aur bache huye gaps fir se gap fix kijiye". What Rajan said is marked as his; everything else is Duet's reading of how a rake handling and transport business runs in India, to be confirmed by him.
 
+> **Scope today (Rajan, 29 Dec 2026; checked 30 Dec):** H&T ends when the local warehouse or godown signs its receipt for a truck. Custody, storage, godown deliveries and dispatch, custody moves (shifts, shortages, excesses), custody shortage claims, the custody statement, storage bills and warehouse loading or warehouse-to-party transport bills belong to the separate **Warehouse (CNF)** module, not H&T. Sections 1 to 12 below are the history of the review as it was written before that split; where they describe those warehouse steps, read them as moved (section 13 lists each one). H&T keeps the rake, unloading, gangs, trucks, transport to the party or to the warehouse, the signed warehouse receipt, transit shortage claims, railway costs (demurrage, wharfage), vendor, gang and truck bills, weekly gang settlement, own-truck trip costs and Rake Profit.
+
 ## 1. The business, step by step
 
 | # | Step | What happens | Records and money |
@@ -17,10 +19,10 @@ Local only (branch `duet-handling`). Written 28 Dec 2026 on Rajan's ask: "pahle 
 | 9 | Gang wages | Gangs are paid at the Labour Charges rates (Rajan). Sardars often take advances. | Wage bill to the gang's ledger; advances on account. |
 | 10 | Other rake costs | Loader/JCB hire, tarpaulins, sweeping, watch and ward, stitching thread. | Bills to those parties. |
 | 11 | Railway charges | Demurrage and wharfage paid to the railway; no bill to the vendor (Rajan). | Bill to the railway ledger with circular and receipt no. |
-| 12 | Custody | Goods in our warehouse/godown are the vendor's; we only hold them (Rajan). Deliveries go out only on the vendor's DO. Stock statements go to the vendor; damage or loss in our custody is our liability. | Stock by vendor, goods, godown; DO-wise deliveries; storage days. |
+| 12 | Custody (now Warehouse CNF, see section 13) | Goods in our warehouse/godown are the vendor's; we only hold them (Rajan). Deliveries go out only on the vendor's DO. Stock statements go to the vendor; damage or loss in our custody is our liability. | Stock by vendor, goods, godown; DO-wise deliveries; storage days. |
 | 13 | Vendor billing | Handling (Direct/Indirect), transport and extra services (bag stitching, re-bagging, tarpaulin, sweeping, weighment) at contract rates; storage for goods held in custody. GST 18% on handling; transport either GST charged or GTA under RCM at 5% (Rajan). The vendor deducts TDS 194C when paying us. | Sales invoices; receipts with TDS in Finance. |
 | 14 | Payments | Every bill posts to the party's ledger; paying it settles the ledger (Rajan: "jab payment krte hai tab uska payment se ledger adjust hota hai"). | Finance > Payments (Common), TDS 194C there. |
-| 15 | MIS | Rake profit (billed less gang, truck, railway and other costs), vendor-wise and place-wise; gang output; truck trips; custody statement; turnaround. | Reports. |
+| 15 | MIS (custody statement now Warehouse CNF) | Rake profit (billed less gang, truck, railway and other costs), vendor-wise and place-wise; gang output; truck trips; custody statement; turnaround. | Reports. |
 
 ## 2. The demo against the business (after commit 338a24b)
 
@@ -36,7 +38,7 @@ Local only (branch `duet-handling`). Written 28 Dec 2026 on Rajan's ask: "pahle 
 | 9 Gang wages | Wage bill per gang per rake at close; advances by Finance payment on account. | None. |
 | 10 Other rake costs | No. | G6: other rake expenses (loader, tarpaulin, sweeping and the like) as bills to any party. |
 | 11 Railway | Built. | None. |
-| 12 Custody | Platform and godown balances, deliveries on the vendor's DO, over-delivery refused. | G7: storage charges for goods held (a tonne a day or a month, per contract), billed to the vendor for a period. |
+| 12 Custody (now Warehouse CNF) | Platform and godown balances, deliveries on the vendor's DO, over-delivery refused. | G7: storage charges for goods held (a tonne a day or a month, per contract), billed to the vendor for a period. |
 | 13 Vendor billing | Handling and transport by contract basis, IGST/CGST+SGST, RCM transport bill. | G8: extra services (kind "other") entered on the rake and billed. |
 | Mistakes | Rake can be cancelled only while empty. | G9: reopen a closed rake not yet billed: its unpaid gang, truck and other bills are reversed and remade at the next close. |
 | 15 MIS | Register, vendor billing, gangs, turnaround, vehicles, railway, vouchers. | G10: rake profit report. G11: custody statement for a vendor (opening, in, out, closing by goods and godown). |
@@ -53,11 +55,11 @@ All eleven gaps G1 to G11 are built, tested in `TestHandlingRake` and played in 
 - G4 receipt of each truck at its destination (date, MT, bags, note) from the signed challan; custody, storage and the custody statement count what was received; a rake cannot close until every truck into custody and every hired truck has its receipt; shortage in transit on the rake and register.
 - G5 a hired truck paid a tonne or a bag is paid on what arrived (the bill line notes the shortage).
 - G6 other costs of a rake (loader, tarpaulin and the like) as purchase bills to any party; railway charges and other costs can be cancelled (reversed on the cancel date).
-- G7 storage bills: tonne-days held in the branch's warehouses and godowns for a period at the contract's storage rate (a tonne a day, or a tonne a month of 30 days), a GST sales invoice; one vendor's periods never overlap; Common cannot cancel that invoice.
+- G7 (moved to Warehouse CNF) storage bills: tonne-days held in the branch's warehouses and godowns for a period at the contract's storage rate (a tonne a day, or a tonne a month of 30 days), a GST sales invoice; one vendor's periods never overlap; Common cannot cancel that invoice.
 - G8 other services (kind "other", billed a unit, tonne, bag or trip) entered on the rake and billed with it.
 - G9 reopen a closed, unbilled rake: its gang and truck bills are reversed and made again at the next close; a paid bill stops it.
 - G10 Rake profit report (billed before GST less gangs, truck hire, railway, other costs).
-- G11 Custody statement (opening, received, delivered, closing by vendor, godown and goods).
+- G11 (moved to Warehouse CNF) Custody statement (opening, received, delivered, closing by vendor, godown and goods).
 
 Duet defaults here (change on Rajan's word): a storage month is 30 days; storage has no free days; transit shortage is not billed or claimed; vendor transport is billed on the loaded quantity.
 
@@ -136,7 +138,7 @@ Common dependency: receipts in Finance have no TDS field, so TDS the vendor dedu
 
 Duet defaults in this review: the GST mode list on transporters; the 194C rates and limits as the guide uses them; "Bill by" counted from closing.
 
-## 9. Eighth review (29 Dec): closing custody and the godown
+## 9. Eighth review (29 Dec): closing custody and the godown (custody parts now Warehouse CNF)
 
 | # | Gap | Fix |
 | --- | --- | --- |
