@@ -94,6 +94,21 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if len(list) == 0 {
 			return problem(http.StatusConflict, "no_nozzle", "Set up the branch's nozzles and tanks first.")
 		}
+		morning := map[uuid.UUID]*int64{}
+		mrows, err := tx.Query(q.ctx, `SELECT nozzle_id, (opening * 1000)::bigint FROM pump_day_meters WHERE day_id = $1`, day)
+		if err != nil {
+			return err
+		}
+		for mrows.Next() {
+			var id uuid.UUID
+			var v int64
+			if err := mrows.Scan(&id, &v); err != nil {
+				mrows.Close()
+				return err
+			}
+			morning[id] = &v
+		}
+		mrows.Close()
 		// The float stays in the drawer from shift to shift: with none given, the shift opens with the
 		// last closed shift's opening cash.
 		if strings.TrimSpace(string(in.OpeningCash)) == "" {
@@ -126,6 +141,8 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 				opening = v
 			case in.Openings[n.id.String()] != "":
 				opening = qty(in.Openings[n.id.String()], f, "openings."+n.id.String())
+			case morning[n.id] != nil:
+				opening = *morning[n.id] // the day's morning Meter Reading of a nozzle never read before
 			default:
 				f["openings."+n.id.String()] = fmt.Sprintf("Give the first meter reading of nozzle %s.", n.code)
 			}
@@ -1666,10 +1683,8 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		f["tankId"] = "Choose a tank."
 	}
-	byChart := strings.TrimSpace(string(in.DipMM)) != ""
-	var measured int64
-	if !byChart {
-		measured = qty(in.Measured, f, "measured")
+	if strings.TrimSpace(string(in.DipMM)) == "" {
+		qty(in.Measured, f, "measured")
 	}
 	if in.MeasuredAt.IsZero() || in.MeasuredAt.After(time.Now()) {
 		f["measuredAt"] = "Give when the dip was taken, not later than now."
@@ -1679,14 +1694,48 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
-	var out struct {
-		ID       uuid.UUID `json:"id"`
-		Measured string    `json:"measured"`
-		Book     string    `json:"book"`
-		Status   string    `json:"status"`
-		Diff     string    `json:"difference"`
-	}
+	var out dipResult
 	err = h.tx(q, ResDip, authz.Create, func(tx pgx.Tx) error {
+		var err error
+		out, err = newDip(q, tx, tank, in.MeasuredAt, in.Measured, in.DipMM, in.WaterMM, in.Reference)
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out)
+}
+
+type dipResult struct {
+	ID       uuid.UUID `json:"id"`
+	Measured string    `json:"measured"`
+	Book     string    `json:"book"`
+	Status   string    `json:"status"`
+	Diff     string    `json:"difference"`
+}
+
+// newDip records a dip of a tank at a time against the book: litres given, or a rod reading in
+// millimetres turned into litres by the tank's chart; it waits for a second person when it differs.
+func newDip(q *req, tx pgx.Tx, tank uuid.UUID, at time.Time, measuredIn, dipMM, waterMM tax.Dec, reference string) (dipResult, error) {
+	var out dipResult
+	in := struct {
+		MeasuredAt time.Time
+		Measured   tax.Dec
+		DipMM      tax.Dec
+		WaterMM    tax.Dec
+		Reference  string
+	}{at, measuredIn, dipMM, waterMM, reference}
+	byChart := strings.TrimSpace(string(in.DipMM)) != ""
+	var measured int64
+	if !byChart {
+		f := fieldErrors{}
+		measured = qty(in.Measured, f, "measured")
+		if len(f) > 0 {
+			return out, f
+		}
+	}
+	err := func() error {
 		var branch uuid.UUID
 		var capacity string
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, capacity::text FROM pump_tanks WHERE id = $1 AND is_active`, tank).Scan(&branch, &capacity); err != nil {
@@ -1773,12 +1822,8 @@ func (h *Handler) recordDip(w http.ResponseWriter, r *http.Request) {
 		out.Measured, out.Book, out.Status, out.Diff = tax.FormatFixed(measured, tax.ScaleQty), tax.FormatFixed(book, tax.ScaleQty), status, signed(measured-book)
 		q.audit(tx, "dip_recorded", "pump_tank", tank.String(), map[string]any{"measured": tax.FormatFixed(measured, tax.ScaleQty), "book": out.Book, "status": status})
 		return nil
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusCreated, out)
+	}()
+	return out, err
 }
 
 func signed(v int64) string {

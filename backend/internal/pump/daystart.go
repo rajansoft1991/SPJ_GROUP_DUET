@@ -22,7 +22,6 @@ import (
 // (1 to 5) and each product's rate as it stood at the start. It may run overnight: 06:00 on the EOD
 // date to 05:59 the next date. The reference number is the system's and never changes.
 
-
 // dayHeader is what Day Start asks for.
 type dayHeader struct {
 	BranchID  string             `json:"branchId"`

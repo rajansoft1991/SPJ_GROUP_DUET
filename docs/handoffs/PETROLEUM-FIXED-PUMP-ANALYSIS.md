@@ -51,8 +51,12 @@ Columns: Had = in #126 before this work; Build = what this work adds. Status is 
 
 Built parts never post these until he answers; the screens record them and the reconciliation shows them.
 
-1. **Net Loading.** When a customer loads money onto a fleet card at the pump, where does the money go
-   (to the oil company, or held for the customer)? Which account takes it?
+1. **Net Loading.** Answered by Rajan (30 Dec): it is a fleet card sale at the nozzle on the oil
+   company's behalf, not money loaded on a card. The customer pays nothing; the oil company credits the
+   amount in the next day's ledger less 0.10% TDS. Duet's choice (Rajan left the account to Duet): the
+   sale lands in the fleet card clearing account (a receivable from the oil company, the account the
+   fleet tender already uses); when the oil company credits it, the settlement records the 0.10% TDS
+   as TDS receivable and clears the rest.
 2. **Own Party.** Fuel taken on own-party cards: a credit sale to the own party (another company of the
    group), or the company's own consumption (an expense)?
 3. **Fleet Reconcile (Apna Card Reconcile).** What is reconciled against what: the oil company's fleet

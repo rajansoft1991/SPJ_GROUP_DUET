@@ -144,3 +144,218 @@ export function DayStartView() {
     </div>
   );
 }
+
+/** The day a Daily Update screen works on: the branch's open day first, then the latest. */
+function useDayPick(branch: string, enabled: boolean) {
+  const days = usePump<{ days: DayRow[] }>(`days?branch=${branch}`, enabled && !!branch);
+  const [picked, setPicked] = useState("");
+  const list = days.data?.days ?? [];
+  const id = picked && list.some((d) => d.id === picked) ? picked : (list.find((d) => d.status === "open") ?? list[0])?.id ?? "";
+  const day = list.find((d) => d.id === id);
+  const picker = (
+    <Field label="Day" htmlFor="dp-day">
+      <Select id="dp-day" value={id} onChange={(e) => setPicked(e.target.value)}>
+        {list.length === 0 && <option value="">No day yet: start one on Day Start</option>}
+        {list.map((d) => <option key={d.id} value={d.id}>{dmy(d.day)}{d.eodNo ? ` · EOD ${d.eodNo}` : ""} · {d.status === "open" ? "Open" : "Closed"}</option>)}
+      </Select>
+    </Field>
+  );
+  return { day, picker, loading: days.isLoading };
+}
+
+type TankPos = { tankId: string; code: string; name: string; item: string; capacity: string; hasChart: boolean; atgTemp: string | null; atgHeight: string | null; atgStock: string | null;
+  atgWater: string | null; dipCm: string | null; manualStock: string | null; density: string | null; book: string | null; dipStatus: string | null; enteredBy: string | null };
+type TankLine = { tankId: string; atgTemp: string; atgHeight: string; atgStock: string; atgWater: string; dipCm: string; manualStock: string; density: string };
+
+const num = (s?: string | null) => (s == null || s === "" ? NaN : Number(s));
+const fmt3 = (n: number) => (Number.isFinite(n) ? n.toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "");
+
+/** Daily Update A2: the morning position of every active tank. */
+export function TankPositionView() {
+  const { company, branchId, perms } = useCompany();
+  const allowed = useAllowed("pump.day");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const { day, picker } = useDayPick(branch, allowed);
+  const q = usePump<{ tanks: TankPos[] }>(`days/${day?.id}/tanks`, allowed && !!day);
+  const { call, refresh } = usePumpCall();
+  const [lines, setLines] = useState<Record<string, TankLine>>({});
+  const save = useMutation({
+    mutationFn: (body: TankLine[]) => call(`days/${day?.id}/tanks`, "PUT", { lines: body }),
+    onSuccess: () => { toast.success("Tank position saved."); setLines({}); refresh(); },
+  });
+  if (!allowed) return <NoAccess />;
+  const fe = fieldErrors(save.error);
+  const edit = day?.status === "open" && can(perms, "pump.dip", "CREATE");
+  const rows = q.data?.tanks ?? [];
+  const line = (t: TankPos): TankLine => lines[t.tankId] ?? { tankId: t.tankId, atgTemp: t.atgTemp ?? "", atgHeight: t.atgHeight ?? "", atgStock: t.atgStock ?? "", atgWater: t.atgWater ?? "",
+    dipCm: t.dipCm ?? "", manualStock: t.manualStock ?? "", density: t.density ?? "" };
+  const set = (t: TankPos, p: Partial<TankLine>) => setLines({ ...lines, [t.tankId]: { ...line(t), ...p } });
+  const totals = new Map<string, { atg: number; manual: number }>();
+  rows.forEach((t) => { const l = line(t); const x = totals.get(t.item) ?? { atg: 0, manual: 0 }; x.atg += num(l.atgStock) || 0; x.manual += num(l.manualStock) || 0; totals.set(t.item, x); });
+  const fields: [keyof TankLine, string, string][] = [["atgTemp", "ATG Temp (°C)", "decimal"], ["atgHeight", "ATG Height (mm)", "decimal"], ["atgStock", "ATG Stock (Ltr)", "decimal"],
+    ["dipCm", "Manual Dip (cm)", "decimal"], ["manualStock", "Manual Stock (Ltr)", "decimal"], ["atgWater", "ATG Water Level (mm)", "decimal"], ["density", "Morning Density (kg/m³)", "decimal"]];
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Tank Position" description="Daily Update: each tank's morning ATG reading, manual dip and density. The manual stock is the tank's dip: it is checked against the book, and a difference waits for a second person on Tank dips." />
+      <div className="flex flex-wrap items-end gap-3"><BranchPick value={branch} onChange={setBranch} />{picker}</div>
+      {day && (
+        <Loaded query={q}>
+          {() => (
+            <Card className="space-y-3 overflow-x-auto p-3" data-tank-position>
+              {save.error && formError(save.error, Object.keys(fe)) && <Alert tone="error" title="Not saved">{formError(save.error, Object.keys(fe))}</Alert>}
+              <table className="w-full text-sm">
+                <thead><tr className="text-left">{["Tank Position No", "Tank Product", "Capacity (Ltr)", ...fields.map((f) => f[1]), "ATG − Manual (Ltr)", "Book (Ltr)", "Dip check"].map((h) => <th key={h} className="whitespace-nowrap p-1 font-medium">{h}</th>)}</tr></thead>
+                <tbody>
+                  {rows.map((t, i) => {
+                    const l = line(t);
+                    const diff = num(l.atgStock) - num(l.manualStock);
+                    return (
+                      <tr key={t.tankId} className="border-t" data-tank={t.code}>
+                        <td className="p-1 whitespace-nowrap">{t.code} · {t.name}</td>
+                        <td className="p-1">{t.item}</td>
+                        <td className="p-1 text-right tabular-nums">{fmt3(num(t.capacity))}</td>
+                        {fields.map(([k, label, mode]) => (
+                          <td key={k} className="p-1">
+                            <Input aria-label={`${label} of ${t.code}`} inputMode={mode as "decimal"} className="w-28" disabled={!edit || (k === "manualStock" && t.hasChart && l.dipCm !== "")}
+                              value={l[k]} onChange={(e) => set(t, { [k]: e.target.value } as Partial<TankLine>)} />
+                            {fe[`lines.${i}.${k}`] && <p className="mt-1 text-xs text-destructive">{fe[`lines.${i}.${k}`]}</p>}
+                          </td>
+                        ))}
+                        <td className={`p-1 text-right tabular-nums ${Math.abs(diff) > 0 ? "text-amber-600" : ""}`}>{fmt3(diff)}</td>
+                        <td className="p-1 text-right tabular-nums">{fmt3(num(t.book))}</td>
+                        <td className="p-1">{t.dipStatus ? <Badge tone={t.dipStatus === "pending" ? "warning" : t.dipStatus === "rejected" ? "danger" : "success"}>{t.dipStatus}</Badge> : ""}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  {Array.from(totals.entries()).map(([item, x]) => (
+                    <tr key={item} className="border-t font-medium"><td className="p-1" colSpan={2}>{item} total</td><td /><td /><td /><td className="p-1 text-right tabular-nums">{fmt3(x.atg)}</td><td /><td className="p-1 text-right tabular-nums">{fmt3(x.manual)}</td><td /><td /><td className="p-1 text-right tabular-nums">{fmt3(x.atg - x.manual)}</td><td /><td /></tr>
+                  ))}
+                </tfoot>
+              </table>
+              <p className="text-xs text-muted-foreground">With a calibration chart the manual stock comes from the dip (cm). Without one, type the manual stock. Negative readings and stock above capacity are refused.</p>
+              {edit && <Button loading={save.isPending} onClick={() => save.mutate(rows.map(line))}>Save tank position</Button>}
+            </Card>
+          )}
+        </Loaded>
+      )}
+    </div>
+  );
+}
+
+type MeterRow = { nozzleId: string; nozzle: string; dispenser: string | null; item: string; lastClosing: string | null; opening: string | null };
+
+/** Daily Update A3: the morning opening of every nozzle, by dispenser. */
+export function MeterReadingView() {
+  const { company, branchId, perms } = useCompany();
+  const allowed = useAllowed("pump.day");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const { day, picker } = useDayPick(branch, allowed);
+  const q = usePump<{ meters: MeterRow[] }>(`days/${day?.id}/meters`, allowed && !!day);
+  const { call, refresh } = usePumpCall();
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: (lines: { nozzleId: string; opening: string }[]) => call(`days/${day?.id}/meters`, "PUT", { lines }),
+    onSuccess: () => { toast.success("Meter reading saved."); setVals({}); refresh(); },
+  });
+  if (!allowed) return <NoAccess />;
+  const fe = fieldErrors(save.error);
+  const started = (day?.shifts.length ?? 0) > 0;
+  const edit = day?.status === "open" && !started && can(perms, "pump.shift", "CREATE");
+  const rows = q.data?.meters ?? [];
+  const val = (m: MeterRow) => vals[m.nozzleId] ?? m.opening ?? m.lastClosing ?? "";
+  const groups = Array.from(new Map(rows.map((m) => [m.dispenser ?? "No dispenser", rows.filter((x) => (x.dispenser ?? "No dispenser") === (m.dispenser ?? "No dispenser"))])).entries());
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Meter Reading" description="Daily Update: the morning opening of each nozzle, grouped by dispenser. It starts from the last closing; a different reading is a meter change, recorded with its reason on the shift." />
+      <div className="flex flex-wrap items-end gap-3"><BranchPick value={branch} onChange={setBranch} />{picker}</div>
+      {started && <Alert tone="info" title="The first shift has opened">Its readings are on the shift now; this screen shows the morning readings as they were.</Alert>}
+      {day && (
+        <Loaded query={q}>
+          {() => (
+            <Card className="space-y-3 p-3" data-meter-reading>
+              {save.error && formError(save.error, Object.keys(fe)) && <Alert tone="error" title="Not saved">{formError(save.error, Object.keys(fe))}</Alert>}
+              {groups.map(([disp, list]) => (
+                <div key={disp} className="space-y-1">
+                  <h3 className="font-medium">Dispenser {disp}</h3>
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left"><th className="p-1 font-medium">Nozzle Sr. No.</th><th className="p-1 font-medium">Product</th><th className="p-1 font-medium">Last closing</th><th className="p-1 font-medium">Opening Meter Reading</th></tr></thead>
+                    <tbody>
+                      {list.map((m) => {
+                        const i = rows.indexOf(m);
+                        return (
+                          <tr key={m.nozzleId} className="border-t" data-nozzle={m.nozzle}>
+                            <td className="p-1">{disp} – {m.nozzle}</td>
+                            <td className="p-1">{m.item}</td>
+                            <td className="p-1 tabular-nums">{m.lastClosing ?? "Never read"}</td>
+                            <td className="p-1">
+                              <Input aria-label={`Opening of ${m.nozzle}`} inputMode="decimal" className="w-36" disabled={!edit} value={val(m)} onChange={(e) => setVals({ ...vals, [m.nozzleId]: e.target.value })} />
+                              {fe[`lines.${i}.opening`] && <p className="mt-1 text-xs text-destructive">{fe[`lines.${i}.opening`]}</p>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ))}
+              {edit && <Button loading={save.isPending} onClick={() => save.mutate(rows.map((m) => ({ nozzleId: m.nozzleId, opening: val(m) })))}>Save meter reading</Button>}
+            </Card>
+          )}
+        </Loaded>
+      )}
+    </div>
+  );
+}
+
+type MIS = { roCode: string; roName: string; day: string; eodNo: number | null; products: { item: string; previousDaySale: string; openingStock: string | null; rate: string | null }[]; narration: string | null; remark: string | null };
+
+/** Daily Update A4: the daily MIS, read from the vouchers. */
+export function DailyMisView() {
+  const { company, branchId, perms } = useCompany();
+  const allowed = useAllowed("pump.day");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const { day, picker } = useDayPick(branch, allowed);
+  const q = usePump<MIS>(`days/${day?.id}/mis`, allowed && !!day);
+  const { call, refresh } = usePumpCall();
+  const [text, setText] = useState<{ narration: string; remark: string } | null>(null);
+  const save = useMutation({
+    mutationFn: (b: { narration: string; remark: string }) => call(`days/${day?.id}/mis`, "PUT", b),
+    onSuccess: () => { toast.success("MIS saved."); setText(null); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!allowed) return <NoAccess />;
+  const edit = can(perms, "pump.day", "EDIT");
+  return (
+    <div className="space-y-4">
+      <PageHeader title="MIS Report" description="Daily Update: the RO's previous day sale, today's opening stock and today's rates, read from the vouchers, with the day's narration and remark."
+        actions={day ? <Button variant="outline" onClick={() => window.print()}>Print / PDF</Button> : undefined} />
+      <div className="flex flex-wrap items-end gap-3"><BranchPick value={branch} onChange={setBranch} />{picker}</div>
+      {day && (
+        <Loaded query={q}>
+          {(m) => {
+            const t = text ?? { narration: m.narration ?? "", remark: m.remark ?? "" };
+            const rows: [string, (p: MIS["products"][number]) => string][] = [["Previous Day Sale (Ltr)", (p) => p.previousDaySale], ["Today's Opening Stock (Ltr)", (p) => p.openingStock ?? "Not recorded"], ["Today's Sale Rate (₹/Ltr)", (p) => p.rate ?? ""]];
+            return (
+              <Card className="space-y-3 p-4" data-daily-mis>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <div><span className="text-muted-foreground">RO Code &amp; Location: </span>{m.roCode}</div>
+                  <div><span className="text-muted-foreground">RO Name: </span>{m.roName}</div>
+                  <div><span className="text-muted-foreground">EOD: </span>{dmy(m.day)}{m.eodNo ? ` (No. ${m.eodNo})` : ""}</div>
+                </div>
+                <table className="w-full text-sm">
+                  <thead><tr className="text-left"><th className="p-1 font-medium" />{m.products.map((p) => <th key={p.item} className="p-1 text-right font-medium">{p.item}</th>)}</tr></thead>
+                  <tbody>{rows.map(([label, f]) => <tr key={label} className="border-t"><td className="p-1">{label}</td>{m.products.map((p) => <td key={p.item} className="p-1 text-right tabular-nums">{f(p)}</td>)}</tr>)}</tbody>
+                </table>
+                <Field label="Narration" htmlFor="mis-n"><Input id="mis-n" value={t.narration} disabled={!edit} onChange={(e) => setText({ ...t, narration: e.target.value })} /></Field>
+                <Field label="Any Other Remark" htmlFor="mis-r"><Input id="mis-r" value={t.remark} disabled={!edit} onChange={(e) => setText({ ...t, remark: e.target.value })} /></Field>
+                {edit && <Button loading={save.isPending} onClick={() => save.mutate(t)}>Save</Button>}
+              </Card>
+            );
+          }}
+        </Loaded>
+      )}
+    </div>
+  );
+}

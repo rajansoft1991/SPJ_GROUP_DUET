@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-706 routes are registered under /api/v1; 21 are in the contract. 39 frontend call sites name a path whose module could not be worked out and are not checked.
+715 routes are registered under /api/v1; 21 are in the contract. 44 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 77 | 0 | 40 |
+| c/pump | 86 | 0 | 43 |
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -447,9 +447,17 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/pump/customer-vehicles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
+| GET | `/c/{companyID}/pump/days/new` | mfa-ready | company | yes | not yet | components/pump/daily.tsx |
+| PUT | `/c/{companyID}/pump/days/{dayID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/pump/daily.tsx |
 | POST | `/c/{companyID}/pump/days/{dayID}/close` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/pump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/pump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/days/{dayID}/shifts` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/summary` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/days/{dayID}/tanks` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/pump/days/{dayID}/tanks` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/vouchers` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/densities` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/densities` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
@@ -499,6 +507,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/shifts/{shiftID}/close` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/shifts/{shiftID}/reverse` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/shifts/{shiftID}/trip` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/staff` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | POST | `/c/{companyID}/pump/tanks` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/pump.tsx |
 | GET | `/c/{companyID}/pump/tanks/{tankID}/chart` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/pump/tanks/{tankID}/chart` | mfa-ready | company | yes | not yet | none found |

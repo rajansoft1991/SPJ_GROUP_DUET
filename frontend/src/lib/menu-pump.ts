@@ -28,6 +28,9 @@ type Page = Omit<MenuItem, "scope" | "create">;
 /** Every Petroleum page once: [Business menu section, work group or none for a master, page]. */
 export const PUMP_DESTINATIONS: [BusinessSection, PumpWork | null, Page][] = [
   ["vouchers", "daily", { key: "pump.day-start", title: "Day Start", path: "pump/day-start", resource: "pump.day", icon: CalendarClock, description: "Start the operating day: EOD number, manager in charge, hours, shifts and rates; Past Days Records." }],
+  ["vouchers", "daily", { key: "pump.tank-position", title: "Tank Position", path: "pump/tank-position", resource: "pump.day", icon: Gauge, description: "Each tank's morning ATG reading, manual dip, stock and density." }],
+  ["vouchers", "daily", { key: "pump.meter-reading", title: "Meter Reading", path: "pump/meter-reading", resource: "pump.day", icon: Gauge, description: "The morning opening of each nozzle, by dispenser." }],
+  ["reports", "daily", { key: "pump.daily-mis", title: "MIS Report", path: "pump/daily-mis", resource: "pump.day", icon: BookOpenCheck, description: "Previous day sale, today's opening stock and rates of the RO." }],
   ["vouchers", "fixed", { key: "pump.days", title: "Pump days and shifts", path: "pump/days", resource: "pump.day", icon: Fuel, description: "Open the day and its shifts, enter meter readings, bills, tenders and credit slips." }],
   ["vouchers", "closing", { key: "pump.closing", title: "Shift and day closing", path: "pump/closing", resource: "pump.day", icon: ClipboardCheck, description: "Close shifts and the day, accept cash handed over and see the vouchers each posted." }],
   ["vouchers", "dip", { key: "pump.dips", title: "Tank dips", path: "pump/dips", resource: "pump.dip", icon: Gauge, description: "Tank dips against the book, checked by a second person; density and tanker receipts." }],

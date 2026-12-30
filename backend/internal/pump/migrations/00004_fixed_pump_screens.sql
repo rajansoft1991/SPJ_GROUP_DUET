@@ -48,7 +48,60 @@ ALTER TABLE pump_shifts
   ADD CONSTRAINT pump_shifts_window CHECK (end_at IS NULL OR (start_at IS NOT NULL AND end_at > start_at));
 CREATE UNIQUE INDEX pump_shifts_ref_no ON pump_shifts (company_id, ref_no) WHERE ref_no IS NOT NULL;
 
+-- Tank Position (Daily Update A2): each active tank's morning position on the day: the automatic tank
+-- gauge's (ATG) temperature, height (mm), stock (L) and water level (mm), the manual dip (cm) and the
+-- litres it gives by the tank's chart (or typed where the tank has no chart), and the morning
+-- density (kg/m3). The manual stock is recorded as the tank's dip (pump_dips), which compares it with
+-- the book and waits for a second person when it differs.
+CREATE TABLE pump_day_tanks (
+  company_id   uuid NOT NULL,
+  day_id       uuid NOT NULL,
+  tank_id      uuid NOT NULL,
+  atg_temp     numeric(5,2) CHECK (atg_temp IS NULL OR atg_temp BETWEEN -20 AND 70),
+  atg_height   numeric(8,1) CHECK (atg_height IS NULL OR atg_height >= 0),
+  atg_stock    numeric(14,3) CHECK (atg_stock IS NULL OR atg_stock >= 0),
+  atg_water    numeric(8,1) CHECK (atg_water IS NULL OR atg_water >= 0),
+  dip_cm       numeric(8,2) CHECK (dip_cm IS NULL OR dip_cm >= 0),
+  manual_stock numeric(14,3) NOT NULL CHECK (manual_stock >= 0),
+  density      numeric(6,1) CHECK (density IS NULL OR density BETWEEN 600 AND 1000),
+  dip_id       uuid REFERENCES pump_dips(id),
+  entered_by   uuid REFERENCES users(id),
+  entered_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (day_id, tank_id),
+  FOREIGN KEY (company_id, day_id) REFERENCES pump_days (company_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (company_id, tank_id) REFERENCES pump_tanks (company_id, id)
+);
+-- Meter Reading (Daily Update A3): each active nozzle's morning opening on the day.
+CREATE TABLE pump_day_meters (
+  company_id uuid NOT NULL,
+  day_id     uuid NOT NULL,
+  nozzle_id  uuid NOT NULL,
+  opening    numeric(14,3) NOT NULL CHECK (opening >= 0),
+  entered_by uuid REFERENCES users(id),
+  entered_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (day_id, nozzle_id),
+  FOREIGN KEY (company_id, day_id) REFERENCES pump_days (company_id, id) ON DELETE CASCADE
+);
+-- Daily MIS (A4): the day's narration and any other remark.
+ALTER TABLE pump_days ADD COLUMN mis_narration text CHECK (mis_narration IS NULL OR char_length(mis_narration) <= 500),
+                      ADD COLUMN mis_remark    text CHECK (mis_remark IS NULL OR char_length(mis_remark) <= 500);
+ALTER TABLE pump_day_tanks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_day_tanks FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_day_tanks
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+GRANT SELECT, INSERT, UPDATE, DELETE ON pump_day_tanks TO erp_app;
+ALTER TABLE pump_day_meters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pump_day_meters FORCE ROW LEVEL SECURITY;
+CREATE POLICY company_isolation ON pump_day_meters
+  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
+  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
+GRANT SELECT, INSERT, UPDATE, DELETE ON pump_day_meters TO erp_app;
+
 -- +goose Down
+ALTER TABLE pump_days DROP COLUMN IF EXISTS mis_narration, DROP COLUMN IF EXISTS mis_remark;
+DROP TABLE IF EXISTS pump_day_meters;
+DROP TABLE IF EXISTS pump_day_tanks;
 DROP INDEX IF EXISTS pump_shifts_ref_no;
 ALTER TABLE pump_shifts DROP CONSTRAINT IF EXISTS pump_shifts_window,
   DROP COLUMN IF EXISTS ref_no, DROP COLUMN IF EXISTS supervisor_id, DROP COLUMN IF EXISTS start_at,

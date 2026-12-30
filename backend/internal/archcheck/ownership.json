@@ -359,7 +359,10 @@
   "migration_history_archive": "platform",
   "plugin_backup_checks": "organisation",
   "pump_opening_allocations": "inventory",
-  "pump_return_links": "inventory"
+  "pump_return_links": "inventory",
+  "pump_day_rates": "inventory",
+  "pump_day_tanks": "inventory",
+  "pump_day_meters": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
