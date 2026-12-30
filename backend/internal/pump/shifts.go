@@ -427,8 +427,8 @@ type cashView struct {
 	CustomerID *uuid.UUID `json:"customerId"`
 	EmployeeID *uuid.UUID `json:"employeeId"`
 	AccountID  *uuid.UUID `json:"accountId"`
-	For        string     `json:"for"`       // the customer, employee or account, by name
-	ReceiptNo  *string    `json:"receiptNo"` // a collection's receipt, once the shift closed
+	For        string     `json:"for"`        // the customer, employee or account, by name
+	ReceiptNo  *string    `json:"receiptNo"`  // a collection's receipt, once the shift closed
 	Mode       string     `json:"mode"`       // cash, or a credit receipt's or party payment's mode
 	SupplierID *uuid.UUID `json:"supplierId"` // a party payment's party
 }

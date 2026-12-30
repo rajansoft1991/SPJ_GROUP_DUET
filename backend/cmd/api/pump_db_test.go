@@ -510,7 +510,7 @@ func TestFixedPumpShift(t *testing.T) {
 	}
 	// The next shift: 100 L HSD through N1 and 5 L of testing fuel from it poured back into T2, not T1;
 	// nothing through N2 and N3.
-	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), }), "id")
+	shift2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w)}), "id")
 	// A dip is not taken while a shift is running: it counts each shift wholly before or after it.
 	if st, b := w.call("POST", base+"/dips", map[string]any{"tankId": t1, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "7390"}); st != 422 || !strings.Contains(string(b), "was running at that time") {
 		t.Fatalf("dip during a shift: %d %s", st, b)
