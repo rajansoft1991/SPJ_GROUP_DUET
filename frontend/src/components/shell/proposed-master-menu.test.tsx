@@ -176,14 +176,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Master Wise",
       "Branch Wise",
       "Company Wise",
+      "Business Type Wise",
       "Business Category Wise",
       "Business Sub Category Wise",
-      "Business Type Wise",
       "Pending Approvals",
       "Change History",
       "Recycle Bin",
     ]);
-    for (const title of ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Category Wise", "Business Sub Category Wise", "Business Type Wise"]) {
+    for (const title of ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Type Wise", "Business Category Wise", "Business Sub Category Wise"]) {
       expect(within(nav).getByRole("button", { name: title })).toBeTruthy();
     }
     expect(within(nav).queryByText("New")).toBeNull();
