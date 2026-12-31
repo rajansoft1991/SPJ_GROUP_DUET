@@ -104,7 +104,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(27);
-    expect(proposedMenuLeaves()).toHaveLength(41);
+    expect(proposedMenuLeaves()).toHaveLength(62);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
@@ -171,13 +171,20 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Module-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Company-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Branch-wise Audit")).toBeNull();
-    expect(within(nav).getByText("User Wise")).toBeTruthy();
-    expect(within(nav).getByText("Master Wise")).toBeTruthy();
-    expect(within(nav).getByText("Business Category Wise")).toBeTruthy();
-    expect(within(nav).getByText("Business Sub Category Wise")).toBeTruthy();
-    expect(within(nav).getByText("Business Type Wise")).toBeTruthy();
-    expect(within(nav).getByText("Company Wise")).toBeTruthy();
-    expect(within(nav).getByText("Branch Wise")).toBeTruthy();
+    for (const title of ["User Wise", "Master Wise", "Business Category Wise", "Business Sub Category Wise", "Business Type Wise", "Company Wise", "Branch Wise"]) {
+      expect(within(nav).getByRole("button", { name: title })).toBeTruthy();
+    }
+    expect(within(nav).queryByText("New")).toBeNull();
+    await user.click(within(nav).getByRole("button", { name: "User Wise" }));
+    expect(within(nav).getByText("New")).toBeTruthy();
+    expect(within(nav).getByText("Modified")).toBeTruthy();
+    expect(within(nav).getByText("Audited")).toBeTruthy();
+    expect(within(nav).getByText("Disable")).toBeTruthy();
+    await user.click(within(nav).getByRole("button", { name: "Branch Wise" }));
+    expect(within(nav).getAllByText("New")).toHaveLength(2);
+    expect(within(nav).getAllByText("Modified")).toHaveLength(2);
+    expect(within(nav).getAllByText("Audited")).toHaveLength(2);
+    expect(within(nav).getAllByText("Disable")).toHaveLength(2);
     expect(within(nav).getByText("Pending Approvals")).toBeTruthy();
     expect(within(nav).getByText("Change History")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
