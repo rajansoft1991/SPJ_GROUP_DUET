@@ -3,7 +3,7 @@
 | Field | Entry |
 |---|---|
 | Assignment, ID, original branch → main, PR and permitted paths | Proposed Master Menu for owner review. Branch `cursor-proposed-master-menu-9bfb` → `main`. Paths: `frontend/src/lib/proposed-master-menu.ts`, `frontend/src/components/shell/proposed-master-menu.tsx`, its test, sidebar and horizontal menu insertion only, this handoff. |
-| Reserved files, schema objects, migration numbers, API routes and named registrations | No migration, API, route, page or permission change. |
+| Reserved files, schema objects, migration numbers, API routes and named registrations | No migration, API, route, page or permission change. `lib/proposed-master-menu.ts` is owned by `client-shell` in `ownership.json`. |
 | Peer branch and head checked, overlap decision, upstream owner and next safe integration point | Base `origin/main` `5fe469e6415738bf91749c5a257a8b93fb1915ee`. Separate from `cursor-channel-setup-9bfb`. |
 | Queue state, prerequisites, waiting reason, next independent item | Draft for owner review. No page linking until Rajan approves each item. |
 | Current developer, session and start time (the PR line controls writes) | Cursor, session `CURSOR-20261231-9bfb`. |
