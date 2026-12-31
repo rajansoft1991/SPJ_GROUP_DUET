@@ -74,7 +74,7 @@ type Shift = {
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
-  correctionRound?: number; state?: string;
+  correctionRound?: number; state?: string; metersLocked?: boolean;
   corrections?: { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null }[];
   declared?: { field: string; label: string; amount: string; calculated: string; difference: string; reason: string; setBy: string; setAt: string }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
@@ -964,6 +964,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const { perms } = useCompany();
   // Open, or reopened for correction: edited the same way, closed again with the same checks.
   const open = shift.status === "open" || shift.status === "correction";
+  // In the correction of an earlier shift only money is corrected: its meters and tank litres stay.
+  const meters = open && !shift.metersLocked;
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
     meterChange: r.meterChange ?? null, handovers: r.handovers ?? [], testingTankId: r.testingTankId ?? "", companyAmount: r.companyAmount ?? "" })));
   // Testing goes back into the nozzle's tank, or another active tank of the same product.
@@ -1090,12 +1092,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {shift.readings.map((r, i) => (
               <TR key={r.nozzleId} data-nozzle={r.nozzle}>
                 <TD className="font-mono whitespace-nowrap"><span className="text-muted-foreground">{i + 1} – {r.dispenser ?? "—"} – </span><span>{r.nozzle}</span></TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
-                <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
+                <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!meters} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
                 <TD className="tabular-nums">{r.dispensed ?? ""}</TD>
                 <TD>
-                  <Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
+                  <Input aria-label={`Testing ${r.nozzle}`} disabled={!meters} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
                   {sameProductTanks(r).length > 1 && (
-                    <Select aria-label={`Testing back into ${r.nozzle}`} disabled={!open} value={readings[i].testingTankId || r.tankId} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testingTankId: e.target.value } : x))}>
+                    <Select aria-label={`Testing back into ${r.nozzle}`} disabled={!meters} value={readings[i].testingTankId || r.tankId} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testingTankId: e.target.value } : x))}>
                       {sameProductTanks(r).map((t) => <option key={t.id} value={t.id}>Back into {t.code}</option>)}
                     </Select>
                   )}
@@ -1119,7 +1121,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                   {readings[i].meterChange ? (
                     <div className="flex flex-wrap gap-1">
                       {(["oldReading", "newReading", "reason"] as const).map((k) => (
-                        <Input key={k} aria-label={`${k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Meter change reason"} ${r.nozzle}`} disabled={!open}
+                        <Input key={k} aria-label={`${k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Meter change reason"} ${r.nozzle}`} disabled={!meters}
                           placeholder={k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Why"} inputMode={k === "reason" ? undefined : "decimal"}
                           value={readings[i].meterChange?.[k] ?? ""}
                           onChange={(e) => setReadings(readings.map((x, j) => j === i && x.meterChange ? { ...x, meterChange: { ...x.meterChange, [k]: e.target.value } } : x))} />
@@ -1198,7 +1200,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {x.kind === "variance" && x.approvedBy && <Badge tone="success">Approved by {x.approvedBy}</Badge>}
             {x.kind === "variance" && !x.approvedBy && x.proposedBy && <Badge tone="warning">Entered by {x.proposedBy}, waits for approval</Badge>}
           </>)} />
-        <ListCard title="Litres by tank" open={open} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
+        <ListCard title="Litres by tank" open={meters} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
           render={(a, set) => (<>
             <Select aria-label="Tank" value={a.tankId} onChange={(e) => set({ ...a, tankId: e.target.value })}>{tanks.map((t) => <option key={t} value={t}>{shift.readings.find((r) => r.tankId === t)?.nozzle} tank</option>)}</Select>
             <Input aria-label="Tank litres" inputMode="decimal" value={a.litres} onChange={(e) => set({ ...a, litres: e.target.value })} />

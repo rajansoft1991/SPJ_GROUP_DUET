@@ -295,7 +295,10 @@ type shiftView struct {
 	Round       int               `json:"correctionRound"`
 	State       string            `json:"state"`
 	Corrections []correctionRound `json:"corrections"`
-	Declared    []declaredTotal   `json:"declared"`
+	// MetersLocked: the shift is in correction with shifts after it, so only its money is corrected;
+	// its meter readings and tank allocations stay (Rajan, 31 Dec 2026).
+	MetersLocked bool            `json:"metersLocked"`
+	Declared     []declaredTotal `json:"declared"`
 }
 
 type shiftHeader struct {
@@ -1054,6 +1057,11 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if v.Slips == nil {
 		v.Slips = []slipView{}
 	}
+	if v.Status == "correction" {
+		if v.MetersLocked, err = metersLocked(q, tx, id); err != nil {
+			return v, Shift{}, err
+		}
+	}
 	for i := range v.Slips {
 		v.Slips[i].DayRate, v.Slips[i].Rounding = slipRounding(v.rates[v.Slips[i].ItemID], v.Slips[i])
 	}
@@ -1268,6 +1276,43 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		openings := map[uuid.UUID]int64{}
 		for _, rv := range v.Readings {
 			openings[rv.NozzleID], _ = tax.ParseFixed(rv.Opening, 3)
+		}
+		// In the correction of an earlier shift only money is corrected: a meter reading, testing
+		// figure, meter change or tank allocation that differs from the one saved is refused.
+		if v.MetersLocked {
+			saved := map[string]readingView{}
+			for _, rv := range v.Readings {
+				saved[rv.NozzleID.String()] = rv
+			}
+			same := func(a, b string, scale int) bool { // an empty figure reads as zero
+				num := func(v string) (int64, error) {
+					if v = strings.TrimSpace(v); v == "" {
+						return 0, nil
+					}
+					return tax.ParseFixed(v, scale)
+				}
+				x, e1 := num(a)
+				y, e2 := num(b)
+				return e1 == nil && e2 == nil && x == y
+			}
+			for i, rd := range in.Readings {
+				rv, ok := saved[rd.NozzleID]
+				if !ok || !same(string(rd.Closing), deref(rv.Closing), 3) || !same(string(rd.Testing), rv.Testing, 3) || (rd.MeterChange != nil) != (rv.MeterChange != nil) {
+					f[fmt.Sprintf("readings.%d", i)] = "Shifts after this one follow its meters, so its meter readings, testing and meter change stay as they are; only money is corrected."
+				}
+			}
+			allocs := map[string]string{}
+			for _, a := range v.Allocations {
+				allocs[a.TankID.String()] = a.Litres
+			}
+			for i, a := range in.Allocations {
+				if l, ok := allocs[a.TankID]; !ok || !same(string(a.Litres), l, 3) || len(in.Allocations) != len(v.Allocations) {
+					f[fmt.Sprintf("allocations.%d", i)] = "Shifts after this one follow its stock, so its tank allocations stay as they are; only money is corrected."
+				}
+			}
+			if len(f) > 0 {
+				return f
+			}
 		}
 		for i, rd := range in.Readings {
 			key := fmt.Sprintf("readings.%d", i)

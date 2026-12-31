@@ -273,14 +273,10 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		case !s.dayOpen:
 			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; reopen the day for correction first.")
 		}
-		var later *int
-		if err := tx.QueryRow(q.ctx, `SELECT l.shift_no FROM pump_shifts l JOIN pump_shifts s ON s.id = $1
-			WHERE l.branch_id = s.branch_id AND l.id <> s.id AND l.status <> 'reversed' AND l.opened_at > s.opened_at ORDER BY l.opened_at DESC LIMIT 1`, id).Scan(&later); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if later != nil {
-			return problem(http.StatusConflict, "later_shift", fmt.Sprintf("Shift %d opened after this one; its meter openings and cash follow this shift, so this shift is not reopened.", *later))
-		}
+		// Rajan's rule (31 Dec 2026, "Haan, pehle ki bhi" and "Meter changes nhi hoti paise ka sudhar
+		// hota hai"): an earlier shift may be corrected too, alone. Only its money is corrected: its meter
+		// readings and tank allocations stay (metersLocked), so the shifts after it, whose openings
+		// follow its closings, are not touched.
 		// Rajan's rule (31 Dec 2026, "Asli pump din par"): the old postings are reversed on the
 		// correction date (D1), and the corrected shift posts again on its own pump day. A pump day in
 		// closed books is refused before anything is reversed, so a correction never stops half way
@@ -301,39 +297,9 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
-		before, err := shiftSnapshot(q, tx, id)
-		if err != nil {
+		if _, err := reopenOne(q, tx, id, s.no, reason, today, uuid.Nil); err != nil {
 			return err
 		}
-		tb, err := takeBack(q, tx, id, "Fuel station shift reopened for correction: "+reason, reason, today, true)
-		if err != nil {
-			return err
-		}
-		before["cancelled"] = tb
-		// The shift's cash handed to the day manager is handed over and counted again after the
-		// reclose: the old handover is kept in the round's record (its approved difference, if any,
-		// is reversed with the shift's postings above) and goes from the shift.
-		var handover []byte
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(json_agg(json_build_object('amount', amount::text, 'counted', counted::text, 'acceptedAt', accepted_at,
-			'difference', difference::text, 'resolution', resolution, 'note', note)), '[]') FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id).Scan(&handover); err != nil {
-			return err
-		}
-		before["dayHandover"] = json.RawMessage(handover)
-		before["cashAccepted"] = s.cashAccepted
-		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id); err != nil {
-			return err
-		}
-		round := s.round + 1
-		b, _ := json.Marshal(before)
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_corrections (company_id, shift_id, round, reason, before, opened_by) VALUES ($1, $2, $3, $4, $5, $6)`,
-			q.company, id, round, reason, b, q.p.UserID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'correction', correction_round = $2, version = version + 1 WHERE id = $1`, id, round); err != nil {
-			return err
-		}
-		q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": s.no, "round": round, "reason": reason,
-			"receipts": tb.Receipts, "invoices": tb.Invoices, "journals": tb.Journals})
 		out, _, err = loadShift(q, tx, id, false)
 		return err
 	})
@@ -342,6 +308,65 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// reopenOne reopens one closed shift for correction: its totals and rows are kept as the round's
+// before, everything its close posted is cancelled on the correction date, its day handover goes
+// (kept in the record), and it reads Correction with the next round. cause names the earlier shift
+// whose correction pulled this one in, if any.
+func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today time.Time, cause uuid.UUID) (takenBack, error) {
+	var round int
+	var cashAccepted bool
+	if err := tx.QueryRow(q.ctx, `SELECT correction_round, EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL)
+		FROM pump_shifts s WHERE s.id = $1`, id).Scan(&round, &cashAccepted); err != nil {
+		return takenBack{}, err
+	}
+	before, err := shiftSnapshot(q, tx, id)
+	if err != nil {
+		return takenBack{}, err
+	}
+	tb, err := takeBack(q, tx, id, "Fuel station shift reopened for correction: "+reason, trimTo(reason, 250), today, true)
+	if err != nil {
+		return takenBack{}, err
+	}
+	before["cancelled"] = tb
+	if cause != uuid.Nil {
+		before["followsShift"] = cause.String()
+	}
+	// The shift's cash handed to the day manager is handed over and counted again after the
+	// reclose: the old handover is kept in the round's record (its approved difference, if any, is
+	// reversed with the shift's postings above) and goes from the shift.
+	var handover []byte
+	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(json_agg(json_build_object('amount', amount::text, 'counted', counted::text, 'acceptedAt', accepted_at,
+		'difference', difference::text, 'resolution', resolution, 'note', note)), '[]') FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id).Scan(&handover); err != nil {
+		return takenBack{}, err
+	}
+	before["dayHandover"] = json.RawMessage(handover)
+	before["cashAccepted"] = cashAccepted
+	if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id); err != nil {
+		return takenBack{}, err
+	}
+	round++
+	b, _ := json.Marshal(before)
+	if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_corrections (company_id, shift_id, round, reason, before, opened_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+		q.company, id, round, trimTo(reason, 250), b, q.p.UserID); err != nil {
+		return takenBack{}, err
+	}
+	if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'correction', correction_round = $2, version = version + 1 WHERE id = $1`, id, round); err != nil {
+		return takenBack{}, err
+	}
+	q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": no, "round": round, "reason": reason,
+		"receipts": tb.Receipts, "invoices": tb.Invoices, "journals": tb.Journals})
+	return tb, nil
+}
+
+// metersLocked reports whether a shift in correction has a standing shift after it at the branch:
+// then its meter readings and tank allocations stay as they are and only its money is corrected.
+func metersLocked(q *req, tx pgx.Tx, id uuid.UUID) (bool, error) {
+	var locked bool
+	err := tx.QueryRow(q.ctx, `SELECT s.status = 'correction' AND EXISTS (SELECT 1 FROM pump_shifts l WHERE l.branch_id = s.branch_id AND l.id <> s.id
+		AND l.status <> 'reversed' AND l.opened_at > s.opened_at) FROM pump_shifts s WHERE s.id = $1`, id).Scan(&locked)
+	return locked, err
 }
 
 // closeCorrection records the end of a shift's correction round as it closes again.

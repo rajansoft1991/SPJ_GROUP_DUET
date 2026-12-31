@@ -128,6 +128,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	type shiftV struct {
 		Version, CorrectionRound int
+		MetersLocked             bool
 		Status, State            string
 		Slips                    []struct {
 			Category, Customer, RateType, Litres, Rate, Amount string
@@ -398,9 +399,52 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if posted(`SELECT count(*) FROM audit_log WHERE action IN ('pump.shift_reopened', 'pump.shift_reclosed', 'pump.declared_total_set') AND entity_id = '`+sh+`'`) != 4 {
 		t.Fatal("audit trail of the correction")
 	}
-	// A later shift stops another reopen.
-	w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"})
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "One more change"}); st != 409 || !strings.Contains(string(b), "opened after this one") {
-		t.Fatalf("reopen under a later shift: %d %s", st, b)
+	// An earlier shift is corrected alone, money only (Rajan, 31 Dec 2026: "Haan, pehle ki bhi" and
+	// "Meter changes nhi hoti paise ka sudhar hota hai"). Shift 2 runs and closes with no sale; shift 1
+	// reopens without touching shift 2; its meters and tank allocation stay; its tea expense was ₹50.
+	sh2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
+	var v2 struct{ Version int }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh2, nil), &v2); err != nil {
+		t.Fatal(err)
+	}
+	w.must(200, "PUT", base+"/shifts/"+sh2, map[string]any{"version": v2.Version, "readings": []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman B"}}, "countedCash": "0"})
+	w.must(200, "POST", base+"/shifts/"+sh2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Tea expense was 50, not 100"})
+	if n := posted(`SELECT count(*) FROM pump_shifts WHERE (id = '` + sh + `' AND status = 'correction') OR (id = '` + sh2 + `' AND status = 'closed')`); n != 2 {
+		t.Fatal("reopening the earlier shift touched the later one")
+	}
+	load()
+	if !v.MetersLocked {
+		t.Fatal("the earlier shift in correction does not lock its meters")
+	}
+	body["version"] = v.Version
+	body["readings"] = []map[string]any{{"nozzleId": nozzle, "closing": "1102", "operator": "Synthetic salesman A"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "only money is corrected") {
+		t.Fatalf("meter change in an earlier shift's correction: %d %s", st, b)
+	}
+	body["readings"] = []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman A"}}
+	body["allocations"] = []map[string]any{{"tankId": tank, "litres": "99"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "tank allocations stay") {
+		t.Fatalf("tank allocation change in an earlier shift's correction: %d %s", st, b)
+	}
+	body["allocations"] = []map[string]any{{"tankId": tank, "litres": "100"}}
+	body["cashLines"] = []map[string]any{
+		{"kind": "collection", "category": "driver", "partyId": driver, "amount": "200", "mopId": mop["Cash"]},
+		{"kind": "party_payment", "category": "customer", "partyId": w.cust, "amount": "300", "mopId": mop["PhonePe Received"], "note": "Refund of advance"},
+		{"kind": "expense", "expenseId": tea, "amount": "50"},
+	}
+	body["countedCash"] = "7165"
+	w.must(200, "PUT", base+"/shifts/"+sh, body)
+	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7165", "counted": "7165"})
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	if jline(`a.id = '`+officeExp+`' AND l.debit = 50`) != 1 || jline(`a.id = '`+officeExp+`' AND l.debit = 100`) != 0 {
+		t.Fatal("the corrected expense is not ₹50 in the live shift journal")
+	}
+	if n := posted(`SELECT count(*) FROM pump_readings WHERE shift_id = '` + sh2 + `' AND opening = 1100 AND closing = 1100`); n != 1 {
+		t.Fatal("the later shift's meters changed")
+	}
+	balanced("after correcting the earlier shift")
+	if n := posted(`SELECT count(*) FROM (SELECT sum(qty) AS q FROM stock_moves WHERE company_id = '` + w.co.String() + `' AND item_id = '` + hsd + `') x WHERE q = 4900`); n != 1 {
+		t.Fatal("stock changed by a money-only correction")
 	}
 }

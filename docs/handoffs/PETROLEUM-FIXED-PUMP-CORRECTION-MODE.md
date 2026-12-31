@@ -280,6 +280,6 @@ DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives i
 | R2-10 | P2 | DSM Shortage | Payroll recovery | — | — | — | — | — | — | C-PAY-1 | Blocked |
 | R2-11 | P2 | Credit Customer | Credit hold | — | — | — | — | — | — | C-HOLD-1 | Blocked |
 | R2-12 | P2 | Payment Made | Bill-wise allocation | — | — | — | — | — | — | Common bill-wise payment | Blocked |
-| R2-13 | P1 | Day Correction | Correcting an earlier shift with later shifts after it | lifecycle.go | Refused (only the latest standing shift reopens), as built and documented | TestPumpCorrectionMode (later shift refuses) | — | — | Pending | Rule for earlier shifts needs a replay of later shifts | Owner Decision Required |
+| R2-13 | P1 | Shift correction | Correcting an earlier shift with later shifts after it | lifecycle.go, shifts.go, pump.tsx | Rajan (31 Dec): "Haan, pehle ki bhi" and "Meter changes nhi hoti paise ka sudhar hota hai". An earlier shift reopens alone; its meter readings, testing, meter change and tank allocations are locked (server refuses, screen disables); later shifts are not touched | TestPumpCorrectionMode (shift 2 stays closed, meter and tank change refused, ₹100 → ₹50 expense, shift 2 meters unchanged, stock unchanged, ledger balanced) | tsc, eslint | Live journal shows ₹50 only | Pending | — | Verified |
 
 Migration version: pump 00007 (module 1.6.0); no new migration in this round.
