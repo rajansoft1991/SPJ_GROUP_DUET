@@ -53,6 +53,9 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, status FROM pump_days WHERE id = $1 FOR UPDATE`, day).Scan(&branch, &status); err != nil {
 			return err
 		}
+		if status == "correction" {
+			return problem(http.StatusConflict, "day_in_correction", "This day is open for correction: correct its shifts; it opens no new shift.")
+		}
 		if status != "open" {
 			return problem(http.StatusConflict, "day_closed", "This day is closed.")
 		}

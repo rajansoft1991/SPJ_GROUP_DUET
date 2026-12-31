@@ -15,6 +15,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { BranchPick, NoAccess, useAllowed, usePump, usePumpCall } from "./pump";
 import { RecordsTable, dmy, istClock, istTime, type RecordCol } from "./records";
+import { DayCorrectionHistory, STATE_TONE } from "./correction";
 
 /*
  * Petroleum Fixed Pump, Daily Update A1: Day Start and the Past Days Records register (Rajan's prompt
@@ -28,7 +29,13 @@ export type DayRow = {
   shifts: { id: string; no: number; status: string }[];
   ref: string | null; eodNo: number | null; managerId: string | null; manager: string | null; startAt: string | null; endAt: string | null;
   shiftsPlanned: number | null; rates: { itemId: string; item: string; rate: string }[]; updatedBy: string | null; updatedAt: string | null;
+  correctionRound?: number; state?: string;
 };
+
+/** A day's state as every Daily Update screen shows it: Open, Closed, Correction or Reclosed. */
+export const dayStateOf = (d: { status: string; state?: string }) => d.state ?? (d.status === "open" ? "Open" : d.status === "correction" ? "Correction" : "Closed");
+/** Open, or reopened for correction: the day's screens may be changed. */
+export const dayEditable = (d?: { status: string }) => d?.status === "open" || d?.status === "correction";
 type NewDay = { day: string; eodNo: number; managerId: string | null; startTime: string; endTime: string; shifts: number; rates: { itemId: string; item: string; rate: string }[] };
 type Staff = { id: string; code: string; name: string; atBranch: boolean };
 
@@ -47,6 +54,11 @@ export function DayStartView() {
   const staff = usePump<{ staff: Staff[] }>(`staff?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = usePumpCall();
   const [form, setForm] = useState<Form | null>(null);
+  const reopen = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => call(`days/${id}/reopen`, "POST", { reason }),
+    onSuccess: () => { toast.success("Day reopened for correction. Correct it, then close it again on Shift and day closing."); refresh(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
   const prefill = async () => {
     try {
@@ -67,10 +79,11 @@ export function DayStartView() {
   if (!allowed) return <NoAccess />;
   const mayCreate = can(perms, "pump.day", "CREATE");
   const mayEdit = can(perms, "pump.day", "EDIT");
+  const mayReopen = can(perms, "pump.day", "APPROVE");
   const fe = fieldErrors(save.error);
   const products = Array.from(new Map((days.data?.days ?? []).flatMap((d) => d.rates.map((r) => [r.itemId, r.item] as const))).entries());
   const cols: RecordCol<DayRow>[] = [
-    { label: "EOD Status", cell: (d) => <Badge tone={d.status === "open" ? "warning" : "success"}>{d.status === "open" ? "Open" : "Closed"}</Badge>, text: (d) => (d.status === "open" ? "Open" : "Closed") },
+    { label: "EOD Status", cell: (d) => <Badge tone={d.status === "open" ? "warning" : STATE_TONE[dayStateOf(d)] ?? "success"}>{dayStateOf(d)}{d.correctionRound ? ` (round ${d.correctionRound})` : ""}</Badge>, text: (d) => dayStateOf(d) },
     { label: "Day Update Ref No", cell: (d) => d.ref ?? "" },
     { label: "EOD No.", cell: (d) => (d.eodNo ? String(d.eodNo) : ""), sort: (d) => String(d.eodNo ?? 0).padStart(8, "0"), numeric: true },
     { label: "EOD Date", cell: (d) => dmy(d.day), sort: (d) => d.day },
@@ -128,6 +141,7 @@ export function DayStartView() {
           </div>
         </Card>
       )}
+      {form?.id && <DayCorrectionHistory dayId={form.id} />}
       <h2 className="text-lg font-medium">Past Days Records</h2>
       <Loaded query={days}>
         {(d) => (
@@ -135,7 +149,11 @@ export function DayStartView() {
             action={(x) => (
               <span className="flex gap-2">
                 <button type="button" className="text-primary underline" onClick={() => setForm(fromRow(x, true))}>View</button>
-                {x.status === "open" && mayEdit && <button type="button" className="text-primary underline" onClick={() => setForm(fromRow(x, false))}>Edit</button>}
+                {dayEditable(x) && mayEdit && <button type="button" className="text-primary underline" onClick={() => setForm(fromRow(x, false))}>{x.status === "correction" ? "Correct" : "Edit"}</button>}
+                {x.status === "closed" && mayReopen && x.id === d.days[0]?.id && <button type="button" className="text-primary underline" onClick={() => {
+                  const reason = window.prompt("What is to be corrected on this day? It reopens: its Day Start, tank position, MIS and latest shift can be corrected, and it closes again with the usual checks.");
+                  if (reason) reopen.mutate({ id: x.id, reason });
+                }}>Reopen for correction</button>}
                 <Link className="text-primary underline" href={href(`pump/days?day=${x.day}`)}>Shifts</Link>
               </span>
             )} />
@@ -150,13 +168,13 @@ function useDayPick(branch: string, enabled: boolean) {
   const days = usePump<{ days: DayRow[] }>(`days?branch=${branch}`, enabled && !!branch);
   const [picked, setPicked] = useState("");
   const list = days.data?.days ?? [];
-  const id = picked && list.some((d) => d.id === picked) ? picked : (list.find((d) => d.status === "open") ?? list[0])?.id ?? "";
+  const id = picked && list.some((d) => d.id === picked) ? picked : (list.find((d) => dayEditable(d)) ?? list[0])?.id ?? "";
   const day = list.find((d) => d.id === id);
   const picker = (
     <Field label="Day" htmlFor="dp-day">
       <Select id="dp-day" value={id} onChange={(e) => setPicked(e.target.value)}>
         {list.length === 0 && <option value="">No day yet: start one on Day Start</option>}
-        {list.map((d) => <option key={d.id} value={d.id}>{dmy(d.day)}{d.eodNo ? ` · EOD ${d.eodNo}` : ""} · {d.status === "open" ? "Open" : "Closed"}</option>)}
+        {list.map((d) => <option key={d.id} value={d.id}>{dmy(d.day)}{d.eodNo ? ` · EOD ${d.eodNo}` : ""} · {dayStateOf(d)}</option>)}
       </Select>
     </Field>
   );
@@ -185,7 +203,7 @@ export function TankPositionView() {
   });
   if (!allowed) return <NoAccess />;
   const fe = fieldErrors(save.error);
-  const edit = day?.status === "open" && can(perms, "pump.dip", "CREATE");
+  const edit = dayEditable(day) && can(perms, "pump.dip", "CREATE");
   const rows = q.data?.tanks ?? [];
   const line = (t: TankPos): TankLine => lines[t.tankId] ?? { tankId: t.tankId, atgTemp: t.atgTemp ?? "", atgHeight: t.atgHeight ?? "", atgStock: t.atgStock ?? "", atgWater: t.atgWater ?? "",
     dipCm: t.dipCm ?? "", manualStock: t.manualStock ?? "", density: t.density ?? "" };
@@ -262,7 +280,7 @@ export function MeterReadingView() {
   if (!allowed) return <NoAccess />;
   const fe = fieldErrors(save.error);
   const started = (day?.shifts.length ?? 0) > 0;
-  const edit = day?.status === "open" && !started && can(perms, "pump.shift", "CREATE");
+  const edit = dayEditable(day) && !started && can(perms, "pump.shift", "CREATE");
   const rows = q.data?.meters ?? [];
   const val = (m: MeterRow) => vals[m.nozzleId] ?? m.opening ?? m.lastClosing ?? "";
   const groups = Array.from(new Map(rows.map((m) => [m.dispenser ?? "No dispenser", rows.filter((x) => (x.dispenser ?? "No dispenser") === (m.dispenser ?? "No dispenser"))])).entries());
@@ -326,7 +344,7 @@ export function DailyMisView() {
     onError: (e) => toast.error(errorMessage(e)),
   });
   if (!allowed) return <NoAccess />;
-  const edit = can(perms, "pump.day", "EDIT");
+  const edit = dayEditable(day) && can(perms, "pump.day", "EDIT");
   return (
     <div className="space-y-4">
       <PageHeader title="MIS Report" description="Daily Update: the RO's previous day sale, today's opening stock and today's rates, read from the vouchers, with the day's narration and remark."

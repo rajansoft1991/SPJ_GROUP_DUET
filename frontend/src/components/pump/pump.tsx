@@ -46,7 +46,8 @@ type Setup = {
 type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
   counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null;
   responsible?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
-type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[] };
+type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[];
+  state?: string; correctionRound?: number };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
   cashCount?: Record<string, number> | null;
@@ -629,20 +630,20 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
                 {d.days.map((day) => (
                   <TR key={day.id} data-day={day.day}>
                     <TD>{day.day.split("-").reverse().join("/")}</TD>
-                    <TD><Badge tone={day.status === "open" ? "warning" : "success"}>{day.status === "open" ? "Open" : "Closed"}</Badge></TD>
+                    <TD><Badge tone={day.status === "open" ? "warning" : STATE_TONE[day.state ?? "Closed"] ?? "success"}>{day.state ?? (day.status === "open" ? "Open" : "Closed")}</Badge></TD>
                     <TD>
                       <div className="flex flex-wrap gap-2">
-                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>{closing && s.status === "open" ? `Close shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
+                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>{closing && (s.status === "open" || s.status === "correction") ? `${s.status === "correction" ? "Reclose" : "Close"} shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
                       </div>
                     </TD>
                     <TD>{day.openedBy}</TD>
                     <TD>{day.closedBy}</TD>
                     <TD>
                       {closing && <Button variant="ghost" size="sm" onClick={() => setSummary(summary === day.id ? "" : day.id)}>{summary === day.id ? "Hide summary" : "Summary and vouchers"}</Button>}
-                      {day.status === "open" && (
+                      {(day.status === "open" || day.status === "correction") && (
                         <div className="flex gap-1">
-                          {!closing && <Button variant="ghost" size="sm" onClick={() => setOpening({ day: day.id, supervisorId: "", startTime: "" })}>Open shift</Button>}
-                          {closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>Close day</Button>}
+                          {!closing && day.status === "open" && <Button variant="ghost" size="sm" onClick={() => setOpening({ day: day.id, supervisorId: "", startTime: "" })}>Open shift</Button>}
+                          {closing && <Button variant="ghost" size="sm" onClick={() => act.mutate({ path: `days/${day.id}/close` })}>{day.status === "correction" ? "Reclose day" : "Close day"}</Button>}
                         </div>
                       )}
                     </TD>

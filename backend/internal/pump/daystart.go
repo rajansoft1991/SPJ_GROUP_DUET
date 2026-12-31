@@ -1,6 +1,7 @@
 package pump
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -266,14 +267,18 @@ func (h *Handler) updateDay(w http.ResponseWriter, r *http.Request) {
 		var day time.Time
 		var status string
 		var ref *string
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, day, status, ref_no FROM pump_days WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &day, &status, &ref); err != nil {
+		var before map[string]any
+		var raw []byte
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, day, status, ref_no, json_build_object('eodNo', eod_no, 'managerId', manager_id, 'shiftsPlanned', shifts_planned, 'startAt', start_at, 'endAt', end_at)
+			FROM pump_days WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &day, &status, &ref, &raw); err != nil {
 			return err
 		}
+		_ = json.Unmarshal(raw, &before)
 		if !q.branchAllowed(ResDay, authz.Edit, branch) {
 			return pgx.ErrNoRows
 		}
-		if status != "open" {
-			return problem(http.StatusConflict, "day_closed", "This day is closed; open a correction instead.")
+		if !dayEditable(status) {
+			return problem(http.StatusConflict, "day_closed", "This day is closed; reopen it for correction first.")
 		}
 		var shifts, started int
 		if err := tx.QueryRow(q.ctx, `SELECT count(*), COALESCE(max(shift_no), 0) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &started); err != nil {
@@ -285,6 +290,9 @@ func (h *Handler) updateDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if shifts > 0 && in.Shifts < started {
 			return fieldErrors{"shifts": fmt.Sprintf("%d shift(s) are already open or closed.", started)}
+		}
+		if status == "correction" && in.Shifts != shifts {
+			return fieldErrors{"shifts": fmt.Sprintf("A day in correction keeps its %d shift(s); it opens no new shift.", shifts)}
 		}
 		if ref == nil {
 			r, err := dayRef(q, tx, branch, day)
@@ -310,7 +318,8 @@ func (h *Handler) updateDay(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "day_updated", "pump_day", id.String(), map[string]any{"eodNo": in.EODNo, "shifts": in.Shifts, "start": from, "end": to})
+		q.audit(tx, "day_updated", "pump_day", id.String(), map[string]any{"eodNo": in.EODNo, "managerId": manager, "shifts": in.Shifts, "start": from, "end": to,
+			"previous": before, "status": status})
 		return nil
 	})
 	if err != nil {
