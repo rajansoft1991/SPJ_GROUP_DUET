@@ -38,11 +38,13 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
     link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
   ]),
-  group("User & Access Management", [
+  group("User Management", [
     link("Access Control", "admin/users", "admin.users"),
     link("Database Backup", "admin/backups", "admin.backups"),
     link("Roles", "admin/roles", "admin.roles"),
     link("Audit log", "admin/audit", "admin.audit"),
+  ]),
+  group("Permission Management", [
     leaf("Company-wise Permissions"),
     leaf("Branch-wise Permissions"),
     leaf("Business-wise Permissions"),
