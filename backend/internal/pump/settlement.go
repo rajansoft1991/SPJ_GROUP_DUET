@@ -366,10 +366,10 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 // the oil company credits, less the Cash Loading it debits. dayCond limits the shifts' days (d.day).
 func modeTenderedSQL(branch, mode, dayCond string) string {
 	return `(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-		WHERE d.branch_id = ` + branch + ` AND s.status = 'closed' AND t.mode = ` + mode + ` AND ` + dayCond + `), 0)
+		WHERE d.branch_id = ` + branch + ` AND s.status IN ('closed', 'correction') AND t.mode = ` + mode + ` AND ` + dayCond + `), 0)
 	+ CASE WHEN ` + mode + ` = 'fleet' THEN COALESCE((SELECT sum(CASE WHEN l.kind = 'loading' THEN -l.amount ELSE l.amount END) FROM pump_fleet_lines l
 		JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id
-		WHERE d.branch_id = ` + branch + ` AND s.status = 'closed' AND l.kind IN ('fleet', 'own', 'loading') AND ` + dayCond + `), 0) ELSE 0 END)`
+		WHERE d.branch_id = ` + branch + ` AND s.status IN ('closed', 'correction') AND l.kind IN ('fleet', 'own', 'loading') AND ` + dayCond + `), 0) ELSE 0 END)`
 }
 
 func nullUUID(id uuid.UUID) *uuid.UUID {

@@ -47,7 +47,7 @@ func (h *Handler) margin(w http.ResponseWriter, r *http.Request) {
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			WITH sh AS (SELECT s.id FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
-			             WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3),
+			             WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3),
 			     lines AS (
 			       SELECT l.item_id, l.quantity, l.taxable FROM pump_shift_bills b JOIN sh ON sh.id = b.shift_id
 			         JOIN sales_invoice_lines l ON l.invoice_id = b.invoice_id AND l.line_no = b.line_no

@@ -101,7 +101,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		}
 		// Delivery orders count what the shifts still standing delivered.
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres = 0 THEN 'booked' WHEN d.litres + o.cancelled_litres >= o.litres THEN 'delivered' ELSE 'part_delivered' END
-			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status = 'closed'), 0) AS litres
+			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status IN ('closed', 'correction')), 0) AS litres
 			        FROM pump_orders x WHERE x.id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1 AND order_id IS NOT NULL)) d
 			WHERE o.id = d.id AND o.status IN ('part_delivered', 'delivered')`, id); err != nil {
 			return err

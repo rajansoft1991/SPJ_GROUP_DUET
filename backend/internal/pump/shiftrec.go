@@ -99,7 +99,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 			f["endTime"] = "The shift ends after it starts."
 		}
 		var prevEnd *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND shift_no < $2 AND status = 'closed'`, day, no).Scan(&prevEnd); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND shift_no < $2 AND status IN ('closed', 'correction')`, day, no).Scan(&prevEnd); err != nil {
 			return err
 		}
 		if start != nil && prevEnd != nil && start.Before(*prevEnd) {
@@ -232,7 +232,7 @@ func dayCoverage(q *req, tx pgx.Tx, day uuid.UUID) (string, error) {
 	if start == nil || end == nil {
 		return "", nil // a day without Day Start keeps no hours
 	}
-	rows, err := tx.Query(q.ctx, `SELECT shift_no, start_at, end_at FROM pump_shifts WHERE day_id = $1 AND status = 'closed' ORDER BY start_at, shift_no`, day)
+	rows, err := tx.Query(q.ctx, `SELECT shift_no, start_at, end_at FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction') ORDER BY start_at, shift_no`, day)
 	if err != nil {
 		return "", err
 	}

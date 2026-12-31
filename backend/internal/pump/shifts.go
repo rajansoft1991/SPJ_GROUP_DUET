@@ -122,7 +122,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 				sup = &s
 			}
 			var prevEnd *time.Time
-			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction')`, day).Scan(&prevEnd); err != nil {
 				return err
 			}
 			// The day's first shift starts with the day (06:00:00); a later one exactly where the one before
@@ -154,7 +154,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id, n.code, m.tank_id, t.item_id,
 			       (SELECT r.closing FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
-			         WHERE r.nozzle_id = n.id AND s.status = 'closed' ORDER BY s.closed_at DESC LIMIT 1)
+			         WHERE r.nozzle_id = n.id AND s.status IN ('closed', 'correction') ORDER BY s.closed_at DESC LIMIT 1)
 			  FROM pump_nozzles n
 			  JOIN pump_nozzle_tanks m ON m.nozzle_id = n.id AND m.valid_to IS NULL
 			  JOIN pump_tanks t ON t.id = m.tank_id
@@ -196,7 +196,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		// last closed shift's opening cash.
 		if strings.TrimSpace(string(in.OpeningCash)) == "" {
 			var last *int64
-			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status = 'closed' ORDER BY closed_at DESC LIMIT 1`, branch).
+			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction') ORDER BY closed_at DESC LIMIT 1`, branch).
 				Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -2567,13 +2567,13 @@ func tankFlow(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) 
 	var s, out, in, rec, tr string
 	if err := tx.QueryRow(q.ctx, `SELECT
 		COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-		  WHERE a.tank_id = $1 AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		  WHERE a.tank_id = $1 AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.tank_id = $1 AND r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id
-		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.testing_tank_id = $1 AND r.tank_id <> $1
-		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END)
 		  FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)), 0)::text,
 		COALESCE((SELECT sum(l.qty) FROM pump_tanks t JOIN stock_docs d ON d.kind = 'transfer' AND d.status = 'posted' AND d.branch_id = t.branch_id

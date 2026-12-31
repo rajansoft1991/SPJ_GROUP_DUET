@@ -289,6 +289,24 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if !strings.Contains(first, yesterday) {
 		t.Fatal("the first close's vouchers are not on the pump day")
 	}
+	// The posted pump reports, tank book and the day's voucher list, as one string.
+	reports := func() string {
+		var b strings.Builder
+		for _, u := range []string{
+			"/report?branch=" + br + "&from=" + yesterday + "&to=" + today, "/report/salesmen?branch=" + br + "&from=" + yesterday + "&to=" + today,
+			"/report/dsr?branch=" + br + "&from=" + yesterday + "&to=" + today, "/report/margin?branch=" + br + "&from=" + yesterday + "&to=" + today,
+			"/report/statement?customer=" + w.cust + "&from=" + yesterday + "&to=" + today, "/report/shortages?branch=" + br + "&from=" + yesterday + "&to=" + today,
+			"/report/stock-check?branch=" + br, "/days/" + day + "/vouchers",
+		} {
+			b.Write(w.must(200, "GET", base+u, nil))
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	posted0 := reports()
+	if !strings.Contains(posted0, "Shift cash lines") {
+		t.Fatal("the day's voucher list does not show the shift's journal")
+	}
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
 		t.Fatalf("reopen without a reason: %d %s", st, b)
 	}
@@ -329,6 +347,38 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	stock("4900")
 	balanced("after the reopen")
+	// A shift in correction is still posted: reports, tank book and voucher list read as before.
+	if got := reports(); got != posted0 {
+		bl, gl := strings.Split(posted0, "\n"), strings.Split(got, "\n")
+		for i := range bl {
+			if i < len(gl) && bl[i] != gl[i] {
+				t.Errorf("report %d before: %s", i, bl[i])
+				t.Errorf("report %d during: %s", i, gl[i])
+			}
+		}
+		t.FailNow()
+	}
+	// Its UPI money still waits in the clearing account: a settlement may take it, once.
+	var cashAccID string
+	if err := w.pool.QueryRow(context.Background(), `SELECT cash_account_id::text FROM pump_branches WHERE company_id = $1`, w.co).Scan(&cashAccID); err != nil {
+		t.Fatal(err)
+	}
+	var sets struct {
+		Pending []struct{ Mode, Outstanding string }
+	}
+	if err := json.Unmarshal(w.must(200, "GET", base+"/settlements?branch="+br+"&from="+today+"&to="+today, nil), &sets); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range sets.Pending {
+		if p.Mode == "upi" && p.Outstanding != "100.00" {
+			t.Fatalf("UPI outstanding while the shift is in correction: %+v", sets.Pending)
+		}
+	}
+	set0 := w.field(w.must(201, "POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C0"}), "id")
+	if st, b := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C0B"}); st != 422 {
+		t.Fatalf("second settlement of the same UPI money: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/settlements/"+set0+"/reverse", map[string]any{"reason": "Synthetic check only"})
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Again"}); st != 409 || !strings.Contains(string(b), "already open for correction") {
 		t.Fatalf("reopen twice: %d %s", st, b)
 	}
@@ -361,6 +411,9 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if vouchers() != first {
 		t.Fatal("the reclose changed the posted vouchers")
 	}
+	if got := reports(); got != posted0 {
+		t.Fatal("posted reports changed after the reclose")
+	}
 	stock("4900")
 	balanced("after the reclose")
 	changes, _ := v.Corrections[0].After["changes"].([]any)
@@ -389,10 +442,6 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	// A settlement and a reopen at once: both go through, the settlement posts once and the reopen
 	// cancels nothing it took.
-	var cashAccID string
-	if err := w.pool.QueryRow(context.Background(), `SELECT cash_account_id::text FROM pump_branches WHERE company_id = $1`, w.co).Scan(&cashAccID); err != nil {
-		t.Fatal(err)
-	}
 	done := make(chan int, 2)
 	go func() {
 		st, _ := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C1"})
@@ -409,7 +458,16 @@ func TestPumpCorrectionMode(t *testing.T) {
 		posted(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id WHERE t.shift_id = '`+sh+`' AND t.mode = 'upi' AND p.status = 'posted'`) != 1 {
 		t.Fatal("settlement or the shift's UPI receipt after both at once")
 	}
+	// The second round's record names the same original journal as the first round's.
+	load()
+	if len(v.Corrections) != 2 || fmt.Sprint(v.Corrections[1].Before["journals"]) != fmt.Sprint(v.Corrections[0].Before["journals"]) ||
+		len(v.Corrections[1].Before["journals"].([]any)) != 1 {
+		t.Fatalf("original journal across rounds: %v / %v", v.Corrections[0].Before["journals"], v.Corrections[1].Before["journals"])
+	}
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	if got := reports(); !strings.Contains(got, "Shift cash lines") {
+		t.Fatal("the voucher list lost the shift's journal after two rounds")
+	}
 	balanced("after the settlement and the second round")
 
 	// A new shift and the reopen of the shift before it at once (Rajan, 31 Dec 2026: an earlier shift is
@@ -425,8 +483,17 @@ func TestPumpCorrectionMode(t *testing.T) {
 		done2 <- fmt.Sprintf("reopen %d %s", st, b)
 	}()
 	r1, r2 := <-done2, <-done2
-	if !(strings.HasPrefix(r1, "open 201") || strings.HasPrefix(r2, "open 201")) || !(strings.HasPrefix(r1, "reopen 200") || strings.HasPrefix(r2, "reopen 200")) {
+	opened := strings.HasPrefix(r1, "open 201") || strings.HasPrefix(r2, "open 201")
+	refused := strings.Contains(r1+r2, "open 409") && strings.Contains(r1+r2, "Close the open shift")
+	if !(strings.HasPrefix(r1, "reopen 200") || strings.HasPrefix(r2, "reopen 200")) || opened == refused {
 		t.Fatalf("new shift and reopen at once: %s | %s", r1, r2)
+	}
+	// Whichever came first, one shift is active at a time: if the reopen won, the new shift opens after
+	// the reclose, from the same closing meters.
+	if !opened {
+		w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+		w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"})
+		w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Third look at the tea expense"})
 	}
 	var sh2 string
 	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM pump_shifts WHERE day_id = $1 AND shift_no = 2`, day).Scan(&sh2); err != nil {

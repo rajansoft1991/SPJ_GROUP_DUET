@@ -47,8 +47,9 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 		SELECT 'invoice', i.invoice_no FROM sales_invoices i WHERE i.id IN (SELECT invoice_id FROM pump_resolutions WHERE shift_id = $1
 		  UNION SELECT invoice_id FROM pump_counter_sales WHERE shift_id = $1 UNION SELECT invoice_id FROM pump_credit_slips WHERE shift_id = $1)
 		UNION ALL
-		SELECT 'journal', j.entry_no FROM journal_entries j WHERE j.source = $2 AND j.source_id = $3 AND j.reversal_of IS NULL
-		ORDER BY 1, 2`, id, SourcePumpShift, shiftJournalID(id, v.Round))
+		SELECT 'journal', j.entry_no FROM journal_entries j WHERE j.source = $2 AND j.source_id = ANY ($3) AND j.reversal_of IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = j.id)
+		ORDER BY 1, 2`, id, SourcePumpShift, shiftJournalKeys(id, v.Round))
 	if err != nil {
 		return nil, err
 	}
@@ -373,6 +374,16 @@ func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today tim
 // posted voucher in place (C-AMEND-1).
 func amendPending() error {
 	return problem(http.StatusConflict, "amend_pending", "This shift's sale, money and meters are posted. Rajan's rule is to correct the same posted vouchers in place, which waits on Common's amendment of posted vouchers (C-AMEND-1); until then they stay as posted. Shift Details, declared reasons and handovers can be corrected.")
+}
+
+// shiftJournalKeys are the source ids a shift's journal may stand under: the first close's and each
+// correction round's (a reclose that posts nothing leaves the journal under the key that posted it).
+func shiftJournalKeys(id uuid.UUID, round int) []uuid.UUID {
+	keys := make([]uuid.UUID, 0, round+1)
+	for r := 0; r <= round; r++ {
+		keys = append(keys, shiftJournalID(id, r))
+	}
+	return keys
 }
 
 // metersLocked reports whether a shift in correction has a standing shift after it at the branch:

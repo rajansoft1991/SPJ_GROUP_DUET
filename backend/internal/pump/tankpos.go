@@ -302,7 +302,7 @@ func (h *Handler) dayMeters(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id::text, n.code, dp.code, i.name,
 			       (SELECT rd.closing::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id JOIN pump_days d ON d.id = s.day_id
-			         WHERE rd.nozzle_id = n.id AND s.status = 'closed' AND d.id <> $2 ORDER BY s.closed_at DESC LIMIT 1),
+			         WHERE rd.nozzle_id = n.id AND s.status IN ('closed', 'correction') AND d.id <> $2 ORDER BY s.closed_at DESC LIMIT 1),
 			       m.opening::text
 			  FROM pump_nozzles n
 			  LEFT JOIN pump_dispensers dp ON dp.id = n.dispenser_id
@@ -383,7 +383,7 @@ func (h *Handler) saveDayMeters(w http.ResponseWriter, r *http.Request) {
 			}
 			var last *string
 			if err := tx.QueryRow(q.ctx, `SELECT rd.closing::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-				WHERE rd.nozzle_id = $1 AND s.status = 'closed' ORDER BY s.closed_at DESC LIMIT 1`, nozzle).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				WHERE rd.nozzle_id = $1 AND s.status IN ('closed', 'correction') ORDER BY s.closed_at DESC LIMIT 1`, nozzle).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if last != nil {
@@ -440,7 +440,7 @@ func (h *Handler) dayMIS(w http.ResponseWriter, r *http.Request) {
 			sold AS (SELECT DISTINCT t.item_id FROM pump_tanks t WHERE t.branch_id = $1 AND t.is_active)
 			SELECT i.name,
 			  COALESCE((SELECT sum(rd.closing - rd.opening + rd.jump - rd.testing)::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-			             WHERE s.day_id = (SELECT id FROM prev) AND s.status = 'closed' AND rd.item_id = it.item_id), '0'),
+			             WHERE s.day_id = (SELECT id FROM prev) AND s.status IN ('closed', 'correction') AND rd.item_id = it.item_id), '0'),
 			  (SELECT sum(p.manual_stock)::text FROM pump_day_tanks p JOIN pump_tanks t ON t.id = p.tank_id WHERE p.day_id = $2 AND t.item_id = it.item_id),
 			  (SELECT r.rate::text FROM pump_day_rates r WHERE r.day_id = $2 AND r.item_id = it.item_id)
 			  FROM sold it JOIN items i ON i.id = it.item_id ORDER BY i.name`, branch, day, date)
