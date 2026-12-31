@@ -1270,7 +1270,7 @@ function GatePassDialog({
         <div className="grid gap-4 md:grid-cols-12">
           <div className="md:col-span-4">
             <Field label="Transporter Type" htmlFor="gp-transporter-type">
-              <Select id="gp-transporter-type" value={draft.transporterType} disabled={locked} onChange={(e) => set({ transporterType: e.target.value as GatePass["transporterType"], transporterName: "" })}>
+              <Select id="gp-transporter-type" className={locked ? "[&_select]:bg-muted [&_select]:text-muted-foreground" : undefined} value={draft.transporterType} disabled={locked} onChange={(e) => set({ transporterType: e.target.value as GatePass["transporterType"], transporterName: "" })}>
                 <option value="">Select Transporter Type</option>
                 <option value="registered">Registered Transporter</option>
                 <option value="unregistered">Unregistered Transporter</option>
@@ -1281,17 +1281,17 @@ function GatePassDialog({
           <div className="md:col-span-4">
             <Field label="Transporter Name" htmlFor="gp-transporter">
               {draft.transporterType === "registered" ? (
-                <Select id="gp-transporter" value={draft.transporterName} disabled={locked} onChange={(e) => set({ transporterName: e.target.value })}>
+                <Select id="gp-transporter" className={locked ? "[&_select]:bg-muted [&_select]:text-muted-foreground" : undefined} value={draft.transporterName} disabled={locked} onChange={(e) => set({ transporterName: e.target.value })}>
                   <option value="">Select Transporter</option>
                 </Select>
               ) : (
-                <Input id="gp-transporter" placeholder="Enter Transporter Name" value={draft.transporterName} readOnly={locked} onChange={(e) => set({ transporterName: e.target.value })} />
+                <Input id="gp-transporter" className={locked ? lockedField : undefined} placeholder="Enter Transporter Name" value={draft.transporterName} disabled={locked} readOnly={locked} onChange={(e) => set({ transporterName: e.target.value })} />
               )}
             </Field>
           </div>
           <div className="md:col-span-4">
             <Field label="Transporter Mobile No" htmlFor="gp-transporter-mobile">
-              <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={draft.transporterMobile} readOnly={locked} onChange={(e) => set({ transporterMobile: e.target.value })} />
+              <Input id="gp-transporter-mobile" className={locked ? lockedField : undefined} placeholder="Enter Mobile No" value={draft.transporterMobile} disabled={locked} readOnly={locked} onChange={(e) => set({ transporterMobile: e.target.value })} />
             </Field>
           </div>
         </div>
@@ -1309,7 +1309,7 @@ function GatePassDialog({
                 />
               </div>
               {locked || draft.truckText ? (
-                <Input id="gp-truck" aria-label="Truck No / Vehicle No" placeholder={draft.truckText ? "Enter Truck Number" : "Search Truck / Vehicle"} value={draft.truckNo} readOnly={locked} onChange={(e) => set({ truckNo: e.target.value })} />
+                <Input id="gp-truck" aria-label="Truck No / Vehicle No" className={locked ? lockedField : undefined} placeholder={draft.truckText ? "Enter Truck Number" : "Search Truck / Vehicle"} value={draft.truckNo} disabled={locked} readOnly={locked} onChange={(e) => set({ truckNo: e.target.value })} />
               ) : (
                 <Lookup<{ id: string; vehicleNo: string }>
                   module="sales"
@@ -1327,29 +1327,29 @@ function GatePassDialog({
           </div>
           <div className="md:col-span-4">
             <Field label="Driver Name" htmlFor="gp-driver">
-              <Input id="gp-driver" placeholder="Enter Driver Name" value={draft.driverName} readOnly={locked} onChange={(e) => set({ driverName: e.target.value })} />
+              <Input id="gp-driver" className={locked ? lockedField : undefined} placeholder="Enter Driver Name" value={draft.driverName} disabled={locked} readOnly={locked} onChange={(e) => set({ driverName: e.target.value })} />
             </Field>
           </div>
           <div className="md:col-span-4">
             <Field label="Driver Mobile No" htmlFor="gp-driver-mobile">
-              <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={draft.driverMobile} readOnly={locked} onChange={(e) => set({ driverMobile: e.target.value })} />
+              <Input id="gp-driver-mobile" className={locked ? lockedField : undefined} placeholder="Enter Driver Mobile No" value={draft.driverMobile} disabled={locked} readOnly={locked} onChange={(e) => set({ driverMobile: e.target.value })} />
             </Field>
           </div>
         </div>
         <div className="grid gap-4 md:grid-cols-12">
           <div className="md:col-span-4">
             <Field label="Document Received By" htmlFor="gp-receiver">
-              <Input id="gp-receiver" placeholder="Enter Receiver Name" value={draft.receivedBy} readOnly={locked} onChange={(e) => set({ receivedBy: e.target.value })} />
+              <Input id="gp-receiver" className={locked ? lockedField : undefined} placeholder="Enter Receiver Name" value={draft.receivedBy} disabled={locked} readOnly={locked} onChange={(e) => set({ receivedBy: e.target.value })} />
             </Field>
           </div>
           <div className="md:col-span-4">
             <Field label="Receiver Mobile No" htmlFor="gp-receiver-mobile">
-              <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={draft.receiverMobile} readOnly={locked} onChange={(e) => set({ receiverMobile: e.target.value })} />
+              <Input id="gp-receiver-mobile" className={locked ? lockedField : undefined} placeholder="Enter Receiver Mobile No" value={draft.receiverMobile} disabled={locked} readOnly={locked} onChange={(e) => set({ receiverMobile: e.target.value })} />
             </Field>
           </div>
           <div className="md:col-span-4">
             <Field label="Remark" htmlFor="gp-remark">
-              <Input id="gp-remark" placeholder="Enter Remark" value={draft.remark} readOnly={locked} onChange={(e) => set({ remark: e.target.value })} />
+              <Input id="gp-remark" className={locked ? lockedField : undefined} placeholder="Enter Remark" value={draft.remark} disabled={locked} readOnly={locked} onChange={(e) => set({ remark: e.target.value })} />
             </Field>
           </div>
         </div>

@@ -152,6 +152,7 @@ describe("sales invoice line master fields", () => {
     await u.hover(infoButton);
     expect((screen.getByLabelText("Item Or Description") as HTMLInputElement).value).toBe("Synthetic cement");
     expect((screen.getByLabelText("Disc %") as HTMLInputElement).readOnly).toBe(true);
+    expect((screen.getByLabelText("Disc %") as HTMLInputElement).className).toContain("bg-muted");
     expect(screen.getAllByLabelText("Add Amount").every((el) => (el as HTMLInputElement).readOnly)).toBe(true);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.queryByText(/^Tax amount:/)).toBeNull();
@@ -297,7 +298,8 @@ describe("sales invoice line master fields", () => {
     await u.hover(dispatchButton);
     expect(await screen.findByRole("heading", { name: "Dispatch Detail Information" })).toBeTruthy();
     expect((screen.getByLabelText("Transporter Type") as HTMLSelectElement).disabled).toBe(true);
-    expect((screen.getByLabelText("Driver Name") as HTMLInputElement).readOnly).toBe(true);
+    expect((screen.getByLabelText("Driver Name") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Driver Name") as HTMLInputElement).className).toContain("bg-muted");
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     await u.unhover(dispatchButton);
     expect(screen.queryByRole("heading", { name: "Dispatch Detail Information" })).toBeNull();
