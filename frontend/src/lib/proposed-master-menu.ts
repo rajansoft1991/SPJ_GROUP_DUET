@@ -12,45 +12,51 @@ const leaf = (title: string): ProposedMenuNode => ({ title });
 const link = (title: string, path: string, key: string): ProposedMenuNode => ({ title, path, key });
 const group = (title: string, children: ProposedMenuNode[]): ProposedMenuNode => ({ title, children });
 
-export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Menu", [
-  group("Administration & System Settings", [
-    group("Organization Structure", [
-      link("Business Category", "admin/business-categories", "group.categories"),
-      link("Business Sub-Category", "admin/sub-categories", "group.sub-categories"),
-      link("Type of Business", "admin/business-types", "group.types"),
-      link("Group Company", "admin/group", "group.group"),
-      link("Own Company", "admin/group-companies", "group.companies"),
-      link("Branch Location", "admin/group-branches", "group.branches"),
-    ]),
-    group("Business Structure", [
-      link("Company Settings", "admin/company", "admin.company"),
-      link("Branch Setting", "admin/branches", "admin.branches"),
-      link("Business Module", "admin/modules", "admin.modules"),
-    ]),
-    group("Geographical Masters", [
-      leaf("State"),
-      leaf("District"),
-      leaf("Sub-District"),
-      leaf("Block"),
-      leaf("Panchayat"),
-    ]),
-    group("System Configuration", [
-      leaf("Work Modules"),
-      leaf("Module Branch Mapping"),
-      leaf("Company Business Mapping"),
-      leaf("Device Registration"),
-    ]),
-    group("User & Access Management", [
-      link("Access Control", "admin/users", "admin.users"),
-      link("Database Backup", "admin/backups", "admin.backups"),
-      link("Roles", "admin/roles", "admin.roles"),
-      link("Audit log", "admin/audit", "admin.audit"),
-      leaf("Company-wise Permissions"),
-      leaf("Branch-wise Permissions"),
-      leaf("Business-wise Permissions"),
-      leaf("Module-wise Permissions"),
-    ]),
+/** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
+export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
+  group("Organization Structure", [
+    link("Business Category", "admin/business-categories", "group.categories"),
+    link("Business Sub-Category", "admin/sub-categories", "group.sub-categories"),
+    link("Type of Business", "admin/business-types", "group.types"),
+    link("Group Company", "admin/group", "group.group"),
+    link("Own Company", "admin/group-companies", "group.companies"),
+    link("Branch Location", "admin/group-branches", "group.branches"),
   ]),
+  group("Business Structure", [
+    link("Company Settings", "admin/company", "admin.company"),
+    link("Branch Setting", "admin/branches", "admin.branches"),
+    link("Business Module", "admin/modules", "admin.modules"),
+  ]),
+  group("Geographical Masters", [
+    link("Countries", "masters/ref/countries", "masters.ref.countries"),
+    link("States and union territories", "masters/ref/states", "masters.ref.states"),
+    link("Districts", "masters/ref/districts", "masters.ref.districts"),
+    link("Sub-districts", "masters/ref/sub-districts", "masters.ref.sub-districts"),
+    link("Blocks", "masters/ref/blocks", "masters.ref.blocks"),
+    link("Towns and cities", "masters/ref/towns", "masters.ref.towns"),
+    link("Villages and panchayats", "masters/ref/villages", "masters.ref.villages"),
+    link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
+    link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
+  ]),
+  group("System Configuration", [
+    leaf("Work Modules"),
+    leaf("Module Branch Mapping"),
+    leaf("Company Business Mapping"),
+    leaf("Device Registration"),
+  ]),
+  group("User & Access Management", [
+    link("Access Control", "admin/users", "admin.users"),
+    link("Database Backup", "admin/backups", "admin.backups"),
+    link("Roles", "admin/roles", "admin.roles"),
+    link("Audit log", "admin/audit", "admin.audit"),
+    leaf("Company-wise Permissions"),
+    leaf("Branch-wise Permissions"),
+    leaf("Business-wise Permissions"),
+    leaf("Module-wise Permissions"),
+  ]),
+]);
+
+export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Menu", [
   group("Common Masters", [
     group("Accounting Masters", [
       leaf("Group Category"),

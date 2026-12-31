@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { Building2, CornerDownLeft, LayoutGrid, Monitor, Moon, PanelLeft, PanelTop, Search, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DASHBOARD } from "@/lib/menu";
-import { adminMenu, BUSINESS_ICON, masterMenu, searchEntries } from "@/lib/navigation";
+import { adminDashboardOpen, BUSINESS_ICON, masterMenu, searchEntries } from "@/lib/navigation";
 import { usePreferences } from "@/lib/preferences";
 import { confirmLeave } from "@/lib/unsaved";
 import { rememberCompany } from "@/lib/session";
@@ -43,7 +43,7 @@ export function CommandPalette() {
       { id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) },
       ...(masterMenu(perms).length ? [{ id: "masters-home", group: "Pages", title: "Master Dashboard", icon: DASHBOARD.icon, run: go(href("masters")) }] : []),
       { id: "operations", group: "Pages", title: "Business Dashboard", icon: DASHBOARD.icon, run: go(href("operations")) },
-      ...(adminMenu(perms).length ? [{ id: "admin-home", group: "Pages", title: "Admin Dashboard", icon: DASHBOARD.icon, run: go(href("admin")) }] : []),
+      ...(adminDashboardOpen(perms) ? [{ id: "admin-home", group: "Pages", title: "Admin Dashboard", icon: DASHBOARD.icon, run: go(href("admin")) }] : []),
     ];
     // Every page and new-entry form once, whatever menu style is shown (same table as both menus).
     for (const { item, hint } of searchEntries(perms, { branchId })) {

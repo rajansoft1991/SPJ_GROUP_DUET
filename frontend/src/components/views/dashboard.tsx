@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowUpRight, Boxes, Building2, KeyRound, LayoutGrid, MapPin, Palette, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { MENU } from "@/lib/menu";
-import { adminMenu, masterMenu } from "@/lib/navigation";
+import { adminDashboardOpen, masterMenu } from "@/lib/navigation";
 import { can } from "@/lib/permissions";
 import { BRANCH_KIND_LABEL, LEVEL_LABEL } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -80,7 +80,7 @@ export function DashboardView() {
           <p className="mt-1 text-sm text-muted-foreground">Vouchers, approvals and reports, grouped by module.</p>
           <Link href={href("operations")} className={buttonClass("outline", "sm", "mt-3")}>Open Business Dashboard</Link>
         </Card>
-        {adminMenu(perms).length > 0 && (
+        {adminDashboardOpen(perms) && (
           <Card className="p-5">
             <p className="font-medium">Admin Dashboard</p>
             <p className="mt-1 text-sm text-muted-foreground">Organisation, users, roles, audit, backup and modules.</p>

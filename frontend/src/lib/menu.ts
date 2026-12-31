@@ -323,7 +323,6 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
-  { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
 ];
 
 function strip(x: Destination): MenuItem {
@@ -358,8 +357,14 @@ const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
 
-/** Pages opened from Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups"]);
+/** The nine geography lists opened from Administration Setting › Geographical Masters. */
+export const GEOGRAPHY_MENU_KEYS = new Set([
+  "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
+  "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
+]);
+
+/** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;

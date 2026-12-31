@@ -286,7 +286,7 @@ describe("sections by stable id, rendered (point 3)", () => {
   it.each([
     ["normal order", (m: MenuGroup[]) => m],
     ["Reports moved between Sales and Purchase", (m: MenuGroup[]) => [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])]],
-    ["admin split around Reports", (m: MenuGroup[]) => [m.find((g) => g.key === "admin")!, ...m.filter((g) => g.key !== "admin")]],
+    ["party split around Reports", (m: MenuGroup[]) => [m.find((g) => g.key === "party")!, ...m.filter((g) => g.key !== "party")]],
   ])("%s: each permitted page once, sections once each, no duplicate-key warning", (_n, shape) => {
     const menu = shape(visibleMenu(full()));
     const { container } = renderTree(menu);

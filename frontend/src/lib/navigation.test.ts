@@ -3,7 +3,7 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
 import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
@@ -34,7 +34,7 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
-  "Reference lists:masters/geography-import,masters/ref/countries,masters/ref/states,masters/ref/districts,masters/ref/sub-districts,masters/ref/blocks,masters/ref/towns,masters/ref/villages,masters/ref/police-stations,masters/ref/post-offices,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections,masters/ref/departments,masters/ref/designations",
+  "Reference lists:masters/geography-import,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections,masters/ref/departments,masters/ref/designations",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -42,7 +42,6 @@ const LEGACY = [
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
-  "Administration:admin",
 ];
 
 describe("one table of pages", () => {
@@ -77,7 +76,7 @@ describe("one table of pages", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(keys(b).sort()).toEqual(keys(m).sort());
     expect(new Set(keys(b)).size).toBe(keys(b).length);
-    expect(keys(m)).toHaveLength(DESTINATIONS.length - 1 - DESTINATIONS.filter((d) => d.business === "group" || d.key === "admin.modules" || d.key === "admin.company" || d.key === "admin.branches" || d.key === "admin.users" || d.key === "admin.roles" || d.key === "admin.audit" || d.key === "admin.recycle-bin" || d.key === "admin.backups").length);
+    expect(keys(m)).toHaveLength(DESTINATIONS.length - 1 - DESTINATIONS.filter((d) => d.business === "group" || d.key === "admin.dashboard" || PROPOSED_MENU_KEYS.has(d.key)).length);
     for (const g of [...m, ...b]) expect(g.items.length, g.key).toBeGreaterThan(0);
     expect(keys(b, true).sort()).toEqual(ACTIONS_NEW.map((a) => a.key).sort());
   });
@@ -104,7 +103,8 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("inventory.items");
     expect(operations).not.toContain("admin.company");
     expect(operations).not.toContain("group.group");
-    expect(admin).toEqual(expect.arrayContaining(["admin.dashboard"]));
+    expect(admin).toEqual([]);
+    expect(admin).not.toContain("admin.dashboard");
     expect(admin).not.toContain("admin.backups");
     expect(admin).not.toContain("admin.modules");
     expect(admin).not.toContain("admin.company");
@@ -142,7 +142,7 @@ describe("one table of pages", () => {
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Administration");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Orders & workflows");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Registers");
-    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard" && k !== "admin.modules" && k !== "admin.company" && k !== "admin.branches" && k !== "admin.users" && k !== "admin.roles" && k !== "admin.audit" && k !== "admin.recycle-bin" && k !== "admin.backups" && !k.startsWith("group.")).sort());
+    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard" && k !== "admin.dashboard" && !PROPOSED_MENU_KEYS.has(k) && !k.startsWith("group.")).sort());
     expect(keys(menuFor("business", full(), { branchId: null }, "operations"))).not.toContain("sales.customers");
     const customerOnly = p({ permissions: { "sales.customer": ["VIEW"] } });
     expect(keys(menuFor("modules", customerOnly, null, "masters"))).toEqual(["sales.customers"]);
@@ -152,7 +152,7 @@ describe("one table of pages", () => {
   it("Business groups daily work by purpose, frequent entries first", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
-      "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Administration",
+      "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters",
     ]);
     expect(b.find((g) => g.title === "Registers")!.items.find((i) => i.key === "sales.invoices")!.creates?.map((c) => c.title)).toEqual(["Sales invoice"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -163,8 +163,6 @@ describe("one table of pages", () => {
       "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
       "masters.manufacturers", "masters.packing-sizes", "masters.products",
       "masters.geography-import",
-      "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
-      "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
       "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
       "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
       "masters.ref.departments", "masters.ref.designations",
@@ -224,7 +222,8 @@ describe("rights decide; a menu style never adds access", () => {
 
   it("administration needs a company-wide right; group and backup pages keep their own gates", () => {
     const perm = p({ branchPermissions: { "b-pl": { "admin.user": ["VIEW"] } }, permissions: { "admin.audit": ["VIEW"], "admin.company": ["VIEW"] } });
-    expect(same(perm).sort()).toEqual(["admin.dashboard"]);
+    expect(same(perm).sort()).toEqual([]);
+    expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.dashboard")).toBe(true);
     expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.modules")).toBe(true);
     expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.company")).toBe(true);
     expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.audit")).toBe(true);
@@ -232,9 +231,9 @@ describe("rights decide; a menu style never adds access", () => {
     expect(searchEntries(p({ permissions: { "admin.user": ["VIEW"], "admin.role": ["VIEW"] } }), { branchId: null }).some((e) => e.item.key === "admin.roles")).toBe(true);
     expect(searchEntries(p({ permissions: { "admin.recycle_bin": ["VIEW"] } }), { branchId: null }).some((e) => e.item.key === "admin.recycle-bin")).toBe(true);
     const ga = p({ permissions: { "admin.company": ["VIEW"] }, groupAdmin: true });
-    expect(same(ga).sort()).toEqual(["admin.dashboard"]);
+    expect(same(ga).sort()).toEqual([]);
     expect(searchEntries(ga, { branchId: null }).map((e) => e.item.key).filter((k) => k.startsWith("group.")).sort()).toEqual(["group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
-    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual(["admin.dashboard"]);
+    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual([]);
     expect(searchEntries(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true }), { branchId: null }).some((e) => e.item.key === "admin.backups")).toBe(true);
   });
 
@@ -404,15 +403,15 @@ describe("sections by stable id (point 3)", () => {
     for (const menu of [visibleMenu(full()), businessMenu(full(), { branchId: "b-pl" })]) {
       expect(navSections(menu).find((s) => s.id === "organisation")).toBeUndefined();
     }
-    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup", "system"]);
-    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "system"]);
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup"]);
+    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup"]);
   });
 
   it("separated groups of one section are grouped once, in the approved order, each group once", () => {
     const m = visibleMenu(full());
     const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
     const s = navSections(reordered);
-    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "system"]);
+    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
     expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
@@ -455,13 +454,17 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   it("Geography or Reference VIEW opens the dashboard path, the sidebar and search", () => {
     const geo = p({ permissions: { "master.geography": ["VIEW"] } });
     const ref = p({ permissions: { "master.reference": ["VIEW"] } });
-    for (const [q, page] of [[geo, "masters.ref.countries"], [ref, "masters.ref.payment-modes"]] as const) {
-      expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
-      expect(searchEntries(q, null).some((e) => e.item.key === page)).toBe(true);
-      expect(keys(menuFor("modules", q, null, "masters"))).toContain(page);
-      expect(keys(menuFor("business", q, null, "masters"))).toContain(page);
-      expect(keys(menuFor("modules", q, null, "masters"))).not.toContain("masters.units");
-    }
+    expect(searchEntries(geo, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
+    expect(searchEntries(geo, null).some((e) => e.item.key === "masters.ref.countries")).toBe(true);
+    expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.ref.countries");
+    expect(keys(menuFor("business", geo, null, "masters"))).not.toContain("masters.ref.countries");
+    expect(keys(menuFor("modules", geo, null, "masters"))).toContain("masters.geography-import");
+    expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.units");
+    expect(searchEntries(ref, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
+    expect(searchEntries(ref, null).some((e) => e.item.key === "masters.ref.payment-modes")).toBe(true);
+    expect(keys(menuFor("modules", ref, null, "masters"))).toContain("masters.ref.payment-modes");
+    expect(keys(menuFor("business", ref, null, "masters"))).toContain("masters.ref.payment-modes");
+    expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.units");
   });
 
   it("a later business module gets its own menu group on every dashboard area", () => {

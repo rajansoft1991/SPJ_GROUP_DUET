@@ -3,8 +3,8 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
+import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, GEOGRAPHY_MENU_KEYS, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -31,7 +31,6 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice." },
   { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies." },
   { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. Parties and Group ledgers are the group's. The same lists open from Master Dashboard." },
-  { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];
 
 /** Whether the user may start a new entry of this kind in the working context. */
@@ -157,9 +156,16 @@ export function masterMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   return visibleAreaMenu(p, "masters");
 }
 
-/** Admin Dashboard menu: organisation, users, roles, audit, backup and module control. */
+/** Whether Admin Dashboard may open. The Administration heading is gone; moved pages open from Administration Setting. */
+export function adminDashboardOpen(p: PermissionsResponse | undefined): boolean {
+  const dash = DESTINATIONS.find((x) => x.key === "admin.dashboard");
+  return !!p && !!dash && mayOpen(p, dash.module, dash);
+}
+
+/** Admin Dashboard menu: the Administration heading is removed. */
 export function adminMenu(p: PermissionsResponse | undefined): MenuGroup[] {
-  return visibleAreaMenu(p, "admin");
+  void p;
+  return [];
 }
 
 /** The menu shown for a style and area. A style never adds a page the other style cannot open. */
@@ -176,7 +182,7 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
   for (const x of DESTINATIONS) {
     if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: "Organization Structure" });
-    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: x.key === "admin.recycle-bin" ? "Master Audit" : x.key === "admin.users" || x.key === "admin.roles" || x.key === "admin.audit" || x.key === "admin.backups" ? "User & Access Management" : "Business Structure" });
+    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "admin.recycle-bin" ? "Master Audit" : x.key === "admin.users" || x.key === "admin.roles" || x.key === "admin.audit" || x.key === "admin.backups" ? "User & Access Management" : "Business Structure" });
   }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
@@ -184,6 +190,8 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
     void _m; void _b; void _a; void _p;
     out.push({ item, hint: "Master Dashboard" });
   }
+  const adminHome = DESTINATIONS.find((x) => x.key === "admin.dashboard");
+  if (adminHome && mayOpen(p, adminHome.module, adminHome)) out.push({ item: pageItem(adminHome), hint: "Admin Dashboard" });
   for (const a of ACTIONS_NEW) if (mayCreate(p, a, ctx?.branchId ?? null)) out.push({ item: a, hint: ENTRY_LABEL[a.entry] });
   return out;
 }

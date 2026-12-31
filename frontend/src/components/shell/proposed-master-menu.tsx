@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -25,7 +25,7 @@ import { useCompany } from "./context";
 
 const GROUP_ICON: Record<string, LucideIcon> = {
   "Proposed Master Menu": FolderTree,
-  "Administration & System Settings": Building2,
+  "Administration Setting": Building2,
   "Common Masters": Database,
   "Shared Logistics Masters": Truck,
   "Petroleum Masters": Droplets,
@@ -79,15 +79,52 @@ export function ProposedMasterMenu({ collapsed = false }: { collapsed?: boolean 
 
 /** Horizontal bar entry: a dropdown that holds the same expandable tree. */
 export function ProposedMasterMenuBar() {
+  return <ReviewMenuBar node={PROPOSED_MASTER_MENU} icon={FolderTree} />;
+}
+
+/** Main-menu Administration Setting, moved out of Proposed Master Menu. */
+export function AdministrationSettingMenu({ collapsed = false }: { collapsed?: boolean }) {
+  return <ReviewMenu node={ADMINISTRATION_SETTING} collapsed={collapsed} icon={Building2} />;
+}
+
+export function AdministrationSettingMenuBar() {
+  return <ReviewMenuBar node={ADMINISTRATION_SETTING} icon={Building2} />;
+}
+
+function ReviewMenu({ node, collapsed, icon: Icon }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon }) {
+  if (collapsed) {
+    return (
+      <DropdownMenu modal={false}>
+        <Tooltip content={node.title}>
+          <DropdownMenuTrigger asChild>
+            <button type="button" aria-label={node.title} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover")}>
+              <Icon className="size-[1.125rem]" />
+            </button>
+          </DropdownMenuTrigger>
+        </Tooltip>
+        <NavMenuContent side="right" align="start" sideOffset={14} className="max-h-[min(36rem,calc(100vh-4rem))] w-80 overflow-y-auto p-2">
+          <ProposedTree node={node} depth={0} startOpen />
+        </NavMenuContent>
+      </DropdownMenu>
+    );
+  }
+  return (
+    <div className="space-y-1">
+      <ProposedTree node={node} depth={0} />
+    </div>
+  );
+}
+
+function ReviewMenuBar({ node, icon: Icon }: { node: ProposedMenuNode; icon: LucideIcon }) {
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4">
-        <FolderTree />
-        {PROPOSED_MASTER_MENU.title}
+        <Icon />
+        {node.title}
         <ChevronRight className="!size-3.5 rotate-90 opacity-60" />
       </DropdownMenuTrigger>
       <NavMenuContent align="start" sideOffset={8} className="max-h-[min(36rem,calc(100vh-6rem))] w-96 overflow-y-auto p-2">
-        <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} startOpen />
+        <ProposedTree node={node} depth={0} startOpen />
       </NavMenuContent>
     </DropdownMenu>
   );
