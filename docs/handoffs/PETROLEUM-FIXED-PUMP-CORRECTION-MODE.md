@@ -257,6 +257,9 @@ DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives i
 
 ### 14.4 Open
 
-1. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
-2. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
+1. C-AMEND-1 (Common, Cursor): Rajan's rule of 31 Dec is to correct the old sale in place, not
+   reverse it. #126 still cancels and reposts until Common can amend a posted invoice, journal and
+   stock in place; see `C-AMEND-1-CORRECT-POSTED-SALE-IN-PLACE.md`.
+2. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
+3. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
    machine with a browser.
