@@ -899,7 +899,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       shown={a ? formatFixed(a.taxable, 2) : ""}
                       onRate={(rate) => setEntryLine({ rate })}
                     />
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} line={infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals)} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
                     </td>
@@ -995,7 +995,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       shown={a ? formatFixed(a.taxable, 2) : ""}
                       onRate={(rate) => setLine(l.key, { rate })}
                     />
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} line={infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals)} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <div className="flex justify-end gap-1">
                         {i === lines.length - 1 && <Button type="button" size="sm" className="h-9" onClick={() => addRow(i)}>Add</Button>}
@@ -1062,7 +1062,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
                     <td className="px-2 py-1.5"><Input aria-label={`Saved line ${i + 1} taxable`} className={cn("h-9 px-2 text-right text-[0.8125rem] tabular-nums", lockedField)} value={a ? formatAmount(a.taxable) : ""} readOnly tabIndex={-1} aria-disabled="true" /></td>
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} line={infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals)} /></td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
                       <div className="flex justify-end gap-1">
@@ -1089,7 +1089,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
-                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} /></td>
+                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={{ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }} /></td>
                 {!challanId && <td className="px-2 py-2.5" />}
               </tr>
             </tfoot>
@@ -1492,16 +1492,71 @@ function TaxableCell({
   );
 }
 
+type InfoLine = {
+  description: string;
+  warehouse: string;
+  godown: string;
+  quantity: string;
+  altQty: string;
+  rate: string;
+  taxable: string;
+  addAmount: string;
+  lessAmount: string;
+  roundOff: string;
+  totalTaxable: string;
+};
+
+function lessPaise(line: Pick<LineDraft, "quantity" | "rate" | "discountPct">, date: string, intra: boolean) {
+  const qty = parseFixed(line.quantity, 3), rate = rateMoney(line.rate), disc = parseFixed(line.discountPct || "0", 2);
+  if (qty === null || rate === null || disc === null || disc > BigInt(10000)) return BigInt(0);
+  const gross = computeLineOn(date, qty, rate, BigInt(0), BigInt(0), intra).taxable;
+  const net = computeLineOn(date, qty, rate, disc, BigInt(0), intra).taxable;
+  return gross - net;
+}
+
+function infoLine(
+  line: LineDraft,
+  warehouse: string,
+  amounts: LineAmounts | null,
+  date: string,
+  intra: boolean,
+  totals: { roundOff: bigint; subtotal: bigint },
+): InfoLine {
+  return {
+    description: line.description,
+    warehouse,
+    godown: line.godownName,
+    quantity: line.quantity,
+    altQty: line.altQty,
+    rate: line.rate,
+    taxable: amounts ? formatAmount(amounts.taxable) : "",
+    addAmount: "0.00",
+    lessAmount: formatAmount(lessPaise(line, date, intra)),
+    roundOff: formatAmount(totals.roundOff),
+    totalTaxable: formatAmount(totals.subtotal),
+  };
+}
+
+function InfoBox({ label, htmlFor, value }: { label: string; htmlFor: string; value: string }) {
+  return (
+    <Field label={label} htmlFor={htmlFor}>
+      <Input id={htmlFor} aria-label={label} className={lockedField} value={value} readOnly tabIndex={-1} aria-disabled="true" />
+    </Field>
+  );
+}
+
 function LineTaxInfo({
   amounts,
   withTax,
   discount,
   onDiscount,
+  line,
 }: {
   amounts: LineAmounts | null;
   withTax: string;
   discount?: string;
   onDiscount?: (value: string) => void;
+  line: InfoLine;
 }) {
   const [open, setOpen] = useState(false);
   const [draftDiscount, setDraftDiscount] = useState(discount ?? "");
@@ -1528,13 +1583,51 @@ function LineTaxInfo({
       {open && (
         <Dialog open onOpenChange={(next) => { if (!next) setOpen(false); }}>
           <DialogContent title="Info" description="Line tax details and entry" className="max-h-[76vh] max-w-5xl overflow-y-auto">
-            <div className="flex items-center justify-between border-b px-5 py-3">
-              <h2 className="text-base font-semibold">Info</h2>
-              <button type="button" className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close info" onClick={() => setOpen(false)}>
+            <div className="flex items-start justify-between gap-3 border-b px-5 py-3">
+              <div className="grid min-w-0 flex-1 gap-4 md:grid-cols-12">
+                <div className="md:col-span-4">
+                  <InfoBox label="Item Or Description" htmlFor="line-info-item" value={line.description} />
+                </div>
+                <div className="md:col-span-4">
+                  <InfoBox label="Warehouse" htmlFor="line-info-warehouse" value={line.warehouse} />
+                </div>
+                <div className="md:col-span-4">
+                  <InfoBox label="Godown" htmlFor="line-info-godown" value={line.godown} />
+                </div>
+              </div>
+              <button type="button" className="mt-1 rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close info" onClick={() => setOpen(false)}>
                 ×
               </button>
             </div>
             <div className="space-y-4 p-5">
+              <div className="grid gap-4 md:grid-cols-12">
+                <div className="md:col-span-3">
+                  <InfoBox label="Qty" htmlFor="line-info-qty" value={line.quantity} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Alt Qty" htmlFor="line-info-alt-qty" value={line.altQty} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Rate" htmlFor="line-info-rate" value={line.rate} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={line.taxable} />
+                </div>
+              </div>
+              <div className="grid gap-4 md:grid-cols-12">
+                <div className="md:col-span-3">
+                  <InfoBox label="Add Amount" htmlFor="line-info-add" value={line.addAmount} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Less Amount" htmlFor="line-info-less" value={line.lessAmount} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Rounding Off" htmlFor="line-info-round" value={line.roundOff} />
+                </div>
+                <div className="md:col-span-3">
+                  <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={line.totalTaxable} />
+                </div>
+              </div>
               {detail}
               {discount !== undefined && (
                 <Field label="Disc %" htmlFor="line-info-discount">
