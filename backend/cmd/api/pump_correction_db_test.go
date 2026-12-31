@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,9 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("challan over 50: %d %s", st, b)
 	}
 	body["slips"] = slips
-	body["tenders"] = []map[string]any{{"mode": "cash", "amount": "7195", "salesman": "Synthetic salesman A"}, {"mopId": mop["Rounding Off"], "amount": "5", "salesman": "Synthetic salesman A"}}
+	body["tenders"] = []map[string]any{{"mode": "cash", "amount": "7095", "salesman": "Synthetic salesman A"}, {"mode": "upi", "amount": "100", "reference": "UPI 1", "salesman": "Synthetic salesman A"},
+		{"mopId": mop["Rounding Off"], "amount": "5", "salesman": "Synthetic salesman A"}}
+	body["countedCash"] = "7195"
 	// Credit Receipt ₹200 cash from the driver; Payment Made ₹300 to the customer by PhonePe; a ₹100 tea
 	// expense by head and particular.
 	body["cashLines"] = []map[string]any{
@@ -195,7 +198,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("declared total without a reason: %d %s", st, b)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100", "reason": "Paper sheet shows 9100"}}})
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7295", "counted": "7295"})
+	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7195", "counted": "7195"})
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/close", nil); st != 409 || !strings.Contains(string(b), "Nozzle Sale is declared ₹9100.00") {
 		t.Fatalf("close over a declared total: %d %s", st, b)
 	}
@@ -236,6 +239,16 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
 		t.Fatalf("reopen without a reason: %d %s", st, b)
 	}
+	// A settlement that took this shift's UPI money stops the reopen until it is reversed.
+	var cashAccID string
+	if err := w.pool.QueryRow(context.Background(), `SELECT cash_account_id::text FROM pump_branches WHERE company_id = $1`, w.co).Scan(&cashAccID); err != nil {
+		t.Fatal(err)
+	}
+	setID := w.field(w.must(201, "POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C1"}), "id")
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "UPI-SET-C1") || !strings.Contains(string(b), "reverse the settlement first") {
+		t.Fatalf("reopen over a settlement of its UPI money: %d %s", st, b)
+	}
+	w.must(204, "POST", base+"/settlements/"+setID+"/reverse", map[string]any{"reason": "Shift to be corrected"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"})
 	load()
 	if v.Status != "correction" || v.State != "Correction" || v.CorrectionRound != 1 || len(v.Corrections) != 1 || v.Corrections[0].After != nil ||
@@ -266,6 +279,27 @@ func TestPumpCorrectionMode(t *testing.T) {
 	load()
 	if v.Status != "closed" || v.State != "Reclosed" || v.CorrectionRound != 1 || v.Corrections[0].After == nil || v.Corrections[0].After["grandTotal"] == nil {
 		t.Fatalf("reclosed shift: %+v", v)
+	}
+	// The round's record names each row changed, field by field: slip c-2 10 L to 12 L, the summary
+	// sale 80 L to 78 L, the UPI tender gone, and the old vouchers replaced.
+	changes, _ := v.Corrections[0].After["changes"].([]any)
+	has := func(section, action, field, from, to string) bool {
+		for _, c := range changes {
+			m := c.(map[string]any)
+			if m["section"] != section || m["action"] != action {
+				continue
+			}
+			if field == "" {
+				return true
+			}
+			if f, ok := m["fields"].(map[string]any)[field].([]any); ok && fmt.Sprint(f[0]) == from && fmt.Sprint(f[1]) == to {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("slips", "changed", "litres", "10", "12") || !has("resolutions", "changed", "litres", "80", "78") || !has("tenders", "deleted", "", "", "") {
+		t.Fatalf("field-wise correction record: %v", changes)
 	}
 	if invoices("posted") != 3 || invoices("cancelled") != 3 {
 		t.Fatalf("reclose: %d posted and %d cancelled invoices, want 3 and 3", invoices("posted"), invoices("cancelled"))

@@ -145,6 +145,10 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement:' || $1::text || ':' || $2::text, 0))`, from.String(), branch.String()); err != nil {
 			return err
 		}
+		// and never while a shift whose money it would take is being taken back (settlementDependency).
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement.mode:' || $1::text || ':' || $2::text, 0))`, branch.String(), in.Mode); err != nil {
+			return err
+		}
 		var dup bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND lower(reference) = lower($3) AND reversed_at IS NULL)`,
 			branch, in.Mode, ref).Scan(&dup); err != nil {
@@ -178,8 +182,7 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		// because a bank account shared by modes, or by other money, holds more than these tenders.
 		var tendered, settled int64
 		if err := tx.QueryRow(q.ctx, `SELECT
-			(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = $2 AND d.day <= $3), 0) * 100)::bigint,
+			(`+modeTenderedSQL("$1", "$2", "d.day <= $3")+` * 100)::bigint,
 			(COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = $2 AND x.reversed_at IS NULL), 0) * 100)::bigint`,
 			branch, in.Mode, day).Scan(&tendered, &settled); err != nil {
 			return err
@@ -334,11 +337,9 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 			  UNION ALL SELECT 'card', COALESCE(card_account_id, bank_account_id) FROM pump_branches WHERE branch_id = $1
 			  UNION ALL SELECT 'fleet', fleet_account_id FROM pump_branches WHERE branch_id = $1)
 			SELECT m.mode, a.code || ' ' || a.name,
-			       COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)::text,
+			       `+modeTenderedSQL("$1", "m.mode", "true")+`::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0)::text,
-			       (COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)
+			       (`+modeTenderedSQL("$1", "m.mode", "true")+`
 			        - COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0))::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NOT NULL), 0)::text,
 			       COALESCE((SELECT sum(l.debit - l.credit) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
@@ -358,6 +359,17 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// modeTenderedSQL is the money a mode's closed shifts left in its clearing account at a branch, in
+// rupees: the mode's tenders and, for fleet cards, the fleet customers' fuel and the own-card draws
+// the oil company credits, less the Cash Loading it debits. dayCond limits the shifts' days (d.day).
+func modeTenderedSQL(branch, mode, dayCond string) string {
+	return `(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
+		WHERE d.branch_id = ` + branch + ` AND s.status = 'closed' AND t.mode = ` + mode + ` AND ` + dayCond + `), 0)
+	+ CASE WHEN ` + mode + ` = 'fleet' THEN COALESCE((SELECT sum(CASE WHEN l.kind = 'loading' THEN -l.amount ELSE l.amount END) FROM pump_fleet_lines l
+		JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id
+		WHERE d.branch_id = ` + branch + ` AND s.status = 'closed' AND l.kind IN ('fleet', 'own', 'loading') AND ` + dayCond + `), 0) ELSE 0 END)`
 }
 
 func nullUUID(id uuid.UUID) *uuid.UUID {

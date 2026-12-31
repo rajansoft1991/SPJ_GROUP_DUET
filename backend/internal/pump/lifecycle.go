@@ -67,7 +67,140 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 	}
 	out["receipts"], out["invoices"], out["journals"] = vouchers["receipt"], vouchers["invoice"], vouchers["journal"]
 	out["lines"] = map[string]int{"tenders": len(v.Tenders), "slips": len(v.Slips), "fleetLines": len(v.FleetLines), "cashLines": len(v.CashLines), "adjustments": len(v.Adjustments)}
+	// Every row of every section, field by field, so a round's record shows what was added, deleted
+	// and changed, not totals alone.
+	rows2, err := snapshotRows(v)
+	if err != nil {
+		return nil, err
+	}
+	out["rows"] = rows2
 	return out, nil
+}
+
+// snapshotSections are the parts of a shift a correction round records row by row.
+var snapshotSections = []string{"header", "readings", "bills", "resolutions", "counterSales", "slips", "allocations", "tenders", "cashLines", "adjustments", "fleetLines", "rateReadings", "trip"}
+
+// snapshotRows is each section of the shift as a list of rows (a single object as a list of one).
+func snapshotRows(v shiftView) (map[string][]map[string]any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(b, &all); err != nil {
+		return nil, err
+	}
+	out := map[string][]map[string]any{}
+	for _, sec := range snapshotSections {
+		raw := all[sec]
+		var list []map[string]any
+		if err := json.Unmarshal(raw, &list); err != nil {
+			var one map[string]any
+			if json.Unmarshal(raw, &one) == nil && one != nil {
+				list = []map[string]any{one}
+			}
+		}
+		if list == nil {
+			list = []map[string]any{}
+		}
+		out[sec] = list
+	}
+	// The cash counted and the opening cash are fields of the shift itself.
+	out["cash"] = []map[string]any{{"openingCash": v.OpeningCash, "countedCash": v.CountedCash, "cashCount": v.CashCount}}
+	return out, nil
+}
+
+// rowChange is one row added, deleted or changed in a correction round.
+type rowChange struct {
+	Section string            `json:"section"`
+	Line    int               `json:"line"`         // the row's place (from 1) in the section after the round, or before it for a deleted row
+	ID      string            `json:"id,omitempty"` // the row's id, where it keeps one across saves
+	Action  string            `json:"action"`       // added, deleted or changed
+	Fields  map[string][2]any `json:"fields,omitempty"`
+	Row     map[string]any    `json:"row,omitempty"` // an added or deleted row as a whole
+}
+
+// rowChanges compares two snapshots' rows section by section. A row that keeps its id across saves
+// (fleet lines) is matched by id; any other row by its place in its section, so a change shows as
+// the fields of that line number that differ.
+func rowChanges(before, after map[string][]map[string]any) []rowChange {
+	out := []rowChange{}
+	secs := append(append([]string{}, snapshotSections...), "cash")
+	for _, sec := range secs {
+		b, a := before[sec], after[sec]
+		byID := sec == "fleetLines"
+		matched := map[int]bool{}
+		for i, ar := range a {
+			j := -1
+			if byID {
+				id, _ := ar["id"].(string)
+				for k, br := range b {
+					if bid, _ := br["id"].(string); id != "" && bid == id {
+						j = k
+						break
+					}
+				}
+			} else if i < len(b) {
+				j = i
+			}
+			if j < 0 {
+				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "added", Row: ar})
+				continue
+			}
+			matched[j] = true
+			f := fieldDiff(b[j], ar)
+			if len(f) > 0 {
+				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "changed", Fields: f})
+			}
+		}
+		for j, br := range b {
+			if !matched[j] {
+				out = append(out, rowChange{Section: sec, Line: j + 1, ID: str(br["id"]), Action: "deleted", Row: br})
+			}
+		}
+	}
+	return out
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// fieldDiff is each field whose value differs between two rows (a row's own id aside), before and after.
+func fieldDiff(b, a map[string]any) map[string][2]any {
+	out := map[string][2]any{}
+	seen := map[string]bool{}
+	for k, av := range a {
+		seen[k] = true
+		if k == "id" {
+			continue
+		}
+		if bv, ok := b[k]; !ok || !sameJSON(bv, av) {
+			out[k] = [2]any{b[k], av}
+		}
+	}
+	for k, bv := range b {
+		if !seen[k] && k != "id" && bv != nil {
+			out[k] = [2]any{bv, nil}
+		}
+	}
+	return out
+}
+
+func sameJSON(x, y any) bool {
+	bx, _ := json.Marshal(x)
+	by, _ := json.Marshal(y)
+	return string(bx) == string(by)
+}
+
+// snapshotRowsOf reads the rows back from a stored snapshot.
+func snapshotRowsOf(raw []byte) map[string][]map[string]any {
+	var s struct {
+		Rows map[string][]map[string]any `json:"rows"`
+	}
+	_ = json.Unmarshal(raw, &s)
+	return s.Rows
 }
 
 // reopenShift answers POST /pump/shifts/{shiftID}/reopen with a reason: the shift is reopened for
@@ -179,6 +312,16 @@ func closeCorrection(q *req, tx pgx.Tx, id uuid.UUID, round int) error {
 	if err != nil {
 		return err
 	}
+	// The round's changes, row by row and field by field, against what the shift held when reopened.
+	var beforeRaw []byte
+	if err := tx.QueryRow(q.ctx, `SELECT before FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2`, id, round).Scan(&beforeRaw); err != nil {
+		return err
+	}
+	if br := snapshotRowsOf(beforeRaw); br != nil {
+		if ar, ok := after["rows"].(map[string][]map[string]any); ok {
+			after["changes"] = rowChanges(br, ar)
+		}
+	}
 	b, _ := json.Marshal(after)
 	tag, err := tx.Exec(q.ctx, `UPDATE pump_shift_corrections SET after = $3, closed_by = $4, closed_at = now() WHERE shift_id = $1 AND round = $2 AND closed_at IS NULL`,
 		id, round, b, q.p.UserID)
@@ -188,7 +331,7 @@ func closeCorrection(q *req, tx pgx.Tx, id uuid.UUID, round int) error {
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("fuel station: shift %s has no open correction round %d", id, round)
 	}
-	q.audit(tx, "shift_reclosed", "pump_shift", id.String(), map[string]any{"round": round, "after": after})
+	q.audit(tx, "shift_reclosed", "pump_shift", id.String(), map[string]any{"round": round, "changes": after["changes"], "receipts": after["receipts"], "invoices": after["invoices"], "journals": after["journals"]})
 	return nil
 }
 
@@ -206,7 +349,7 @@ type correctionRound struct {
 
 func loadCorrections(q *req, tx pgx.Tx, id uuid.UUID) ([]correctionRound, error) {
 	rows, err := tx.Query(q.ctx, `SELECT c.round, c.reason, ou.full_name, to_char(c.opened_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), cu.full_name,
-		to_char(c.closed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), c.before, c.after
+		to_char(c.closed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), c.before - 'rows', c.after - 'rows'
 		FROM pump_shift_corrections c JOIN users ou ON ou.id = c.opened_by LEFT JOIN users cu ON cu.id = c.closed_by WHERE c.shift_id = $1 ORDER BY c.round`, id)
 	if err != nil {
 		return nil, err

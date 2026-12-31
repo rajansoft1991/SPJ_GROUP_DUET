@@ -135,6 +135,9 @@ func takeBack(q *req, tx pgx.Tx, id uuid.UUID, why, reason string, today time.Ti
 		if err != nil {
 			return err
 		}
+		if err := settlementDependency(q, tx, id); err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL
 			UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 AND payment_id IS NOT NULL
 			UNION SELECT payment_id FROM pump_fleet_lines WHERE shift_id = $1 AND payment_id IS NOT NULL`, id)
@@ -331,4 +334,43 @@ func trimTo(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// settlementDependency refuses to take back a shift whose card, UPI or fleet card money a settlement
+// has already taken out of the clearing account: without the shift, the branch's settlements of that
+// mode would add up to more than its shifts left there. The settlement is reversed first (or the
+// shift corrected in a way that keeps the money), so a reopen never leaves a clearing account paid
+// out for money that no longer stands.
+func settlementDependency(q *req, tx pgx.Tx, id uuid.UUID) error {
+	var branch uuid.UUID
+	var day time.Time
+	if err := tx.QueryRow(q.ctx, `SELECT d.branch_id, d.day FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, id).Scan(&branch, &day); err != nil {
+		return err
+	}
+	for _, mode := range []string{"upi", "card", "fleet"} {
+		// One settlement or take-back of this clearing account at a time.
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement.mode:' || $1::text || ':' || $2::text, 0))`, branch.String(), mode); err != nil {
+			return err
+		}
+		var mine, all, settled int64
+		if err := tx.QueryRow(q.ctx, `SELECT (`+modeTenderedSQL("$1", "$2", "s.id = $3")+` * 100)::bigint, (`+modeTenderedSQL("$1", "$2", "true")+` * 100)::bigint,
+			(COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = $2 AND x.reversed_at IS NULL), 0) * 100)::bigint`,
+			branch, mode, id).Scan(&mine, &all, &settled); err != nil {
+			return err
+		}
+		if mine <= 0 || all-mine >= settled {
+			continue
+		}
+		rows, err := tx.Query(q.ctx, `SELECT reference FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND reversed_at IS NULL AND day >= $3 ORDER BY day DESC, created_at DESC LIMIT 5`, branch, mode, day)
+		if err != nil {
+			return err
+		}
+		refs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		return problem(http.StatusConflict, "settled", fmt.Sprintf("Settlements of %s money at this branch (%s) already took out ₹%s, and without this shift's ₹%s its shifts left only ₹%s; reverse the settlement first, then reopen the shift.",
+			strings.ToUpper(mode), strings.Join(refs, ", "), tax.Money(settled), tax.Money(mine), tax.Money(all-mine)))
+	}
+	return nil
 }
