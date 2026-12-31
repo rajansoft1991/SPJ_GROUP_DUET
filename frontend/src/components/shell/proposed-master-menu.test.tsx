@@ -41,6 +41,13 @@ const AUDIT_LINKS = [
   ["Recycle Bin", "/c/c-sdfa/admin/recycle-bin"],
 ] as const;
 
+const PARTY_LINKS = [
+  ["Customers", "/c/c-sdfa/sales/customers"],
+  ["Suppliers", "/c/c-sdfa/purchase/suppliers"],
+  ["Parties", "/c/c-sdfa/masters/parties"],
+  ["Group ledgers", "/c/c-sdfa/masters/ledgers"],
+] as const;
+
 const INVENTORY_LINKS = [
   ["Units of measure", "/c/c-sdfa/masters/units"],
   ["Product groups", "/c/c-sdfa/masters/product-groups"],
@@ -70,7 +77,7 @@ function renderMenus(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -119,12 +126,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(28);
-    expect(proposedMenuLeaves()).toHaveLength(95);
+    expect(proposedMenuLeaves()).toHaveLength(96);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Party Masters")?.children?.map((g) => g.title)).toEqual([
       "Customers",
-      "Suppliers / Vendors",
-      "Company / Manufacturer",
-      "Transporters",
+      "Suppliers",
+      "Parties",
+      "Group ledgers",
+      "Transporter",
     ]);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
       "Accounting Masters",
@@ -133,8 +141,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     ]);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title).concat(["Change History"])));
-    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS].map(([title]) => title)));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties"]) {
+    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS, ...PARTY_LINKS].map(([title]) => title).concat(["Transporter"])));
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties", "Suppliers / Vendors", "Company / Manufacturer", "Transporters"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
 
@@ -196,10 +204,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Party Masters" })).toBeTruthy();
     await user.click(within(nav).getByRole("button", { name: "Party Masters" }));
-    expect(within(nav).getByText("Customers")).toBeTruthy();
-    expect(within(nav).getByText("Suppliers / Vendors")).toBeTruthy();
-    expect(within(nav).getByText("Company / Manufacturer")).toBeTruthy();
-    expect(within(nav).getByText("Transporters")).toBeTruthy();
+    for (const [title, href] of PARTY_LINKS) {
+      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+    }
+    expect(within(nav).queryByText("Suppliers / Vendors")).toBeNull();
+    expect(within(nav).queryByText("Company / Manufacturer")).toBeNull();
+    expect(within(nav).getByText("Transporter")).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: "Transporter" })).toBeNull();
+    expect(within(nav).queryByText("Transporters")).toBeNull();
     expect(within(nav).queryByText("Franchisees")).toBeNull();
     expect(within(nav).queryByText("Other Parties")).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
