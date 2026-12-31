@@ -359,7 +359,7 @@ const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
 
 /** Pages opened from Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles"]);
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin"]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;

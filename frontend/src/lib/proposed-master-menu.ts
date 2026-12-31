@@ -43,6 +43,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Men
     group("User & Access Management", [
       link("Users and access", "admin/users", "admin.users"),
       link("Roles", "admin/roles", "admin.roles"),
+      link("Audit log", "admin/audit", "admin.audit"),
       leaf("Access Control"),
       leaf("Company-wise Permissions"),
       leaf("Branch-wise Permissions"),
@@ -242,7 +243,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Men
     ]),
     leaf("Pending Approvals"),
     leaf("Change History"),
-    leaf("Recycle Bin"),
+    link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
   ]),
 ]);
 
