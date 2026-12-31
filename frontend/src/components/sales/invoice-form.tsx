@@ -1114,7 +1114,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
-                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), lessOther: "0.00", roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} taxEdit={taxEdit} onTaxEdit={setTaxEdit} calc={{ date: invoiceDate, intra, gstRate: "", inTotals: true, savedTaxable: totals.subtotal, savedCgst: totals.cgst, savedSgst: totals.sgst, savedIgst: totals.igst, otherTaxable: BigInt(0), otherCgst: BigInt(0), otherSgst: BigInt(0), otherIgst: BigInt(0), wholeInvoice: true, parts: lines.map((l) => { const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2); const taxable = qty !== null && rate !== null && disc !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, BigInt(0), intra).taxable : BigInt(0); return { taxable, gstRate: l.gstRate }; }) }} /></td>
+                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", addAmount2: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), lessOther: "0.00", totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} taxEdit={taxEdit} onTaxEdit={setTaxEdit} calc={{ date: invoiceDate, intra, gstRate: "", inTotals: true, savedTaxable: totals.subtotal, savedCgst: totals.cgst, savedSgst: totals.sgst, savedIgst: totals.igst, otherTaxable: BigInt(0), otherCgst: BigInt(0), otherSgst: BigInt(0), otherIgst: BigInt(0), wholeInvoice: true, parts: lines.map((l) => { const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2); const taxable = qty !== null && rate !== null && disc !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, BigInt(0), intra).taxable : BigInt(0); return { taxable, gstRate: l.gstRate }; }) }} /></td>
                 {!challanId && <td className="px-2 py-2.5" />}
               </tr>
             </tfoot>
@@ -1526,9 +1526,9 @@ type InfoLine = {
   rate: string;
   taxable: string;
   addAmount: string;
+  addAmount2: string;
   lessAmount: string;
   lessOther: string;
-  roundOff: string;
   totalTaxable: string;
 };
 
@@ -1587,13 +1587,6 @@ function infoCalc(
   };
 }
 
-function signedPaise(value: string) {
-  const neg = value.startsWith("-");
-  const n = parseFixed((neg ? value.slice(1) : value).replaceAll(",", ""), 2);
-  if (n === null) return BigInt(0);
-  return neg ? -n : n;
-}
-
 function chargePaise(value: string) {
   if (zeroAmount(value)) return BigInt(0);
   return moneyPaise(value);
@@ -1629,7 +1622,7 @@ function infoPreview(
   if (!calc.wholeInvoice && disc !== null && qty !== null && rate !== null && disc <= BigInt(10000)) {
     lineTaxable = computeLineOn(calc.date, qty, rate, disc, BigInt(0), calc.intra).taxable;
   }
-  const chargeNet = chargePaise(charges.addAmount) - chargePaise(charges.lessAmount) - chargePaise(charges.lessOther);
+  const chargeNet = chargePaise(charges.addAmount) + chargePaise(charges.addAmount2) - chargePaise(charges.lessAmount) - chargePaise(charges.lessOther);
   const rawTaxable = calc.otherTaxable + lineTaxable + chargeNet;
   const totalTaxable = rawTaxable > BigInt(0) ? rawTaxable : BigInt(0);
   let cgst = BigInt(0), sgst = BigInt(0), igst = BigInt(0);
@@ -1641,7 +1634,7 @@ function infoPreview(
     return {
       taxable: line.taxable,
       totalTaxable: formatAmount(totalTaxable),
-      tax: withRound(totalTaxable, taxOn, charges.roundOff, false),
+      tax: withRound(totalTaxable, taxOn, false),
     };
   } else if (addTax && calc.wholeInvoice) {
     ({ cgst, sgst, igst } = invoiceTax(calc, chargeNet, true));
@@ -1655,13 +1648,12 @@ function infoPreview(
   return {
     taxable: calc.wholeInvoice ? line.taxable : formatAmount(lineTaxable),
     totalTaxable: formatAmount(totalTaxable),
-    tax: withRound(totalTaxable, view, charges.roundOff, !!taxEdit),
+    tax: withRound(totalTaxable, view, !!taxEdit),
   };
 }
 
-function withRound(taxable: bigint, tax: TaxView, roundOff: string, manual: boolean): TaxView {
+function withRound(taxable: bigint, tax: TaxView, manual: boolean): TaxView {
   const gross = taxable + moneyPaise(tax.totalTax);
-  if (!zeroAmount(roundOff)) return { ...tax, grandTotal: formatAmount(gross + signedPaise(roundOff)) };
   if (manual) return { ...tax, grandTotal: formatAmount(gross) };
   const rounded = computeTotals([{ taxable, cgst: moneyPaise(tax.cgst), sgst: moneyPaise(tax.sgst), igst: moneyPaise(tax.igst), total: gross }]);
   return { ...tax, grandTotal: formatAmount(rounded.total) };
@@ -1690,24 +1682,24 @@ function infoLine(
     rate: line.rate,
     taxable: amounts ? formatAmount(amounts.taxable) : "",
     addAmount: "0.00",
+    addAmount2: "0.00",
     lessAmount: formatAmount(lessPaise(line, date, intra)),
     lessOther: "0.00",
-    roundOff: formatAmount(totals.roundOff),
     totalTaxable: formatAmount(totals.subtotal),
   };
 }
 
-type InfoCharges = { addAmount: string; lessAmount: string; lessOther: string; roundOff: string };
+type InfoCharges = { addAmount: string; addAmount2: string; lessAmount: string; lessOther: string };
 
-const blankInfoCharges = (): InfoCharges => ({ addAmount: "", lessAmount: "", lessOther: "", roundOff: "" });
+const blankInfoCharges = (): InfoCharges => ({ addAmount: "", addAmount2: "", lessAmount: "", lessOther: "" });
 
 function withInfoCharges(line: InfoLine, charges: InfoCharges): InfoLine {
   return {
     ...line,
     addAmount: charges.addAmount || "0.00",
+    addAmount2: charges.addAmount2 || "0.00",
     lessAmount: charges.lessAmount || "0.00",
     lessOther: charges.lessOther || "0.00",
-    roundOff: charges.roundOff || "0.00",
   };
 }
 
@@ -1871,9 +1863,9 @@ function LineTaxInfo({
     setDraftDiscount(discount && !zeroAmount(discount) ? discount : "0.00");
     setDraftCharges({
       addAmount: charges.addAmount || "0.00",
+      addAmount2: charges.addAmount2 || "0.00",
       lessAmount: charges.lessAmount || "0.00",
       lessOther: charges.lessOther || "0.00",
-      roundOff: charges.roundOff || "0.00",
     });
     setDraftAddTax(addTax);
     setDraftTax(taxEdit);
@@ -1923,9 +1915,9 @@ function LineTaxInfo({
               </div>
               <div className="grid gap-4 md:grid-cols-5">
                 <InfoAmount label="Add Amount" htmlFor="line-info-add" value={draftCharges.addAmount} onChange={(addAmount) => { setDraftCharges((cur) => ({ ...cur, addAmount })); setDraftTax(null); }} />
+                <InfoAmount label="Add Amount" htmlFor="line-info-add-2" value={draftCharges.addAmount2} onChange={(addAmount2) => { setDraftCharges((cur) => ({ ...cur, addAmount2 })); setDraftTax(null); }} />
                 <InfoAmount label="Less Freight amount" htmlFor="line-info-less" value={draftCharges.lessAmount} onChange={(lessAmount) => { setDraftCharges((cur) => ({ ...cur, lessAmount })); setDraftTax(null); }} />
                 <InfoAmount label="Less Other Amount" htmlFor="line-info-less-other" value={draftCharges.lessOther} onChange={(lessOther) => { setDraftCharges((cur) => ({ ...cur, lessOther })); setDraftTax(null); }} />
-                <InfoAmount label="Rounding Off" htmlFor="line-info-round" value={draftCharges.roundOff} negative onChange={(roundOff) => setDraftCharges((cur) => ({ ...cur, roundOff }))} />
                 <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={preview.totalTaxable} />
               </div>
               {draftAddTax && (
@@ -1961,13 +1953,13 @@ function LineTaxInfo({
                 />
               </div>
               <div className="flex justify-end gap-3 pt-2">
-                <Button type="button" variant="primary" onClick={() => { onDiscount?.(zeroAmount(draftDiscount) ? "" : draftDiscount); onCharges({ addAmount: zeroAmount(draftCharges.addAmount) ? "0.00" : draftCharges.addAmount, lessAmount: zeroAmount(draftCharges.lessAmount) ? "0.00" : draftCharges.lessAmount, lessOther: zeroAmount(draftCharges.lessOther) ? "0.00" : draftCharges.lessOther, roundOff: zeroAmount(draftCharges.roundOff) ? "0.00" : draftCharges.roundOff }); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
+                <Button type="button" variant="primary" onClick={() => { onDiscount?.(zeroAmount(draftDiscount) ? "" : draftDiscount); onCharges({ addAmount: zeroAmount(draftCharges.addAmount) ? "0.00" : draftCharges.addAmount, addAmount2: zeroAmount(draftCharges.addAmount2) ? "0.00" : draftCharges.addAmount2, lessAmount: zeroAmount(draftCharges.lessAmount) ? "0.00" : draftCharges.lessAmount, lessOther: zeroAmount(draftCharges.lessOther) ? "0.00" : draftCharges.lessOther }); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
                   Save
                 </Button>
                 <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
                   Close
                 </Button>
-                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount("0.00"); setDraftCharges({ addAmount: "0.00", lessAmount: "0.00", lessOther: "0.00", roundOff: "0.00" }); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
+                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount("0.00"); setDraftCharges({ addAmount: "0.00", addAmount2: "0.00", lessAmount: "0.00", lessOther: "0.00" }); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
                   Clear
                 </Button>
               </div>
