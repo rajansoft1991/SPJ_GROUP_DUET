@@ -792,8 +792,20 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	for _, a := range v.Allocations {
 		s.Allocations = append(s.Allocations, Allocation{Tank: a.TankID.String(), Item: tankItem[a.TankID], Litres: p(a.Litres, 3)})
 	}
+	// Cash comes into the drawer only where it is booked into the branch's cash account: a cash MOP
+	// with an account of its own (an office cash ledger) is received there, so the drawer does not
+	// expect it, the same way the receipt and the journal book it.
+	away, err := mopsAwayFromDrawer(q, tx, v.BranchID)
+	if err != nil {
+		return v, Shift{}, err
+	}
+	elsewhere := func(mop *string) bool { return mop != nil && away[*mop] }
 	for _, t := range v.Tenders {
-		s.Tenders[t.Mode] += p(t.Amount, 2)
+		mode := t.Mode
+		if mode == "cash" && elsewhere(t.MopID) {
+			mode = "cash_elsewhere"
+		}
+		s.Tenders[mode] += p(t.Amount, 2)
 	}
 	for _, l := range v.FleetLines {
 		switch {
@@ -801,7 +813,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			s.Tenders["fleet"] += p(l.Amount, 2)
 		case l.Kind == "own": // an own card draw: its fuel is paid for by what Apna Card Reconcile says
 			s.Tenders["own"] += p(l.Amount, 2)
-		case (l.Kind == "loading" || l.Kind == "reconcile") && l.Mode != nil && *l.Mode == "cash": // paid in cash: into the drawer
+		case (l.Kind == "loading" || l.Kind == "reconcile") && l.Mode != nil && *l.Mode == "cash" && !elsewhere(l.MopID): // paid in cash: into the drawer
 			s.CashIn += p(l.Amount, 2)
 		}
 	}
@@ -813,8 +825,8 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		s.Adjust += n
 	}
 	for _, c := range v.CashLines {
-		if c.Mode != "" && c.Mode != "cash" {
-			continue // a credit receipt or party payment by UPI, card, cheque or transfer: not in the drawer
+		if c.Mode != "" && c.Mode != "cash" || elsewhere(c.MopID) {
+			continue // a credit receipt or party payment by UPI, card, cheque or transfer, or into another cash account: not in the drawer
 		}
 		if c.Kind == "collection" || c.Kind == "excess" {
 			s.CashIn += p(c.Amount, 2)
@@ -2588,4 +2600,20 @@ func slipRounding(rates []shiftRate, sl slipView) (*string, *string) {
 	atBase := tax.MulDiv(litres, base, 1, 1000)
 	d, rd := tax.Money(base), signedMoney(amount-atBase)
 	return &d, &rd
+}
+
+// mopsAwayFromDrawer is the branch's cash MOPs booked into an account other than the branch's cash
+// account (by MOP id): money in them does not come into the drawer.
+func mopsAwayFromDrawer(q *req, tx pgx.Tx, branch uuid.UUID) (map[string]bool, error) {
+	rows, err := tx.Query(q.ctx, `SELECT m.id::text FROM pump_mops m LEFT JOIN pump_branches p ON p.branch_id = m.branch_id
+		WHERE m.branch_id = $1 AND m.account_id IS NOT NULL AND m.account_id IS DISTINCT FROM p.cash_account_id`, branch)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out := map[string]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
 }
