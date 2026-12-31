@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
 import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
-import { Dialog, DialogContent, Tooltip, TooltipProvider } from "@/components/ui/overlay";
+import { Dialog, DialogContent } from "@/components/ui/overlay";
 import { Field, Input, Label } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
@@ -1848,122 +1848,152 @@ function LineTaxInfo({
   const [draftTax, setDraftTax] = useState<TaxEdit | null>(taxEdit);
   const [cgstOpen, setCgstOpen] = useState(false);
   const [igstOpen, setIgstOpen] = useState(false);
-  const preview = infoPreview(line, calc, draftDiscount, draftCharges, draftAddTax, draftTax, taxOn);
+  const [hover, setHover] = useState(false);
+  const savedDiscount = discount && !zeroAmount(discount) ? discount : "0.00";
+  const savedCharges = {
+    addAmount: charges.addAmount || "0.00",
+    addAmount2: charges.addAmount2 || "0.00",
+    lessAmount: charges.lessAmount || "0.00",
+    lessOther: charges.lessOther || "0.00",
+  };
+  const viewDiscount = open ? draftDiscount : savedDiscount;
+  const viewCharges = open ? draftCharges : savedCharges;
+  const viewAddTax = open ? draftAddTax : addTax;
+  const viewTaxEdit = open ? draftTax : taxEdit;
+  const preview = infoPreview(line, calc, viewDiscount, viewCharges, viewAddTax, viewTaxEdit, taxOn);
   const tax = preview.tax;
-  const cgstValue = draftTax?.cgst ?? tax.cgst;
-  const sgstValue = draftTax?.sgst ?? tax.sgst;
-  const igstValue = draftTax?.igst ?? tax.igst;
-  const detail = (
-    <div className="space-y-1 text-left text-[0.75rem]">
-      <div>Tax amount: {draftAddTax ? tax.totalTax : "0.00"}</div>
-      <div>{withTax}: {draftAddTax ? tax.grandTotal : taxOff.grandTotal}</div>
-    </div>
-  );
+  const cgstValue = viewTaxEdit?.cgst ?? tax.cgst;
+  const sgstValue = viewTaxEdit?.sgst ?? tax.sgst;
+  const igstValue = viewTaxEdit?.igst ?? tax.igst;
   const openDialog = () => {
-    setDraftDiscount(discount && !zeroAmount(discount) ? discount : "0.00");
-    setDraftCharges({
-      addAmount: charges.addAmount || "0.00",
-      addAmount2: charges.addAmount2 || "0.00",
-      lessAmount: charges.lessAmount || "0.00",
-      lessOther: charges.lessOther || "0.00",
-    });
+    setHover(false);
+    setDraftDiscount(savedDiscount);
+    setDraftCharges(savedCharges);
     setDraftAddTax(addTax);
     setDraftTax(taxEdit);
     setCgstOpen(false);
     setIgstOpen(false);
     setOpen(true);
   };
+  const panel = (readOnly: boolean) => (
+    <>
+      <div className="flex items-start justify-between gap-3 border-b px-5 py-3">
+        <div className="grid min-w-0 flex-1 gap-4 md:grid-cols-12">
+          <div className="md:col-span-6">
+            <InfoBox label="Item Or Description" htmlFor="line-info-item" value={line.description} />
+          </div>
+          <div className="md:col-span-3">
+            <InfoBox label="Warehouse" htmlFor="line-info-warehouse" value={line.warehouse} />
+          </div>
+          <div className="md:col-span-3">
+            <InfoBox label="Godown" htmlFor="line-info-godown" value={line.godown} />
+          </div>
+        </div>
+        {!readOnly && (
+          <button type="button" className="mt-1 rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close info" onClick={() => setOpen(false)}>
+            ×
+          </button>
+        )}
+      </div>
+      <div className="space-y-4 p-5">
+        <div className="grid gap-4 md:grid-cols-5">
+          <InfoBox label="Qty" htmlFor="line-info-qty" value={line.quantity} />
+          <InfoBox label="Alt Qty" htmlFor="line-info-alt-qty" value={line.altQty} />
+          <InfoBox label="Rate" htmlFor="line-info-rate" value={line.rate} />
+          {!readOnly && onDiscount ? (
+            <InfoAmount label="Disc %" htmlFor="line-info-discount" value={viewDiscount} onChange={(value) => { setDraftDiscount(value); setDraftTax(null); }} />
+          ) : (
+            <InfoBox label="Disc %" htmlFor="line-info-discount" value={viewDiscount} />
+          )}
+          <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={preview.taxable} />
+        </div>
+        <div className="grid gap-4 md:grid-cols-5">
+          {readOnly ? (
+            <>
+              <InfoBox label="Add Amount" htmlFor="line-info-add" value={viewCharges.addAmount} />
+              <InfoBox label="Add Amount" htmlFor="line-info-add-2" value={viewCharges.addAmount2} />
+              <InfoBox label="Less Freight amount" htmlFor="line-info-less" value={viewCharges.lessAmount} />
+              <InfoBox label="Less Other Amount" htmlFor="line-info-less-other" value={viewCharges.lessOther} />
+            </>
+          ) : (
+            <>
+              <InfoAmount label="Add Amount" htmlFor="line-info-add" value={viewCharges.addAmount} onChange={(addAmount) => { setDraftCharges((cur) => ({ ...cur, addAmount })); setDraftTax(null); }} />
+              <InfoAmount label="Add Amount" htmlFor="line-info-add-2" value={viewCharges.addAmount2} onChange={(addAmount2) => { setDraftCharges((cur) => ({ ...cur, addAmount2 })); setDraftTax(null); }} />
+              <InfoAmount label="Less Freight amount" htmlFor="line-info-less" value={viewCharges.lessAmount} onChange={(lessAmount) => { setDraftCharges((cur) => ({ ...cur, lessAmount })); setDraftTax(null); }} />
+              <InfoAmount label="Less Other Amount" htmlFor="line-info-less-other" value={viewCharges.lessOther} onChange={(lessOther) => { setDraftCharges((cur) => ({ ...cur, lessOther })); setDraftTax(null); }} />
+            </>
+          )}
+          <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={preview.totalTaxable} />
+        </div>
+        {viewAddTax && (
+          <div className="grid gap-4 md:grid-cols-5">
+            <InfoTaxField
+              label="CGST (Central Tax)"
+              htmlFor="line-info-cgst"
+              value={cgstValue}
+              editable={!readOnly && cgstOpen}
+              onEnable={readOnly ? undefined : () => setCgstOpen(true)}
+              onChange={(cgst) => setDraftTax({ cgst, sgst: cgst, igst: viewTaxEdit?.igst ?? tax.igst })}
+            />
+            <InfoTaxField label="SGST (State Tax)" htmlFor="line-info-sgst" value={sgstValue} editable={false} />
+            <InfoTaxField
+              label="IGST (Integrated Tax)"
+              htmlFor="line-info-igst"
+              value={igstValue}
+              editable={!readOnly && igstOpen}
+              onEnable={readOnly ? undefined : () => setIgstOpen(true)}
+              onChange={(igst) => setDraftTax({ cgst: viewTaxEdit?.cgst ?? tax.cgst, sgst: viewTaxEdit?.sgst ?? tax.sgst, igst })}
+            />
+            <InfoBox label="Total Tax" htmlFor="line-info-total-tax" value={tax.totalTax} />
+            <InfoBox label="Grand Total Amount" htmlFor="line-info-grand-total" value={tax.grandTotal} />
+          </div>
+        )}
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-medium">Add Tax</span>
+          <Switch
+            size="sm"
+            checked={viewAddTax}
+            disabled={readOnly}
+            aria-label="Add Tax"
+            onCheckedChange={(next) => { if (readOnly) return; setDraftAddTax(next); if (!next) { setDraftTax(null); setCgstOpen(false); setIgstOpen(false); } }}
+          />
+        </div>
+        {!readOnly && (
+          <div className="flex justify-end gap-3 pt-2">
+            <Button type="button" variant="primary" onClick={() => { onDiscount?.(zeroAmount(draftDiscount) ? "" : draftDiscount); onCharges({ addAmount: zeroAmount(draftCharges.addAmount) ? "0.00" : draftCharges.addAmount, addAmount2: zeroAmount(draftCharges.addAmount2) ? "0.00" : draftCharges.addAmount2, lessAmount: zeroAmount(draftCharges.lessAmount) ? "0.00" : draftCharges.lessAmount, lessOther: zeroAmount(draftCharges.lessOther) ? "0.00" : draftCharges.lessOther }); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
+              Save
+            </Button>
+            <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
+              Close
+            </Button>
+            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount("0.00"); setDraftCharges({ addAmount: "0.00", addAmount2: "0.00", lessAmount: "0.00", lessOther: "0.00" }); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
+              Clear
+            </Button>
+          </div>
+        )}
+      </div>
+    </>
+  );
   return (
     <>
-      <TooltipProvider delayDuration={200}>
-        <Tooltip content={detail} side="top">
-          <Button type="button" variant="outline" size="sm" className="ml-auto h-9" aria-label="Info" onClick={openDialog}>
-            Info
-          </Button>
-        </Tooltip>
-      </TooltipProvider>
+      <span
+        className="ml-auto inline-flex"
+        onMouseEnter={() => { if (!open) setHover(true); }}
+        onMouseLeave={() => setHover(false)}
+      >
+        <Button type="button" variant="outline" size="sm" className="h-9" aria-label="Info" onClick={openDialog}>
+          Info
+        </Button>
+      </span>
+      {hover && !open && (
+        <div role="tooltip" aria-label="Info preview" className="pointer-events-none fixed left-1/2 top-[12vh] z-50 max-h-[76vh] w-[calc(100%-2rem)] max-w-5xl -translate-x-1/2 overflow-y-auto rounded-xl border bg-popover shadow-2xl">
+          {panel(true)}
+        </div>
+      )}
       {open && (
         <Dialog open onOpenChange={(next) => { if (!next) setOpen(false); }}>
           <DialogContent title="Info" description="Line tax details and entry" className="max-h-[76vh] max-w-5xl overflow-y-auto">
-            <div className="flex items-start justify-between gap-3 border-b px-5 py-3">
-              <div className="grid min-w-0 flex-1 gap-4 md:grid-cols-12">
-                <div className="md:col-span-6">
-                  <InfoBox label="Item Or Description" htmlFor="line-info-item" value={line.description} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Warehouse" htmlFor="line-info-warehouse" value={line.warehouse} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Godown" htmlFor="line-info-godown" value={line.godown} />
-                </div>
-              </div>
-              <button type="button" className="mt-1 rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close info" onClick={() => setOpen(false)}>
-                ×
-              </button>
-            </div>
-            <div className="space-y-4 p-5">
-              <div className="grid gap-4 md:grid-cols-5">
-                <InfoBox label="Qty" htmlFor="line-info-qty" value={line.quantity} />
-                <InfoBox label="Alt Qty" htmlFor="line-info-alt-qty" value={line.altQty} />
-                <InfoBox label="Rate" htmlFor="line-info-rate" value={line.rate} />
-                {onDiscount ? (
-                  <InfoAmount label="Disc %" htmlFor="line-info-discount" value={draftDiscount} onChange={(value) => { setDraftDiscount(value); setDraftTax(null); }} />
-                ) : (
-                  <InfoBox label="Disc %" htmlFor="line-info-discount" value={discount && !zeroAmount(discount) ? discount : "0.00"} />
-                )}
-                <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={preview.taxable} />
-              </div>
-              <div className="grid gap-4 md:grid-cols-5">
-                <InfoAmount label="Add Amount" htmlFor="line-info-add" value={draftCharges.addAmount} onChange={(addAmount) => { setDraftCharges((cur) => ({ ...cur, addAmount })); setDraftTax(null); }} />
-                <InfoAmount label="Add Amount" htmlFor="line-info-add-2" value={draftCharges.addAmount2} onChange={(addAmount2) => { setDraftCharges((cur) => ({ ...cur, addAmount2 })); setDraftTax(null); }} />
-                <InfoAmount label="Less Freight amount" htmlFor="line-info-less" value={draftCharges.lessAmount} onChange={(lessAmount) => { setDraftCharges((cur) => ({ ...cur, lessAmount })); setDraftTax(null); }} />
-                <InfoAmount label="Less Other Amount" htmlFor="line-info-less-other" value={draftCharges.lessOther} onChange={(lessOther) => { setDraftCharges((cur) => ({ ...cur, lessOther })); setDraftTax(null); }} />
-                <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={preview.totalTaxable} />
-              </div>
-              {draftAddTax && (
-                <div className="grid gap-4 md:grid-cols-5">
-                  <InfoTaxField
-                    label="CGST (Central Tax)"
-                    htmlFor="line-info-cgst"
-                    value={cgstValue}
-                    editable={cgstOpen}
-                    onEnable={() => setCgstOpen(true)}
-                    onChange={(cgst) => setDraftTax({ cgst, sgst: cgst, igst: draftTax?.igst ?? tax.igst })}
-                  />
-                  <InfoTaxField label="SGST (State Tax)" htmlFor="line-info-sgst" value={sgstValue} editable={false} />
-                  <InfoTaxField
-                    label="IGST (Integrated Tax)"
-                    htmlFor="line-info-igst"
-                    value={igstValue}
-                    editable={igstOpen}
-                    onEnable={() => setIgstOpen(true)}
-                    onChange={(igst) => setDraftTax({ cgst: draftTax?.cgst ?? tax.cgst, sgst: draftTax?.sgst ?? tax.sgst, igst })}
-                  />
-                  <InfoBox label="Total Tax" htmlFor="line-info-total-tax" value={tax.totalTax} />
-                  <InfoBox label="Grand Total Amount" htmlFor="line-info-grand-total" value={tax.grandTotal} />
-                </div>
-              )}
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium">Add Tax</span>
-                <Switch
-                  size="sm"
-                  checked={draftAddTax}
-                  aria-label="Add Tax"
-                  onCheckedChange={(next) => { setDraftAddTax(next); if (!next) { setDraftTax(null); setCgstOpen(false); setIgstOpen(false); } }}
-                />
-              </div>
-              <div className="flex justify-end gap-3 pt-2">
-                <Button type="button" variant="primary" onClick={() => { onDiscount?.(zeroAmount(draftDiscount) ? "" : draftDiscount); onCharges({ addAmount: zeroAmount(draftCharges.addAmount) ? "0.00" : draftCharges.addAmount, addAmount2: zeroAmount(draftCharges.addAmount2) ? "0.00" : draftCharges.addAmount2, lessAmount: zeroAmount(draftCharges.lessAmount) ? "0.00" : draftCharges.lessAmount, lessOther: zeroAmount(draftCharges.lessOther) ? "0.00" : draftCharges.lessOther }); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
-                  Save
-                </Button>
-                <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
-                  Close
-                </Button>
-                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount("0.00"); setDraftCharges({ addAmount: "0.00", addAmount2: "0.00", lessAmount: "0.00", lessOther: "0.00" }); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
-                  Clear
-                </Button>
-              </div>
-            </div>
+            {panel(false)}
           </DialogContent>
         </Dialog>
       )}

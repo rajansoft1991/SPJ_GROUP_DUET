@@ -147,7 +147,17 @@ describe("sales invoice line master fields", () => {
     expect(foot?.textContent).toContain("150");
     expect(foot?.textContent).toContain("3");
     expect(foot?.textContent).toContain("1,500.00");
-    await u.click(saved.querySelector("[aria-label='Info']") as HTMLElement);
+    const infoButton = saved.querySelector("[aria-label='Info']") as HTMLElement;
+    await u.hover(infoButton);
+    expect((screen.getByLabelText("Item Or Description") as HTMLInputElement).value).toBe("Synthetic cement");
+    expect((screen.getByLabelText("Disc %") as HTMLInputElement).readOnly).toBe(true);
+    expect(screen.getAllByLabelText("Add Amount").every((el) => (el as HTMLInputElement).readOnly)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByText(/^Tax amount:/)).toBeNull();
+    expect(screen.queryByText(/^With GST:/)).toBeNull();
+    await u.unhover(infoButton);
+    expect(screen.queryByLabelText("Item Or Description")).toBeNull();
+    await u.click(infoButton);
     expect((screen.getByLabelText("Item Or Description") as HTMLInputElement).value).toBe("Synthetic cement");
     expect((screen.getByLabelText("Item Or Description") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("Warehouse") as HTMLInputElement).readOnly).toBe(true);
