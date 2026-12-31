@@ -167,6 +167,15 @@ describe("sales invoice line master fields", () => {
     expect((screen.getByLabelText("Less Other Amount") as HTMLInputElement).value).toBe("0.00");
     expect((screen.getByLabelText("Rounding Off") as HTMLInputElement).value).toBe("0.00");
     expect((screen.getByLabelText("Total Taxable Amount") as HTMLInputElement).value).toBe("1,500.00");
+    await u.click(screen.getByLabelText("Disc %"));
+    await u.type(screen.getByLabelText("Disc %"), "10");
+    expect((screen.getByLabelText("Taxable Value") as HTMLInputElement).value).toBe("1,350.00");
+    expect((screen.getByLabelText("Total Taxable Amount") as HTMLInputElement).value).toBe("1,350.00");
+    expect((screen.getByLabelText("Total Tax") as HTMLInputElement).value).toBe("243.00");
+    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,593.00");
+    await u.clear(screen.getByLabelText("Disc %"));
+    await u.type(screen.getByLabelText("Disc %"), "0");
+    expect((screen.getByLabelText("Taxable Value") as HTMLInputElement).value).toBe("1,500.00");
     expect((screen.getByLabelText("Add Amount") as HTMLInputElement).readOnly).toBe(false);
     expect((screen.getByLabelText("Less Freight amount") as HTMLInputElement).readOnly).toBe(false);
     expect((screen.getByLabelText("Less Other Amount") as HTMLInputElement).readOnly).toBe(false);
@@ -186,6 +195,11 @@ describe("sales invoice line master fields", () => {
     await u.type(screen.getByLabelText("Less Other Amount"), "5");
     await u.clear(screen.getByLabelText("Rounding Off"));
     await u.type(screen.getByLabelText("Rounding Off"), "-0.25");
+    expect((screen.getByLabelText("Total Taxable Amount") as HTMLInputElement).value).toBe("1,510.00");
+    expect((screen.getByLabelText("CGST (Central Tax)") as HTMLInputElement).value).toBe("135.90");
+    expect((screen.getByLabelText("SGST (State Tax)") as HTMLInputElement).value).toBe("135.90");
+    expect((screen.getByLabelText("Total Tax") as HTMLInputElement).value).toBe("271.80");
+    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,781.55");
     await u.click(screen.getByRole("button", { name: "Save" }));
     await u.click(saved.querySelector("[aria-label='Info']") as HTMLElement);
     expect((screen.getByLabelText("Add Amount") as HTMLInputElement).value).toBe("25");
@@ -193,8 +207,9 @@ describe("sales invoice line master fields", () => {
     expect((screen.getByLabelText("Less Other Amount") as HTMLInputElement).value).toBe("5");
     expect((screen.getByLabelText("Rounding Off") as HTMLInputElement).value).toBe("-0.25");
     expect(screen.getByLabelText("Add Tax").getAttribute("data-state")).toBe("checked");
-    expect((screen.getByLabelText("Total Tax") as HTMLInputElement).value).toBe("270.00");
-    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,770.00");
+    expect((screen.getByLabelText("Total Taxable Amount") as HTMLInputElement).value).toBe("1,510.00");
+    expect((screen.getByLabelText("Total Tax") as HTMLInputElement).value).toBe("271.80");
+    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,781.55");
     expect((screen.getByLabelText("CGST (Central Tax)") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("SGST (State Tax)") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("IGST (Integrated Tax)") as HTMLInputElement).readOnly).toBe(true);
@@ -204,7 +219,7 @@ describe("sales invoice line master fields", () => {
     await u.type(screen.getByLabelText("CGST (Central Tax)"), "140");
     expect((screen.getByLabelText("SGST (State Tax)") as HTMLInputElement).value).toBe("140");
     expect((screen.getByLabelText("Total Tax") as HTMLInputElement).value).toBe("280.00");
-    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,780.00");
+    expect((screen.getByLabelText("Grand Total Amount") as HTMLInputElement).value).toBe("1,789.75");
     await u.click(screen.getByLabelText("Add Tax"));
     expect(screen.queryByLabelText("CGST (Central Tax)")).toBeNull();
     expect(screen.queryByLabelText("Total Tax")).toBeNull();
