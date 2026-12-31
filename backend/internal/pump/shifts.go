@@ -413,11 +413,11 @@ type resolveView struct {
 	ApprovedBy *string `json:"approvedBy"`
 }
 type slipView struct {
-	SlipNo     string     `json:"slipNo"`   // the challan number, once per branch
+	SlipNo string `json:"slipNo"` // the challan number, once per branch
 	// The pump rate the slip's rate came from and what its rate type added or took off the amount at
 	// that rate (rounded rate or manual rate), shown apart from the sale at the pump rate.
-	DayRate  *string `json:"dayRate,omitempty"`
-	Rounding *string `json:"rounding,omitempty"`
+	DayRate    *string    `json:"dayRate,omitempty"`
+	Rounding   *string    `json:"rounding,omitempty"`
 	RateType   string     `json:"rateType"` // pump, customer (legacy), day, up, down or manual
 	Category   string     `json:"category"`
 	CustomerID *uuid.UUID `json:"customerId"`
