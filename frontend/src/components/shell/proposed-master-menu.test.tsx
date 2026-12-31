@@ -104,7 +104,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(27);
-    expect(proposedMenuLeaves()).toHaveLength(34);
+    expect(proposedMenuLeaves()).toHaveLength(41);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
@@ -171,6 +171,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Module-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Company-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Branch-wise Audit")).toBeNull();
+    expect(within(nav).getByText("User Wise")).toBeTruthy();
+    expect(within(nav).getByText("Master Wise")).toBeTruthy();
+    expect(within(nav).getByText("Business Category Wise")).toBeTruthy();
+    expect(within(nav).getByText("Business Sub Category Wise")).toBeTruthy();
+    expect(within(nav).getByText("Business Type Wise")).toBeTruthy();
+    expect(within(nav).getByText("Company Wise")).toBeTruthy();
+    expect(within(nav).getByText("Branch Wise")).toBeTruthy();
     expect(within(nav).getByText("Pending Approvals")).toBeTruthy();
     expect(within(nav).getByText("Change History")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");

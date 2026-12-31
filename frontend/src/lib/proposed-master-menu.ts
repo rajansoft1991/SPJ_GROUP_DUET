@@ -100,6 +100,13 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
     ]),
   ]),
   group("Master Audit", [
+    leaf("User Wise"),
+    leaf("Master Wise"),
+    leaf("Business Category Wise"),
+    leaf("Business Sub Category Wise"),
+    leaf("Business Type Wise"),
+    leaf("Company Wise"),
+    leaf("Branch Wise"),
     leaf("Pending Approvals"),
     leaf("Change History"),
     link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
