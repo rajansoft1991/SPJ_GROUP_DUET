@@ -41,6 +41,18 @@ const AUDIT_LINKS = [
   ["Recycle Bin", "/c/c-sdfa/admin/recycle-bin"],
 ] as const;
 
+const INVENTORY_LINKS = [
+  ["Units of measure", "/c/c-sdfa/masters/units"],
+  ["Product groups", "/c/c-sdfa/masters/product-groups"],
+  ["Product sub-groups", "/c/c-sdfa/masters/product-sub-groups"],
+  ["Product categories", "/c/c-sdfa/masters/product-categories"],
+  ["Manufacturers", "/c/c-sdfa/masters/manufacturers"],
+  ["Packing sizes", "/c/c-sdfa/masters/packing-sizes"],
+  ["Products", "/c/c-sdfa/masters/products"],
+  ["Items", "/c/c-sdfa/inventory/items"],
+  ["Godowns", "/c/c-sdfa/inventory/godowns"],
+] as const;
+
 const GEO_LINKS = [
   ["Countries", "/c/c-sdfa/masters/ref/countries"],
   ["State", "/c/c-sdfa/masters/ref/states"],
@@ -58,7 +70,7 @@ function renderMenus(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -107,10 +119,15 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(28);
-    expect(proposedMenuLeaves()).toHaveLength(88);
+    expect(proposedMenuLeaves()).toHaveLength(97);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
+      "Accounting Masters",
+      "Inventory",
+      "Party Masters",
+    ]);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title).concat(["Change History"])));
-    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
+    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS].map(([title]) => title)));
     for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
@@ -168,6 +185,17 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Administration Setting" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
+    expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Inventory" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Party Masters" })).toBeTruthy();
+    await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
+    expect(within(nav).getByText("Group Category")).toBeTruthy();
+    await user.click(within(nav).getByRole("button", { name: "Inventory" }));
+    expect(within(nav).queryByText("Group Category")).toBeNull();
+    expect(within(nav).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");
+    for (const [title, href] of INVENTORY_LINKS) {
+      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+    }
     expect(within(nav).queryByRole("button", { name: "Human Resource Masters" })).toBeNull();
     expect(within(nav).queryByText("Employee Business Assignment")).toBeNull();
     expect(within(nav).queryByText("Employee Branch Assignment")).toBeNull();
@@ -250,6 +278,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("button", { name: "System Configuration" })).toBeNull();
     const nav = screen.getByRole("navigation", { name: "Setup" });
     await user.click(within(nav).getByRole("button", { name: "Setup" }));
+    await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
+    await user.click(within(nav).getByRole("button", { name: "Inventory" }));
+    expect(within(nav).getByRole("link", { name: "Items" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/items");
     expect(within(nav).queryByText("Change History")).toBeNull();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
     expect(DESTINATIONS.filter((d) => d.business === "group")).toHaveLength(6);

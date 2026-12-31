@@ -33,7 +33,7 @@ const keys = (groups: { items: { key: string; create?: boolean; creates?: { key:
 const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
-  "Inventory:masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
+  "Inventory:inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
   "Reference lists:masters/geography-import,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
@@ -85,13 +85,12 @@ describe("one table of pages", () => {
     const masters = keys(menuFor("modules", full(), { branchId: null }, "masters"));
     const operations = keys(menuFor("modules", full(), { branchId: null }, "operations"));
     const admin = keys(menuFor("modules", full(), { branchId: null }, "admin"));
-    expect(masters).toEqual(expect.arrayContaining(["sales.customers", "purchase.suppliers", "masters.units"]));
+    expect(masters).toEqual(expect.arrayContaining(["sales.customers", "purchase.suppliers", "masters.parties"]));
     expect(masters).not.toContain("masters.dashboard");
+    expect(masters).not.toContain("masters.units");
+    expect(masters).not.toContain("inventory.items");
     expect(menuFor("modules", full(), { branchId: null }, "masters").some((g) => g.key === "masters")).toBe(false);
-    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "inventory")!.items.map((i) => i.key)).toEqual([
-      "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
-      "masters.manufacturers", "masters.packing-sizes", "masters.products", "inventory.items", "inventory.godowns",
-    ]);
+    expect(menuFor("modules", full(), { branchId: null }, "masters").some((g) => g.key === "inventory")).toBe(false);
     expect(masters).not.toContain("sales.invoices");
     expect(operations).toEqual(expect.arrayContaining(["sales.quotations", "sales.orders", "sales.invoices", "sales.challans", "sales.credit-notes", "sales.einvoices", "purchase.bills"]));
     const reports = menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "reports")!;
@@ -120,7 +119,7 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/geography-import")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
-    expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties", "masters.ref.departments", "masters.ref.designations"]));
+    expect(masters).toEqual(expect.arrayContaining(["finance.accounts", "hr.employees", "masters.parties", "masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")!.items.map((i) => i.key)).not.toEqual(expect.arrayContaining(["masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
@@ -167,15 +166,13 @@ describe("one table of pages", () => {
     const masters = b.find((g) => g.title === "Masters")!;
     expect(masters.note).toMatch(/this company's/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
-      "masters.units", "masters.product-groups", "masters.product-sub-groups", "masters.product-categories",
-      "masters.manufacturers", "masters.packing-sizes", "masters.products",
       "masters.geography-import",
       "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
       "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
     ]);
     expect(b.find((g) => g.title === "HR & payroll")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["hr.attendance", "hr.leave", "masters.ref.departments", "masters.ref.designations"]));
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
-      ["inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
+      ["manufacturing.boms", "finance.accounts", "finance.cost-centres"],
     );
     expect(b.find((g) => g.title === "Party Masters")!.items.map((i) => i.key)).toEqual(["sales.customers", "purchase.suppliers", "masters.parties", "masters.ledgers"]);
     expect(b.find((g) => g.title === "Reports")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["sales.einvoices", "sales.ewaybills"]));
@@ -447,15 +444,18 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   it.each(cases)("%s", (_, permissions, modules, shown) => {
     const q = p({ permissions, modules });
     expect(dashboardIn(visibleMenu(q))).toBe(false);
-    expect(menuFor("modules", q, null, "masters").length > 0).toBe(shown);
+    const movedOnly = Object.keys(permissions).every((r) => r === "master.packing_size" || r === "master.uom");
+    expect(menuFor("modules", q, null, "masters").length > 0).toBe(shown && !movedOnly);
     expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(shown);
   });
 
   it("opens nothing else: with one new master, the Units page and the other masters stay hidden", () => {
     const q = p({ permissions: { "master.packing_size": ["VIEW"] } });
     for (const groups of [visibleMenu(q), menuFor("business", q, null, "masters")]) {
-      expect(keys(groups).filter((k) => k.startsWith("masters.")).sort()).toEqual(["masters.packing-sizes"]);
+      expect(keys(groups).filter((k) => k.startsWith("masters."))).toEqual([]);
     }
+    expect(searchEntries(q, null).some((e) => e.item.key === "masters.packing-sizes")).toBe(true);
+    expect(searchEntries(q, null).find((e) => e.item.key === "masters.packing-sizes")?.hint).toBe("Inventory");
   });
 
   it("Geography or Reference VIEW opens the dashboard path, the sidebar and search", () => {

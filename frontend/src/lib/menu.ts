@@ -364,8 +364,11 @@ export const GEOGRAPHY_MENU_KEYS = new Set([
   "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
 ]);
 
+/** Inventory masters opened from Setup › Common Masters › Inventory. */
+export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns"]);
+
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS]);
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;

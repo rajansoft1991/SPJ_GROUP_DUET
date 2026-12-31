@@ -73,6 +73,17 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Income Heads"),
       leaf("Expense Heads"),
     ]),
+    group("Inventory", [
+      link("Units of measure", "masters/units", "masters.units"),
+      link("Product groups", "masters/product-groups", "masters.product-groups"),
+      link("Product sub-groups", "masters/product-sub-groups", "masters.product-sub-groups"),
+      link("Product categories", "masters/product-categories", "masters.product-categories"),
+      link("Manufacturers", "masters/manufacturers", "masters.manufacturers"),
+      link("Packing sizes", "masters/packing-sizes", "masters.packing-sizes"),
+      link("Products", "masters/products", "masters.products"),
+      link("Items", "inventory/items", "inventory.items"),
+      link("Godowns", "inventory/godowns", "inventory.godowns"),
+    ]),
     group("Party Masters", [
       leaf("Customers"),
       leaf("Suppliers / Vendors"),
