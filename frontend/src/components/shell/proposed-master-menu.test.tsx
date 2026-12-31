@@ -47,10 +47,10 @@ const GEO_LINKS = [
   ["Districts", "/c/c-sdfa/masters/ref/districts"],
   ["Sub-districts", "/c/c-sdfa/masters/ref/sub-districts"],
   ["Blocks", "/c/c-sdfa/masters/ref/blocks"],
-  ["Towns and cities", "/c/c-sdfa/masters/ref/towns"],
   ["Panchayat", "/c/c-sdfa/masters/ref/villages"],
-  ["Police stations", "/c/c-sdfa/masters/ref/police-stations"],
+  ["Towns and cities", "/c/c-sdfa/masters/ref/towns"],
   ["Post offices", "/c/c-sdfa/masters/ref/post-offices"],
+  ["Police stations", "/c/c-sdfa/masters/ref/police-stations"],
 ] as const;
 
 function renderMenus(groupAdmin: boolean) {

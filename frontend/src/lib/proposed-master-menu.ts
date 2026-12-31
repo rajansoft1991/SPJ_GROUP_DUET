@@ -20,10 +20,10 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     link("Districts", "masters/ref/districts", "masters.ref.districts"),
     link("Sub-districts", "masters/ref/sub-districts", "masters.ref.sub-districts"),
     link("Blocks", "masters/ref/blocks", "masters.ref.blocks"),
-    link("Towns and cities", "masters/ref/towns", "masters.ref.towns"),
     link("Panchayat", "masters/ref/villages", "masters.ref.villages"),
-    link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
+    link("Towns and cities", "masters/ref/towns", "masters.ref.towns"),
     link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
+    link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
   ]),
   group("Organization Structure", [
     link("Business Category", "admin/business-categories", "group.categories"),
