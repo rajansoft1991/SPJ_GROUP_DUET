@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -55,6 +56,18 @@ func TestPumpDailyUpdate(t *testing.T) {
 	w.must(204, "PUT", base+"/days/"+day+"/tanks", map[string]any{"lines": []map[string]any{line(map[string]any{"manualStock": "9005"})}})
 	if n := w.count(`SELECT count(*) FROM pump_dips WHERE reason = 'Morning tank position'`); n != 1 {
 		t.Fatalf("dips after a second save: %d", n)
+	}
+	// Once the morning dip is checked, a new dip or stock is refused (not kept beside the old stock);
+	// the ATG readings and density may still change, and the dip and stock stay.
+	if _, err := w.pool.Exec(context.Background(), `UPDATE pump_dips SET status = 'approved', cause = 'measuring_error', measured_by = NULL, checked_by = (SELECT id FROM users LIMIT 1), checked_at = now() WHERE reason = 'Morning tank position'`); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("PUT", base+"/days/"+day+"/tanks", map[string]any{"lines": []map[string]any{line(map[string]any{"manualStock": "9100"})}}); st != 422 || !strings.Contains(string(b), "is checked") {
+		t.Fatalf("new stock over a checked dip: %d %s", st, b)
+	}
+	w.must(204, "PUT", base+"/days/"+day+"/tanks", map[string]any{"lines": []map[string]any{line(map[string]any{"manualStock": "9005", "atgStock": "9010", "density": "833"})}})
+	if n := w.count(`SELECT count(*) FROM pump_day_tanks WHERE manual_stock = 9005 AND atg_stock = 9010 AND density = 833`); n != 1 {
+		t.Fatal("ATG readings over a checked dip")
 	}
 	// Meter Reading: the first reading of a never-read nozzle opens the first shift.
 	if st, b := w.call("PUT", base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"nozzleId": nozzle, "opening": "-1"}}}); st != 422 || !strings.Contains(string(b), "not below zero") {

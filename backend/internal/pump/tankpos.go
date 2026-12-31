@@ -206,9 +206,9 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 			}
 			var old *uuid.UUID
 			var oldStatus *string
-			var oldStock *string
-			if err := tx.QueryRow(q.ctx, `SELECT p.dip_id, d.status, p.manual_stock::text FROM pump_day_tanks p LEFT JOIN pump_dips d ON d.id = p.dip_id
-				WHERE p.day_id = $1 AND p.tank_id = $2`, day, tank).Scan(&old, &oldStatus, &oldStock); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			var oldStock, oldDipCM *string
+			if err := tx.QueryRow(q.ctx, `SELECT p.dip_id, d.status, p.manual_stock::text, p.dip_cm::text FROM pump_day_tanks p LEFT JOIN pump_dips d ON d.id = p.dip_id
+				WHERE p.day_id = $1 AND p.tank_id = $2`, day, tank).Scan(&old, &oldStatus, &oldStock, &oldDipCM); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			waterMM := tax.Dec("")
@@ -239,7 +239,14 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 				}
 				dip, litres = &res, res.Measured
 			} else if oldStock != nil {
-				litres = *oldStock // the checked dip stays; only the ATG readings and density change
+				// A checked, matched-and-approved or adjusted dip stays as it is: only the ATG readings and
+				// the density change here. A new dip or stock for the tank is refused, not kept beside the
+				// old stock; the dip is corrected on Tank dips, where a new dip is checked again.
+				if changedDec(dipCM, oldDipCM, 2) || (strings.TrimSpace(string(l.ManualStock)) != "" && changedDec(optStr(strings.TrimSpace(string(l.ManualStock))), oldStock, tax.ScaleQty)) {
+					f[key("dipCm")] = "This tank's dip of the morning is checked; its dip (" + deref(oldDipCM) + " cm) and stock (" + *oldStock + " L) stay. Correct it with a new dip on Tank dips."
+					continue
+				}
+				litres, dipCM = *oldStock, oldDipCM
 			}
 			var dipID *uuid.UUID
 			if dip != nil {
@@ -493,3 +500,21 @@ func (h *Handler) saveDayMIS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// changedDec reports whether a given decimal differs from a stored one (an empty given value keeps it).
+func changedDec(given, stored *string, scale int) bool {
+	if given == nil {
+		return false
+	}
+	g, err := tax.ParseFixed(strings.TrimSpace(*given), scale)
+	if err != nil {
+		return true
+	}
+	if stored == nil {
+		return true
+	}
+	st, err := tax.ParseFixed(strings.TrimSpace(*stored), scale)
+	return err != nil || g != st
+}
+
+func optStr(s string) *string { return &s }
