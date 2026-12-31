@@ -170,6 +170,7 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
               ))}
             </div>
           )}
+          <PeopleLists />
           <ReferenceLists />
         </div>
         );
@@ -178,11 +179,39 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
   );
 }
 
+/** Departments and designations, moved out of Reference lists into HR. */
+function PeopleLists() {
+  const query = useMasters<{ catalogues: RefCatalogueRow[] }>("ref");
+  const { href } = useMasterScope();
+  const rows = (query.data?.catalogues ?? []).filter((r) => r.section === "People");
+  if (!rows.length) return null;
+  return (
+    <div className="space-y-3" data-testid="hr-lists">
+      <h2 className="text-sm font-semibold">HR</h2>
+      <Card>
+        <CardHeader title="HR" />
+        <CardBody>
+          <ul className="space-y-1.5 text-sm">
+            {rows.map((r) => (
+              <li key={r.key} className="flex items-center justify-between gap-2">
+                <Link href={href(`masters/ref/${r.key}`)} className="text-primary hover:underline">
+                  {r.title}
+                </Link>
+                <span className="text-[0.75rem] tabular-nums text-muted-foreground">{r.count}</span>
+              </li>
+            ))}
+          </ul>
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
 /** The reference catalogues (Duet D2.2) the user may view, by section. */
 function ReferenceLists() {
   const query = useMasters<{ catalogues: RefCatalogueRow[] }>("ref");
   const { href } = useMasterScope();
-  const rows = query.data?.catalogues ?? [];
+  const rows = (query.data?.catalogues ?? []).filter((r) => r.section !== "People");
   if (!rows.length) return null;
   const sections = [...new Set(rows.map((r) => r.section))];
   return (

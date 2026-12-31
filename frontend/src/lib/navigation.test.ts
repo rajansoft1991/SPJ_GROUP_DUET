@@ -34,11 +34,11 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:masters/units,masters/product-groups,masters/product-sub-groups,masters/product-categories,masters/manufacturers,masters/packing-sizes,masters/products,inventory/items,inventory/godowns,inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
-  "Reference lists:masters/geography-import,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections,masters/ref/departments,masters/ref/designations",
+  "Reference lists:masters/geography-import,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/banks,masters/ref/bank-branches,masters/ref/brands,masters/ref/hsn-sac,masters/ref/tds-sections,masters/ref/tcs-sections",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
-  "HR:hr/employees,hr/attendance,hr/leave",
+  "HR:hr/employees,masters/ref/departments,masters/ref/designations,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
@@ -120,7 +120,9 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/geography-import")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
-    expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
+    expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties", "masters.ref.departments", "masters.ref.designations"]));
+    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["hr.employees", "masters.ref.departments", "masters.ref.designations"]);
+    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")!.items.map((i) => i.key)).not.toEqual(expect.arrayContaining(["masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
       "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
     ]);
@@ -170,8 +172,8 @@ describe("one table of pages", () => {
       "masters.geography-import",
       "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
       "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
-      "masters.ref.departments", "masters.ref.designations",
     ]);
+    expect(b.find((g) => g.title === "HR & payroll")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["hr.attendance", "hr.leave", "masters.ref.departments", "masters.ref.designations"]));
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["inventory.items", "inventory.godowns", "manufacturing.boms", "finance.accounts", "finance.cost-centres"],
     );

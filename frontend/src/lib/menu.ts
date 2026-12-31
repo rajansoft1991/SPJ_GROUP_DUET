@@ -251,8 +251,8 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Goods and services codes." }),
   d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TDS sections." }),
   d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TCS sections." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "masters", description: "Departments of the group." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "masters", description: "Designations of the group." }),
+  d("admin", "people", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "masters", description: "Departments of the group." }),
+  d("admin", "people", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "masters", description: "Designations of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, area: "admin", description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
@@ -349,10 +349,11 @@ export const REFERENCE_MASTER_KEYS = [
   "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
   "masters.ref.payment-modes", "masters.ref.adjustment-reasons", "masters.ref.banks", "masters.ref.bank-branches",
   "masters.ref.brands", "masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections",
-  "masters.ref.departments", "masters.ref.designations",
 ] as const;
 
 const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
+
+const HR_MENU_ORDER = ["hr.employees", "masters.ref.departments", "masters.ref.designations", "hr.attendance", "hr.leave"];
 
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
@@ -372,6 +373,7 @@ function inModuleGroup(x: Destination, g: { key: string; module: string; busines
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;
   if (g.key === "inventory") return x.module === "inventory" || INVENTORY_MASTER.has(x.key);
+  if (g.key === "hr") return x.module === "hr" || x.key === "masters.ref.departments" || x.key === "masters.ref.designations";
   if (g.key === "reference") return REFERENCE_MASTER.has(x.key);
   return x.module === g.module && (!g.business || x.business === g.business);
 }
@@ -410,6 +412,7 @@ export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
   // Reports first, then the E-Documents lists that sit under Reports.
   if (g.key === "reports") items.sort((a, b) => Number(a.place === "edocuments") - Number(b.place === "edocuments"));
   if (g.key === "inventory") items.sort((a, b) => INVENTORY_MENU_ORDER.indexOf(a.key) - INVENTORY_MENU_ORDER.indexOf(b.key));
+  if (g.key === "hr") items.sort((a, b) => HR_MENU_ORDER.indexOf(a.key) - HR_MENU_ORDER.indexOf(b.key));
   if (g.key === "reference") items.sort((a, b) => REFERENCE_MASTER_KEYS.indexOf(a.key as (typeof REFERENCE_MASTER_KEYS)[number]) - REFERENCE_MASTER_KEYS.indexOf(b.key as (typeof REFERENCE_MASTER_KEYS)[number]));
   return { ...g, items: items.map(strip) };
 }), ...pluginMenuGroups()];
