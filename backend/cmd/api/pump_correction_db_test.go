@@ -275,6 +275,10 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Again"}); st != 409 || !strings.Contains(string(b), "already open for correction") {
 		t.Fatalf("reopen twice: %d %s", st, b)
 	}
+	// A rate set while the shift is in correction cannot reach back into it: it recloses at the rates it sold at.
+	if st, b := w.call("POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "91", "from": time.Now().Add(-time.Minute).Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "after the last closed shift") {
+		t.Fatalf("rate into a shift in correction: %d %s", st, b)
+	}
 	// Correct: the customer's slip is 12 L; the summary sale 78 L (₹7,020) collected ₹7,015 cash and ₹5 rounding.
 	slips[1]["litres"] = "12"
 	body["version"], body["slips"] = v.Version, slips

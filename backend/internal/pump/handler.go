@@ -716,9 +716,10 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		// A rate never reaches back into a closed shift: what it sold at stays as it was.
+		// A rate never reaches back into a closed shift, nor into one reopened for correction (it closed
+		// before and recloses at the rates it sold at): what it sold at stays as it was.
 		var last *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT max(closed_at) FROM pump_shifts WHERE branch_id = $1 AND status = 'closed'`, branch).Scan(&last); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT max(closed_at) FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction')`, branch).Scan(&last); err != nil {
 			return err
 		}
 		if last != nil && !in.From.After(*last) {
@@ -954,14 +955,16 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if receipts > 0 {
 			return problem(http.StatusConflict, "receipt_pending", fmt.Sprintf("%d tanker receipt(s) differ from their bill or challan and wait for their check.", receipts))
 		}
-		// The day's stock closes on a dip of every active tank taken after its last shift closed.
+		// The day's stock closes on a dip of every active tank taken after its last shift closed (or
+		// reclosed: a reclose keeps the first close's time on the shift and its own on the round).
 		var missing []string
 		rows, err := tx.Query(q.ctx, `
 			SELECT t.code FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id AND t.is_active
 			 WHERE d.id = $1 AND NOT EXISTS (
 			   SELECT 1 FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
 			      AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN d.day AND COALESCE((d.end_at AT TIME ZONE 'Asia/Kolkata')::date, d.day)
-			      AND p.measured_at >= COALESCE((SELECT max(s.closed_at) FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
+			      AND p.measured_at >= COALESCE((SELECT max(GREATEST(s.closed_at, (SELECT max(c.closed_at) FROM pump_shift_corrections c WHERE c.shift_id = s.id)))
+			                                    FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
 			 ORDER BY t.code`, id)
 		if err != nil {
 			return err

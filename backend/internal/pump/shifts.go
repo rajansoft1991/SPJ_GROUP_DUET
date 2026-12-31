@@ -2192,7 +2192,10 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 			return postErr(err)
 		}
 		// The day's last shift ends with the day (06:00:00 the next date, excluded); another where it was set, or now.
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = now(),
+		// A reclose keeps the first close's time: the rates in force while the shift sold run to it, so a
+		// rate set after the first close never reprices the corrected shift (the reclose time is kept on
+		// its correction round).
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = CASE WHEN s.status = 'correction' THEN COALESCE(s.closed_at, now()) ELSE now() END,
 			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
 			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {
 			return err
