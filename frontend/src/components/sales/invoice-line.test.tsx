@@ -200,11 +200,14 @@ describe("sales invoice line master fields", () => {
     show();
     await u.click(await screen.findByRole("button", { name: "Dispatch" }));
     expect((await screen.findAllByRole("heading", { name: "Gate Pass Info" })).length).toBeGreaterThan(0);
-    expect((screen.getByLabelText("Registered Transporter") as HTMLSelectElement).value).toBe("yes");
+    expect((screen.getByLabelText("Transporter Type") as HTMLSelectElement).value).toBe("");
+    expect(screen.getByRole("option", { name: "Select Transporter Type" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Registered Transporter" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Unregistered Transporter" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Party Self Transporter" })).toBeTruthy();
     expect(screen.getByLabelText("Transporter Name")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "Select Transporter" })).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Mobile No")).toBeTruthy();
-    expect((screen.getByLabelText("Registered Truck") as HTMLSelectElement).value).toBe("no");
+    expect(screen.queryByLabelText("Registered Truck")).toBeNull();
     expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Driver Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Driver Mobile No")).toBeTruthy();

@@ -1180,10 +1180,9 @@ function CellError({ text }: { text?: string }) {
 }
 
 type GatePass = {
-  registeredTransporter: "yes" | "no";
+  transporterType: "" | "registered" | "unregistered" | "party";
   transporterName: string;
   transporterMobile: string;
-  registeredTruck: "yes" | "no";
   truckNo: string;
   driverName: string;
   driverMobile: string;
@@ -1192,10 +1191,9 @@ type GatePass = {
 };
 
 const blankGatePass = (): GatePass => ({
-  registeredTransporter: "yes",
+  transporterType: "",
   transporterName: "",
   transporterMobile: "",
-  registeredTruck: "no",
   truckNo: "",
   driverName: "",
   driverMobile: "",
@@ -1223,50 +1221,62 @@ function GatePassDialog({
           </button>
         </div>
         <div className="space-y-4 p-5">
-          <div className="grid gap-4 md:grid-cols-3">
-            <Field label="Registered Transporter" htmlFor="gp-reg-transporter">
-              <Select id="gp-reg-transporter" value={value.registeredTransporter} onChange={(e) => set({ registeredTransporter: e.target.value as "yes" | "no", transporterName: "" })}>
-                <option value="yes">Yes</option>
-                <option value="no">No</option>
-              </Select>
-            </Field>
-            <Field label="Transporter Name" htmlFor="gp-transporter">
-              {value.registeredTransporter === "yes" ? (
-                <Select id="gp-transporter" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })}>
-                  <option value="">Select Transporter</option>
+          <div className="grid gap-4 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <Field label="Transporter Type" htmlFor="gp-transporter-type">
+                <Select id="gp-transporter-type" value={value.transporterType} onChange={(e) => set({ transporterType: e.target.value as GatePass["transporterType"], transporterName: "" })}>
+                  <option value="">Select Transporter Type</option>
+                  <option value="registered">Registered Transporter</option>
+                  <option value="unregistered">Unregistered Transporter</option>
+                  <option value="party">Party Self Transporter</option>
                 </Select>
-              ) : (
-                <Input id="gp-transporter" placeholder="Enter Transporter Name" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })} />
-              )}
-            </Field>
-            <Field label="Transporter Mobile No" htmlFor="gp-transporter-mobile">
-              <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={value.transporterMobile} onChange={(e) => set({ transporterMobile: e.target.value })} />
-            </Field>
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Transporter Name" htmlFor="gp-transporter">
+                {value.transporterType === "registered" ? (
+                  <Select id="gp-transporter" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })}>
+                    <option value="">Select Transporter</option>
+                  </Select>
+                ) : (
+                  <Input id="gp-transporter" placeholder="Enter Transporter Name" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })} />
+                )}
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Transporter Mobile No" htmlFor="gp-transporter-mobile">
+                <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={value.transporterMobile} onChange={(e) => set({ transporterMobile: e.target.value })} />
+              </Field>
+            </div>
           </div>
-          <div className="grid gap-4 md:grid-cols-4">
-            <Field label="Registered Truck" htmlFor="gp-reg-truck">
-              <Select id="gp-reg-truck" value={value.registeredTruck} onChange={(e) => set({ registeredTruck: e.target.value as "yes" | "no" })}>
-                <option value="yes">Yes</option>
-                <option value="no">No</option>
-              </Select>
-            </Field>
-            <Field label="Truck No" htmlFor="gp-truck">
-              <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
-            </Field>
-            <Field label="Driver Name" htmlFor="gp-driver">
-              <Input id="gp-driver" placeholder="Enter Driver Name" value={value.driverName} onChange={(e) => set({ driverName: e.target.value })} />
-            </Field>
-            <Field label="Driver Mobile No" htmlFor="gp-driver-mobile">
-              <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={value.driverMobile} onChange={(e) => set({ driverMobile: e.target.value })} />
-            </Field>
+          <div className="grid gap-4 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <Field label="Truck No" htmlFor="gp-truck">
+                <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Driver Name" htmlFor="gp-driver">
+                <Input id="gp-driver" placeholder="Enter Driver Name" value={value.driverName} onChange={(e) => set({ driverName: e.target.value })} />
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Driver Mobile No" htmlFor="gp-driver-mobile">
+                <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={value.driverMobile} onChange={(e) => set({ driverMobile: e.target.value })} />
+              </Field>
+            </div>
           </div>
-          <div className="grid gap-4 md:grid-cols-4">
-            <Field label="Document Received By" htmlFor="gp-receiver">
-              <Input id="gp-receiver" placeholder="Enter Receiver Name" value={value.receivedBy} onChange={(e) => set({ receivedBy: e.target.value })} />
-            </Field>
-            <Field label="Receiver Mobile No" htmlFor="gp-receiver-mobile">
-              <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={value.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
-            </Field>
+          <div className="grid gap-4 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <Field label="Document Received By" htmlFor="gp-receiver">
+                <Input id="gp-receiver" placeholder="Enter Receiver Name" value={value.receivedBy} onChange={(e) => set({ receivedBy: e.target.value })} />
+              </Field>
+            </div>
+            <div className="md:col-span-4">
+              <Field label="Receiver Mobile No" htmlFor="gp-receiver-mobile">
+                <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={value.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
+              </Field>
+            </div>
           </div>
           <div className="flex justify-center gap-3 pt-2">
             <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
