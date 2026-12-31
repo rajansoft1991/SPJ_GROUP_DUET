@@ -50,7 +50,7 @@ function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["p
   return true;
 }
 
-/** Review menu. Organisation Structure items that moved here open their existing pages. */
+/** Review menu. Linked Proposed items open their existing pages. */
 export function ProposedMasterMenu({ collapsed = false }: { collapsed?: boolean }) {
   if (collapsed) {
     return (

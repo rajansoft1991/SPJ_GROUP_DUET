@@ -1,9 +1,9 @@
 /** Proposed Master Menu for owner review. Most leaves stay display-only. */
 export type ProposedMenuNode = {
   title: string;
-  /** Existing page path. Only the six moved Organisation items navigate. */
+  /** Existing page path. Linked Proposed items open that page. */
   path?: string;
-  /** Destination key used for the same open check as the old Organisation menu. */
+  /** Destination key used for the same open check as the old menu. */
   key?: string;
   children?: ProposedMenuNode[];
 };
@@ -22,6 +22,11 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Men
       link("Own Company", "admin/group-companies", "group.companies"),
       link("Branch Location", "admin/group-branches", "group.branches"),
     ]),
+    group("Business Structure", [
+      link("Company Settings", "admin/company", "admin.company"),
+      link("Branch Setting", "admin/branches", "admin.branches"),
+      link("Business Module", "admin/modules", "admin.modules"),
+    ]),
     group("Geographical Masters", [
       leaf("State"),
       leaf("District"),
@@ -36,8 +41,8 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Men
       leaf("Device Registration"),
     ]),
     group("User & Access Management", [
-      leaf("User Management"),
-      leaf("Roles"),
+      link("Users and access", "admin/users", "admin.users"),
+      link("Roles", "admin/roles", "admin.roles"),
       leaf("Access Control"),
       leaf("Company-wise Permissions"),
       leaf("Branch-wise Permissions"),

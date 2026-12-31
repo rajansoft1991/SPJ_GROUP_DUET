@@ -48,7 +48,7 @@ export function BranchesView() {
   return (
     <AdminPage
       resource="admin.branch"
-      title="Branches"
+      title="Branch Setting"
       description="Offices, plants, warehouses and stores. A role can be limited to one branch, so people there see only its work."
       actions={
         branches.data?.canCreate && (
@@ -527,7 +527,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 export function CompanyView() {
   const settings = useAdmin<CompanySettings>("company");
   return (
-    <AdminPage resource="admin.company" title="Company settings" description="Legal details, stock costing, e-invoicing, and which modules this company uses.">
+    <AdminPage resource="admin.company" title="Company Settings" description="Legal details, stock costing, e-invoicing, and which modules this company uses.">
       <Loaded query={settings} rows={8}>
         {(s) => (
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">

@@ -55,7 +55,7 @@ export function BusinessModulesView() {
   return (
     <AdminPage
       resource="admin.company"
-      title="Business Modules"
+      title="Business Module"
       description="Install a business module, switch it on or off for this company, or remove it from the project. A switch grants no right. Off or removed, that module's screens and calls stop."
     >
       <div className="space-y-4">

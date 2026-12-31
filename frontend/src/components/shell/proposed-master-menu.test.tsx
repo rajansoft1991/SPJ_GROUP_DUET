@@ -12,7 +12,7 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/c/c-sdfa/dashboard",
 }));
 
-const LINKS = [
+const ORG_LINKS = [
   ["Business Category", "/c/c-sdfa/admin/business-categories"],
   ["Business Sub-Category", "/c/c-sdfa/admin/sub-categories"],
   ["Type of Business", "/c/c-sdfa/admin/business-types"],
@@ -21,12 +21,23 @@ const LINKS = [
   ["Branch Location", "/c/c-sdfa/admin/group-branches"],
 ] as const;
 
+const BUSINESS_LINKS = [
+  ["Company Settings", "/c/c-sdfa/admin/company"],
+  ["Branch Setting", "/c/c-sdfa/admin/branches"],
+  ["Business Module", "/c/c-sdfa/admin/modules"],
+] as const;
+
+const ACCESS_LINKS = [
+  ["Users and access", "/c/c-sdfa/admin/users"],
+  ["Roles", "/c/c-sdfa/admin/roles"],
+] as const;
+
 function renderMenu(groupAdmin: boolean) {
   const w = world();
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, modules: ["admin"], permissions: { "admin.company": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, modules: ["admin"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -39,7 +50,7 @@ function renderMenu(groupAdmin: boolean) {
 }
 
 describe("Proposed Master Menu", () => {
-  it("keeps the nine review groups; Organization Structure uses the existing six names as links", async () => {
+  it("keeps the nine review groups; Organization Structure and Business Structure link existing pages", async () => {
     const user = userEvent.setup();
     renderMenu(true);
 
@@ -54,9 +65,16 @@ describe("Proposed Master Menu", () => {
       "Opening & Verification",
       "Master Audit",
     ]);
-    expect(proposedMenuLeaves()).toHaveLength(153);
-    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(LINKS.map(([title]) => title)));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company"]) {
+    expect(PROPOSED_MASTER_MENU.children?.[0].children?.map((g) => g.title)).toEqual([
+      "Organization Structure",
+      "Business Structure",
+      "Geographical Masters",
+      "System Configuration",
+      "User & Access Management",
+    ]);
+    expect(proposedMenuLeaves()).toHaveLength(156);
+    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...ACCESS_LINKS].map(([title]) => title)));
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User Management"]) {
       expect(proposedMenuLeaves()).not.toContain(gone);
     }
 
@@ -64,8 +82,18 @@ describe("Proposed Master Menu", () => {
     await user.click(within(nav).getByRole("button", { name: "Proposed Master Menu" }));
     await user.click(within(nav).getByRole("button", { name: "Administration & System Settings" }));
     await user.click(within(nav).getByRole("button", { name: "Organization Structure" }));
-    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(LINKS.map(([title]) => title));
-    for (const [title, href] of LINKS) {
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(ORG_LINKS.map(([title]) => title));
+    for (const [title, href] of ORG_LINKS) {
+      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+    }
+    await user.click(within(nav).getByRole("button", { name: "Business Structure" }));
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...BUSINESS_LINKS].map(([title]) => title));
+    for (const [title, href] of BUSINESS_LINKS) {
+      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+    }
+    await user.click(within(nav).getByRole("button", { name: "User & Access Management" }));
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...BUSINESS_LINKS, ...ACCESS_LINKS].map(([title]) => title));
+    for (const [title, href] of ACCESS_LINKS) {
       expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
     expect(within(nav).queryByText("Own Franchisee")).toBeNull();
@@ -83,8 +111,14 @@ describe("Proposed Master Menu", () => {
     await user.click(within(nav).getByRole("button", { name: "Proposed Master Menu" }));
     await user.click(within(nav).getByRole("button", { name: "Administration & System Settings" }));
     expect(within(nav).queryByRole("button", { name: "Organization Structure" })).toBeNull();
+    await user.click(within(nav).getByRole("button", { name: "Business Structure" }));
     expect(within(nav).queryByRole("link", { name: "Group Company" })).toBeNull();
-    expect(within(nav).queryByRole("link", { name: "Own Company" })).toBeNull();
+    expect(within(nav).getByRole("link", { name: "Business Module" }).getAttribute("href")).toBe("/c/c-sdfa/admin/modules");
+    expect(within(nav).getByRole("link", { name: "Company Settings" }).getAttribute("href")).toBe("/c/c-sdfa/admin/company");
+    expect(within(nav).getByRole("link", { name: "Branch Setting" }).getAttribute("href")).toBe("/c/c-sdfa/admin/branches");
+    await user.click(within(nav).getByRole("button", { name: "User & Access Management" }));
+    expect(within(nav).getByRole("link", { name: "Users and access" }).getAttribute("href")).toBe("/c/c-sdfa/admin/users");
+    expect(within(nav).getByRole("link", { name: "Roles" }).getAttribute("href")).toBe("/c/c-sdfa/admin/roles");
     expect(DESTINATIONS.filter((d) => d.business === "group")).toHaveLength(6);
   });
 });

@@ -262,9 +262,9 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, area: "admin", description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
-  d("admin", "admin", "company", { key: "admin.modules", title: "Business Modules", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Install, switch on or off, or remove a business module. A switch grants no right." }),
-  d("admin", "admin", "company", { key: "admin.company", title: "Company settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
-  d("admin", "admin", "company", { key: "admin.branches", title: "This company's branches", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
+  d("admin", "admin", "company", { key: "admin.modules", title: "Business Module", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Install, switch on or off, or remove a business module. A switch grants no right." }),
+  d("admin", "admin", "company", { key: "admin.company", title: "Company Settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
+  d("admin", "admin", "company", { key: "admin.branches", title: "Branch Setting", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
   d("admin", "admin", "company", { key: "admin.users", title: "Users and access", path: "admin/users", resource: "admin.user", icon: Users, area: "admin", description: "Who can sign in, and their grants here." }),
   d("admin", "admin", "company", { key: "admin.roles", title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, area: "admin", description: "Bundles of permissions given to users." }),
   d("admin", "admin", "company", { key: "admin.audit", title: "Audit log", path: "admin/audit", resource: "admin.audit", icon: ScrollText, area: "admin", description: "Who did what, and when." }),
@@ -358,7 +358,11 @@ const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
 
+/** Pages opened from Proposed Master Menu, not from the Modules or Business menus. */
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles"]);
+
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
+  if (PROPOSED_MENU_KEYS.has(x.key)) return false;
   if (g.key === "party") return x.place === "party";
   if (g.key === "reports") return x.module === "reports" || x.place === "edocuments";
   if (g.key === "sales" || g.key === "purchase") return x.module === g.key && !x.place;

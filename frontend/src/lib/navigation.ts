@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -60,7 +60,7 @@ export function businessMenu(p: PermissionsResponse | undefined, ctx: Pick<Opera
   if (!p) return [];
   const branchId = ctx?.branchId ?? null;
   return BUSINESS_SECTIONS.map((s) => {
-    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.key !== "masters.dashboard" && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
+    const pages: MenuItem[] = DESTINATIONS.filter((x) => x.key !== "masters.dashboard" && !PROPOSED_MENU_KEYS.has(x.key) && x.business === s.key && mayOpen(p, x.module, x)).map((x) => {
       const { module: _m, business: _b, area: _a, place: _p, ...item } = x;
       void _m;
       void _b;
@@ -175,8 +175,8 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
   for (const x of DESTINATIONS) {
-    if (x.business !== "group" || !mayOpen(p, x.module, x)) continue;
-    out.push({ item: pageItem(x), hint: "Organization Structure" });
+    if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: "Organization Structure" });
+    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: x.key === "admin.users" || x.key === "admin.roles" ? "User & Access Management" : "Business Structure" });
   }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
