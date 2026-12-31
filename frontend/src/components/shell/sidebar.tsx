@@ -11,7 +11,7 @@ import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { NavTree } from "./nav-tree";
-import { AdministrationSettingMenu, ProposedMasterMenu } from "./proposed-master-menu";
+import { AdministrationSettingMenu, BusinessMasterMenus, ProposedMasterMenu } from "./proposed-master-menu";
 import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
 export const SIDEBAR_WIDTH = "lg:pl-64";
@@ -23,7 +23,9 @@ export function Sidebar() {
   const { href, companyId } = useCompany();
   const pathname = usePathname();
   const collapsed = prefs.sidebarCollapsed;
-  const showSetup = areaOfPath(pathname.replace(`/c/${companyId}/`, "")) === "masters";
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
+  const showSetup = area === "masters";
+  const showBusinessMasters = area === "admin";
 
   return (
     <aside
@@ -48,6 +50,11 @@ export function Sidebar() {
         {showSetup && (
           <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
             <ProposedMasterMenu collapsed={collapsed} />
+          </nav>
+        )}
+        {showBusinessMasters && (
+          <nav aria-label="Business masters" className={cn("mt-5", collapsed && "flex justify-center")}>
+            <BusinessMasterMenus collapsed={collapsed} />
           </nav>
         )}
       </nav>
@@ -79,7 +86,9 @@ export function MobileNav() {
   const pathname = usePathname();
   const path = pathname.replace(`/c/${companyId}/`, "");
   const hideCompanyYear = hidesCompanyYearSwitch(path);
-  const showSetup = areaOfPath(path) === "masters";
+  const area = areaOfPath(path);
+  const showSetup = area === "masters";
+  const showBusinessMasters = area === "admin";
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
       <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
@@ -107,6 +116,11 @@ export function MobileNav() {
         {showSetup && (
           <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
             <ProposedMasterMenu />
+          </nav>
+        )}
+        {showBusinessMasters && (
+          <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+            <BusinessMasterMenus />
           </nav>
         )}
       </SheetContent>

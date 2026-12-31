@@ -94,6 +94,43 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Employee Branch Assignment"),
     ]),
   ]),
+  group("Opening & Verification", [
+    group("Opening Balance", [
+      leaf("Company Opening Balance"),
+      leaf("Franchisee Opening Balance"),
+      leaf("Customer Opening Balance"),
+      leaf("H&T Warehousing Opening Balance"),
+    ]),
+    group("Opening Stock", [
+      leaf("Company Opening Stock"),
+      leaf("Franchisee Opening Stock"),
+      leaf("Customer Opening Stock"),
+      leaf("Warehouse Opening Stock"),
+      leaf("Godown Opening Stock"),
+    ]),
+    group("Verification", [
+      leaf("Ledger Balance Verification"),
+      leaf("Physical Stock Verification"),
+      leaf("Physical Asset Verification"),
+    ]),
+  ]),
+  group("Master Audit", [
+    group("Audit Register", [
+      leaf("Master-wise Audit"),
+      leaf("Ledger-wise Audit"),
+      leaf("User-wise Audit"),
+      leaf("Module-wise Audit"),
+      leaf("Company-wise Audit"),
+      leaf("Branch-wise Audit"),
+    ]),
+    leaf("Pending Approvals"),
+    leaf("Change History"),
+    link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
+  ]),
+]);
+
+/** Specific business masters, shown one group at a time on Admin Dashboard. */
+export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Shared Logistics Masters", [
     group("Storage Locations", [leaf("Warehouse"), leaf("Godown"), leaf("Vendor Centre")]),
     group("Transportation", [
@@ -215,40 +252,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Gate Pass Configuration"),
     ]),
   ]),
-  group("Opening & Verification", [
-    group("Opening Balance", [
-      leaf("Company Opening Balance"),
-      leaf("Franchisee Opening Balance"),
-      leaf("Customer Opening Balance"),
-      leaf("H&T Warehousing Opening Balance"),
-    ]),
-    group("Opening Stock", [
-      leaf("Company Opening Stock"),
-      leaf("Franchisee Opening Stock"),
-      leaf("Customer Opening Stock"),
-      leaf("Warehouse Opening Stock"),
-      leaf("Godown Opening Stock"),
-    ]),
-    group("Verification", [
-      leaf("Ledger Balance Verification"),
-      leaf("Physical Stock Verification"),
-      leaf("Physical Asset Verification"),
-    ]),
-  ]),
-  group("Master Audit", [
-    group("Audit Register", [
-      leaf("Master-wise Audit"),
-      leaf("Ledger-wise Audit"),
-      leaf("User-wise Audit"),
-      leaf("Module-wise Audit"),
-      leaf("Company-wise Audit"),
-      leaf("Branch-wise Audit"),
-    ]),
-    leaf("Pending Approvals"),
-    leaf("Change History"),
-    link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
-  ]),
-]);
+];
 
 export function proposedMenuLeaves(node: ProposedMenuNode = PROPOSED_MASTER_MENU): string[] {
   if (!node.children?.length) return [node.title];

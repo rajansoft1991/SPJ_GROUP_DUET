@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { ADMINISTRATION_SETTING, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -89,6 +89,27 @@ export function AdministrationSettingMenu({ collapsed = false }: { collapsed?: b
 
 export function AdministrationSettingMenuBar() {
   return <ReviewMenuBar node={ADMINISTRATION_SETTING} icon={Building2} />;
+}
+
+/** Specific business masters on Admin Dashboard, one group at a time. */
+export function BusinessMasterMenus({ collapsed = false }: { collapsed?: boolean }) {
+  return (
+    <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
+      {BUSINESS_MASTER_MENUS.map((node) => (
+        <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} />
+      ))}
+    </div>
+  );
+}
+
+export function BusinessMasterMenusBar() {
+  return (
+    <>
+      {BUSINESS_MASTER_MENUS.map((node) => (
+        <ReviewMenuBar key={node.title} node={node} icon={GROUP_ICON[node.title] ?? FolderTree} />
+      ))}
+    </>
+  );
 }
 
 function ReviewMenu({ node, collapsed, icon: Icon }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon }) {

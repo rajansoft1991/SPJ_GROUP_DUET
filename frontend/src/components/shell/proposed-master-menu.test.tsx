@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ADMINISTRATION_SETTING, PROPOSED_MASTER_MENU, proposedMenuLeaves } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, PROPOSED_MASTER_MENU, proposedMenuLeaves } from "@/lib/proposed-master-menu";
 import { DESTINATIONS } from "@/lib/menu";
 import type { PermissionsResponse } from "@/lib/types";
 import { perms, world } from "@/test/world";
@@ -93,20 +93,23 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
     expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
       "Common Masters",
+      "Opening & Verification",
+      "Master Audit",
+    ]);
+    expect(BUSINESS_MASTER_MENUS.map((g) => g.title)).toEqual([
       "Shared Logistics Masters",
       "Petroleum Masters",
       "Distribution Masters",
       "H&T Masters",
       "Warehousing Masters",
-      "Opening & Verification",
-      "Master Audit",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(27);
-    expect(proposedMenuLeaves()).toHaveLength(131);
+    expect(proposedMenuLeaves()).toHaveLength(51);
+    expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
     for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu"]) {
-      expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves()]).not.toContain(gone);
+      expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
 
     const admin = screen.getByRole("navigation", { name: "Administration Setting" });

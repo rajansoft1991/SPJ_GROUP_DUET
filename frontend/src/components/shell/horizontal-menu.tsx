@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/component
 import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
 import { useActiveItem, useIsActive } from "./nav-tree";
-import { AdministrationSettingMenuBar, ProposedMasterMenuBar } from "./proposed-master-menu";
+import { AdministrationSettingMenuBar, BusinessMasterMenusBar, ProposedMasterMenuBar } from "./proposed-master-menu";
 import { BusinessContext } from "./menu-style";
 
 const tab =
@@ -22,7 +22,9 @@ export function HorizontalMenu() {
   const { href, perms, companyId } = useCompany();
   const { menu } = useNav();
   const pathname = usePathname();
-  const showSetup = areaOfPath(pathname.replace(`/c/${companyId}/`, "")) === "masters";
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
+  const showSetup = area === "masters";
+  const showBusinessMasters = area === "admin";
   const isActive = useIsActive();
   const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
@@ -114,6 +116,7 @@ export function HorizontalMenu() {
         })}
         <AdministrationSettingMenuBar />
         {showSetup && <ProposedMasterMenuBar />}
+        {showBusinessMasters && <BusinessMasterMenusBar />}
       </div>
     </nav>
   );
