@@ -40,12 +40,12 @@ const AUDIT_LINKS = [
 
 const GEO_LINKS = [
   ["Countries", "/c/c-sdfa/masters/ref/countries"],
-  ["States and union territories", "/c/c-sdfa/masters/ref/states"],
+  ["State", "/c/c-sdfa/masters/ref/states"],
   ["Districts", "/c/c-sdfa/masters/ref/districts"],
   ["Sub-districts", "/c/c-sdfa/masters/ref/sub-districts"],
   ["Blocks", "/c/c-sdfa/masters/ref/blocks"],
   ["Towns and cities", "/c/c-sdfa/masters/ref/towns"],
-  ["Villages and panchayats", "/c/c-sdfa/masters/ref/villages"],
+  ["Panchayat", "/c/c-sdfa/masters/ref/villages"],
   ["Police stations", "/c/c-sdfa/masters/ref/police-stations"],
   ["Post offices", "/c/c-sdfa/masters/ref/post-offices"],
 ] as const;
@@ -97,7 +97,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(proposedMenuLeaves()).toHaveLength(131);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User Management", "Administration & System Settings", "State", "District", "Sub-District", "Panchayat"]) {
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves()]).not.toContain(gone);
     }
 
@@ -118,8 +118,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     for (const [title, href] of GEO_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
-    expect(within(admin).queryByText("State")).toBeNull();
-    expect(within(admin).queryByText("Panchayat")).toBeNull();
+    expect(within(admin).queryByText("States and union territories")).toBeNull();
+    expect(within(admin).queryByText("Villages and panchayats")).toBeNull();
     await user.click(within(admin).getByRole("button", { name: "User & Access Management" }));
     expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS].map(([title]) => title));
     for (const [title, href] of ACCESS_LINKS) {

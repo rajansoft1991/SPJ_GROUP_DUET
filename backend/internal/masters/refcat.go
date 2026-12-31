@@ -81,7 +81,7 @@ var (
 var RefCatalogues = []RefCatalogue{
 	{Key: "countries", Cat: "country", Res: ResGeography, Section: "Geography", Title: "Countries", Noun: "country",
 		Description: "Countries, by their two-letter code (IN for India).", CodeHint: "Two letters, such as IN.", code: regexp.MustCompile(`^[A-Z]{2}$`)},
-	{Key: "states", Cat: "state", Res: ResGeography, Section: "Geography", Title: "States and union territories", Noun: "state",
+	{Key: "states", Cat: "state", Res: ResGeography, Section: "Geography", Title: "State", Noun: "state",
 		Parent: "country", ParentRequired: true,
 		CodeHint: "Short code, such as JH or BR.", RefLabel: "GST state code", RefHint: "Two digits, such as 20 for Jharkhand.", RefRequired: true, ref: stateCode,
 		Description: "Each state or union territory under its country, with its two-digit GST state code, its capital and capital role, and an optional additional capital."},
@@ -93,7 +93,7 @@ var RefCatalogues = []RefCatalogue{
 		Description: "Rural development blocks, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "towns", Cat: "town", Res: ResGeography, Section: "Geography", Title: "Towns and cities", Noun: "town",
 		Description: "Urban places, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
-	{Key: "villages", Cat: "village", Res: ResGeography, Section: "Geography", Title: "Villages and panchayats", Noun: "village or panchayat",
+	{Key: "villages", Cat: "village", Res: ResGeography, Section: "Geography", Title: "Panchayat", Noun: "village or panchayat",
 		Description: "Rural places, each under its block.", Parent: "block", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
 	{Key: "police-stations", Cat: "police_station", Res: ResGeography, Section: "Geography", Title: "Police stations", Noun: "police station",
 		Description: "Police stations, each under its district.", Parent: "district", ParentRequired: true, CodeHint: "Up to 30 letters or digits."},
