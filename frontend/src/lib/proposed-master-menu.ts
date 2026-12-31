@@ -38,12 +38,6 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
     link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
   ]),
-  group("System Configuration", [
-    leaf("Work Modules"),
-    leaf("Module Branch Mapping"),
-    leaf("Company Business Mapping"),
-    leaf("Device Registration"),
-  ]),
   group("User & Access Management", [
     link("Access Control", "admin/users", "admin.users"),
     link("Database Backup", "admin/backups", "admin.backups"),
@@ -54,6 +48,7 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Business-wise Permissions"),
     leaf("Module-wise Permissions"),
   ]),
+  leaf("Device Registration"),
 ]);
 
 export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Menu", [
