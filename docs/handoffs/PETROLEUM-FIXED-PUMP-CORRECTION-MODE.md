@@ -151,7 +151,7 @@ Duet defaults (not Rajan's words), each easy to change:
 1. Own-card draws count as tendered for the sale; Apna Card Reconcile lines settle the summary party (cash portion into the drawer).
 2. Credit to staff, and receipts from staff, go through Salary advances; payment to staff too.
 3. A declared total never posts; the close waits until the entries meet it.
-4. Reopen is refused once the day manager has taken the shift's cash; the take back stays for that case.
+4. (Revised with the Day-level round, section 13) A shift reopens even after the day manager has taken its cash: that handover is kept in the round's record, removed from the shift, and the cash is handed over and counted again before the day closes.
 5. Reversal and repost are dated today (the cancel date), as decided for wrong entries (D1).
 6. A credit slip's amount rounds to the rupee like every invoice; litres keep 3 decimals.
 7. Upward and Downward Rounding go to the next or previous whole rupee; after a rate change inside the shift, the rate in force now is rounded.
@@ -166,3 +166,37 @@ Owner decisions still open: none new. C-PAY-1 (payroll deduction), C-HOLD-1 and 
 - Masters to set per branch before a walkthrough: Transaction modes (Add the standard list, then accounts for adjustment modes), Pump staff roles, Expense heads, Fleet cards (own card account).
 - Day boundary: 06:00:01 to 05:59:59 is stored to the second; first and last shift take the day's start and end, so there is no one-second gap.
 - Moving Pump stays on hold and untouched; H&T and Warehousing code unchanged.
+
+## 13. Day-level screens in Correction Mode
+
+Rajan's yes of 31 Dec 2026 ("Haan, karo") to reviewing the four Day-level screens (Day Start, Tank
+Position, Meter Reading, MIS Report) the same way. Forward only: pump migration
+`00006_day_correction.sql`, module version 1.5.0; days saved under schema 5 keep their values.
+
+### Gap matrix
+
+| Level | Gap found | Closed by |
+| --- | --- | --- |
+| L1 Screens & Forms | A closed day's message said "open a correction" but no day correction existed | Day Start (Past Days Records) has Reopen for correction on the latest closed day, Correct on a day in correction, and the day's correction history |
+| L1 | Day state not shown beyond Open or Closed | Every Daily Update screen and Shift and day closing show Open, Closed, Correction (round n) or Reclosed |
+| L1 | MIS narration and remark editable on a closed day, with no audit | MIS is locked on a closed day and opens in correction; each save is audited with the previous text |
+| L2 Business Logic | No way back into a closed day | Reopen needs a reason (3 to 250 characters), Day Approve right, the latest day only (refused when a later day exists), an open accounting period |
+| L2 | A day in correction could take new shifts | No new shift opens on it; its shift count stays; meter openings stay on the shift once it has opened |
+| L2 | Day Start header and tank position edits kept no previous values | Their audits now hold the previous values and the day's status |
+| L3 Accounting | Day screens post nothing; an approved tank dip keeps its own stock adjustment; day close posts nothing | Unchanged; the shift's own correction round reverses and reposts its vouchers once (shown in the test) |
+| L4 Correction Lifecycle | A shift could not be reopened after the day closed: day close needs the day manager's count, and shift reopen refused once cash was counted | Day reopen, then shift reopen with the day handover kept in the shift round's record; reclose needs a fresh closing dip and a fresh count by the day manager |
+
+### Lifecycle evidence (`TestPumpDayCorrection`, synthetic data)
+
+1. Day with one shift, 100 L at ₹90 all cash; reopening an open day is refused ("still open").
+2. Shift closed, closing dip, density, measure check, day manager counts ₹9,000; day closed (state Closed).
+3. On the closed day: MIS, tank position and meter reading refused ("reopen it for correction"); shift reopen refused ("reopen the day").
+4. Reopen without a reason: 422. Reopen: state Correction, round 1, history holds the day before. Second reopen refused; new shift refused ("opens no new shift").
+5. Day Start header corrected to another manager (audit with previous values, status correction); a second shift refused; MIS corrected (audited).
+6. Shift reopened though its cash had been counted: the day handover leaves the shift and stays in the round's record.
+7. Day close refused while the shift is in correction; shift reclosed; day close refused without a new closing dip, then refused until the day manager counts the cash again; then closed: state Reclosed, history holds before and after.
+8. Ledger balanced; one posted summary invoice; stock 4,900 L. A later day stops another reopen ("started after this one").
+
+Frontend: `daycorrection.test.tsx` (state names, reopen only on the latest closed day with its reason, correct a day in correction with its history, MIS locked when closed and open in correction).
+
+Checks run locally: `go test ./cmd/api -run 'Pump|Module|Plugin'`, readiness, release, roles, regression and backup suites; route inventory and module diagram regenerated; `tsc`, `eslint`, `vitest src/components/pump`. Recovery runs in CI only.

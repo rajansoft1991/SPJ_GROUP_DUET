@@ -1,6 +1,7 @@
 package pump
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -134,8 +135,13 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if status != "open" {
-			return problem(http.StatusConflict, "day_closed", "This day is closed.")
+		if !dayEditable(status) {
+			return problem(http.StatusConflict, "day_closed", "This day is closed; reopen it for correction first.")
+		}
+		var previous []byte
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(json_agg(json_build_object('tankId', tank_id, 'manualStock', manual_stock::text, 'atgStock', atg_stock::text, 'density', density::text)), '[]')
+			FROM pump_day_tanks WHERE day_id = $1`, day).Scan(&previous); err != nil {
+			return err
 		}
 		if len(in.Lines) == 0 {
 			return fieldErrors{"lines": "Give the position of at least one tank."}
@@ -253,7 +259,7 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 		if len(f) > 0 {
 			return f
 		}
-		q.audit(tx, "tank_position_saved", "pump_day", day.String(), map[string]any{"tanks": len(in.Lines)})
+		q.audit(tx, "tank_position_saved", "pump_day", day.String(), map[string]any{"tanks": len(in.Lines), "previous": json.RawMessage(previous), "status": status})
 		return nil
 	})
 	if err != nil {
@@ -341,8 +347,8 @@ func (h *Handler) saveDayMeters(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if status != "open" {
-			return problem(http.StatusConflict, "day_closed", "This day is closed.")
+		if !dayEditable(status) {
+			return problem(http.StatusConflict, "day_closed", "This day is closed; reopen it for correction first.")
 		}
 		var shifts int
 		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts WHERE day_id = $1`, day).Scan(&shifts); err != nil {
@@ -465,10 +471,18 @@ func (h *Handler) saveDayMIS(w http.ResponseWriter, r *http.Request) {
 	}
 	q := begin(r)
 	err := h.tx(q, ResDay, authz.Edit, func(tx pgx.Tx) error {
-		day, _, _, _, err := dayOf(q, tx, r, authz.Edit)
+		day, _, status, _, err := dayOf(q, tx, r, authz.Edit)
 		if err != nil {
 			return err
 		}
+		if !dayEditable(status) {
+			return problem(http.StatusConflict, "day_closed", "This day is closed; reopen it for correction first.")
+		}
+		var prevN, prevR *string
+		if err := tx.QueryRow(q.ctx, `SELECT mis_narration, mis_remark FROM pump_days WHERE id = $1`, day).Scan(&prevN, &prevR); err != nil {
+			return err
+		}
+		q.audit(tx, "mis_saved", "pump_day", day.String(), map[string]any{"narration": in.Narration, "remark": in.Remark, "previousNarration": prevN, "previousRemark": prevR, "status": status})
 		_, err = tx.Exec(q.ctx, `UPDATE pump_days SET mis_narration = NULLIF(btrim($2), ''), mis_remark = NULLIF(btrim($3), ''), updated_by = $4, updated_at = now() WHERE id = $1`,
 			day, in.Narration, in.Remark, q.p.UserID)
 		return err

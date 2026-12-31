@@ -99,7 +99,7 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 			dayOpen      bool
 			cashAccepted bool
 		}
-		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.shift_no, s.correction_round, s.status, d.status = 'open',
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.shift_no, s.correction_round, s.status, d.status IN ('open', 'correction'),
 			EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL)
 			FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1 FOR UPDATE OF s`, id).
 			Scan(&s.branch, &s.no, &s.round, &s.status, &s.dayOpen, &s.cashAccepted); err != nil {
@@ -116,9 +116,7 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		case s.status != "closed":
 			return problem(http.StatusConflict, "shift_open", "This shift is still open; correct it and save it.")
 		case !s.dayOpen:
-			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; a closed day's shifts are not reopened.")
-		case s.cashAccepted:
-			return problem(http.StatusConflict, "cash_taken", "The day manager has already taken this shift's cash; a correction would change cash already counted. Take the shift back instead.")
+			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; reopen the day for correction first.")
 		}
 		var later *int
 		if err := tx.QueryRow(q.ctx, `SELECT l.shift_no FROM pump_shifts l JOIN pump_shifts s ON s.id = $1
@@ -141,8 +139,17 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		before["cancelled"] = tb
-		// The day manager's handover not yet taken goes: it is made again after the reclose.
-		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day' AND accepted_at IS NULL`, id); err != nil {
+		// The shift's cash handed to the day manager is handed over and counted again after the
+		// reclose: the old handover is kept in the round's record (its approved difference, if any,
+		// is reversed with the shift's postings above) and goes from the shift.
+		var handover []byte
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(json_agg(json_build_object('amount', amount::text, 'counted', counted::text, 'acceptedAt', accepted_at,
+			'difference', difference::text, 'resolution', resolution, 'note', note)), '[]') FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id).Scan(&handover); err != nil {
+			return err
+		}
+		before["dayHandover"] = json.RawMessage(handover)
+		before["cashAccepted"] = s.cashAccepted
+		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id); err != nil {
 			return err
 		}
 		round := s.round + 1

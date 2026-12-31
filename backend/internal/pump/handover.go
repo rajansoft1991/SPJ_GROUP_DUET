@@ -451,7 +451,7 @@ func (h *Handler) resolveDifference(w http.ResponseWriter, r *http.Request) {
 			employeeName *string
 		}
 		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, h.to_user, h.stage, (h.difference * 100)::bigint, h.resolved_at IS NOT NULL, h.responsible_employee_id,
-			d.day, d.status = 'open', s.shift_no, p.cash_account_id, h.responsible_name, em.code || ' ' || em.name
+			d.day, d.status IN ('open', 'correction'), s.shift_no, p.cash_account_id, h.responsible_name, em.code || ' ' || em.name
 			FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN pump_days d ON d.id = s.day_id
 			LEFT JOIN pump_branches p ON p.branch_id = s.branch_id LEFT JOIN employees em ON em.id = h.responsible_employee_id
 			WHERE h.id = $1 FOR UPDATE OF h`, id).Scan(&x.branch, &x.to, &x.stage, &x.diff, &x.resolved, &x.employee, &x.day, &x.dayOpen, &x.shiftNo, &x.cash, &x.responsible, &x.employeeName); err != nil {

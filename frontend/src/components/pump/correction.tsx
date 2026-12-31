@@ -330,3 +330,30 @@ export function ExpensePick({ value, onChange, disabled }: { value: string; onCh
     </Select>
   </>);
 }
+
+/** A day's correction rounds: why, who and when, and the Day Start header before and after. */
+export function DayCorrectionHistory({ dayId }: { dayId: string }) {
+  const q = usePump<{ state: string; corrections: Round[] }>(`days/${dayId}/corrections`, !!dayId);
+  const rounds = q.data?.corrections ?? [];
+  if (rounds.length === 0) return null;
+  const v = (r: Record<string, unknown> | null, k: string) => (r && r[k] != null ? String(r[k]) : "—");
+  return (
+    <Card className="space-y-2 p-3" data-day-corrections>
+      <h2 className="font-medium">Day correction history</h2>
+      <Table>
+        <THead><tr><TH>Round</TH><TH>Reason</TH><TH>Reopened</TH><TH>Reclosed</TH><TH>Manager before → after</TH><TH>EOD No. before → after</TH><TH>MIS narration after</TH></tr></THead>
+        <tbody>
+          {rounds.map((r) => (
+            <TR key={r.round} data-round={r.round}>
+              <TD>{r.round}</TD><TD>{r.reason}</TD><TD className="text-sm">{r.openedBy}, {r.openedAt}</TD>
+              <TD className="text-sm">{r.closedBy ? `${r.closedBy}, ${r.closedAt}` : <Badge tone="warning">In correction</Badge>}</TD>
+              <TD className="text-sm">{v(r.before, "manager")} → {r.after ? v(r.after, "manager") : "…"}</TD>
+              <TD className="text-sm">{v(r.before, "eodNo")} → {r.after ? v(r.after, "eodNo") : "…"}</TD>
+              <TD className="text-sm">{r.after ? v(r.after, "narration") : ""}</TD>
+            </TR>
+          ))}
+        </tbody>
+      </Table>
+    </Card>
+  );
+}

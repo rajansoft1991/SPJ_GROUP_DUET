@@ -64,7 +64,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 			status      string
 			dayOpen     bool
 		}
-		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.day_id, s.shift_no, s.status, d.status = 'open' FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.day_id, s.shift_no, s.status, d.status IN ('open', 'correction') FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
 			WHERE s.id = $1 FOR UPDATE OF s`, id).Scan(&s.branch, &s.day, &s.no, &s.status, &s.dayOpen); err != nil {
 			return err
 		}
