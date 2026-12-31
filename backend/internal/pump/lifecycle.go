@@ -289,6 +289,8 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		switch {
+		case s.status == "recovery":
+			return recoveryRequired(s.no)
 		case s.status == "correction":
 			return problem(http.StatusConflict, "in_correction", "This shift is already open for correction.")
 		case s.status == "reversed":
@@ -368,6 +370,35 @@ func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today tim
 	}
 	q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": no, "round": round, "reason": reason, "vouchersKept": true})
 	return takenBack{Receipts: []string{}, Invoices: []string{}}, nil
+}
+
+// recoveryMessage says what a shift in recovery is, by what its round's record shows.
+func recoveryMessage(cause string) string {
+	why := "Its correction round has no record that its postings were kept"
+	if cause == "legacy_reversed" {
+		why = "It was reopened under an earlier version, which cancelled its posted invoices and receipts and reversed its journal"
+	}
+	return why + ", so nothing of it is posted now. It counts in no posted total, does not reclose and is not settled against, and the branch opens no shift and closes no day until it is recovered. Its vouchers, cancelled documents, reversed journals and history are kept as they are. Putting its postings back waits on the approved Common contract (C-AMEND-1)."
+}
+
+// recoveryRequired refuses a step on, or behind, a shift in recovery.
+func recoveryRequired(no int) error {
+	return problem(http.StatusConflict, "recovery_required", fmt.Sprintf("Shift %d needs recovery: it was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1); until then it is not reclosed, settled against or followed by a new shift.", no))
+}
+
+// postingsKept reports whether a shift's correction round is a retained-posting round, by its own
+// audited record (vouchersKept, written by every reopen since FPR-01).
+func postingsKept(q *req, tx pgx.Tx, id uuid.UUID, round int) (bool, error) {
+	var kept bool
+	err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT before -> 'vouchersKept' = 'true'::jsonb FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2), false)`, id, round).Scan(&kept)
+	return kept, err
+}
+
+// branchRecovery is the number of a shift in recovery at the branch, or 0.
+func branchRecovery(q *req, tx pgx.Tx, branch uuid.UUID) (int, error) {
+	var no int
+	err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT shift_no FROM pump_shifts WHERE branch_id = $1 AND status = 'recovery' ORDER BY opened_at LIMIT 1), 0)`, branch).Scan(&no)
+	return no, err
 }
 
 // amendPending is the refusal of a change to a posted shift's entries while Common cannot amend a

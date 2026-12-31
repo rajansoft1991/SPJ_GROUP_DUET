@@ -75,6 +75,8 @@ type Shift = {
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
   correctionRound?: number; state?: string; metersLocked?: boolean;
+  // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
+  recovery?: { cause: "legacy_reversed" | "unproven"; since: string; message: string };
   corrections?: { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null }[];
   declared?: { field: string; label: string; amount: string; calculated: string; difference: string; reason: string; setBy: string; setAt: string }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
@@ -1056,12 +1058,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   });
   const close = useMutation({
     mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
-    onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; the corrected entries are posted.` : `Shift ${shift.no} closed.`); refresh(); },
+    onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const reopen = useMutation({
     mutationFn: (reason: string) => call<Shift>(`shifts/${shift.id}/reopen`, "POST", { reason }),
-    onSuccess: () => { toast.success("Shift reopened for correction: its vouchers are cancelled today and post again when it recloses."); refresh(); },
+    onSuccess: () => { toast.success("Shift reopened for correction: its posted vouchers stay as they are."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const state = shift.state ?? (open ? "Open" : "Closed");
@@ -1073,7 +1075,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${state}${shift.correctionRound ? `, correction round ${shift.correctionRound}` : ""}.`}
         actions={!open ? <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge><Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>
           {shift.status === "closed" && can(perms, "pump.day", "APPROVE") && <Button variant="outline" className="print:hidden" loading={reopen.isPending} onClick={() => {
-            const reason = window.prompt("What is to be corrected? The shift reopens: its receipts, invoices and journal are cancelled today, you correct it, and closing it again posts the corrected entries.");
+            const reason = window.prompt("What is to be corrected? The shift reopens with its posted invoices, receipts and journal kept as they are; Shift Details, declared reasons and handovers are corrected, and it closes again.");
             if (reason) reopen.mutate(reason);
           }}>Reopen for correction</Button>}
           {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
@@ -1083,6 +1085,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             <Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
+      {shift.status === "recovery" && <Alert tone="error" title="Recovery required" data-recovery-required="">
+        {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}</Alert>}
       {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
         The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
         Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}

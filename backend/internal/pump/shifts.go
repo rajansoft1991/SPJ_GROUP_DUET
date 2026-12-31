@@ -25,7 +25,7 @@ func shiftStateName(status string, round int) string {
 	if status == "closed" && round > 0 {
 		return "Reclosed"
 	}
-	return map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed"}[status]
+	return map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed", "recovery": "Recovery required"}[status]
 }
 
 // readingAmountSQL is a nozzle reading's sale amount, the one authoritative calculation used by the
@@ -82,8 +82,15 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if status != "open" {
 			return problem(http.StatusConflict, "day_closed", "This day is closed.")
 		}
+		// A shift in recovery has no postings, so the next shift's meters and cash would follow the one
+		// before it: the branch opens no shift until it is recovered.
+		if no, err := branchRecovery(q, tx, branch); err != nil {
+			return err
+		} else if no != 0 {
+			return recoveryRequired(no)
+		}
 		var open, next int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status IN ('open', 'correction')), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status IN ('open', 'correction', 'recovery')), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
 			return err
 		}
 		if open > 0 {
@@ -299,6 +306,16 @@ type shiftView struct {
 	// its meter readings and tank allocations stay (Rajan, 31 Dec 2026).
 	MetersLocked bool            `json:"metersLocked"`
 	Declared     []declaredTotal `json:"declared"`
+	// Recovery: the shift was reopened under an earlier version, which cancelled its postings; it
+	// reads recovery until they are put back under the approved Common contract (FPR-03).
+	Recovery *recoveryView `json:"recovery,omitempty"`
+}
+
+// recoveryView says why a shift reads recovery and since when.
+type recoveryView struct {
+	Cause   string    `json:"cause"` // legacy_reversed: the round's record shows the old cancellation; unproven: it shows nothing kept
+	Since   time.Time `json:"since"`
+	Message string    `json:"message"`
 }
 
 type shiftHeader struct {
@@ -485,12 +502,17 @@ type cashView struct {
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
 	var v shiftView
-	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count, correction_round FROM pump_shifts WHERE id = $1`
+	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count, correction_round, recovery_cause, recovery_since FROM pump_shifts WHERE id = $1`
 	if lock {
 		sel += ` FOR UPDATE`
 	}
-	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round); err != nil {
+	var cause *string
+	var since *time.Time
+	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round, &cause, &since); err != nil {
 		return v, Shift{}, err
+	}
+	if v.Status == "recovery" && cause != nil && since != nil {
+		v.Recovery = &recoveryView{Cause: *cause, Since: *since, Message: recoveryMessage(*cause)}
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
 		rows, err := tx.Query(q.ctx, sql, id)
@@ -1253,6 +1275,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		v, _, err := loadShift(q, tx, id, true)
 		if err != nil {
 			return err
+		}
+		if v.Status == "recovery" {
+			return recoveryRequired(v.No)
 		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
@@ -2207,8 +2232,19 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if v.Status == "recovery" {
+			return recoveryRequired(v.No)
+		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
+		}
+		// A reclose posts nothing, so it is only for a round whose own record shows the postings kept.
+		if v.Status == "correction" {
+			if kept, err := postingsKept(q, tx, id, v.Round); err != nil {
+				return err
+			} else if !kept {
+				return recoveryRequired(v.No)
+			}
 		}
 		if len(v.Check.Problems) > 0 {
 			return &httpx.Problem{Status: http.StatusConflict, Code: "shift_not_reconciled",

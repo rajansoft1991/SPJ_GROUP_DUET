@@ -95,6 +95,21 @@ describe("Correction Mode", () => {
     await waitFor(() => expect(server.mutations().some((c) => c.path.endsWith("/close"))).toBe(true));
   });
 
+  it("shows a shift reopened under an earlier version as recovery required, with no reclose or reopen", async () => {
+    server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "recovery", state: "Recovery required", correctionRound: 1,
+      recovery: { cause: "legacy_reversed", since: "2027-01-01T04:00:00Z", message: "It was reopened under an earlier version, which cancelled its posted invoices and receipts." } });
+    server.replace("GET", /\/pump\/shifts\/s1\/reconciliation$/, { nozzleSale: "9000.00", cashLoading: "0.00", duesReceipt: "0.00", collectionTotal: "9000.00", paymentMade: "0.00", grandTotal: "9000.00",
+      overview: [], problems: [], canClose: false, state: "Recovery required", correctionRound: 1 });
+    show({ "pump.shift": ["VIEW", "EDIT", "APPROVE"], "pump.day": ["VIEW", "APPROVE"] });
+    expect(await screen.findByText(/cancelled its posted invoices and receipts/)).toBeTruthy();
+    expect(screen.getAllByText("Recovery required").length).toBeGreaterThan(1); // the state and the notice
+    expect(screen.getByText(/cancelled its posted invoices and receipts/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reclose shift" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Close shift" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen for correction" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
   it("keeps a credit slip's Particular off until its category is chosen", async () => {
     server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "open", state: "Open", corrections: [], declared: [] });
     server.on("GET", /\/pump\/people\?branch=b1&category=driver/, { options: [{ id: "e9", name: "DRV01 Synthetic driver" }] });

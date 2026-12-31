@@ -398,10 +398,10 @@ export function ShiftRecordsView() {
   const all = q.data?.shifts ?? [];
   const rows = all.filter((r) => !sup || r.supervisor === sup);
   const products = Array.from(new Set(all.flatMap((r) => r.products.map((p) => p.item)))).sort();
-  // The server names the state (Open, Closed, Correction, Reclosed, Reversed) with its correction round.
+  // The server names the state (Open, Closed, Correction, Reclosed, Reversed, Recovery required) with its correction round.
   const status = (r: ShiftRec) => (r.state ?? (r.status === "open" ? "Open" : r.status === "closed" ? "Closed" : r.status === "reversed" ? "Reversed" : r.status)) + (r.correctionRound ? ` (round ${r.correctionRound})` : "");
   const cols: RecordCol<ShiftRec>[] = [
-    { label: "Shift Status", cell: (r) => <Badge tone={r.status === "open" || r.status === "correction" ? "warning" : r.status === "closed" ? "success" : "neutral"}>{status(r)}</Badge>, text: (r) => status(r) },
+    { label: "Shift Status", cell: (r) => <Badge tone={r.status === "recovery" ? "danger" : r.status === "open" || r.status === "correction" ? "warning" : r.status === "closed" ? "success" : "neutral"}>{status(r)}</Badge>, text: (r) => status(r) },
     { label: "Shift Sale Ref No", cell: (r) => r.ref ?? "" },
     { label: "EOD No.", cell: (r) => (r.eodNo ? String(r.eodNo) : ""), numeric: true },
     { label: "Shift No.", cell: (r) => String(r.no), numeric: true },

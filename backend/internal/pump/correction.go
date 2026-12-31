@@ -74,6 +74,8 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case s.status == "reversed":
 			return problem(http.StatusConflict, "already_reversed", "This shift is already taken back.")
+		case s.status == "recovery":
+			return recoveryRequired(s.no)
 		case s.status != "closed":
 			return problem(http.StatusConflict, "shift_open", "Only a closed shift is taken back; correct an open shift and save it.")
 		case !s.dayOpen:

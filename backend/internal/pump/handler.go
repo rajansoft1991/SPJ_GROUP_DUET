@@ -921,11 +921,18 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
 		}
 		var shifts, open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status IN ('open', 'correction')) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status IN ('open', 'correction', 'recovery')) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
 			return err
 		}
 		if shifts == 0 {
 			return problem(http.StatusConflict, "no_shift", "A day closes after at least one shift.")
+		}
+		var recovery int
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT shift_no FROM pump_shifts WHERE day_id = $1 AND status = 'recovery' ORDER BY shift_no LIMIT 1), 0)`, id).Scan(&recovery); err != nil {
+			return err
+		}
+		if recovery != 0 {
+			return recoveryRequired(recovery)
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))

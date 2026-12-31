@@ -25,7 +25,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Fuel station package's version.
-const Version = "1.6.0"
+const Version = "1.7.0"
 
 func init() {
 	sub, err := fs.Sub(migrationFiles, "migrations")
@@ -82,21 +82,23 @@ func activeFrom(ctx context.Context) map[uuid.UUID]bool {
 }
 
 // branchGuard keeps the Fuel station on at a branch while it has work in flight there: an open day
-// or shift, a dip or tanker receipt waiting for its check, or an open delivery order.
+// or shift (a shift in correction or recovery too), a dip or tanker receipt waiting for its check, or
+// an open delivery order.
 func branchGuard(ctx context.Context, tx pgx.Tx, branch uuid.UUID) (string, error) {
-	var days, dips, receipts, orders int
+	var days, shifts, dips, receipts, orders int
 	if err := tx.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM pump_days WHERE branch_id = $1 AND status = 'open'),
+		(SELECT count(*) FROM pump_shifts WHERE branch_id = $1 AND status IN ('open', 'correction', 'recovery')),
 		(SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id WHERE t.branch_id = $1 AND p.status = 'pending'),
 		(SELECT count(*) FROM pump_receipts r JOIN pump_tanks t ON t.id = r.tank_id WHERE t.branch_id = $1 AND r.status = 'pending'),
-		(SELECT count(*) FROM pump_orders WHERE branch_id = $1 AND status IN ('booked', 'part_delivered'))`, branch).Scan(&days, &dips, &receipts, &orders); err != nil {
+		(SELECT count(*) FROM pump_orders WHERE branch_id = $1 AND status IN ('booked', 'part_delivered'))`, branch).Scan(&days, &shifts, &dips, &receipts, &orders); err != nil {
 		return "", err
 	}
 	var open []string
 	for _, x := range []struct {
 		n    int
 		what string
-	}{{days, "open day"}, {dips, "dip waiting for its check"}, {receipts, "tanker receipt waiting for its check"}, {orders, "open delivery order"}} {
+	}{{days, "open day"}, {shifts, "shift open, in correction or needing recovery"}, {dips, "dip waiting for its check"}, {receipts, "tanker receipt waiting for its check"}, {orders, "open delivery order"}} {
 		if x.n > 0 {
 			open = append(open, fmt.Sprintf("%d %s", x.n, x.what))
 		}

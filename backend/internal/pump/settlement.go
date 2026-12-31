@@ -149,6 +149,18 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement.mode:' || $1::text || ':' || $2::text, 0))`, branch.String(), in.Mode); err != nil {
 			return err
 		}
+		// A shift in recovery up to that day had its tenders' postings cancelled by an earlier version's
+		// reopen: what it holds of this mode is neither counted nor taken until it is recovered (FPR-03).
+		var recovery int
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT s.shift_no FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE d.branch_id = $1 AND s.status = 'recovery' AND d.day <= $3 AND (EXISTS (SELECT 1 FROM pump_tenders t WHERE t.shift_id = s.id AND t.mode = $2)
+			   OR $2 = 'fleet' AND EXISTS (SELECT 1 FROM pump_fleet_lines l WHERE l.shift_id = s.id AND l.kind IN ('fleet', 'own', 'loading')))
+			ORDER BY s.opened_at LIMIT 1), 0)`, branch, in.Mode, day).Scan(&recovery); err != nil {
+			return err
+		}
+		if recovery != 0 {
+			return recoveryRequired(recovery)
+		}
 		var dup bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND lower(reference) = lower($3) AND reversed_at IS NULL)`,
 			branch, in.Mode, ref).Scan(&dup); err != nil {

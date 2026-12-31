@@ -309,3 +309,39 @@ Take back (whole) still cancels on its own rules.
 | FPR-02.3 | P1 | Voucher provenance | Snapshot and day voucher list looked only at the current round's journal key | lifecycle.go, vouchers.go | Both look under every round's key, live entries only | Two rounds: the second round's record names the same journal as the first; the voucher list keeps it | — | Same journal id throughout | Not run | — | Verified |
 | FPR-02.4 | P1 | Next shift | Later shifts must never take older meter openings | shifts.go, tankpos.go | Last closing reading includes the shift in Correction | New shift opens from 1100 whether it opens before or after the reopen; its meters never change | — | — | Not run | — | Verified |
 | FPR-02.5 | — | Evidence | — | — | Browser proof and pending evidence kept apart: no browser walkthrough has been run in this environment; every "Verified" above rests on DB and component tests only | — | — | — | **Pending** | Browser on a machine with one | Pending |
+
+## 18. FPR-03 (review of 17e1142b, 1 Jan 2027): upgrade guard for legacy reopened shifts
+
+Up to schema 7 (d1d374e and before) a reopen cancelled the shift's receipts and invoices, reversed
+its journal, cleared the links and kept them in the round's record under `before.cancelled`; the
+reclose posted again. From FPR-01 a reopen keeps every posting (`before.vouchersKept`), the reclose
+posts nothing, and a shift in Correction counts as posted. A shift still in Correction from the old
+reopen, carried across the upgrade, would therefore count as posted with nothing posted, and could
+reclose without postings.
+
+Migration 00008 (pump module 1.7.0, schema 8) tells the two apart by the round's own audited record:
+only a round whose record says `vouchersKept` is a retained-posting correction. Any other shift in
+Correction reads **Recovery required** (`status = 'recovery'`, `recovery_cause` = `legacy_reversed`
+when the record shows the old cancellation, `unproven` when it shows neither, `recovery_since`). A
+trigger applies the same rule to a reopen made later by an older build against schema 8 (rolling
+deploy or binary rollback). The step back to schema 7 is refused while such a shift stands.
+
+A shift in recovery is kept out of every posted total (settlement outstanding, tank book, reports,
+next-shift meters and cash, voucher counts), and is refused with `409 recovery_required` for:
+reclose, save, reopen, take back, a settlement of a mode it holds up to its day, a new shift at the
+branch, the day's close, and switching the module off at the branch or company. Nothing is changed:
+the shift, its day, rows, round history, voucher numbers, cancelled documents and reversed journals
+stay as they are. Putting its postings back is a financial change and waits on the approved Common
+contract (C-AMEND-1); nothing is cancelled, reissued, renumbered or posted meanwhile.
+
+Operational effect to know: like any shift in Correction before, a shift in recovery keeps its day
+open, so the branch opens no new shift or day until it is recovered.
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FPR-03.1 | P0 | Upgrade | A shift reopened under schema 7 (postings cancelled) counted as posted under FPR-02 | migrations/00008_posting_recovery.sql | Recovery required status, from the round's own record; trigger for older builds; step back refused | TestPumpLegacyReopenUpgrade: old reopen's effects (takeBack, unlink, before.cancelled), on schema 8 (trigger) and on schema 7 then upgrade (migration); cause legacy_reversed; unproven case | correction.test.tsx: Recovery required notice, no reclose, reopen or save | Invoices, receipts, journals (reversals included), stock and round history identical across the upgrade and every refused step; ledger balanced; stock 5,000 L | Not run | C-AMEND-1 for the recovery itself | Verified |
+| FPR-03.2 | P0 | Reclose | Reclose of such a shift would post nothing | shifts.go | Refused for recovery; a correction whose round lacks vouchersKept is refused too | Same test: 409 recovery_required | Same | Nothing posted | Not run | — | Verified |
+| FPR-03.3 | P0 | Settlement | Its tenders could be settled though their receipts were cancelled | settlement.go | Out of outstanding; a settlement of a mode it holds up to its day refused | Same test: UPI outstanding 0, settlement 409, no settlement row | — | No settlement journal | Not run | — | Verified |
+| FPR-03.4 | P1 | Reports, tank, next shift | Totals implying postings | queries counting closed and correction | Recovery is neither, so it is out of them; new shift and day close refused | Same test: report has no row or tender for it; new shift and day close 409 | — | — | Not run | — | Verified |
+| FPR-03.5 | P1 | Retained flow | Must still work | — | Unchanged | TestPumpCorrectionMode on schema 8 with the trigger: reopen stays Correction, settles once, same journal across two rounds | correction.test.tsx | Same as FPR-02 | Not run | — | Verified |
+| FPR-03.6 | — | Evidence | — | — | No browser walkthrough has been run in this environment | — | — | — | **Pending** | Browser on a machine with one | Pending |
