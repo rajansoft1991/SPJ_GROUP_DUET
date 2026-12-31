@@ -48,18 +48,20 @@ export function Checkbox({
   );
 }
 
-export function Switch({ className, ...props }: React.ComponentProps<typeof S.Root>) {
+export function Switch({ className, size = "md", ...props }: React.ComponentProps<typeof S.Root> & { size?: "sm" | "md" }) {
+  const small = size === "sm";
   return (
     <S.Root
       className={cn(
-        "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-input transition-colors",
+        "inline-flex shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-input transition-colors",
+        small ? "h-3.5 w-6" : "h-5 w-9",
         "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/25 disabled:cursor-not-allowed disabled:opacity-50",
         "data-[state=checked]:bg-primary",
         className,
       )}
       {...props}
     >
-      <S.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[1.125rem]" />
+      <S.Thumb className={cn("block rounded-full bg-white shadow-sm transition-transform", small ? "size-2.5 translate-x-0.5 data-[state=checked]:translate-x-[0.7rem]" : "size-4 translate-x-0.5 data-[state=checked]:translate-x-[1.125rem]")} />
     </S.Root>
   );
 }

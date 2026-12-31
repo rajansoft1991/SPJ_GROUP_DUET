@@ -224,9 +224,16 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
     await u.type(screen.getByLabelText("Truck No"), "MH14XY9999");
     await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     await u.click(screen.getByRole("button", { name: "Clear" }));
     expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Driver Name") as HTMLInputElement).value).toBe("");
+    await u.click(screen.getByLabelText("Truck No text entry"));
+    await u.type(screen.getByLabelText("Truck No"), "MH14XY9999");
+    await u.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.queryByRole("heading", { name: "Gate Pass Info" })).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Dispatch" }));
+    expect((await screen.findByLabelText("Truck No") as HTMLInputElement).value).toBe("MH14XY9999");
     await u.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("heading", { name: "Gate Pass Info" })).toBeNull();
     expect(screen.queryByLabelText("Truck No")).toBeNull();

@@ -1212,13 +1212,14 @@ function GatePassDialog({
   onChange: (next: GatePass) => void;
   onClose: () => void;
 }) {
-  const set = (patch: Partial<GatePass>) => onChange({ ...value, ...patch });
+  const [draft, setDraft] = useState(value);
+  const set = (patch: Partial<GatePass>) => setDraft((cur) => ({ ...cur, ...patch }));
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent title="Gate Pass Info" description="Dispatch gate pass details" className="max-w-5xl">
-        <div className="flex items-center justify-between bg-[#0f6f78] px-5 py-3 text-white">
+        <div className="flex items-center justify-between border-b px-5 py-3">
           <h2 className="text-base font-semibold">Gate Pass Info</h2>
-          <button type="button" className="rounded p-1 text-white/90 hover:bg-white/10" aria-label="Close gate pass" onClick={onClose}>
+          <button type="button" className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close gate pass" onClick={onClose}>
             ×
           </button>
         </div>
@@ -1226,7 +1227,7 @@ function GatePassDialog({
           <div className="grid gap-4 md:grid-cols-12">
             <div className="md:col-span-4">
               <Field label="Transporter Type" htmlFor="gp-transporter-type">
-                <Select id="gp-transporter-type" value={value.transporterType} onChange={(e) => set({ transporterType: e.target.value as GatePass["transporterType"], transporterName: "" })}>
+                <Select id="gp-transporter-type" value={draft.transporterType} onChange={(e) => set({ transporterType: e.target.value as GatePass["transporterType"], transporterName: "" })}>
                   <option value="">Select Transporter Type</option>
                   <option value="registered">Registered Transporter</option>
                   <option value="unregistered">Unregistered Transporter</option>
@@ -1236,18 +1237,18 @@ function GatePassDialog({
             </div>
             <div className="md:col-span-4">
               <Field label="Transporter Name" htmlFor="gp-transporter">
-                {value.transporterType === "registered" ? (
-                  <Select id="gp-transporter" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })}>
+                {draft.transporterType === "registered" ? (
+                  <Select id="gp-transporter" value={draft.transporterName} onChange={(e) => set({ transporterName: e.target.value })}>
                     <option value="">Select Transporter</option>
                   </Select>
                 ) : (
-                  <Input id="gp-transporter" placeholder="Enter Transporter Name" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })} />
+                  <Input id="gp-transporter" placeholder="Enter Transporter Name" value={draft.transporterName} onChange={(e) => set({ transporterName: e.target.value })} />
                 )}
               </Field>
             </div>
             <div className="md:col-span-4">
               <Field label="Transporter Mobile No" htmlFor="gp-transporter-mobile">
-                <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={value.transporterMobile} onChange={(e) => set({ transporterMobile: e.target.value })} />
+                <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={draft.transporterMobile} onChange={(e) => set({ transporterMobile: e.target.value })} />
               </Field>
             </div>
           </div>
@@ -1258,17 +1259,18 @@ function GatePassDialog({
                 htmlFor="gp-truck"
                 action={
                   <label className="flex items-center gap-1.5 text-[0.75rem] text-muted-foreground">
-                    {value.truckText ? "On" : "Off"}
+                    {draft.truckText ? "On" : "Off"}
                     <Switch
-                      checked={value.truckText}
+                      size="sm"
+                      checked={draft.truckText}
                       aria-label="Truck No text entry"
                       onCheckedChange={(truckText) => set({ truckText, truckNo: "" })}
                     />
                   </label>
                 }
               >
-                {value.truckText ? (
-                  <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
+                {draft.truckText ? (
+                  <Input id="gp-truck" placeholder="Enter Truck Number" value={draft.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
                 ) : (
                   <Lookup<{ id: string; vehicleNo: string }>
                     module="sales"
@@ -1276,7 +1278,7 @@ function GatePassDialog({
                     ariaLabel="Truck No"
                     placeholder="Search Truck / Vehicle"
                     path={(q) => `invoices/vehicles?q=${encodeURIComponent(q)}`}
-                    value={value.truckNo}
+                    value={draft.truckNo}
                     onValueChange={(truckNo) => set({ truckNo })}
                     render={(v) => v.vehicleNo}
                     onPick={(v) => set({ truckNo: v.vehicleNo })}
@@ -1286,32 +1288,35 @@ function GatePassDialog({
             </div>
             <div className="md:col-span-4">
               <Field label="Driver Name" htmlFor="gp-driver">
-                <Input id="gp-driver" placeholder="Enter Driver Name" value={value.driverName} onChange={(e) => set({ driverName: e.target.value })} />
+                <Input id="gp-driver" placeholder="Enter Driver Name" value={draft.driverName} onChange={(e) => set({ driverName: e.target.value })} />
               </Field>
             </div>
             <div className="md:col-span-4">
               <Field label="Driver Mobile No" htmlFor="gp-driver-mobile">
-                <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={value.driverMobile} onChange={(e) => set({ driverMobile: e.target.value })} />
+                <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={draft.driverMobile} onChange={(e) => set({ driverMobile: e.target.value })} />
               </Field>
             </div>
           </div>
           <div className="grid gap-4 md:grid-cols-12">
             <div className="md:col-span-4">
               <Field label="Document Received By" htmlFor="gp-receiver">
-                <Input id="gp-receiver" placeholder="Enter Receiver Name" value={value.receivedBy} onChange={(e) => set({ receivedBy: e.target.value })} />
+                <Input id="gp-receiver" placeholder="Enter Receiver Name" value={draft.receivedBy} onChange={(e) => set({ receivedBy: e.target.value })} />
               </Field>
             </div>
             <div className="md:col-span-4">
               <Field label="Receiver Mobile No" htmlFor="gp-receiver-mobile">
-                <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={value.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
+                <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={draft.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
               </Field>
             </div>
           </div>
           <div className="flex justify-center gap-3 pt-2">
+            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { onChange(draft); onClose(); }}>
+              Save
+            </Button>
             <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
               Close
             </Button>
-            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => onChange(blankGatePass())}>
+            <Button type="button" variant="outline" onClick={() => setDraft(blankGatePass())}>
               <RotateCw />
               Clear
             </Button>
