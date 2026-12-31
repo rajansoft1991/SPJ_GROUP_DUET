@@ -78,13 +78,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Franchisees"),
       leaf("Other Parties"),
     ]),
-    group("Human Resource Masters", [
-      leaf("Employees"),
-      leaf("Departments"),
-      leaf("Designations"),
-      leaf("Employee Business Assignment"),
-      leaf("Employee Branch Assignment"),
-    ]),
   ]),
   group("Opening & Verification", [
     group("Opening Balance", [
