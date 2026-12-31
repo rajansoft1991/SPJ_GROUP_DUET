@@ -231,7 +231,7 @@ environment does not have; **Blocked** = waits on an owner decision or on Common
 | 5.6 | Vehicle and challan on Apna Card Reconcile lines | `pump.tsx` FleetLinesCard | tsc, vitest | Verified |
 | 5.10 | DSM shortage employee-wise | `shortages` report (charged per employee) | existing | Verified for charged amounts; outstanding after recovery **Blocked** on C-PAY-1 (Common payroll recovery) |
 | 7 | Cash Handover editable in Correction | `pump.tsx` CashHandovers | vitest | Verified |
-| 8 | Reversal on correction date; replacement posting date | `lifecycle.go` (reopen reverses on today) | `TestPumpCorrectionMode` | Replacement date **Blocked**: owner decision pending |
+| 8 | Reversal on the correction date (D1); corrected shift posts again on its own pump day (Rajan, 31 Dec: "Asli pump din par"); a pump day in closed books refuses the reopen before anything is reversed | `lifecycle.go`, close posts with the pump day | `TestPumpCorrectionMode` (closed books → 409; invoices dated on the pump day, which in the test is also today) | Verified |
 | 9 | A settlement that took the shift's UPI, card or fleet money blocks reopen until reversed | `settlementDependency` (`correction.go`) | `TestPumpCorrectionMode` (UPI-SET-C1) | Verified |
 | 9 | Fleet clearing outstanding counts fleet sales, own draws and Cash Loading | `modeTenderedSQL` | Pump DB suite | Verified |
 | 10 | Field-wise record per round: rows added, deleted, changed, with before and after, voucher refs | `snapshotRows`, `rowChanges` | `TestPumpCorrectionMode` (slip 10→12 L, summary 80→78 L, UPI tender deleted) | Verified |
@@ -257,8 +257,6 @@ DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives i
 
 ### 14.4 Open
 
-1. Owner: date of the replacement posting after a correction (correction date, or the original pump
-   day if its period is open).
-2. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
-3. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
+1. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
+2. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
    machine with a browser.

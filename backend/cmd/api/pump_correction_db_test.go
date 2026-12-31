@@ -257,6 +257,18 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("reopen over a settlement of its UPI money: %d %s", st, b)
 	}
 	w.must(204, "POST", base+"/settlements/"+setID+"/reverse", map[string]any{"reason": "Shift to be corrected"})
+	// The corrected shift posts again on its own pump day: a pump day in closed books stops the reopen
+	// before anything is reversed.
+	if _, err := w.pool.Exec(context.Background(), `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, today); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "posts again on its pump day") {
+		t.Fatalf("reopen with the pump day in closed books: %d %s", st, b)
+	}
+	if _, err := w.pool.Exec(context.Background(), `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {
+		t.Fatal(err)
+	}
 	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"})
 	load()
 	if v.Status != "correction" || v.State != "Correction" || v.CorrectionRound != 1 || len(v.Corrections) != 1 || v.Corrections[0].After != nil ||
@@ -312,6 +324,10 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	if !has("slips", "changed", "litres", "10", "12") || !has("resolutions", "changed", "litres", "80", "78") || !has("tenders", "deleted", "", "", "") {
 		t.Fatalf("field-wise correction record: %v", changes)
+	}
+	// The corrected shift's invoices are dated on the pump day.
+	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.shift_id = '` + sh + `' AND i.status = 'posted' AND i.invoice_date = '` + today + `'`); n != 2 {
+		t.Fatalf("corrected slips' invoices on the pump day: %d", n)
 	}
 	if invoices("posted") != 3 || invoices("cancelled") != 3 {
 		t.Fatalf("reclose: %d posted and %d cancelled invoices, want 3 and 3", invoices("posted"), invoices("cancelled"))

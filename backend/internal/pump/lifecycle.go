@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -258,6 +259,22 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		}
 		if later != nil {
 			return problem(http.StatusConflict, "later_shift", fmt.Sprintf("Shift %d opened after this one; its meter openings and cash follow this shift, so this shift is not reopened.", *later))
+		}
+		// Rajan's rule (31 Dec 2026, "Asli pump din par"): the old postings are reversed on the
+		// correction date (D1), and the corrected shift posts again on its own pump day. A pump day in
+		// closed books is refused before anything is reversed, so a correction never stops half way
+		// and nothing is moved to another date.
+		var pumpDay time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT d.day FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, id).Scan(&pumpDay); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pumpDay); err != nil {
+			var locked *ledger.LockedError
+			if errors.As(err, &locked) {
+				return problem(http.StatusConflict, "pump_day_closed", fmt.Sprintf("The corrected shift posts again on its pump day, %s, and the books are closed up to %s; reopen that year first, then correct the shift.",
+					pumpDay.Format("02 Jan 2006"), locked.Through.Format("02 Jan 2006")))
+			}
+			return err
 		}
 		today := tax.Today()
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
