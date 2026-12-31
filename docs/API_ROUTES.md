@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-733 routes are registered under /api/v1; 21 are in the contract. 54 frontend call sites name a path whose module could not be worked out and are not checked.
+753 routes are registered under /api/v1; 21 are in the contract. 65 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -27,6 +27,7 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
+| c/mpump | 20 | 0 | 13 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
@@ -225,8 +226,8 @@ is a hint, not proof.
 | POST | `/c/{companyID}/inventory/godown-transfers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/godown.tsx |
 | GET | `/c/{companyID}/inventory/godown-transfers/{transferID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
 | POST | `/c/{companyID}/inventory/godown-transfers/{transferID}/approve` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/stockpick/godown.tsx |
-| GET | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx, components/pump/pump.tsx |
-| POST | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx, components/pump/pump.tsx |
+| GET | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx, components/mpump/masters.tsx, components/pump/pump.tsx |
+| POST | `/c/{companyID}/inventory/items` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/inventory/items.tsx, components/mpump/masters.tsx, components/pump/pump.tsx |
 | GET | `/c/{companyID}/inventory/items/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
 | GET | `/c/{companyID}/inventory/items/group-products` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
 | POST | `/c/{companyID}/inventory/items/import` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx, components/inventory/items.tsx |
@@ -385,6 +386,26 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/masters/units/{unitID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/masters/catalogue.tsx, components/masters/units.tsx |
 | GET | `/c/{companyID}/masters/units/{unitID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/me/permissions` | mfa-ready | company | in handler or none | company.me.permissions | lib/documents.ts, lib/hr.ts, lib/session.tsx |
+| PUT | `/c/{companyID}/mpump/branches/{branchID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| GET | `/c/{companyID}/mpump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| POST | `/c/{companyID}/mpump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/days/new` | mfa-ready | company | yes | not yet | components/mpump/daily.tsx |
+| PUT | `/c/{companyID}/mpump/days/{dayID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/mpump/daily.tsx |
+| GET | `/c/{companyID}/mpump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/mpump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/fills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/people` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| POST | `/c/{companyID}/mpump/rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/setup` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| PUT | `/c/{companyID}/mpump/staff-roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| POST | `/c/{companyID}/mpump/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| PUT | `/c/{companyID}/mpump/units/{unitID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| PUT | `/c/{companyID}/mpump/units/{unitID}/chart` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/payroll/payslips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/payslips.tsx |
 | GET | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/payroll/payslip-print.tsx |
 | POST | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}/print` | mfa-ready | company | yes | not yet | components/payroll/payslip-print.tsx |
