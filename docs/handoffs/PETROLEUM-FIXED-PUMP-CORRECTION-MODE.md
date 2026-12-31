@@ -263,3 +263,23 @@ DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives i
 2. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
 3. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
    machine with a browser.
+
+## 15. Review round 2 (review of 3220c3a6, 31 Dec 2026)
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| R2-01 | P0 | Shift correction | Old sale cancelled and a new voucher issued, against Rajan's rule to correct the same voucher | lifecycle.go, correction.go | Interfaces and pump plan written for Cursor (`C-AMEND-1-CORRECT-POSTED-SALE-IN-PLACE.md`); cancel and repost stays until then | — | — | — | — | C-AMEND-1 (Cursor) | Blocked |
+| R2-02 | P1 | Day Correction | Day reopen did not check the pump day's books | daycorrection.go | Pump day in closed books refuses the day reopen; the day is left closed | TestPumpDayCorrection | — | No posting on refusal | Pending | — | Verified |
+| R2-03 | P1 | Correction history | Rows matched by place, so a reorder read as changes | lifecycle.go | Rows matched by section keys (slip no, nozzle, tank, mode, field, salesman, id); older records still read | TestPumpCorrectionMode (reordered slips) | — | — | Pending | Rows other than fleet lines have no row id across saves; keys stand in | Verified |
+| R2-04 | P1 | Correction history | Declared totals, salesman settlement, handovers not in the record | lifecycle.go | Added declared, settlement, handovers, rate changes | TestPumpCorrectionMode (handover 7195 → 7115, tendered 7195 → 7015) | — | — | Pending | — | Verified |
+| R2-05 | P1 | Sales by MOP | No dedicated test for a cash MOP with its own account | shifts.go, journal.go | Test: ₹500 to office cash account, ₹4,000 to drawer; drawer expects ₹9,500 | TestPumpFleetCards | — | Receipts into their own accounts | Pending | — | Verified |
+| R2-06 | P1 | Posting dates | Pump day and correction day were the same date in the test | lifecycle.go, shifts.go | Test moves the closed day back one day: reversal on today, reposted invoices and journal on the pump day | TestPumpCorrectionMode | — | Trial balance balanced after reclose | Pending | — | Verified |
+| R2-07 | P1 | Concurrency | Concurrent correction not tested | lifecycle.go | Two reopens at once: one 200, one 409; a stale form during correction 409 | TestPumpCorrectionMode | — | Nothing reversed twice | Pending | — | Verified |
+| R2-08 | P1 | Concurrency | Settlement and reopen at once | correction.go, settlement.go | Both take the same per-branch, per-mode lock | Settlement block test (sequential) | — | — | Pending | A parallel test of the two is not written | Pending |
+| R2-09 | P1 | All 16 screens | Browser walkthrough | frontend | — | — | vitest 72 files | — | No browser in this environment | Browser on a machine with one | Pending |
+| R2-10 | P2 | DSM Shortage | Payroll recovery | — | — | — | — | — | — | C-PAY-1 | Blocked |
+| R2-11 | P2 | Credit Customer | Credit hold | — | — | — | — | — | — | C-HOLD-1 | Blocked |
+| R2-12 | P2 | Payment Made | Bill-wise allocation | — | — | — | — | — | — | Common bill-wise payment | Blocked |
+| R2-13 | P1 | Day Correction | Correcting an earlier shift with later shifts after it | lifecycle.go | Refused (only the latest standing shift reopens), as built and documented | TestPumpCorrectionMode (later shift refuses) | — | — | Pending | Rule for earlier shifts needs a replay of later shifts | Owner Decision Required |
+
+Migration version: pump 00007 (module 1.6.0); no new migration in this round.

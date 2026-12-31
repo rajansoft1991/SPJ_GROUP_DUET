@@ -29,3 +29,45 @@ the field-wise record of each round (`pump_shift_corrections`).
 - D1 (25 Dec): a wrong-entry cancel reverses on the cancel date. This rule is for Fixed Pump
   corrections; whether it changes D1 for other vouchers is not decided.
 - Common's "issued numbers stay" holds: the number stays, only the content changes.
+
+## Proposed interfaces (for Cursor to confirm or change)
+
+```go
+// internal/ledger: replace the lines of an approved entry in place; same entry id, number, date.
+// Refuses a date in closed books (CheckOpen), a cancelled or reversed entry, and lines that do not
+// balance. Writes the old and new lines to an amendment record (who, when, reason, source round).
+func AmendJournal(ctx context.Context, tx pgx.Tx, source string, sourceID uuid.UUID, lines []JournalLine, userID uuid.UUID, reason string) error
+
+// internal/ledger + internal/stock: amend an approved sales invoice in place (same id, number,
+// date, party): new lines, totals and round off; its journal re-derived through AmendJournal;
+// its stock moves replaced by the new quantities at the same date and cost rule. Refuses an active
+// e-invoice or e-way bill, a GST-filed period (once that lock exists), and receipts or notes that
+// already settle more than the new total.
+func AmendSalesInvoice(ctx context.Context, tx pgx.Tx, id uuid.UUID, lines []InvoiceLine, userID uuid.UUID, reason string) (Amendment, error)
+
+// internal/ledger: amend an approved receipt's amount and allocations in place (same number and
+// date); allocations above a document's new open amount are refused.
+func AmendReceipt(ctx context.Context, tx pgx.Tx, id uuid.UUID, amount int64, allocs []Allocation, userID uuid.UUID, reason string) error
+
+// Amendment is what changed, for the pump's round record and for reports.
+type Amendment struct {
+	ID          uuid.UUID
+	Before      json.RawMessage
+	After       json.RawMessage
+}
+```
+
+Each call runs inside the caller's transaction, so a failure part way rolls back every amend of
+the reclose. A schema for the amendment record (`voucher_amendments`: company, doc type, doc id,
+round, before, after, reason, by, at) is Cursor's shared migration.
+
+## What the pump does once these exist
+
+1. Reopen: no `takeBack`; the shift reads Correction, the first close's vouchers stay posted.
+2. Reclose: `buildPlan`-style comparison of the first close's vouchers with the corrected shift:
+   an invoice whose lines changed is amended; a line added to a customer slip with no invoice yet
+   gets a new invoice (a new sale, not a replacement); a slip deleted cancels its invoice (the sale
+   did not happen), on the pump day; the shift journal is amended through `AmendJournal`.
+3. The round record keeps the amendment ids beside the field-wise changes.
+4. Tests: 10 → 15 L, 15 → 8 L, rate and amount change, slip added and deleted, two rounds, an
+   amend failing half way (all rolled back), a settled receipt refusing the amend.

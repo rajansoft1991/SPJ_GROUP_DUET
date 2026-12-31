@@ -257,6 +257,20 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("reopen over a settlement of its UPI money: %d %s", st, b)
 	}
 	w.must(204, "POST", base+"/settlements/"+setID+"/reverse", map[string]any{"reason": "Shift to be corrected"})
+	// The pump day is yesterday and the correction is today (synthetic: the closed day and its first
+	// close's vouchers are moved one day back, as a correction on a later date would find them).
+	yesterday := time.Now().In(time.FixedZone("IST", 5*3600+1800)).AddDate(0, 0, -1).Format("2006-01-02")
+	for _, q := range []string{
+		`UPDATE pump_days SET day = day - 1, start_at = start_at - interval '1 day', end_at = end_at - interval '1 day' WHERE id = '` + day + `'`,
+		`UPDATE sales_invoices SET invoice_date = invoice_date - 1, due_date = due_date - 1 WHERE company_id = '` + w.co.String() + `' AND (reference LIKE 'Fuel station%' OR reference LIKE 'Slip %')`,
+		`UPDATE journal_entries SET entry_date = entry_date - 1 WHERE company_id = '` + w.co.String() + `' AND entry_date = '` + today + `'`,
+		`UPDATE stock_docs SET doc_date = doc_date - 1 WHERE company_id = '` + w.co.String() + `' AND doc_date = '` + today + `'`,
+		`UPDATE stock_moves SET move_date = move_date - 1 WHERE company_id = '` + w.co.String() + `' AND move_date = '` + today + `'`,
+	} {
+		if _, err := w.pool.Exec(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The corrected shift posts again on its own pump day: a pump day in closed books stops the reopen
 	// before anything is reversed.
 	if _, err := w.pool.Exec(context.Background(), `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
@@ -355,9 +369,16 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if !has("handovers", "changed", "amount", "7195.00", "7115.00") || !has("settlement", "changed", "tendered", "7195.00", "7015.00") {
 		t.Fatalf("the salesman's cash handover is not in the round's record: %v", changes)
 	}
-	// The corrected shift's invoices are dated on the pump day.
-	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.shift_id = '` + sh + `' AND i.status = 'posted' AND i.invoice_date = '` + today + `'`); n != 2 {
+	// The corrected shift's invoices are dated on the pump day (yesterday); the first close's are
+	// reversed on the correction date (today), and none of the reposted ones is dated today.
+	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.shift_id = '` + sh + `' AND i.status = 'posted' AND i.invoice_date = '` + yesterday + `'`); n != 2 {
 		t.Fatalf("corrected slips' invoices on the pump day: %d", n)
+	}
+	if n := posted(`SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `' AND reversal_of IS NOT NULL AND entry_date = '` + today + `'`); n == 0 {
+		t.Fatal("no reversal of the first close dated on the correction date")
+	}
+	if n := posted(`SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `' AND source = 'pump.shift' AND reversal_of IS NULL AND status <> 'cancelled' AND entry_date = '` + yesterday + `'`); n != 1 {
+		t.Fatalf("the reclosed shift's journal is not on the pump day: %d", n)
 	}
 	if invoices("posted") != 3 || invoices("cancelled") != 3 {
 		t.Fatalf("reclose: %d posted and %d cancelled invoices, want 3 and 3", invoices("posted"), invoices("cancelled"))
