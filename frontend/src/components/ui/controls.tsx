@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
 const field =
-  "w-full min-w-0 rounded-md border border-input bg-card text-sm shadow-xs transition-[color,box-shadow] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/20 aria-invalid:border-destructive aria-invalid:ring-destructive/20";
+  "w-full min-w-0 rounded-md border border-input bg-card text-sm shadow-xs transition-[color,box-shadow] disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-50 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/20 aria-invalid:border-destructive aria-invalid:ring-destructive/20";
 
 /** A native select, styled like Input. Native keeps keyboard, mobile and screen-reader behaviour for free. */
 export function Select({ className, children, ...props }: React.ComponentProps<"select">) {

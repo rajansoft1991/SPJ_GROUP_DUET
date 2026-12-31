@@ -1395,7 +1395,7 @@ function saveInvoiceLineMode(userId: string, mode: "card" | "rows") {
   } catch {}
 }
 
-const lockedField = "cursor-pointer bg-muted text-muted-foreground";
+const lockedField = "cursor-pointer bg-muted text-muted-foreground opacity-50";
 
 function QtyAltFields({
   line,
