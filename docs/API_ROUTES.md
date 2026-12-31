@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-626 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+627 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -33,7 +33,7 @@ is a hint, not proof.
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
-| c/sales | 75 | 0 | 62 |
+| c/sales | 76 | 0 | 63 |
 | g | 80 | 0 | 12 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
@@ -217,7 +217,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/inventory/adjustments/{docID}/cancel` | mfa-ready | company | yes | not yet | components/inventory/doc-detail.tsx |
 | GET | `/c/{companyID}/inventory/adjustments/{docID}/print` | mfa-ready | company | yes | not yet | components/inventory/doc-print.tsx |
 | POST | `/c/{companyID}/inventory/adjustments/{docID}/print` | mfa-ready | company | yes | not yet | components/inventory/doc-print.tsx |
-| GET | `/c/{companyID}/inventory/godown-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/godown.tsx |
+| GET | `/c/{companyID}/inventory/godown-stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/sales/invoice-form.tsx, components/stockpick/godown.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/inventory/godown-transfers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/godown.tsx |
 | POST | `/c/{companyID}/inventory/godown-transfers` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/inventory/doc-form.tsx, components/inventory/docs.tsx, components/stockpick/godown.tsx |
 | GET | `/c/{companyID}/inventory/godown-transfers/{transferID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/inventory/doc-detail.tsx, components/inventory/doc-form.tsx |
@@ -401,8 +401,8 @@ is a hint, not proof.
 | GET | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | POST | `/c/{companyID}/places/cost-centres` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx |
 | PUT | `/c/{companyID}/places/cost-centres/{centreID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
-| GET | `/c/{companyID}/places/godowns` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx, components/stockpick/godown.tsx |
-| POST | `/c/{companyID}/places/godowns` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx, components/stockpick/godown.tsx |
+| GET | `/c/{companyID}/places/godowns` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx, components/sales/invoice-form.tsx, components/stockpick/godown.tsx, components/stockpick/stock-picker.tsx |
+| POST | `/c/{companyID}/places/godowns` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/places/places.tsx, components/sales/invoice-form.tsx, components/stockpick/godown.tsx, components/stockpick/stock-picker.tsx |
 | PUT | `/c/{companyID}/places/godowns/{godownID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/places/godowns/{godownID}/bins` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/places/godowns/{godownID}/bins` | mfa-ready | company | yes | not yet | none found |
@@ -536,11 +536,12 @@ is a hint, not proof.
 | GET | `/c/{companyID}/sales/invoices/export` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx |
 | POST | `/c/{companyID}/sales/invoices/import` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx |
 | GET | `/c/{companyID}/sales/invoices/import/template` | mfa-ready | company | yes | not yet | none found |
-| GET | `/c/{companyID}/sales/invoices/items` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx |
+| GET | `/c/{companyID}/sales/invoices/items` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/stockpick/stock-picker.tsx |
 | GET | `/c/{companyID}/sales/invoices/options` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx |
-| DELETE | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx |
-| GET | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx |
-| PUT | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx |
+| GET | `/c/{companyID}/sales/invoices/vehicles` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx |
+| DELETE | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx, components/stockpick/stock-picker.tsx |
+| GET | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx, components/stockpick/stock-picker.tsx |
+| PUT | `/c/{companyID}/sales/invoices/{invoiceID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx, components/sales/invoices.tsx, components/stockpick/stock-picker.tsx |
 | POST | `/c/{companyID}/sales/invoices/{invoiceID}/approve` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx, components/sales/invoice-form.tsx |
 | POST | `/c/{companyID}/sales/invoices/{invoiceID}/cancel` | mfa-ready | company | yes | not yet | components/sales/invoice-detail.tsx |
 | POST | `/c/{companyID}/sales/invoices/{invoiceID}/email` | mfa-ready | company | yes | not yet | components/sales/invoice-email.tsx |

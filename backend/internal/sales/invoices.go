@@ -260,6 +260,12 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): name + " is marked inactive."})
 			}
 			// HSN, unit and GST come from the item master and cannot be changed on the invoice.
+			if l.hsn != "" && l.hsn != hsn {
+				if p := tax.HSNKindProblem(kind, l.hsn); p != "" {
+					return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
+				}
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): "HSN comes from the item and cannot be changed."})
+			}
 			p.lines[i].hsn, p.lines[i].unit = hsn, unit
 			gstBps, err := tax.ParseFixed(gst, tax.ScalePct)
 			if err != nil {
