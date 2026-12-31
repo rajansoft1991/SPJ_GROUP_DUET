@@ -453,6 +453,7 @@ export function menuHeading(items: MenuItem[], index: number, groupKey?: string)
 /** The menu a company path belongs to. */
 export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
+  if (clean === "admin/recycle-bin" || clean.startsWith("admin/recycle-bin/")) return "masters";
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";

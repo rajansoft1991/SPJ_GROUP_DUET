@@ -6,7 +6,7 @@ import { usePreferences } from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { SheetContent, Sheet, Tooltip } from "@/components/ui/overlay";
 import { usePathname } from "next/navigation";
-import { hidesCompanyYearSwitch } from "@/lib/menu";
+import { areaOfPath, hidesCompanyYearSwitch } from "@/lib/menu";
 import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
@@ -20,8 +20,10 @@ export const SIDEBAR_WIDTH_COLLAPSED = "lg:pl-[4.5rem]";
 /** Vertical navigation for desktop. Collapses to an icon rail; the choice is saved in preferences. */
 export function Sidebar() {
   const { prefs, update } = usePreferences();
-  const { href } = useCompany();
+  const { href, companyId } = useCompany();
+  const pathname = usePathname();
   const collapsed = prefs.sidebarCollapsed;
+  const showSetup = areaOfPath(pathname.replace(`/c/${companyId}/`, "")) === "masters";
 
   return (
     <aside
@@ -43,9 +45,11 @@ export function Sidebar() {
         <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
           <AdministrationSettingMenu collapsed={collapsed} />
         </nav>
-        <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
-          <ProposedMasterMenu collapsed={collapsed} />
-        </nav>
+        {showSetup && (
+          <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
+            <ProposedMasterMenu collapsed={collapsed} />
+          </nav>
+        )}
       </nav>
 
       <div className="shrink-0 border-t border-sidebar-border p-3">
@@ -73,7 +77,9 @@ export function MobileNav() {
   const { mobileNavOpen, setMobileNavOpen } = useShell();
   const { href, companyId } = useCompany();
   const pathname = usePathname();
-  const hideCompanyYear = hidesCompanyYearSwitch(pathname.replace(`/c/${companyId}/`, ""));
+  const path = pathname.replace(`/c/${companyId}/`, "");
+  const hideCompanyYear = hidesCompanyYearSwitch(path);
+  const showSetup = areaOfPath(path) === "masters";
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
       <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
@@ -98,9 +104,11 @@ export function MobileNav() {
         <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
           <AdministrationSettingMenu />
         </nav>
-        <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
-          <ProposedMasterMenu />
-        </nav>
+        {showSetup && (
+          <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+            <ProposedMasterMenu />
+          </nav>
+        )}
       </SheetContent>
     </Sheet>
   );

@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { ChevronDown, Plus } from "lucide-react";
-import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, areaOfPath, menuHeading } from "@/lib/menu";
 import { adminDashboardOpen, masterMenu, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+import { usePathname } from "next/navigation";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
@@ -18,8 +19,10 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { href, perms } = useCompany();
+  const { href, perms, companyId } = useCompany();
   const { menu } = useNav();
+  const pathname = usePathname();
+  const showSetup = areaOfPath(pathname.replace(`/c/${companyId}/`, "")) === "masters";
   const isActive = useIsActive();
   const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
@@ -110,7 +113,7 @@ export function HorizontalMenu() {
           );
         })}
         <AdministrationSettingMenuBar />
-        <ProposedMasterMenuBar />
+        {showSetup && <ProposedMasterMenuBar />}
       </div>
     </nav>
   );

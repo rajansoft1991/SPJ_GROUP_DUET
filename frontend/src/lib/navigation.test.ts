@@ -3,7 +3,7 @@
  * same pages under the same rights, and a menu style never adds access. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, areaOfPath, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
 import { MASTER_RESOURCES } from "./masters";
 import {
   BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
@@ -113,6 +113,9 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("admin.roles");
     expect(admin).not.toContain("admin.audit");
     expect(admin).not.toContain("admin.recycle-bin");
+    expect(areaOfPath("admin/recycle-bin")).toBe("masters");
+    expect(areaOfPath("dashboard")).toBe("operations");
+    expect(areaOfPath("masters")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
