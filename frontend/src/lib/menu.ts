@@ -364,7 +364,7 @@ export const GEOGRAPHY_MENU_KEYS = new Set([
   "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
 ]);
 
-/** Inventory masters opened from Setup › Common Masters › Inventory. */
+/** Inventory masters opened from Setup › Common Masters › Inventory Master. */
 export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns"]);
 
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */

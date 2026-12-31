@@ -122,7 +122,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(proposedMenuLeaves()).toHaveLength(97);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
       "Accounting Masters",
-      "Inventory",
+      "Inventory Master",
       "Party Masters",
     ]);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
@@ -186,11 +186,12 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
     expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Inventory" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Party Masters" })).toBeTruthy();
     await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
     expect(within(nav).getByText("Group Category")).toBeTruthy();
-    await user.click(within(nav).getByRole("button", { name: "Inventory" }));
+    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
     expect(within(nav).queryByText("Group Category")).toBeNull();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");
     for (const [title, href] of INVENTORY_LINKS) {
@@ -279,7 +280,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     const nav = screen.getByRole("navigation", { name: "Setup" });
     await user.click(within(nav).getByRole("button", { name: "Setup" }));
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
-    await user.click(within(nav).getByRole("button", { name: "Inventory" }));
+    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
     expect(within(nav).getByRole("link", { name: "Items" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/items");
     expect(within(nav).queryByText("Change History")).toBeNull();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");

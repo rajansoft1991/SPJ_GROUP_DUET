@@ -455,7 +455,7 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
       expect(keys(groups).filter((k) => k.startsWith("masters."))).toEqual([]);
     }
     expect(searchEntries(q, null).some((e) => e.item.key === "masters.packing-sizes")).toBe(true);
-    expect(searchEntries(q, null).find((e) => e.item.key === "masters.packing-sizes")?.hint).toBe("Inventory");
+    expect(searchEntries(q, null).find((e) => e.item.key === "masters.packing-sizes")?.hint).toBe("Inventory Master");
   });
 
   it("Geography or Reference VIEW opens the dashboard path, the sidebar and search", () => {

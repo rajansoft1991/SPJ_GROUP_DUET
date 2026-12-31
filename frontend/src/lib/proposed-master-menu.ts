@@ -73,7 +73,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Income Heads"),
       leaf("Expense Heads"),
     ]),
-    group("Inventory", [
+    group("Inventory Master", [
       link("Units of measure", "masters/units", "masters.units"),
       link("Product groups", "masters/product-groups", "masters.product-groups"),
       link("Product sub-groups", "masters/product-sub-groups", "masters.product-sub-groups"),
