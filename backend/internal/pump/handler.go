@@ -83,6 +83,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/shifts/{shiftID}/reverse", h.reverseShift)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/shifts/{shiftID}/reopen", h.reopenShift)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/reopen", h.reopenDay)
+		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/corrections", h.dayCorrections)
 		r.With(authz.Require(ResShift, authz.Approve)).Put("/shifts/{shiftID}/declared", h.saveDeclared)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
@@ -789,6 +791,8 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 		Rates     []dayRate  `json:"rates"`
 		UpdatedBy *string    `json:"updatedBy"`
 		UpdatedAt *time.Time `json:"updatedAt"`
+		Round     int        `json:"correctionRound"` // Correction Mode: 0 until first reopened
+		State     string     `json:"state"`           // Open, Closed, Correction or Reclosed
 	}
 	var out []dayRow
 	err = h.tx(q, ResDay, authz.View, func(tx pgx.Tx) error {
@@ -796,7 +800,7 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 			COALESCE((SELECT json_agg(json_build_object('id', s.id, 'no', s.shift_no, 'status', s.status) ORDER BY s.shift_no) FROM pump_shifts s WHERE s.day_id = d.id), '[]'),
 			d.ref_no, d.eod_no, d.manager_id::text, e.name, d.start_at, d.end_at, d.shifts_planned,
 			COALESCE((SELECT json_agg(json_build_object('itemId', r.item_id, 'item', i.name, 'rate', r.rate::text) ORDER BY i.name) FROM pump_day_rates r JOIN items i ON i.id = r.item_id WHERE r.day_id = d.id), '[]'),
-			uu.full_name, d.updated_at
+			uu.full_name, d.updated_at, d.correction_round
 			FROM pump_days d LEFT JOIN users ou ON ou.id = d.opened_by LEFT JOIN users cu ON cu.id = d.closed_by
 			LEFT JOIN users uu ON uu.id = d.updated_by LEFT JOIN employees e ON e.id = d.manager_id
 			WHERE d.branch_id = $1 ORDER BY d.day DESC LIMIT 400`, branch)
@@ -805,8 +809,10 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayRow, error) {
 			var x dayRow
-			return x, r.Scan(&x.ID, &x.Day, &x.Status, &x.OpenedBy, &x.OpenedAt, &x.ClosedBy, &x.ClosedAt, &x.Shifts,
-				&x.Ref, &x.EODNo, &x.ManagerID, &x.Manager, &x.StartAt, &x.EndAt, &x.Planned, &x.Rates, &x.UpdatedBy, &x.UpdatedAt)
+			err := r.Scan(&x.ID, &x.Day, &x.Status, &x.OpenedBy, &x.OpenedAt, &x.ClosedBy, &x.ClosedAt, &x.Shifts,
+				&x.Ref, &x.EODNo, &x.ManagerID, &x.Manager, &x.StartAt, &x.EndAt, &x.Planned, &x.Rates, &x.UpdatedBy, &x.UpdatedAt, &x.Round)
+			x.State = dayState(x.Status, x.Round)
+			return x, err
 		})
 		return err
 	})
@@ -839,7 +845,7 @@ func (h *Handler) openDay(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	err = h.tx(q, ResDay, authz.Create, func(tx pgx.Tx) error {
 		var open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_days WHERE branch_id = $1 AND status = 'open' AND day < $2`, branch, day).Scan(&open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_days WHERE branch_id = $1 AND status IN ('open', 'correction') AND day < $2`, branch, day).Scan(&open); err != nil {
 			return err
 		}
 		if open > 0 {
@@ -905,10 +911,11 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
 		var status string
-		if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1 FOR UPDATE`, id).Scan(&status); err != nil {
+		var round int
+		if err := tx.QueryRow(q.ctx, `SELECT status, correction_round FROM pump_days WHERE id = $1 FOR UPDATE`, id).Scan(&status, &round); err != nil {
 			return err
 		}
-		if status != "open" {
+		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
 		}
 		var shifts, open int
@@ -1020,7 +1027,12 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_days SET status = 'closed', closed_by = $2, closed_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "day_closed", "pump_day", id.String(), map[string]any{"shifts": shifts})
+		if status == "correction" {
+			if err := closeDayCorrection(q, tx, id, round); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "day_closed", "pump_day", id.String(), map[string]any{"shifts": shifts, "round": round})
 		return nil
 	})
 	if err != nil {

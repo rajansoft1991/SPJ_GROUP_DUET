@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-731 routes are registered under /api/v1; 21 are in the contract. 53 frontend call sites name a path whose module could not be worked out and are not checked.
+733 routes are registered under /api/v1; 21 are in the contract. 54 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -31,7 +31,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 102 | 0 | 53 |
+| c/pump | 104 | 0 | 53 |
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -450,10 +450,12 @@ is a hint, not proof.
 | GET | `/c/{companyID}/pump/days/new` | mfa-ready | company | yes | not yet | components/pump/daily.tsx |
 | PUT | `/c/{companyID}/pump/days/{dayID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/pump/daily.tsx |
 | POST | `/c/{companyID}/pump/days/{dayID}/close` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/pump/days/{dayID}/corrections` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/pump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/pump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/pump/days/{dayID}/reopen` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/days/{dayID}/shifts` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/summary` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/days/{dayID}/tanks` | mfa-ready | company | yes | not yet | none found |
