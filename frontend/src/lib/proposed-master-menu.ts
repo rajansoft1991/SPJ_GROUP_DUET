@@ -103,10 +103,10 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   ]),
   group("Master Audit", [
     ...AUDIT_WISE.map(auditWise),
-    group("Pending Approval", AUDIT_WISE.map(auditWise)),
     leaf("Change History"),
     link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
   ]),
+  group("Pending Approval", AUDIT_WISE.map(auditWise)),
 ]);
 
 /** Specific business masters, shown one group at a time on Admin Dashboard. */

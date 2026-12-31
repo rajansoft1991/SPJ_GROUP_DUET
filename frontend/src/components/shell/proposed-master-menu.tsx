@@ -34,6 +34,7 @@ const GROUP_ICON: Record<string, LucideIcon> = {
   "Warehousing Masters": Warehouse,
   "Opening & Verification": ClipboardCheck,
   "Master Audit": ClipboardCheck,
+  "Pending Approval": ClipboardCheck,
 };
 
 const itemBase =

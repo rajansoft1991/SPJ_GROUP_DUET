@@ -95,6 +95,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Common Masters",
       "Opening & Verification",
       "Master Audit",
+      "Pending Approval",
     ]);
     expect(BUSINESS_MASTER_MENUS.map((g) => g.title)).toEqual([
       "Shared Logistics Masters",
@@ -179,11 +180,10 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Business Type Wise",
       "Business Category Wise",
       "Business Sub Category Wise",
-      "Pending Approval",
       "Change History",
       "Recycle Bin",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Master Audit")?.children?.find((g) => g.title === "Pending Approval")?.children?.map((g) => g.title)).toEqual([
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Pending Approval")?.children?.map((g) => g.title)).toEqual([
       "User Wise",
       "Master Wise",
       "Branch Wise",
@@ -207,6 +207,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).getAllByText("Audited")).toHaveLength(2);
     expect(within(nav).getAllByText("Disable")).toHaveLength(2);
     expect(within(nav).queryByText("Pending Approvals")).toBeNull();
+    expect(within(nav).getByRole("button", { name: "Pending Approval" })).toBeTruthy();
     await user.click(within(nav).getByRole("button", { name: "Pending Approval" }));
     expect(within(nav).getAllByRole("button", { name: "User Wise" })).toHaveLength(2);
     expect(within(nav).getAllByRole("button", { name: "Business Sub Category Wise" })).toHaveLength(2);
