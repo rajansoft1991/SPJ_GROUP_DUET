@@ -147,6 +147,7 @@ describe("sales invoice line master fields", () => {
     expect(foot?.textContent).toContain("150");
     expect(foot?.textContent).toContain("3");
     expect(foot?.textContent).toContain("1,500.00");
+    expect(foot?.querySelector("[aria-label='Info']")).toBeNull();
     const infoButton = saved.querySelector("[aria-label='Info']") as HTMLElement;
     await u.hover(infoButton);
     expect((screen.getByLabelText("Item Or Description") as HTMLInputElement).value).toBe("Synthetic cement");
