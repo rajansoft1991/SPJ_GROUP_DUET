@@ -81,7 +81,7 @@ func TestBusinessModules(t *testing.T) {
 	// 1. Common alone: the build carries the Fuel station and Sample yard, but neither is installed,
 	// so no table of theirs exists and their routes answer "not installed".
 	m := modules()
-	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.5.0" || m["pump"].PackageSchema != 6 || m["yard"].Status != "not_installed" {
+	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.6.0" || m["pump"].PackageSchema != 7 || m["yard"].Status != "not_installed" {
 		t.Fatalf("modules before install: %+v", m)
 	}
 	if hasModule("pump") || hasModule("yard") {
@@ -109,7 +109,7 @@ func TestBusinessModules(t *testing.T) {
 	if !exists("pump_shifts") || exists("yard_notes") {
 		t.Fatal("pump schema not applied, or yard applied without being asked")
 	}
-	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 6 {
+	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 7 {
 		t.Fatalf("pump installed: %+v", m["pump"])
 	}
 

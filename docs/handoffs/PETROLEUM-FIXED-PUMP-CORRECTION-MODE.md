@@ -242,7 +242,7 @@ environment does not have; **Blocked** = waits on an owner decision or on Common
 
 ### 14.2 Migration
 
-Pump `00007_deep_correction.sql` (forward only): `pump_branches.net_loading_tds numeric(5,3) NOT NULL
+Pump `00007_deep_correction.sql` (forward only, module version 1.6.0): `pump_branches.net_loading_tds numeric(5,3) NOT NULL
 DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives in the existing
 `pump_shift_corrections.before/after` JSON (`rows`, `changes`).
 
