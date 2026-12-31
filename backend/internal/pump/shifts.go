@@ -1822,7 +1822,6 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		}
 		for i, t := range in.Tenders {
 			key := fmt.Sprintf("tenders.%d", i)
-			a := money(t.Amount, f, key)
 			var mop *uuid.UUID
 			if strings.TrimSpace(t.MopID) != "" {
 				m, err := uuid.Parse(t.MopID)
@@ -1853,6 +1852,7 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				}
 				mop, t.Mode = &m, kind
 			}
+			a := money(t.Amount, f, key)
 			// Credit goes on a credit slip to the customer who owes it, never as an unnamed tender.
 			if t.Mode == "credit" {
 				f[key] = "Credit goes on a credit slip to the customer who owes it, not as a tender."
