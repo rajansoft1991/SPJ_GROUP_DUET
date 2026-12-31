@@ -152,8 +152,32 @@ function ReviewMenuBar({ node, icon: Icon }: { node: ProposedMenuNode; icon: Luc
   );
 }
 
-function ProposedTree({ node, depth, startOpen = false }: { node: ProposedMenuNode; depth: number; startOpen?: boolean }) {
-  const [open, setOpen] = useState(startOpen);
+function ProposedTree({
+  node,
+  depth,
+  startOpen = false,
+  expanded,
+  onExpandedChange,
+}: {
+  node: ProposedMenuNode;
+  depth: number;
+  startOpen?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (open: boolean) => void;
+}) {
+  const [localOpen, setLocalOpen] = useState(startOpen);
+  const [openChild, setOpenChild] = useState<string | null>(null);
+  const open = expanded ?? localOpen;
+  const [seenOpen, setSeenOpen] = useState(open);
+  if (open !== seenOpen) {
+    setSeenOpen(open);
+    if (!open) setOpenChild(null);
+  }
+  const setOpen = (next: boolean) => {
+    if (onExpandedChange) onExpandedChange(next);
+    else setLocalOpen(next);
+    if (!next) setOpenChild(null);
+  };
   const Icon = GROUP_ICON[node.title];
   const { href, perms, companyId } = useCompany();
   const pathname = usePathname();
@@ -193,7 +217,7 @@ function ProposedTree({ node, depth, startOpen = false }: { node: ProposedMenuNo
     <div>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
         className={cn(itemBase, depth > 0 && "text-[0.84375rem]")}
         style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
@@ -205,7 +229,13 @@ function ProposedTree({ node, depth, startOpen = false }: { node: ProposedMenuNo
       {open && (
         <div className="ml-2 border-l pl-1">
           {children.map((child) => (
-            <ProposedTree key={child.title} node={child} depth={depth + 1} />
+            <ProposedTree
+              key={child.title}
+              node={child}
+              depth={depth + 1}
+              expanded={openChild === child.title}
+              onExpandedChange={(next) => setOpenChild(next ? child.title : null)}
+            />
           ))}
         </div>
       )}

@@ -51,6 +51,7 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Module-wise Permissions"),
   ]),
   link("Audit log", "admin/audit", "admin.audit"),
+  leaf("Change History"),
   link("Database Backup", "admin/backups", "admin.backups"),
   leaf("Device Registration"),
 ]);
@@ -101,12 +102,9 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Physical Asset Verification"),
     ]),
   ]),
-  group("Master Audit", [
-    ...AUDIT_WISE.map(auditWise),
-    leaf("Change History"),
-    link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
-  ]),
+  group("Master Audit", AUDIT_WISE.map(auditWise)),
   group("Pending Approval", AUDIT_WISE.map(auditWise)),
+  link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
 ]);
 
 /** Specific business masters, shown one group at a time on Admin Dashboard. */
