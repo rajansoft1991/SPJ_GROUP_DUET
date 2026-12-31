@@ -148,10 +148,14 @@ describe("sales invoice line master fields", () => {
     expect(foot?.textContent).toContain("3");
     expect(foot?.textContent).toContain("1,500.00");
     await u.click(saved.querySelector("[aria-label='Info']") as HTMLElement);
+    expect((await screen.findAllByRole("heading", { name: "Info" })).length).toBeGreaterThan(0);
     expect((await screen.findAllByText("Tax amount: 270.00")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("With GST: 1,770.00").length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Line discount percent")).toBeTruthy();
-    await u.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clear" }).querySelector("svg")).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Close" }));
     expect(saved.textContent).not.toContain("HSN/SAC");
     expect(saved.textContent).not.toContain("Alt unit");
     expect((screen.getByLabelText("New line description") as HTMLInputElement).value).toBe("");
@@ -218,6 +222,9 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByPlaceholderText("Enter Driver Mobile No")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Receiver Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Receiver Mobile No")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Remark")).toBeTruthy();
+    expect(screen.queryByText("Off")).toBeNull();
+    expect(screen.queryByText("On")).toBeNull();
     await u.click(screen.getByPlaceholderText("Search Truck / Vehicle"));
     expect(await screen.findByRole("option", { name: "MH12AB1234" })).toBeTruthy();
     await u.keyboard("{Enter}");
@@ -226,10 +233,12 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
     await u.type(screen.getByLabelText("Truck No / Vehicle No"), "MH14XY9999");
     await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
+    await u.type(screen.getByLabelText("Remark"), "Gate note");
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     await u.click(screen.getByRole("button", { name: "Clear" }));
     expect((screen.getByLabelText("Truck No / Vehicle No") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Driver Name") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Remark") as HTMLInputElement).value).toBe("");
     await u.click(screen.getByLabelText("Truck No / Vehicle No text entry"));
     await u.type(screen.getByLabelText("Truck No / Vehicle No"), "MH14XY9999");
     await u.click(screen.getByRole("button", { name: "Save" }));

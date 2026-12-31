@@ -1189,6 +1189,7 @@ type GatePass = {
   driverMobile: string;
   receivedBy: string;
   receiverMobile: string;
+  remark: string;
 };
 
 const blankGatePass = (): GatePass => ({
@@ -1201,6 +1202,7 @@ const blankGatePass = (): GatePass => ({
   driverMobile: "",
   receivedBy: "",
   receiverMobile: "",
+  remark: "",
 });
 
 function GatePassDialog({
@@ -1216,7 +1218,7 @@ function GatePassDialog({
   const set = (patch: Partial<GatePass>) => setDraft((cur) => ({ ...cur, ...patch }));
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent title="Dispatch Detail Information" description="Dispatch detail information" className="max-w-5xl">
+      <DialogContent title="Dispatch Detail Information" description="Dispatch detail information" className="max-h-[76vh] max-w-5xl overflow-y-auto">
         <div className="flex items-center justify-between border-b px-5 py-3">
           <h2 className="text-base font-semibold">Dispatch Detail Information</h2>
           <button type="button" className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close gate pass" onClick={onClose}>
@@ -1257,15 +1259,12 @@ function GatePassDialog({
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
                   <Label htmlFor="gp-truck">Truck No / Vehicle No</Label>
-                  <label className="flex items-center gap-1.5 text-[0.75rem] text-muted-foreground">
-                    {draft.truckText ? "On" : "Off"}
-                    <Switch
-                      size="sm"
-                      checked={draft.truckText}
-                      aria-label="Truck No / Vehicle No text entry"
-                      onCheckedChange={(truckText) => set({ truckText, truckNo: "" })}
-                    />
-                  </label>
+                  <Switch
+                    size="sm"
+                    checked={draft.truckText}
+                    aria-label="Truck No / Vehicle No text entry"
+                    onCheckedChange={(truckText) => set({ truckText, truckNo: "" })}
+                  />
                 </div>
                 {draft.truckText ? (
                   <Input id="gp-truck" placeholder="Enter Truck Number" value={draft.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
@@ -1306,17 +1305,22 @@ function GatePassDialog({
                 <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={draft.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
               </Field>
             </div>
-            <div className="flex items-end gap-3 md:col-span-4">
-              <Button type="button" variant="primary" onClick={() => { onChange(draft); onClose(); }}>
-                Save
-              </Button>
-              <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
-                Close
-              </Button>
-              <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => setDraft(blankGatePass())}>
-                Clear
-              </Button>
+            <div className="md:col-span-4">
+              <Field label="Remark" htmlFor="gp-remark">
+                <Input id="gp-remark" placeholder="Enter Remark" value={draft.remark} onChange={(e) => set({ remark: e.target.value })} />
+              </Field>
             </div>
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button type="button" variant="primary" onClick={() => { onChange(draft); onClose(); }}>
+              Save
+            </Button>
+            <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
+              Close
+            </Button>
+            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => setDraft(blankGatePass())}>
+              Clear
+            </Button>
           </div>
         </div>
       </DialogContent>
@@ -1500,42 +1504,62 @@ function LineTaxInfo({
   onDiscount?: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [draftDiscount, setDraftDiscount] = useState(discount ?? "");
   const detail = (
     <div className="space-y-1 text-left text-[0.75rem]">
       <div>Tax amount: {amounts ? formatAmount(lineTax(amounts)) : "—"}</div>
       <div>{withTax}: {amounts ? formatAmount(amounts.total) : "—"}</div>
-      {discount !== undefined && <div>Disc %: {discount || "—"}</div>}
+      {discount !== undefined && <div>Disc %: {open ? draftDiscount || "—" : discount || "—"}</div>}
     </div>
   );
+  const openDialog = () => {
+    setDraftDiscount(discount ?? "");
+    setOpen(true);
+  };
   return (
     <>
       <TooltipProvider delayDuration={200}>
         <Tooltip content={detail} side="top">
-          <Button type="button" variant="outline" size="sm" className="ml-auto h-9" aria-label="Info" onClick={() => setOpen(true)}>
+          <Button type="button" variant="outline" size="sm" className="ml-auto h-9" aria-label="Info" onClick={openDialog}>
             Info
           </Button>
         </Tooltip>
       </TooltipProvider>
       {open && (
         <Dialog open onOpenChange={(next) => { if (!next) setOpen(false); }}>
-          <DialogContent title="Info" description="Line tax details and entry">
-            <div className="space-y-3 p-5">
+          <DialogContent title="Info" description="Line tax details and entry" className="max-h-[76vh] max-w-5xl overflow-y-auto">
+            <div className="flex items-center justify-between border-b px-5 py-3">
               <h2 className="text-base font-semibold">Info</h2>
+              <button type="button" className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close info" onClick={() => setOpen(false)}>
+                ×
+              </button>
+            </div>
+            <div className="space-y-4 p-5">
               {detail}
               {discount !== undefined && (
-                <label className="block space-y-1 text-sm">
-                  <span>Disc %</span>
+                <Field label="Disc %" htmlFor="line-info-discount">
                   <Input
+                    id="line-info-discount"
                     aria-label="Line discount percent"
-                    className="h-9"
                     inputMode="decimal"
-                    value={discount}
+                    value={draftDiscount}
                     readOnly={!onDiscount}
                     tabIndex={onDiscount ? 0 : -1}
-                    onChange={(e) => onDiscount?.(e.target.value)}
+                    onChange={(e) => setDraftDiscount(e.target.value)}
                   />
-                </label>
+                </Field>
               )}
+              <div className="flex justify-end gap-3 pt-2">
+                <Button type="button" variant="primary" onClick={() => { onDiscount?.(draftDiscount); setOpen(false); }}>
+                  Save
+                </Button>
+                <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
+                  Close
+                </Button>
+                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => setDraftDiscount("")}>
+                  Clear
+                </Button>
+              </div>
             </div>
           </DialogContent>
         </Dialog>
