@@ -901,9 +901,22 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	// customer's card typed on the shift waits for a check in Fleet cards (listed, not blocking).
 	if v.editable() {
 		for _, l := range v.FleetLines {
-			if l.Kind == "own" && l.Remaining != nil && *l.Remaining != "0.00" {
+			if l.Kind != "own" {
+				continue
+			}
+			if l.Remaining != nil && *l.Remaining != "0.00" {
 				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own card %s drew ₹%s; Apna Card Reconcile accounts for ₹%s, so ₹%s is still to account for (cash, PhonePe, card, a credit customer or staff).",
 					deref(l.CardNo), l.Amount, deref(l.Linked), *l.Remaining))
+				continue
+			}
+			// The money can match while litres do not (5 L reconciled at ₹200 for a 10 L draw at ₹100):
+			// the draw is reconciled only when its litres are too.
+			if l.RemainingLitres != nil {
+				left, _ := tax.ParseFixed(strings.TrimPrefix(*l.RemainingLitres, "-"), tax.ScaleQty)
+				if left > reconcileLitresTolerance {
+					v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own card %s drew %s L; Apna Card Reconcile accounts for %s L though the money matches, so %s L is still to account for. A reconcile at another rate needs its own accounting rule, which the owner has not set; reconcile the litres at the draw's rate.",
+						deref(l.CardNo), qtyText(deref(l.Litres)), deref(l.LinkedLitres), *l.RemainingLitres))
+				}
 			}
 		}
 	}
@@ -2525,3 +2538,12 @@ func tankBookAt(q *req, tx pgx.Tx, tank uuid.UUID, at time.Time) (*int64, error)
 
 // editable is true while the shift may be changed: open, or reopened for correction.
 func (v shiftView) editable() bool { return v.Status == "open" || v.Status == "correction" }
+
+// qtyText shows litres to three decimals.
+func qtyText(s string) string {
+	n, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleQty)
+	if err != nil {
+		return s
+	}
+	return tax.FormatFixed(n, tax.ScaleQty)
+}

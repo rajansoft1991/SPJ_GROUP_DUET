@@ -75,8 +75,11 @@ func TestPumpFleetCards(t *testing.T) {
 	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	var v struct {
 		Version    int
-		FleetLines []struct{ Kind, Amount string }
-		Check      struct{ Problems []string }
+		FleetLines []struct {
+			ID, Kind, Amount           string
+			Remaining, RemainingLitres *string
+		}
+		Check struct{ Problems []string }
 	}
 	load := func() {
 		t.Helper()
@@ -139,6 +142,39 @@ func TestPumpFleetCards(t *testing.T) {
 	load()
 	if len(v.FleetLines) != 4 || !strings.Contains(strings.Join(v.Check.Problems, " "), "Apna Card Reconcile accounts for ₹1000.00, so ₹1700.00 is still to account for") {
 		t.Fatalf("own card not reconciled: %+v", v)
+	}
+	// The money can match while the litres do not: a 30 L (₹2,700) draw reconciled by 15 L at a manual
+	// ₹180 (₹2,700) is not reconciled, and the shift cannot close on it.
+	body["version"] = v.Version
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "reconcile", "source": 1, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "manual", "rate": "180", "litres": "15"}}
+	w.must(200, "PUT", base+"/shifts/"+sh, body)
+	load()
+	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "drew 30.000 L; Apna Card Reconcile accounts for 15.000 L though the money matches, so 15.000 L is still to account for") {
+		t.Fatalf("litres not reconciled though money matches: %v", v.Check.Problems)
+	}
+	for _, l := range v.FleetLines {
+		if l.Kind == "own" && (l.RemainingLitres == nil || *l.RemainingLitres != "15.000" || l.Remaining == nil || *l.Remaining != "0.00") {
+			t.Fatalf("own draw remainders: %+v", l)
+		}
+	}
+	// Stable ids: saving the lines again with their ids keeps them, and a link by the source's id wins
+	// over a stale place in the list.
+	ownID, recID := "", ""
+	for _, l := range v.FleetLines {
+		switch l.Kind {
+		case "own":
+			ownID = l.ID
+		case "reconcile":
+			recID = l.ID
+		}
+	}
+	body["version"] = v.Version
+	body["fleetLines"] = []map[string]any{{"kind": "reconcile", "id": recID, "sourceId": ownID, "source": 0, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "manual", "rate": "180", "litres": "15"},
+		fleet, map[string]any{"kind": "own", "id": ownID, "cardId": own, "itemId": hsd, "litres": "30", "challanNo": "OC-1"}}
+	w.must(200, "PUT", base+"/shifts/"+sh, body)
+	load()
+	if n := w.count(`SELECT count(*) FROM pump_fleet_lines WHERE shift_id = '` + sh + `' AND ((id = '` + ownID + `' AND kind = 'own') OR (id = '` + recID + `' AND source_id = '` + ownID + `'))`); n != 2 {
+		t.Fatalf("fleet line ids or link not kept: %d", n)
 	}
 	body["version"] = v.Version
 	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"}, recCash,

@@ -976,7 +976,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const activeMops = (mops.data?.mops ?? []).filter((m) => m.kind !== "allocation" && (m.active || tenders.some((t) => t.mopId === m.id)));
   const recon = usePump<ReconFull>(`shifts/${shift.id}/reconciliation`, true);
   const plAccounts = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
-  const [fleetLines, setFleetLines] = useState<FleetRow[]>((shift.fleetLines ?? []).map((l) => ({ kind: l.kind, cardId: l.cardId ?? "", cardNo: "", cardName: "", particular: l.particular ?? "",
+  const [fleetLines, setFleetLines] = useState<FleetRow[]>((shift.fleetLines ?? []).map((l) => ({ id: l.id, kind: l.kind, cardId: l.cardId ?? "", cardNo: "", cardName: "", particular: l.particular ?? "",
     category: l.category ?? "", partyId: l.partyId ?? "", mopId: l.mopId ?? "", source: l.source ?? null, vehicle: l.vehicle ?? "",
     itemId: l.itemId ?? "", rateType: l.rateType ?? "day", litres: l.litres ?? "", rate: l.rate ?? "", amount: l.amount, basis: "litres" as const, challanNo: l.challanNo ?? "", mode: l.mode ?? "", remarks: l.remarks ?? "" })));
   const [counter, setCounter] = useState((shift.counterSales ?? []).map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate, amount: x.amount, invoiceNo: x.invoiceNo })));
@@ -1019,7 +1019,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
       allocations, tenders: tenders.map((t) => ({ mopId: t.mopId, mode: t.mode, amount: t.amount, reference: t.reference, salesman: t.salesman })),
       adjustments: adjustments.map((a) => ({ kind: a.kind, amount: a.amount, accountId: a.accountId, note: a.note })),
-      fleetLines: fleetLines.map((l) => ({ kind: l.kind, cardId: l.cardId, cardNo: l.cardId ? "" : l.cardNo, cardName: l.cardId ? "" : l.cardName, particular: l.particular,
+      // Each saved line keeps its id, and a linked line names its source's saved id (stable links).
+      fleetLines: fleetLines.map((l) => ({ id: l.id ?? "", sourceId: l.source !== null ? fleetLines[l.source]?.id ?? "" : "", kind: l.kind, cardId: l.cardId, cardNo: l.cardId ? "" : l.cardNo, cardName: l.cardId ? "" : l.cardName, particular: l.particular,
         category: l.category, partyId: l.partyId, mopId: l.mopId, source: l.source, vehicle: l.vehicle, itemId: l.itemId, challanNo: l.challanNo, mode: l.mode, remarks: l.remarks,
         ...(l.kind === "fleet" || l.kind === "own" || l.kind === "reconcile" ? rateBody(l) : { amount: l.amount }) })),
       counterSales: counter.map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate })),
@@ -2437,8 +2438,8 @@ type MopSummary = { lines: { particular: string; kind: string; amount: string }[
 type FleetLine = { id?: string; kind: string; cardId: string | null; cardNo: string | null; cardName: string | null; cardVerified?: boolean | null; particular: string | null; category?: string | null; partyId?: string | null;
   mopId?: string | null; mop?: string | null; vehicle: string | null; itemId: string | null; item: string | null; rateType?: string | null;
   litres: string | null; rate: string | null; amount: string; challanNo: string | null; mode: string | null; remarks: string | null; receiptNo: string | null;
-  source?: number | null; linked?: string; remaining?: string; settled?: boolean };
-type FleetRow = RateRow & { kind: string; cardId: string; cardNo: string; cardName: string; particular: string; category: string; partyId: string; mopId: string; source: number | null;
+  source?: number | null; linked?: string; remaining?: string; linkedLitres?: string; remainingLitres?: string; confirmed?: boolean };
+type FleetRow = RateRow & { id?: string; kind: string; cardId: string; cardNo: string; cardName: string; particular: string; category: string; partyId: string; mopId: string; source: number | null;
   vehicle: string; itemId: string; challanNo: string; mode: string; remarks: string };
 type FleetCard = { id: string; cardNo: string; cardName: string; own: boolean; customerId: string | null; customer: string | null; active: boolean; verified?: boolean };
 
@@ -2462,6 +2463,7 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
   const sources = (kind: string) => rows.map((r, i) => [r, i] as const).filter(([r]) => r.kind === kind);
   const saved = (i: number) => (shift.fleetLines ?? [])[i];
   const linked = (src: number, kind: string) => rows.filter((r) => r.kind === kind && r.source === src).reduce((a, r) => a + (Number(r.amount) || 0), 0);
+  const linkedLitres = (src: number) => rows.filter((r) => r.kind === "reconcile" && r.source === src).reduce((a, r) => a + (Number(r.litres) || 0), 0);
   const section = (kind: string, title: string) => (
     <Card className="space-y-2 p-3" data-fleet={kind}>
       <h2 className="font-medium">{title}</h2>
@@ -2498,10 +2500,10 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
               category={r.category} partyId={r.partyId} onChange={(cat, id, name) => set(i, { ...r, category: cat, partyId: id, particular: name })} />
           )}
           {(kind === "fleet" || kind === "own" || kind === "reconcile") && (<>
-            {kind !== "reconcile" && <Input aria-label={`${title} vehicle`} placeholder="Vehicle No." maxLength={15} className="w-32" value={r.vehicle} onChange={(e) => set(i, { ...r, vehicle: e.target.value.toUpperCase() })} />}
+            {<Input aria-label={`${title} vehicle`} placeholder="Vehicle No." maxLength={15} className="w-32" value={r.vehicle} onChange={(e) => set(i, { ...r, vehicle: e.target.value.toUpperCase() })} />}
             <Select aria-label={`${title} product`} value={r.itemId} onChange={(e) => set(i, { ...r, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
             <RateQtyFields label={title} dayRate={dayRateOf(shift, r.itemId)} disabled={!open} row={r} onChange={(x) => set(i, { ...r, ...x })} />
-            {kind !== "reconcile" && <Input aria-label={`${title} challan`} placeholder="Challan No." maxLength={50} className="w-28" value={r.challanNo} onChange={(e) => set(i, { ...r, challanNo: e.target.value })} />}
+            {<Input aria-label={`${title} challan`} placeholder="Challan No." maxLength={50} className="w-28" value={r.challanNo} onChange={(e) => set(i, { ...r, challanNo: e.target.value })} />}
           </>)}
           {(kind === "loading" || kind === "netload") && (<>
             <Input aria-label={`${title} amount`} placeholder="Amount" inputMode="decimal" className="w-28" value={r.amount} onChange={(e) => set(i, { ...r, amount: e.target.value })} />
@@ -2516,8 +2518,13 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
             )}
           </>)}
           <Input aria-label={`${title} remarks`} placeholder="Remarks" maxLength={250} value={r.remarks} onChange={(e) => set(i, { ...r, remarks: e.target.value })} />
-          {kind === "own" && <Badge tone={Math.abs((Number(r.amount) || 0) - linked(i, "reconcile")) < 0.005 ? "success" : "warning"}>Reconciled ₹{linked(i, "reconcile").toFixed(2)} of ₹{(Number(r.amount) || 0).toFixed(2)}</Badge>}
-          {kind === "fleet" && saved(i)?.settled !== undefined && <Badge tone={saved(i)?.settled ? "success" : "neutral"}>Net Loading ₹{linked(i, "netload").toFixed(2)}, difference ₹{((Number(r.amount) || 0) - linked(i, "netload")).toFixed(2)}</Badge>}
+          {kind === "own" && (() => {
+            // Reconciled only when both the money and the litres are (within 0.005 L).
+            const money = Math.abs((Number(r.amount) || 0) - linked(i, "reconcile")) < 0.005;
+            const litres = Math.abs((Number(r.litres) || 0) - linkedLitres(i)) <= 0.005;
+            return <Badge tone={money && litres ? "success" : "warning"}>Reconciled ₹{linked(i, "reconcile").toFixed(2)} of ₹{(Number(r.amount) || 0).toFixed(2)}, {linkedLitres(i).toFixed(3)} L of {(Number(r.litres) || 0).toFixed(3)} L</Badge>;
+          })()}
+          {kind === "fleet" && saved(i)?.confirmed !== undefined && <Badge tone="neutral">Net Loading confirmed ₹{linked(i, "netload").toFixed(2)}, difference ₹{((Number(r.amount) || 0) - linked(i, "netload")).toFixed(2)} (settlement is posted separately)</Badge>}
           {saved(i)?.cardVerified === false && <Badge tone="warning">New card, to check in Fleet cards</Badge>}
           {saved(i)?.receiptNo && <Badge tone="success">Receipt {saved(i)?.receiptNo}</Badge>}
           {open && <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i).map((x) => ({ ...x, source: x.source === null ? null : x.source === i ? null : x.source > i ? x.source - 1 : x.source })))}>Remove</Button>}
