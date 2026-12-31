@@ -38,7 +38,7 @@ export function UserDetailView() {
     <AdminPage
       resource="admin.user"
       title={name}
-      crumbs={[{ label: "Users and access", href: href("admin/users") }, { label: name }]}
+      crumbs={[{ label: "Access Control", href: href("admin/users") }, { label: name }]}
     >
       <Loaded query={detail} rows={8}>
         {(d) => <UserDetailBody d={d} />}

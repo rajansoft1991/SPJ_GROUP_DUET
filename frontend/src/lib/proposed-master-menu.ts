@@ -41,10 +41,10 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Men
       leaf("Device Registration"),
     ]),
     group("User & Access Management", [
-      link("Users and access", "admin/users", "admin.users"),
+      link("Access Control", "admin/users", "admin.users"),
+      link("Database Backup", "admin/backups", "admin.backups"),
       link("Roles", "admin/roles", "admin.roles"),
       link("Audit log", "admin/audit", "admin.audit"),
-      leaf("Access Control"),
       leaf("Company-wise Permissions"),
       leaf("Branch-wise Permissions"),
       leaf("Business-wise Permissions"),

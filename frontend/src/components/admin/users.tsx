@@ -32,7 +32,7 @@ export function UsersView() {
   return (
     <AdminPage
       resource="admin.user"
-      title="Users and access"
+      title="Access Control"
       description="Everyone who can work in this company, and the roles that let them. Grants made higher up, for the whole group or a business type, also show here."
       actions={
         users.data?.canInvite && (

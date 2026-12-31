@@ -28,7 +28,8 @@ const BUSINESS_LINKS = [
 ] as const;
 
 const ACCESS_LINKS = [
-  ["Users and access", "/c/c-sdfa/admin/users"],
+  ["Access Control", "/c/c-sdfa/admin/users"],
+  ["Database Backup", "/c/c-sdfa/admin/backups"],
   ["Roles", "/c/c-sdfa/admin/roles"],
   ["Audit log", "/c/c-sdfa/admin/audit"],
 ] as const;
@@ -42,7 +43,7 @@ function renderMenu(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, modules: ["admin"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -124,7 +125,8 @@ describe("Proposed Master Menu", () => {
     expect(within(nav).getByRole("link", { name: "Company Settings" }).getAttribute("href")).toBe("/c/c-sdfa/admin/company");
     expect(within(nav).getByRole("link", { name: "Branch Setting" }).getAttribute("href")).toBe("/c/c-sdfa/admin/branches");
     await user.click(within(nav).getByRole("button", { name: "User & Access Management" }));
-    expect(within(nav).getByRole("link", { name: "Users and access" }).getAttribute("href")).toBe("/c/c-sdfa/admin/users");
+    expect(within(nav).getByRole("link", { name: "Access Control" }).getAttribute("href")).toBe("/c/c-sdfa/admin/users");
+    expect(within(nav).getByRole("link", { name: "Database Backup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/backups");
     expect(within(nav).getByRole("link", { name: "Roles" }).getAttribute("href")).toBe("/c/c-sdfa/admin/roles");
     expect(within(nav).getByRole("link", { name: "Audit log" }).getAttribute("href")).toBe("/c/c-sdfa/admin/audit");
     await user.click(within(nav).getByRole("button", { name: "Master Audit" }));
