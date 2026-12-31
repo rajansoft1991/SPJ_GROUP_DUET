@@ -119,7 +119,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(28);
-    expect(proposedMenuLeaves()).toHaveLength(97);
+    expect(proposedMenuLeaves()).toHaveLength(95);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Party Masters")?.children?.map((g) => g.title)).toEqual([
+      "Customers",
+      "Suppliers / Vendors",
+      "Company / Manufacturer",
+      "Transporters",
+    ]);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
       "Accounting Masters",
       "Inventory Master",
@@ -128,7 +134,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title).concat(["Change History"])));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS].map(([title]) => title)));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit"]) {
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
 
@@ -189,6 +195,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
     expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Party Masters" })).toBeTruthy();
+    await user.click(within(nav).getByRole("button", { name: "Party Masters" }));
+    expect(within(nav).getByText("Customers")).toBeTruthy();
+    expect(within(nav).getByText("Suppliers / Vendors")).toBeTruthy();
+    expect(within(nav).getByText("Company / Manufacturer")).toBeTruthy();
+    expect(within(nav).getByText("Transporters")).toBeTruthy();
+    expect(within(nav).queryByText("Franchisees")).toBeNull();
+    expect(within(nav).queryByText("Other Parties")).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
     expect(within(nav).getByText("Group Category")).toBeTruthy();
     await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));

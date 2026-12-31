@@ -89,8 +89,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Suppliers / Vendors"),
       leaf("Company / Manufacturer"),
       leaf("Transporters"),
-      leaf("Franchisees"),
-      leaf("Other Parties"),
     ]),
   ]),
   group("Opening & Verification", [
