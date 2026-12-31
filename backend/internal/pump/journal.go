@@ -33,35 +33,39 @@ const SourcePumpShift = "pump.shift"
 func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) error {
 	var e ledger.Journal
 	var cash *uuid.UUID
-	var shiftNo int
+	var shiftNo, round int
 	err := tx.QueryRow(ctx, `
-		SELECT s.company_id, s.branch_id, d.day, s.shift_no, b.code, p.cash_account_id
+		SELECT s.company_id, s.branch_id, d.day, s.shift_no, b.code, p.cash_account_id, s.correction_round
 		  FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id JOIN branches b ON b.id = s.branch_id
 		  LEFT JOIN pump_branches p ON p.branch_id = s.branch_id
-		 WHERE s.id = $1`, shiftID).Scan(&e.Company, &e.Branch, &e.Date, &shiftNo, &e.Number, &cash)
+		 WHERE s.id = $1`, shiftID).Scan(&e.Company, &e.Branch, &e.Date, &shiftNo, &e.Number, &cash, &round)
 	if err != nil {
 		return err
 	}
 	var posted bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL)`,
-		SourcePumpShift, shiftID).Scan(&posted); err != nil || posted {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL AND status <> 'cancelled')`,
+		SourcePumpShift, shiftJournalID(shiftID, round)).Scan(&posted); err != nil || posted {
 		return err
 	}
+	// Cash lines besides customers' receipts (those post as Common receipts): a staff member's
+	// receipt comes off Salary advances.
 	rows, err := tx.Query(ctx, `
-		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, su.name, ''), l.note, l.mode, l.supplier_id
-		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id LEFT JOIN suppliers su ON su.id = l.supplier_id
-		 WHERE l.shift_id = $1 AND l.kind <> 'collection' ORDER BY l.kind, l.id`, shiftID)
+		SELECT l.kind, (l.amount * 100)::bigint, l.account_id, COALESCE(em.code || ' ' || em.name, su.name, cu.name, ''), l.note, l.mode, l.supplier_id, l.customer_id, l.employee_id IS NOT NULL, m.account_id
+		  FROM pump_cash_lines l LEFT JOIN employees em ON em.id = l.employee_id LEFT JOIN suppliers su ON su.id = l.supplier_id LEFT JOIN customers cu ON cu.id = l.customer_id
+		  LEFT JOIN pump_mops m ON m.id = l.mop_id
+		 WHERE l.shift_id = $1 AND (l.kind <> 'collection' OR l.customer_id IS NULL) ORDER BY l.kind, l.id`, shiftID)
 	if err != nil {
 		return err
 	}
 	type out struct {
-		kind, employee, note, mode string
-		amount                     int64
-		account, supplier          *uuid.UUID
+		kind, employee, note, mode          string
+		amount                              int64
+		account, supplier, customer, mopAcc *uuid.UUID
+		staff                               bool
 	}
 	lines, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (out, error) {
 		var x out
-		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note, &x.mode, &x.supplier)
+		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note, &x.mode, &x.supplier, &x.customer, &x.staff, &x.mopAcc)
 	})
 	if err != nil {
 		return err
@@ -86,19 +90,47 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 	}
 	// Own Party draws and Cash Loading: both with the oil company's fleet card clearing account.
 	type fl struct {
-		kind, mode, card string
-		amount           int64
+		kind, mode, card, who string
+		amount                int64
+		customer, mopAcc      *uuid.UUID
+		mopKind               string
+		staff                 bool
 	}
-	rows, err = tx.Query(ctx, `SELECT l.kind, COALESCE(l.mode, ''), f.card_name || ' ' || f.card_no, (l.amount * 100)::bigint FROM pump_fleet_lines l JOIN pump_fleet_cards f ON f.id = l.card_id
-		WHERE l.shift_id = $1 AND l.kind IN ('own', 'loading') ORDER BY l.kind, l.id`, shiftID)
+	rows, err = tx.Query(ctx, `SELECT l.kind, COALESCE(l.mode, ''), COALESCE(f.card_name || ' ' || f.card_no, ''), COALESCE(l.particular, ''), (l.amount * 100)::bigint,
+		l.customer_id, COALESCE(m.account_id, lm.account_id), COALESCE(m.kind, lm.kind, ''), l.employee_id IS NOT NULL
+		FROM pump_fleet_lines l LEFT JOIN pump_fleet_cards f ON f.id = l.card_id LEFT JOIN pump_mops m ON m.id = l.mop_id AND l.kind = 'reconcile'
+		LEFT JOIN pump_mops lm ON lm.id = l.mop_id AND l.kind = 'loading'
+		WHERE l.shift_id = $1 AND l.kind IN ('own', 'loading', 'reconcile') ORDER BY l.kind, l.id`, shiftID)
 	if err != nil {
 		return err
 	}
 	fleet, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fl, error) {
 		var x fl
-		return x, r.Scan(&x.kind, &x.mode, &x.card, &x.amount)
+		return x, r.Scan(&x.kind, &x.mode, &x.card, &x.who, &x.amount, &x.customer, &x.mopAcc, &x.mopKind, &x.staff)
 	})
-	if err != nil || len(lines) == 0 && len(adjs) == 0 && len(fleet) == 0 {
+	if err != nil {
+		return err
+	}
+	// Credit to staff on the Credit Customer screen: billed to the summary party, owed by the staff
+	// member through Salary advances.
+	type staffSlip struct {
+		who, slip string
+		amount    int64
+	}
+	rows, err = tx.Query(ctx, `SELECT e.code || ' ' || e.name, c.slip_no, (c.amount * 100)::bigint FROM pump_credit_slips c JOIN employees e ON e.id = c.employee_id
+		WHERE c.shift_id = $1 ORDER BY c.slip_no`, shiftID)
+	if err != nil {
+		return err
+	}
+	staffSlips, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (staffSlip, error) {
+		var x staffSlip
+		return x, r.Scan(&x.who, &x.slip, &x.amount)
+	})
+	if err != nil || len(lines) == 0 && len(adjs) == 0 && len(fleet) == 0 && len(staffSlips) == 0 {
+		return err
+	}
+	accs, err := branchAccounts(ctx, tx, e.Branch)
+	if err != nil {
 		return err
 	}
 	if cash == nil && len(lines) > 0 {
@@ -106,7 +138,10 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 	}
 	b := e.Branch
 	e.Number = fmt.Sprintf("%s/PUMP/%s/S%d", e.Number, e.Date.Format("20060102"), shiftNo)
-	e.Source, e.SourceID = SourcePumpShift, shiftID
+	e.Source, e.SourceID = SourcePumpShift, shiftJournalID(shiftID, round)
+	if round > 0 {
+		e.Number += fmt.Sprintf("/C%d", round)
+	}
 	e.Narration = fmt.Sprintf("Fuel station shift %d of %s: cash paid out", shiftNo, e.Date.Format("02 Jan 2006"))
 	if len(lines) == 0 {
 		e.Narration = fmt.Sprintf("Fuel station shift %d of %s: fleet cards and differences", shiftNo, e.Date.Format("02 Jan 2006"))
@@ -120,6 +155,26 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			return problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; own card draws and Cash Loading go through it.")
 		}
 		for _, l := range fleet {
+			if l.kind == "reconcile" { // how own-card fuel was paid for: it settles the summary party's sale
+				what := "Apna Card Reconcile: " + l.who
+				var d ledger.JournalLine
+				switch {
+				case l.customer != nil:
+					d = ledger.JournalLine{Key: ledger.KeyReceivables, PartyType: "customer", PartyID: l.customer}
+				case l.staff:
+					d = ledger.JournalLine{Key: ledger.KeySalaryAdvances}
+				default:
+					a, err := accs.forMode(l.mopKind, l.mopAcc)
+					if err != nil {
+						return err
+					}
+					d = ledger.JournalLine{Account: a}
+				}
+				d.Branch, d.Debit, d.Narration = b, l.amount, what
+				p := accs.party
+				e.Lines = append(e.Lines, d, ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Credit: l.amount, Narration: what, PartyType: "customer", PartyID: &p})
+				continue
+			}
 			if l.kind == "own" { // the oil company will pay for the fuel; the money on the own card is spent
 				if own == nil {
 					return problem(http.StatusConflict, "own_card_account_missing", "Choose the account that keeps the money on your own fleet cards (Fleet cards) first.")
@@ -132,6 +187,9 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			into := cash
 			if l.mode != "cash" {
 				into = bank
+			}
+			if l.mopAcc != nil {
+				into = l.mopAcc
 			}
 			if into == nil {
 				return problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; Cash Loading is received there.")
@@ -163,9 +221,30 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			}
 		}
 	}
+	for _, x := range staffSlips {
+		what := "Credit to staff " + x.who + ", challan " + x.slip
+		p := accs.party
+		e.Lines = append(e.Lines, ledger.JournalLine{Key: ledger.KeySalaryAdvances, Branch: b, Debit: x.amount, Narration: what},
+			ledger.JournalLine{Key: ledger.KeyReceivables, Branch: b, Credit: x.amount, Narration: what, PartyType: "customer", PartyID: &p})
+	}
 	var total int64 // paid out less cash over: what leaves the cash account
 	for _, l := range lines {
 		d := ledger.JournalLine{Branch: b, Debit: l.amount}
+		if l.kind == "collection" { // a staff member's Credit Receipt: off Salary advances, into the drawer or the mode's account
+			what := "Received from " + l.employee + ": " + l.note
+			if l.mode != "cash" {
+				a, err := accs.forMode(l.mode, l.mopAcc)
+				if err != nil {
+					return err
+				}
+				e.Lines = append(e.Lines, ledger.JournalLine{Account: a, Branch: b, Debit: l.amount, Narration: what},
+					ledger.JournalLine{Key: ledger.KeySalaryAdvances, Branch: b, Credit: l.amount, Narration: what})
+				continue
+			}
+			e.Lines = append(e.Lines, ledger.JournalLine{Key: ledger.KeySalaryAdvances, Branch: b, Credit: l.amount, Narration: what})
+			total -= l.amount
+			continue
+		}
 		switch l.kind {
 		case "excess": // cash over what the shift expects comes in, to the income account it names
 			if l.account == nil {
@@ -174,17 +253,22 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			e.Lines = append(e.Lines, ledger.JournalLine{Account: *l.account, Branch: b, Credit: l.amount, Narration: "Cash over: " + l.note})
 			total -= l.amount
 			continue
-		case "party_payment": // Payment Made: on the party's account; cash from the drawer, else from the bank
-			d.Key, d.Narration, d.PartyType, d.PartyID = ledger.KeyPayables, "Paid to "+l.employee+": "+l.note, "supplier", l.supplier
+		case "party_payment": // Payment Made: on the party's account (a supplier's payable, a customer's receivable, a staff member's advance); cash from the drawer, else the mode's account
+			d.Narration = "Paid to " + l.employee + ": " + l.note
+			switch {
+			case l.supplier != nil:
+				d.Key, d.PartyType, d.PartyID = ledger.KeyPayables, "supplier", l.supplier
+			case l.customer != nil:
+				d.Key, d.PartyType, d.PartyID = ledger.KeyReceivables, "customer", l.customer
+			default:
+				d.Key = ledger.KeySalaryAdvances
+			}
 			if l.mode != "cash" {
-				var bank *uuid.UUID
-				if err := tx.QueryRow(ctx, `SELECT bank_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&bank); err != nil {
+				a, err := accs.forMode(l.mode, l.mopAcc)
+				if err != nil {
 					return err
 				}
-				if bank == nil {
-					return problem(http.StatusConflict, "tender_account_missing", "Choose the bank account in Fuel station setup first; payments not in cash go out of it.")
-				}
-				e.Lines = append(e.Lines, d, ledger.JournalLine{Account: *bank, Branch: b, Credit: l.amount, Narration: d.Narration})
+				e.Lines = append(e.Lines, d, ledger.JournalLine{Account: a, Branch: b, Credit: l.amount, Narration: d.Narration})
 				continue
 			}
 		case "shortage":
@@ -207,6 +291,47 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 		e.Lines = append(e.Lines, ledger.JournalLine{Account: *cash, Branch: b, Debit: -total})
 	}
 	return ledger.PostJournal(ctx, tx, e, userID)
+}
+
+// shiftJournalID is the source id of a shift's journal in a correction round: the shift itself for the
+// first close, and a key of the round after a correction, since a reversed journal keeps its source.
+func shiftJournalID(shift uuid.UUID, round int) uuid.UUID {
+	if round == 0 {
+		return shift
+	}
+	return pumpKey(fmt.Sprintf("shift#%d", round), shift)
+}
+
+// shiftAccounts are a branch's Fuel station accounts, for lines that move money by a mode.
+type shiftAccounts struct {
+	party                        uuid.UUID
+	cash, bank, upi, card, fleet *uuid.UUID
+}
+
+func branchAccounts(ctx context.Context, tx pgx.Tx, branch uuid.UUID) (shiftAccounts, error) {
+	var a shiftAccounts
+	err := tx.QueryRow(ctx, `SELECT customer_id, cash_account_id, bank_account_id, upi_account_id, card_account_id, fleet_account_id FROM pump_branches WHERE branch_id = $1`, branch).
+		Scan(&a.party, &a.cash, &a.bank, &a.upi, &a.card, &a.fleet)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, problem(http.StatusConflict, "branch_not_set_up", "Set up the branch in Fuel station setup first.")
+	}
+	return a, err
+}
+
+// forMode is the account money by a mode goes into or out of: the transaction mode's own account,
+// else the branch's account for its kind (cheque and transfer: the bank).
+func (a shiftAccounts) forMode(mode string, own *uuid.UUID) (uuid.UUID, error) {
+	if own != nil {
+		return *own, nil
+	}
+	acc := map[string]*uuid.UUID{"cash": a.cash, "upi": a.upi, "card": a.card, "fleet": a.fleet, "cheque": a.bank, "transfer": a.bank, "account": a.bank}[mode]
+	if acc == nil {
+		acc = a.bank
+	}
+	if acc == nil {
+		return uuid.Nil, problem(http.StatusConflict, "tender_account_missing", "Choose the cash, bank, UPI and card accounts in Fuel station setup first.")
+	}
+	return *acc, nil
 }
 
 // SourcePumpCashDiff is the approved resolution of a difference between cash handed to the day
