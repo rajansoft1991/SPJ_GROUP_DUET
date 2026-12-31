@@ -241,7 +241,7 @@ func (h *Handler) stockCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
 		var open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.status = 'open'`, branch).Scan(&open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.status IN ('open', 'correction')`, branch).Scan(&open); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `

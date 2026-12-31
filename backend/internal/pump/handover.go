@@ -102,7 +102,7 @@ func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 		if !q.branchAllowed(ResShift, authz.Edit, branch) {
 			return errNoAccess
 		}
-		if status != "open" {
+		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "A salesman hands cash over while the shift is open.")
 		}
 		var name string

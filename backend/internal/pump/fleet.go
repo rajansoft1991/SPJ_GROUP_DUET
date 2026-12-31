@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -29,6 +30,7 @@ type fleetCard struct {
 	CustomerID *string `json:"customerId"`
 	Customer   *string `json:"customer"`
 	Active     bool    `json:"active"`
+	Verified   bool    `json:"verified"` // false: typed on a shift and not yet checked in this master
 }
 
 // listFleetCards answers GET /pump/fleet-cards?branch=: the branch's cards and its own card account.
@@ -44,14 +46,14 @@ func (h *Handler) listFleetCards(w http.ResponseWriter, r *http.Request) {
 		if !q.branchAllowed(ResShift, authz.View, branch) {
 			return errNoAccess
 		}
-		rows, err := tx.Query(q.ctx, `SELECT f.id::text, f.card_no, f.card_name, f.own, f.customer_id::text, c.name, f.active
+		rows, err := tx.Query(q.ctx, `SELECT f.id::text, f.card_no, f.card_name, f.own, f.customer_id::text, c.name, f.active, f.verified
 			FROM pump_fleet_cards f LEFT JOIN customers c ON c.id = f.customer_id WHERE f.branch_id = $1 ORDER BY f.own DESC, f.card_name, f.card_no`, branch)
 		if err != nil {
 			return err
 		}
 		cards, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fleetCard, error) {
 			var x fleetCard
-			return x, r.Scan(&x.ID, &x.CardNo, &x.CardName, &x.Own, &x.CustomerID, &x.Customer, &x.Active)
+			return x, r.Scan(&x.ID, &x.CardNo, &x.CardName, &x.Own, &x.CustomerID, &x.Customer, &x.Active, &x.Verified)
 		})
 		if err != nil {
 			return err
@@ -138,8 +140,8 @@ func (h *Handler) saveFleetCards(w http.ResponseWriter, r *http.Request) {
 		for i, c := range in.Cards {
 			key := fmt.Sprintf("cards.%d", i)
 			no, name := strings.ToUpper(strings.TrimSpace(c.CardNo)), strings.TrimSpace(c.CardName)
-			if l := len([]rune(no)); l < 4 || l > 30 || name == "" || len([]rune(name)) > 80 {
-				f[key] = "Give the card number (4 to 30 characters) and the name on the card."
+			if l := len([]rune(no)); l < 4 || l > 20 || name == "" || len([]rune(name)) > 50 {
+				f[key] = "Give the card number (4 to 20 characters) and the name on the card (up to 50)."
 				continue
 			}
 			if seen[no] {
@@ -181,7 +183,7 @@ func (h *Handler) saveFleetCards(w http.ResponseWriter, r *http.Request) {
 					f[key] = "Shifts already name this card, so whether it is an own card stays as it is."
 					continue
 				}
-				if _, err := tx.Exec(q.ctx, `UPDATE pump_fleet_cards SET card_no = $2, card_name = $3, own = $4, customer_id = $5, active = $6, updated_by = $7, updated_at = now() WHERE id = $1`,
+				if _, err := tx.Exec(q.ctx, `UPDATE pump_fleet_cards SET card_no = $2, card_name = $3, own = $4, customer_id = $5, active = $6, updated_by = $7, updated_at = now(), verified = true WHERE id = $1`,
 					id, no, name, c.Own, cust, active, q.p.UserID); err != nil {
 					var pe *pgconn.PgError
 					if errors.As(err, &pe) && pe.Code == "23505" {
@@ -191,6 +193,14 @@ func (h *Handler) saveFleetCards(w http.ResponseWriter, r *http.Request) {
 					return err
 				}
 				kept = append(kept, id)
+				continue
+			}
+			var taken bool
+			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_fleet_cards WHERE branch_id = $1 AND upper(btrim(card_no)) = $2)`, branch, no).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				f[key] = "This branch already has a card of this number."
 				continue
 			}
 			var id uuid.UUID
@@ -233,14 +243,21 @@ func (h *Handler) saveFleetCards(w http.ResponseWriter, r *http.Request) {
 
 // fleetLineView is one fleet line of a shift.
 type fleetLineView struct {
-	Kind       string  `json:"kind"` // fleet, own, loading or reconcile
+	ID         string  `json:"id"`
+	Kind       string  `json:"kind"` // fleet, own, loading, reconcile or netload
 	CardID     *string `json:"cardId"`
 	CardNo     *string `json:"cardNo"`
 	CardName   *string `json:"cardName"`
+	Verified   *bool   `json:"cardVerified"`
 	Particular *string `json:"particular"`
+	Category   *string `json:"category"`
+	PartyID    *string `json:"partyId"` // the customer, employee or transaction mode its category names
+	MopID      *string `json:"mopId"`
+	Mop        *string `json:"mop"`
 	Vehicle    *string `json:"vehicle"`
 	ItemID     *string `json:"itemId"`
 	Item       *string `json:"item"`
+	RateType   *string `json:"rateType"`
 	Litres     *string `json:"litres"`
 	Rate       *string `json:"rate"`
 	Amount     string  `json:"amount"`
@@ -248,140 +265,357 @@ type fleetLineView struct {
 	Mode       *string `json:"mode"`
 	Remarks    *string `json:"remarks"`
 	ReceiptNo  *string `json:"receiptNo"`
+	SourceID   *string `json:"sourceId"`
+	Source     *int    `json:"source"` // the place in this list of the line it is linked to
+	// An own draw: what Apna Card Reconcile accounts for and what remains. A fleet sale: what Net
+	// Loading records of it, the difference and whether it is settled.
+	Linked    *string `json:"linked,omitempty"`
+	Remaining *string `json:"remaining,omitempty"`
+	Settled   *bool   `json:"settled,omitempty"`
 }
 
 func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error) {
-	rows, err := tx.Query(q.ctx, `SELECT l.kind, l.card_id::text, f.card_no, f.card_name, l.particular, l.vehicle, l.item_id::text, i.name, trim_scale(l.litres)::text, l.rate::text,
-		l.amount::text, l.challan_no, l.mode, l.remarks, p.payment_no
+	rows, err := tx.Query(q.ctx, `SELECT l.id::text, l.kind, l.card_id::text, f.card_no, f.card_name, f.verified, l.particular, l.category,
+		COALESCE(l.customer_id, l.employee_id, CASE WHEN l.kind = 'reconcile' THEN l.mop_id END)::text, l.mop_id::text, m.name, l.vehicle, l.item_id::text, i.name, l.rate_type,
+		trim_scale(l.litres)::text, l.rate::text, l.amount::text, l.challan_no, l.mode, l.remarks, p.payment_no, l.source_id::text
 		FROM pump_fleet_lines l LEFT JOIN pump_fleet_cards f ON f.id = l.card_id LEFT JOIN items i ON i.id = l.item_id LEFT JOIN payments p ON p.id = l.payment_id
-		WHERE l.shift_id = $1 ORDER BY l.kind, l.challan_no NULLS LAST, l.id`, shift)
+		LEFT JOIN pump_mops m ON m.id = l.mop_id
+		WHERE l.shift_id = $1 ORDER BY array_position(ARRAY['fleet', 'own', 'loading', 'reconcile', 'netload'], l.kind), l.challan_no NULLS LAST, l.id`, shift)
 	if err != nil {
 		return nil, err
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fleetLineView, error) {
 		var x fleetLineView
-		return x, r.Scan(&x.Kind, &x.CardID, &x.CardNo, &x.CardName, &x.Particular, &x.Vehicle, &x.ItemID, &x.Item, &x.Litres, &x.Rate, &x.Amount, &x.ChallanNo, &x.Mode, &x.Remarks, &x.ReceiptNo)
+		return x, r.Scan(&x.ID, &x.Kind, &x.CardID, &x.CardNo, &x.CardName, &x.Verified, &x.Particular, &x.Category, &x.PartyID, &x.MopID, &x.Mop, &x.Vehicle,
+			&x.ItemID, &x.Item, &x.RateType, &x.Litres, &x.Rate, &x.Amount, &x.ChallanNo, &x.Mode, &x.Remarks, &x.ReceiptNo, &x.SourceID)
 	})
 	if out == nil {
 		out = []fleetLineView{}
 	}
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	// Link each line to its source by place, and add up what each source's linked lines account for.
+	at := map[string]int{}
+	for i, x := range out {
+		at[x.ID] = i
+	}
+	linked := map[string][2]int64{} // litres, amount
+	for i, x := range out {
+		if x.SourceID != nil {
+			if j, ok := at[*x.SourceID]; ok {
+				out[i].Source = &j
+			}
+			a, _ := tax.ParseFixed(x.Amount, tax.ScaleMoney)
+			var l int64
+			if x.Litres != nil {
+				l, _ = tax.ParseFixed(*x.Litres, tax.ScaleQty)
+			}
+			s := linked[*x.SourceID]
+			linked[*x.SourceID] = [2]int64{s[0] + l, s[1] + a}
+		}
+	}
+	for i, x := range out {
+		if x.Kind != "own" && x.Kind != "fleet" {
+			continue
+		}
+		a, _ := tax.ParseFixed(x.Amount, tax.ScaleMoney)
+		s := linked[x.ID]
+		l, rem := tax.Money(s[1]), tax.Money(a-s[1])
+		out[i].Linked, out[i].Remaining = &l, &rem
+		if x.Kind == "fleet" {
+			settled := s[1] > 0
+			out[i].Settled = &settled
+		}
+	}
+	return out, nil
 }
 
 // fleetLineIn is a fleet line as saveShift takes it.
 type fleetLineIn struct {
 	Kind       string  `json:"kind"`
 	CardID     string  `json:"cardId"`
+	CardNo     string  `json:"cardNo"`   // a card typed on the shift (up to 20), when no master card is chosen
+	CardName   string  `json:"cardName"` // its printed name (up to 50)
 	Particular string  `json:"particular"`
+	Category   string  `json:"category"` // Apna Card Reconcile: whom or how the own-card fuel went
+	PartyID    string  `json:"partyId"`  // the customer, employee or transaction mode of the category
+	MopID      string  `json:"mopId"`    // Cash Loading and Net Loading: the transaction mode
 	Vehicle    string  `json:"vehicle"`
 	ItemID     string  `json:"itemId"`
+	RateType   string  `json:"rateType"`
 	Litres     tax.Dec `json:"litres"`
 	Rate       tax.Dec `json:"rate"`
 	Amount     tax.Dec `json:"amount"`
 	ChallanNo  string  `json:"challanNo"`
 	Mode       string  `json:"mode"`
 	Remarks    string  `json:"remarks"`
+	Source     *int    `json:"source"` // Apna Card Reconcile: its own draw; Net Loading: its fleet sale (place in this list)
 }
 
-// saveFleetLines replaces a shift's fleet lines. A fuel line (fleet or own) names an active card of
-// the branch, a product on the shift's nozzles, the litres and a rate the shift's rates allow; its
-// amount is the litres at the rate and its challan is used once at the branch. Cash Loading names a
-// card, the amount and how it was paid; a reconcile line who or how the own-card fuel went.
-func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.UUID][]shiftRate, lines []fleetLineIn, f fieldErrors) error {
+// fleetCardFor finds or records the card a fleet line names: a master card by id, or by the number
+// typed on the shift. A customer's card typed for the first time is recorded in the master as not yet
+// checked (audited, and listed for a check); an own card must already be in the master as own.
+func fleetCardFor(q *req, tx pgx.Tx, branch uuid.UUID, l fleetLineIn, wantOwn bool) (*uuid.UUID, string, error) {
+	var id uuid.UUID
+	var own, active bool
+	var name string
+	var err error
+	if s := strings.TrimSpace(l.CardID); s != "" {
+		id, err = uuid.Parse(s)
+		if err == nil {
+			err = tx.QueryRow(q.ctx, `SELECT own, active, card_name FROM pump_fleet_cards WHERE id = $1 AND branch_id = $2`, id, branch).Scan(&own, &active, &name)
+		}
+	} else {
+		no, nm := strings.ToUpper(strings.TrimSpace(l.CardNo)), strings.TrimSpace(l.CardName)
+		if n := len([]rune(no)); n < 4 || n > 20 || nm == "" || len([]rune(nm)) > 50 {
+			return nil, "Give the card number (4 to 20 characters) and the name printed on it (up to 50).", nil
+		}
+		err = tx.QueryRow(q.ctx, `SELECT id, own, active, card_name FROM pump_fleet_cards WHERE branch_id = $1 AND upper(btrim(card_no)) = $2`, branch, no).Scan(&id, &own, &active, &name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if wantOwn {
+				return nil, "Card " + no + " is not among the branch's own cards; add it in Fleet cards first.", nil
+			}
+			if err := tx.QueryRow(q.ctx, `INSERT INTO pump_fleet_cards (company_id, branch_id, card_no, card_name, own, active, verified, updated_by)
+				VALUES ($1, $2, $3, $4, false, true, false, $5) RETURNING id`, q.company, branch, no, nm, q.p.UserID).Scan(&id); err != nil {
+				return nil, "", err
+			}
+			q.audit(tx, "fleet_card_typed", "fleet_card", id.String(), map[string]any{"cardNo": no, "cardName": nm})
+			return &id, "", nil
+		}
+		if err == nil && !strings.EqualFold(strings.TrimSpace(name), nm) {
+			return nil, fmt.Sprintf("Card %s is in Fleet cards as %q; give that name, or correct the card there.", no, name), nil
+		}
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.HasPrefix(err.Error(), "invalid UUID") {
+		return nil, "", err
+	}
+	if err != nil || !active {
+		return nil, "Choose an active fleet card of this branch.", nil
+	}
+	if own != wantOwn {
+		if own {
+			return nil, "This is an own card: enter it under Own Party.", nil
+		}
+		return nil, "This is a customer's card, not one of the branch's own cards.", nil
+	}
+	return &id, "", nil
+}
+
+// fleetChecks are the rules saveFleetLines needs from outside: whether the person may type a manual
+// rate, and the shift's day.
+type fleetChecks struct {
+	manual bool
+	day    time.Time
+}
+
+// saveFleetLines replaces a shift's fleet lines.
+//   - Fleet Sale Customer and Own Party: a card, a product on the shift's nozzles, the rate type and the
+//     litres or the amount (fuelCalc); a fleet sale names the vehicle; a challan is used once at the
+//     branch.
+//   - Cash Loading: a customer's card, the amount and how it was paid (a mode, or a transaction mode).
+//   - Apna Card Reconcile: the own draw it accounts for, a category and its particular, and the fuel
+//     line (same product as the draw); all of a draw's lines add up to no more than the draw.
+//   - Net Loading: the fleet sale it records, the amount the oil company records for it (no more than
+//     the sale) and the transaction mode. It posts nothing: the sale's receipt already counts it.
+func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.UUID][]shiftRate, lines []fleetLineIn, f fieldErrors, c fleetChecks) error {
 	if _, err := tx.Exec(q.ctx, `DELETE FROM pump_fleet_lines WHERE shift_id = $1`, shift); err != nil {
 		return err
 	}
 	challans := map[string]bool{}
+	ids := make([]*uuid.UUID, len(lines))
+	type src struct {
+		kind           string
+		card, item     *uuid.UUID
+		litres, amount int64
+	}
+	srcs := make([]*src, len(lines))
+	used := map[int][2]int64{}
+	// Sources first (fleet sales and own draws), so a linked line can come before or after its source.
+	order := []int{}
 	for i, l := range lines {
-		key := fmt.Sprintf("fleetLines.%d", i)
-		var card *uuid.UUID
-		if l.Kind != "reconcile" {
-			id, err := uuid.Parse(l.CardID)
-			var own, active bool
-			if err == nil {
-				err = tx.QueryRow(q.ctx, `SELECT own, active FROM pump_fleet_cards WHERE id = $1 AND branch_id = $2`, id, branch).Scan(&own, &active)
-			}
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.HasPrefix(err.Error(), "invalid UUID") {
-				return err
-			}
-			if err != nil || !active {
-				f[key] = "Choose an active fleet card of this branch."
-				continue
-			}
-			if l.Kind == "fleet" && own {
-				f[key] = "This is an own card: enter it under Own Party."
-				continue
-			}
-			if l.Kind == "own" && !own {
-				f[key] = "This is a customer's card: enter it under Fleet Customer."
-				continue
-			}
-			card = &id
+		if l.Kind == "fleet" || l.Kind == "own" {
+			order = append(order, i)
 		}
-		var item *uuid.UUID
+	}
+	for i, l := range lines {
+		if l.Kind != "fleet" && l.Kind != "own" {
+			order = append(order, i)
+		}
+	}
+	for _, i := range order {
+		l := lines[i]
+		key := fmt.Sprintf("fleetLines.%d", i)
+		remarks := strings.TrimSpace(l.Remarks)
+		if len([]rune(remarks)) > 250 {
+			f[key] = "Keep the remarks to 250 characters."
+			continue
+		}
+		var card, item, customer, employee, mop, source *uuid.UUID
 		var litres, rate, amount int64
+		var rateType, category *string
 		mode, particular, vehicle := strings.TrimSpace(l.Mode), strings.TrimSpace(l.Particular), strings.ToUpper(strings.TrimSpace(l.Vehicle))
+		var linkedSrc *src
+		if l.Kind == "reconcile" || l.Kind == "netload" {
+			want := map[string]string{"reconcile": "own", "netload": "fleet"}[l.Kind]
+			if l.Source == nil || *l.Source < 0 || *l.Source >= len(lines) || srcs[*l.Source] == nil || srcs[*l.Source].kind != want {
+				if l.Kind == "reconcile" {
+					f[key] = "Choose the Own Party draw this line accounts for."
+				} else {
+					f[key] = "Choose the Fleet Sale Customer line this Net Loading records."
+				}
+				continue
+			}
+			linkedSrc, source = srcs[*l.Source], ids[*l.Source]
+		}
 		switch l.Kind {
 		case "fleet", "own":
+			cd, msg, err := fleetCardFor(q, tx, branch, l, l.Kind == "own")
+			if err != nil {
+				return err
+			}
+			if msg != "" {
+				f[key] = msg
+				continue
+			}
+			card = cd
+			fallthrough
+		case "reconcile":
 			it, err := uuid.Parse(l.ItemID)
 			rs, ok := rates[it]
 			if err != nil || !ok {
 				f[key] = "Choose a product sold through this shift's nozzles."
 				continue
 			}
-			litres = qty(l.Litres, f, key)
-			if litres <= 0 {
-				f[key] = "Give the litres."
+			if linkedSrc != nil && (linkedSrc.item == nil || *linkedSrc.item != it) {
+				f[key] = "An Apna Card Reconcile line is of the product its own draw was."
 				continue
 			}
-			r, msg := pickRate(rs, l.Rate)
+			ls, r, a, msg := fuelCalc(rs, fuelLine{RateType: l.RateType, Rate: l.Rate, Litres: l.Litres, Amount: l.Amount}, c.manual)
 			if msg != "" {
 				f[key] = msg
 				continue
 			}
-			rate, amount, item = r, tax.MulDiv(litres, r, 1, 1000), &it
+			litres, rate, amount, item = ls, r, a, &it
+			rt := strings.TrimSpace(l.RateType)
+			if rt == "" {
+				rt = "day"
+			}
+			rateType = &rt
+			if len([]rune(vehicle)) > 15 {
+				f[key] = "Keep the vehicle number to 15 characters."
+				continue
+			}
 			if l.Kind == "fleet" && vehicle == "" {
 				f[key] = "Give the vehicle number."
 				continue
 			}
+			if l.Kind == "reconcile" {
+				cat := strings.TrimSpace(l.Category)
+				p, msg, err := pickPerson(q, tx, branch, cat, l.PartyID, c.day, "", "customer", "manager", "supervisor", "dsm", "driver", "employee", "mode")
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
+				customer, employee, mop, category, particular = p.customer, p.employee, p.mop, &cat, p.name
+				switch {
+				case p.mop == nil:
+					mode = "credit"
+				case p.mopKind == "cash" || p.mopKind == "upi" || p.mopKind == "card":
+					mode = p.mopKind
+				default:
+					mode = "transfer"
+				}
+				u := used[*l.Source]
+				u[0], u[1] = u[0]+litres, u[1]+amount
+				used[*l.Source] = u
+				if u[1] > linkedSrc.amount || u[0] > linkedSrc.litres {
+					f[key] = fmt.Sprintf("The own draw is %s L, ₹%s; Apna Card Reconcile cannot account for more.", tax.FormatFixed(linkedSrc.litres, tax.ScaleQty), tax.Money(linkedSrc.amount))
+					continue
+				}
+				break
+			}
 			ch := strings.ToUpper(strings.TrimSpace(l.ChallanNo))
+			if len([]rune(ch)) > 50 {
+				f[key] = "Keep the challan number to 50 characters."
+				continue
+			}
 			if ch != "" {
 				if challans[ch] {
 					f[key] = "Challan " + ch + " is given twice."
 					continue
 				}
 				challans[ch] = true
-				var used bool
+				var dup bool
 				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_fleet_lines l JOIN pump_shifts s ON s.id = l.shift_id
-					WHERE s.branch_id = $1 AND l.shift_id <> $2 AND upper(l.challan_no) = $3)`, branch, shift, ch).Scan(&used); err != nil {
+					WHERE s.branch_id = $1 AND l.shift_id <> $2 AND upper(l.challan_no) = $3)`, branch, shift, ch).Scan(&dup); err != nil {
 					return err
 				}
-				if used {
+				if dup {
 					f[key] = "Challan " + ch + " is already used at this branch."
 					continue
 				}
 			}
 			mode = ""
-		case "loading", "reconcile":
+		case "loading", "netload":
 			amount = money(l.Amount, f, key)
 			if amount <= 0 {
 				f[key] = "Give the amount."
 				continue
 			}
-			allowed := map[string]bool{"cash": true, "upi": true, "card": true, "cheque": true, "transfer": true}
-			if l.Kind == "reconcile" {
-				allowed = map[string]bool{"cash": true, "upi": true, "card": true, "credit": true}
-				if particular == "" {
-					f[key] = "Say who or how the own-card fuel went: cash, PhonePe, card or the credit customer."
+			if l.Kind == "loading" {
+				cd, msg, err := fleetCardFor(q, tx, branch, l, false)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
+				card = cd
+			} else {
+				card = linkedSrc.card
+				u := used[*l.Source]
+				u[1] += amount
+				used[*l.Source] = u
+				if u[1] > linkedSrc.amount {
+					f[key] = fmt.Sprintf("The fleet sale is ₹%s; Net Loading cannot record more for it.", tax.Money(linkedSrc.amount))
 					continue
 				}
 			}
-			if !allowed[mode] {
+			if s := strings.TrimSpace(l.MopID); s != "" {
+				p, msg, err := pickPerson(q, tx, branch, "mode", s, c.day, "receipt", "mode")
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = "Choose a transaction mode that may take a receipt."
+					continue
+				}
+				mop = p.mop
+				switch p.mopKind {
+				case "cash", "upi", "card":
+					mode = p.mopKind
+				default:
+					mode = "transfer"
+				}
+			} else if l.Kind == "netload" {
+				f[key] = "Choose the transaction mode."
+				continue
+			}
+			if l.Kind == "netload" {
+				mode = ""
+				break
+			}
+			if !map[string]bool{"cash": true, "upi": true, "card": true, "cheque": true, "transfer": true}[mode] {
 				f[key] = "Choose how it was paid."
 				continue
 			}
 		default:
-			f[key] = "Choose Fleet Customer, Own Party, Cash Loading or Apna Card Reconcile."
+			f[key] = "Choose Fleet Sale Customer, Own Party, Cash Loading, Apna Card Reconcile or Net Loading."
 			continue
 		}
 		var lp, rp *int64
@@ -392,10 +626,17 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 		if mode != "" {
 			modeArg = &mode
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_fleet_lines (company_id, shift_id, kind, card_id, particular, vehicle, item_id, litres, rate, amount, challan_no, mode, remarks)
-			VALUES ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100, NULLIF(upper(btrim($11)), ''), $12, NULLIF(btrim($13), ''))`,
-			q.company, shift, l.Kind, card, particular, vehicle, item, lp, rp, amount, l.ChallanNo, modeArg, l.Remarks); err != nil {
+		var id uuid.UUID
+		if err := tx.QueryRow(q.ctx, `INSERT INTO pump_fleet_lines (company_id, shift_id, kind, card_id, particular, vehicle, item_id, litres, rate, amount, challan_no, mode, remarks,
+			rate_type, category, customer_id, employee_id, mop_id, source_id)
+			VALUES ($1, $2, $3, $4, NULLIF(left($5, 80), ''), NULLIF($6, ''), $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100, NULLIF(upper(btrim($11)), ''), $12, NULLIF($13, ''),
+			$14, $15, $16, $17, $18, $19) RETURNING id`,
+			q.company, shift, l.Kind, card, particular, vehicle, item, lp, rp, amount, l.ChallanNo, modeArg, remarks, rateType, category, customer, employee, mop, source).Scan(&id); err != nil {
 			return err
+		}
+		ids[i] = &id
+		if l.Kind == "fleet" || l.Kind == "own" {
+			srcs[i] = &src{kind: l.Kind, card: card, item: item, litres: litres, amount: amount}
 		}
 	}
 	return nil

@@ -46,7 +46,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		if !q.branchAllowed(ResShift, authz.Edit, branch) {
 			return pgx.ErrNoRows
 		}
-		if status != "open" {
+		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed; open a correction instead.")
 		}
 		f := fieldErrors{}

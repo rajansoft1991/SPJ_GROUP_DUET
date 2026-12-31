@@ -32,7 +32,7 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 		if !q.branchAllowed(ResShift, authz.Approve, branch) {
 			return errNoAccess
 		}
-		if status != "open" {
+		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
 		}
 		rows, err := tx.Query(q.ctx, `

@@ -63,6 +63,12 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/mops", h.saveMops)
 		r.With(authz.Require(ResShift, authz.View)).Get("/fleet-cards", h.listFleetCards)
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/fleet-cards", h.saveFleetCards)
+		r.With(authz.Require(ResSetup, authz.Edit)).Post("/mops/standard", h.addStandardMops)
+		r.With(authz.Require(ResShift, authz.View)).Get("/staff-roles", h.listStaffRoles)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/staff-roles", h.saveStaffRoles)
+		r.With(authz.Require(ResShift, authz.View)).Get("/people", h.people)
+		r.With(authz.Require(ResShift, authz.View)).Get("/expense-items", h.listExpenseItems)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/expense-items", h.saveExpenseItems)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/mop", h.shiftMop)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/reconciliation", h.shiftReconciliation)
 		r.With(authz.Require(ResDay, authz.Create)).Post("/days", h.openDay)
@@ -76,6 +82,8 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Edit)).Put("/shifts/{shiftID}", h.saveShift)
 		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/shifts/{shiftID}/reverse", h.reverseShift)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/shifts/{shiftID}/reopen", h.reopenShift)
+		r.With(authz.Require(ResShift, authz.Approve)).Put("/shifts/{shiftID}/declared", h.saveDeclared)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report", h.report)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/salesmen", h.salesmen)
 		r.With(authz.Require(ResShift, authz.View)).Get("/report/shortages", h.shortages)
@@ -457,20 +465,21 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			CardAccount    *string    `json:"cardAccount"`
 			DeliveryItemID *uuid.UUID `json:"deliveryItemId"` // Fuel On Call: what a delivery charge is billed as
 			DeliveryItem   *string    `json:"deliveryItem"`
-			DeliveryRate   *string    `json:"deliveryRate"` // a litre, tax included
-			TestingLimit   string     `json:"testingLimit"` // testing litres a nozzle may return a shift without approval
+			DeliveryRate   *string    `json:"deliveryRate"`  // a litre, tax included
+			TestingLimit   string     `json:"testingLimit"`  // testing litres a nozzle may return a shift without approval
+			RoundingLimit  string     `json:"roundingLimit"` // the largest rounding off a shift may book, in rupees
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
 			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name,
-			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text
+			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text, p.rounding_limit::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
 			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
 			  LEFT JOIN accounts fa ON fa.id = p.fleet_account_id LEFT JOIN accounts ua ON ua.id = p.upi_account_id LEFT JOIN accounts ka ON ka.id = p.card_account_id
 			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
 			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
 				&sp.FleetAccountID, &sp.FleetAccount, &sp.UPIAccountID, &sp.UPIAccount, &sp.CardAccountID, &sp.CardAccount,
-				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit)
+				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit, &sp.RoundingLimit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil
@@ -903,7 +912,7 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
 		}
 		var shifts, open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'open') FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status IN ('open', 'correction')) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
 			return err
 		}
 		if shifts == 0 {

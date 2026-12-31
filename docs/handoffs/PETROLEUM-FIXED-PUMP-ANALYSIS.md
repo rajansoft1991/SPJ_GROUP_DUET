@@ -6,6 +6,10 @@ Petroleum module (Hariharganj, Reliance pump), 4 Daily Update and 12 Shift Updat
 that ERP is copied here; every figure in the demo and tests is synthetic. Fuel On Call stays as built.
 Moving Pump is a separate business, on hold (Rajan: fully standalone, its bowser fills elsewhere).
 
+31 Dec 2026: the Correction Mode rework (reopen and reclose, person categories, four rate types, typed
+fleet cards, Apna Card Reconcile and Net Loading links, declared totals, Final Reconciliation) is in
+PETROLEUM-FIXED-PUMP-CORRECTION-MODE.md, with its gap matrix, posting matrix and evidence.
+
 ## 1. What #126 already had (30 Dec, head 37f0be8e)
 
 Fuel station module `pump` (schema 1.2.0): tanks with calibration charts, dispensers, nozzles mapped to
