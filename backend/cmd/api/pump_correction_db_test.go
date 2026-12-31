@@ -244,22 +244,35 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	balanced("after the first close")
 
-	// ---- Level 4: reopen, correct, reclose ----
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
-		t.Fatalf("reopen without a reason: %d %s", st, b)
+	// ---- Level 4: reopen and reclose, keeping the posted vouchers ----
+	// Rajan's rule (31 Dec 2026): a posted sale is corrected on the same voucher, on its pump day.
+	// Until Common can amend a posted voucher (C-AMEND-1), a reopen cancels nothing and a change to
+	// the posted entries is refused before anything changes.
+	vouchers := func() string {
+		var s string
+		if err := w.pool.QueryRow(context.Background(), `SELECT string_agg(id::text || ':' || COALESCE(invoice_no, '') || ':' || status || ':' || total::text || ':' || invoice_date::text, ',' ORDER BY id)
+			FROM sales_invoices WHERE company_id = $1 AND (reference LIKE 'Fuel station%' OR reference LIKE 'Slip %')`, w.co).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		var j string
+		if err := w.pool.QueryRow(context.Background(), `SELECT string_agg(id::text || ':' || entry_date::text, ',' ORDER BY id) FROM journal_entries
+			WHERE company_id = $1 AND source = 'pump.shift' AND reversal_of IS NULL`, w.co).Scan(&j); err != nil {
+			t.Fatal(err)
+		}
+		var p string
+		if err := w.pool.QueryRow(context.Background(), `SELECT string_agg(id::text || ':' || status || ':' || amount::text, ',' ORDER BY id) FROM payments WHERE company_id = $1`, w.co).Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		return s + "|" + j + "|" + p
 	}
-	// A settlement that took this shift's UPI money stops the reopen until it is reversed.
-	var cashAccID string
-	if err := w.pool.QueryRow(context.Background(), `SELECT cash_account_id::text FROM pump_branches WHERE company_id = $1`, w.co).Scan(&cashAccID); err != nil {
-		t.Fatal(err)
+	stock := func(want string) {
+		t.Helper()
+		if n := posted(`SELECT count(*) FROM (SELECT sum(qty) AS q FROM stock_moves WHERE company_id = '` + w.co.String() + `' AND item_id = '` + hsd + `') x WHERE q = ` + want); n != 1 {
+			t.Fatalf("stock is not %s L", want)
+		}
 	}
-	setID := w.field(w.must(201, "POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C1"}), "id")
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "UPI-SET-C1") || !strings.Contains(string(b), "reverse the settlement first") {
-		t.Fatalf("reopen over a settlement of its UPI money: %d %s", st, b)
-	}
-	w.must(204, "POST", base+"/settlements/"+setID+"/reverse", map[string]any{"reason": "Shift to be corrected"})
 	// The pump day is yesterday and the correction is today (synthetic: the closed day and its first
-	// close's vouchers are moved one day back, as a correction on a later date would find them).
+	// close's vouchers are moved one day back, as a correction on a later date finds them).
 	yesterday := time.Now().In(time.FixedZone("IST", 5*3600+1800)).AddDate(0, 0, -1).Format("2006-01-02")
 	for _, q := range []string{
 		`UPDATE pump_days SET day = day - 1, start_at = start_at - interval '1 day', end_at = end_at - interval '1 day' WHERE id = '` + day + `'`,
@@ -272,23 +285,32 @@ func TestPumpCorrectionMode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The corrected shift posts again on its own pump day: a pump day in closed books stops the reopen
-	// before anything is reversed.
+	first := vouchers()
+	if !strings.Contains(first, yesterday) {
+		t.Fatal("the first close's vouchers are not on the pump day")
+	}
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
+		t.Fatalf("reopen without a reason: %d %s", st, b)
+	}
+	// A pump day in closed books stops the reopen, and nothing changes.
 	if _, err := w.pool.Exec(context.Background(), `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
-		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, today); err != nil {
+		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, yesterday); err != nil {
 		t.Fatal(err)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "posts again on its pump day") {
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 15 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "posts again on its pump day") {
 		t.Fatalf("reopen with the pump day in closed books: %d %s", st, b)
 	}
 	if _, err := w.pool.Exec(context.Background(), `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {
 		t.Fatal(err)
 	}
-	// Two reopen requests at once: one reopens the shift, the other is refused; nothing is reversed twice.
+	if posted(`SELECT count(*) FROM pump_shifts WHERE id = '`+sh+`' AND status = 'closed' AND correction_round = 0`) != 1 || vouchers() != first {
+		t.Fatal("a refused reopen changed the shift or its vouchers")
+	}
+	// Two reopen requests at once: one reopens the shift, the other is refused.
 	codes := make(chan int, 2)
 	for i := 0; i < 2; i++ {
 		go func() {
-			st, _ := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"})
+			st, _ := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 15 L, not 10 L"})
 			codes <- st
 		}()
 	}
@@ -297,154 +319,139 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	load()
 	if v.Status != "correction" || v.State != "Correction" || v.CorrectionRound != 1 || len(v.Corrections) != 1 || v.Corrections[0].After != nil ||
-		len(v.Corrections[0].Before["invoices"].([]any)) != 3 {
+		v.Corrections[0].Before["vouchersKept"] != true || len(v.Corrections[0].Before["invoices"].([]any)) != 3 {
 		t.Fatalf("reopened shift: %+v", v)
 	}
-	if invoices("posted") != 0 || invoices("cancelled") != 3 || posted(`SELECT count(*) FROM pump_credit_slips WHERE shift_id = '`+sh+`' AND invoice_id IS NOT NULL`) != 0 ||
-		posted(`SELECT count(*) FROM pump_tenders WHERE shift_id = '`+sh+`' AND payment_id IS NOT NULL`) != 0 || jline(`true`) != 0 {
-		t.Fatalf("reopen: the first close's vouchers are not all cancelled and unlinked: %d %d %d %d %d", invoices("posted"), invoices("cancelled"),
-			posted(`SELECT count(*) FROM pump_credit_slips WHERE shift_id = '`+sh+`' AND invoice_id IS NOT NULL`), posted(`SELECT count(*) FROM pump_tenders WHERE shift_id = '`+sh+`' AND payment_id IS NOT NULL`), jline(`true`))
+	// The reopen cancelled nothing: same invoices, receipts and journal, still linked; stock as it was.
+	if vouchers() != first || posted(`SELECT count(*) FROM pump_credit_slips WHERE shift_id = '`+sh+`' AND invoice_id IS NOT NULL`) != 2 ||
+		posted(`SELECT count(*) FROM journal_entries WHERE company_id = '`+w.co.String()+`' AND reversal_of IS NOT NULL`) != 0 {
+		t.Fatal("the reopen changed the posted vouchers")
 	}
+	stock("4900")
 	balanced("after the reopen")
-	if n := posted(`SELECT count(*) FROM (SELECT sum(qty) AS q FROM stock_moves WHERE company_id = '` + w.co.String() + `' AND item_id = '` + hsd + `') x WHERE q = 5000`); n != 1 {
-		t.Fatal("stock after the reopen is not back to 5,000 L")
-	}
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Again"}); st != 409 || !strings.Contains(string(b), "already open for correction") {
 		t.Fatalf("reopen twice: %d %s", st, b)
 	}
-	// A rate set while the shift is in correction cannot reach back into it: it recloses at the rates it sold at.
 	if st, b := w.call("POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "91", "from": time.Now().Add(-time.Minute).Format(time.RFC3339)}); st != 422 || !strings.Contains(string(b), "after the last closed shift") {
 		t.Fatalf("rate into a shift in correction: %d %s", st, b)
 	}
-	// Correct: the customer's slip is 12 L; the summary sale 78 L (₹7,020) collected ₹7,015 cash and ₹5 rounding.
-	slips[1]["litres"] = "12"
-	// A form saved before the reopen (an older version) is refused, not saved over the correction.
-	body["version"], body["slips"] = v.Version-1, []map[string]any{slips[1], slips[0]}
-	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 {
+	// 10 L to 15 L on customer slip c-2 waits on C-AMEND-1: refused before anything changes.
+	slips[1]["litres"] = "15"
+	body["version"], body["slips"] = v.Version, slips
+	body["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "75", "rate": "90", "reason": "Walk-in sales"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "C-AMEND-1") {
+		t.Fatalf("posted sale change in correction: %d %s", st, b)
+	}
+	if vouchers() != first || posted(`SELECT count(*) FROM pump_credit_slips WHERE shift_id = '`+sh+`' AND slip_no = 'c-2' AND litres = 10`) != 1 {
+		t.Fatal("a refused correction changed the shift")
+	}
+	// A form saved before the reopen (an older version) is refused too.
+	body["version"] = v.Version - 1
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "Someone else saved") {
 		t.Fatalf("stale form during correction: %d %s", st, b)
 	}
-	// The slips come back in another order: the round's record shows no change for slip c-1.
-	body["version"] = v.Version
-	body["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "78", "rate": "90", "reason": "Walk-in sales"}}
-	body["tenders"] = []map[string]any{{"mode": "cash", "amount": "7015", "salesman": "Synthetic salesman A"}, {"mopId": mop["Rounding Off"], "amount": "5", "salesman": "Synthetic salesman A"}}
-	body["countedCash"] = "7115"
-	w.must(200, "PUT", base+"/shifts/"+sh, body)
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7115", "counted": "7115"})
+	// What touches no posting is corrected: the declared total's reason.
+	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Sheet rechecked by the manager"}}})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 	load()
-	if v.Status != "closed" || v.State != "Reclosed" || v.CorrectionRound != 1 || v.Corrections[0].After == nil || v.Corrections[0].After["grandTotal"] == nil {
+	if v.Status != "closed" || v.State != "Reclosed" || v.CorrectionRound != 1 || v.Corrections[0].After == nil {
 		t.Fatalf("reclosed shift: %+v", v)
 	}
-	// The round's record names each row changed, field by field: slip c-2 10 L to 12 L, the summary
-	// sale 80 L to 78 L, the UPI tender gone, and the old vouchers replaced.
+	// The reclose posted nothing: the same vouchers, one live shift journal, stock and ledger as before.
+	if vouchers() != first {
+		t.Fatal("the reclose changed the posted vouchers")
+	}
+	stock("4900")
+	balanced("after the reclose")
 	changes, _ := v.Corrections[0].After["changes"].([]any)
-	has := func(section, action, field, from, to string) bool {
+	has := func(section, action, field, to string) bool {
 		for _, c := range changes {
 			m := c.(map[string]any)
 			if m["section"] != section || m["action"] != action {
 				continue
 			}
-			if field == "" {
-				return true
-			}
-			if f, ok := m["fields"].(map[string]any)[field].([]any); ok && fmt.Sprint(f[0]) == from && fmt.Sprint(f[1]) == to {
+			if f, ok := m["fields"].(map[string]any)[field].([]any); ok && fmt.Sprint(f[1]) == to {
 				return true
 			}
 		}
 		return false
 	}
-	if !has("slips", "changed", "litres", "10", "12") || !has("resolutions", "changed", "litres", "80", "78") || !has("tenders", "deleted", "", "", "") {
-		t.Fatalf("field-wise correction record: %v", changes)
+	if !has("declared", "changed", "reason", "Sheet rechecked by the manager") {
+		t.Fatalf("the round's record does not show the declared reason: %v", changes)
 	}
 	for _, c := range changes {
-		m := c.(map[string]any)
-		if m["section"] == "slips" && m["action"] != "changed" {
-			t.Fatalf("reordered slips read as added or deleted: %v", m)
-		}
-		if f, ok := m["fields"].(map[string]any); ok && m["section"] == "slips" {
-			if _, ok := f["employeeId"]; ok {
-				t.Fatalf("slip c-1 shows a change though only its place moved: %v", m)
-			}
+		if m := c.(map[string]any); m["section"] != "declared" {
+			t.Fatalf("the round's record shows a change that was not made: %v", m)
 		}
 	}
-	if !has("handovers", "changed", "amount", "7195.00", "7115.00") || !has("settlement", "changed", "tendered", "7195.00", "7015.00") {
-		t.Fatalf("the salesman's cash handover is not in the round's record: %v", changes)
-	}
-	// The corrected shift's invoices are dated on the pump day (yesterday); the first close's are
-	// reversed on the correction date (today), and none of the reposted ones is dated today.
-	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.shift_id = '` + sh + `' AND i.status = 'posted' AND i.invoice_date = '` + yesterday + `'`); n != 2 {
-		t.Fatalf("corrected slips' invoices on the pump day: %d", n)
-	}
-	if n := posted(`SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `' AND reversal_of IS NOT NULL AND entry_date = '` + today + `'`); n == 0 {
-		t.Fatal("no reversal of the first close dated on the correction date")
-	}
-	if n := posted(`SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `' AND source = 'pump.shift' AND reversal_of IS NULL AND status <> 'cancelled' AND entry_date = '` + yesterday + `'`); n != 1 {
-		t.Fatalf("the reclosed shift's journal is not on the pump day: %d", n)
-	}
-	if invoices("posted") != 3 || invoices("cancelled") != 3 {
-		t.Fatalf("reclose: %d posted and %d cancelled invoices, want 3 and 3", invoices("posted"), invoices("cancelled"))
-	}
-	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.slip_no = 'c-2' AND i.status = 'posted' AND i.total = 1080`); n != 1 {
-		t.Fatal("the corrected slip is not billed at 12 L")
-	}
-	if n := posted(`SELECT count(*) FROM journal_entries WHERE source = 'pump.shift' AND company_id = '` + w.co.String() + `' AND reversal_of IS NULL AND status <> 'cancelled'`); n != 1 {
-		t.Fatalf("%d live shift journals after the reclose, want 1", n)
-	}
-	balanced("after the reclose")
-	// Stock: 5,000 L opening, 100 L sold once (the first close's stock came back on the reopen).
-	if n := posted(`SELECT count(*) FROM (SELECT sum(qty) AS q FROM stock_moves WHERE company_id = '` + w.co.String() + `' AND item_id = '` + hsd + `') x WHERE q = 4900`); n != 1 {
-		t.Fatal("stock after the reclose is not 4,900 L")
-	}
-	// Audit trail: the reopen and the reclose.
-	if posted(`SELECT count(*) FROM audit_log WHERE action IN ('pump.shift_reopened', 'pump.shift_reclosed', 'pump.declared_total_set') AND entity_id = '`+sh+`'`) != 4 {
+	if posted(`SELECT count(*) FROM audit_log WHERE action IN ('pump.shift_reopened', 'pump.shift_reclosed') AND entity_id = '`+sh+`'`) != 2 {
 		t.Fatal("audit trail of the correction")
 	}
-	// An earlier shift is corrected alone, money only (Rajan, 31 Dec 2026: "Haan, pehle ki bhi" and
-	// "Meter changes nhi hoti paise ka sudhar hota hai"). Shift 2 runs and closes with no sale; shift 1
-	// reopens without touching shift 2; its meters and tank allocation stay; its tea expense was ₹50.
-	sh2 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
+	// A settlement and a reopen at once: both go through, the settlement posts once and the reopen
+	// cancels nothing it took.
+	var cashAccID string
+	if err := w.pool.QueryRow(context.Background(), `SELECT cash_account_id::text FROM pump_branches WHERE company_id = $1`, w.co).Scan(&cashAccID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 2)
+	go func() {
+		st, _ := w.call("POST", base+"/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAccID, "gross": "100", "reference": "UPI-SET-C1"})
+		done <- st
+	}()
+	go func() {
+		st, _ := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Check the UPI line"})
+		done <- st
+	}()
+	if a, b := <-done, <-done; a+b != 201+200 {
+		t.Fatalf("settlement and reopen at once: %d %d", a, b)
+	}
+	if posted(`SELECT count(*) FROM pump_settlements WHERE reference = 'UPI-SET-C1' AND reversed_at IS NULL`) != 1 ||
+		posted(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id WHERE t.shift_id = '`+sh+`' AND t.mode = 'upi' AND p.status = 'posted'`) != 1 {
+		t.Fatal("settlement or the shift's UPI receipt after both at once")
+	}
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	balanced("after the settlement and the second round")
+
+	// A new shift and the reopen of the shift before it at once (Rajan, 31 Dec 2026: an earlier shift is
+	// corrected too, money only): both go through, the new shift opens from shift 1's closing meters,
+	// which cannot change while shift 1 is in correction.
+	done2 := make(chan string, 2)
+	go func() {
+		st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"})
+		done2 <- fmt.Sprintf("open %d %s", st, b)
+	}()
+	go func() {
+		st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Third look at the tea expense"})
+		done2 <- fmt.Sprintf("reopen %d %s", st, b)
+	}()
+	r1, r2 := <-done2, <-done2
+	if !(strings.HasPrefix(r1, "open 201") || strings.HasPrefix(r2, "open 201")) || !(strings.HasPrefix(r1, "reopen 200") || strings.HasPrefix(r2, "reopen 200")) {
+		t.Fatalf("new shift and reopen at once: %s | %s", r1, r2)
+	}
+	var sh2 string
+	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM pump_shifts WHERE day_id = $1 AND shift_no = 2`, day).Scan(&sh2); err != nil {
+		t.Fatal(err)
+	}
+	if posted(`SELECT count(*) FROM pump_readings WHERE shift_id = '`+sh2+`' AND opening = 1100`) != 1 {
+		t.Fatal("the new shift did not open from shift 1's closing")
+	}
+	load()
+	if !v.MetersLocked || v.Status != "correction" {
+		t.Fatalf("shift 1 in correction with a shift after it does not lock its meters: %+v", v)
+	}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 {
+		t.Fatalf("change to the earlier shift in correction: %d %s", st, b)
+	}
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 	var v2 struct{ Version int }
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh2, nil), &v2); err != nil {
 		t.Fatal(err)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh2, map[string]any{"version": v2.Version, "readings": []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman B"}}, "countedCash": "0"})
 	w.must(200, "POST", base+"/shifts/"+sh2+"/close", nil)
-	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Tea expense was 50, not 100"})
-	if n := posted(`SELECT count(*) FROM pump_shifts WHERE (id = '` + sh + `' AND status = 'correction') OR (id = '` + sh2 + `' AND status = 'closed')`); n != 2 {
-		t.Fatal("reopening the earlier shift touched the later one")
+	if vouchers() != first {
+		t.Fatal("the earlier shift's correction changed its posted vouchers")
 	}
-	load()
-	if !v.MetersLocked {
-		t.Fatal("the earlier shift in correction does not lock its meters")
-	}
-	body["version"] = v.Version
-	body["readings"] = []map[string]any{{"nozzleId": nozzle, "closing": "1102", "operator": "Synthetic salesman A"}}
-	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "only money is corrected") {
-		t.Fatalf("meter change in an earlier shift's correction: %d %s", st, b)
-	}
-	body["readings"] = []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman A"}}
-	body["allocations"] = []map[string]any{{"tankId": tank, "litres": "99"}}
-	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "tank allocations stay") {
-		t.Fatalf("tank allocation change in an earlier shift's correction: %d %s", st, b)
-	}
-	body["allocations"] = []map[string]any{{"tankId": tank, "litres": "100"}}
-	body["cashLines"] = []map[string]any{
-		{"kind": "collection", "category": "driver", "partyId": driver, "amount": "200", "mopId": mop["Cash"]},
-		{"kind": "party_payment", "category": "customer", "partyId": w.cust, "amount": "300", "mopId": mop["PhonePe Received"], "note": "Refund of advance"},
-		{"kind": "expense", "expenseId": tea, "amount": "50"},
-	}
-	body["countedCash"] = "7165"
-	w.must(200, "PUT", base+"/shifts/"+sh, body)
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7165", "counted": "7165"})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
-	if jline(`a.id = '`+officeExp+`' AND l.debit = 50`) != 1 || jline(`a.id = '`+officeExp+`' AND l.debit = 100`) != 0 {
-		t.Fatal("the corrected expense is not ₹50 in the live shift journal")
-	}
-	if n := posted(`SELECT count(*) FROM pump_readings WHERE shift_id = '` + sh2 + `' AND opening = 1100 AND closing = 1100`); n != 1 {
-		t.Fatal("the later shift's meters changed")
-	}
-	balanced("after correcting the earlier shift")
-	if n := posted(`SELECT count(*) FROM (SELECT sum(qty) AS q FROM stock_moves WHERE company_id = '` + w.co.String() + `' AND item_id = '` + hsd + `') x WHERE q = 4900`); n != 1 {
-		t.Fatal("stock changed by a money-only correction")
-	}
+	stock("4900")
+	balanced("after the earlier shift's correction")
 }

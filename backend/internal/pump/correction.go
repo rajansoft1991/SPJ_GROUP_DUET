@@ -172,13 +172,24 @@ func takeBack(q *req, tx pgx.Tx, id uuid.UUID, why, reason string, today time.Ti
 			}
 			out.Invoices = append(out.Invoices, no)
 		}
-		for _, src := range []struct {
+		// The shift's journal may stand under any round's key (a reopen keeps the posted vouchers, so
+		// the live journal is the one of the round that posted it).
+		srcs := []struct {
 			source string
 			id     uuid.UUID
-		}{{SourcePumpShift, shiftJournalID(id, round)}} {
-			if posted, err := ledger.Posted(q.ctx, tx, src.source, src.id); err != nil {
+		}{}
+		for r := 0; r <= round; r++ {
+			srcs = append(srcs, struct {
+				source string
+				id     uuid.UUID
+			}{SourcePumpShift, shiftJournalID(id, r)})
+		}
+		for _, src := range srcs {
+			var live bool
+			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries o WHERE o.source = $1 AND o.source_id = $2 AND o.reversal_of IS NULL
+				AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = o.id))`, src.source, src.id).Scan(&live); err != nil {
 				return err
-			} else if posted {
+			} else if live {
 				if err := ledger.ReverseOn(q.ctx, tx, src.source, src.id, q.p.UserID, reason, &today); err != nil {
 					return err
 				}

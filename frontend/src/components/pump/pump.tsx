@@ -962,8 +962,11 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
 function ShiftEditor({ shift }: { shift: Shift }) {
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
-  // Open, or reopened for correction: edited the same way, closed again with the same checks.
-  const open = shift.status === "open" || shift.status === "correction";
+  // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
+  // correct the same posted vouchers in place, which waits on Common's amendment (C-AMEND-1); Shift
+  // Details, declared reasons and handovers are corrected meanwhile, and the shift recloses as it is.
+  const open = shift.status === "open";
+  const correcting = shift.status === "correction";
   // In the correction of an earlier shift only money is corrected: its meters and tank litres stay.
   const meters = open && !shift.metersLocked;
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
@@ -1076,10 +1079,13 @@ function ShiftEditor({ shift }: { shift: Shift }) {
           {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
-          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>}
             <Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
+      {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
+        The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
+        Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
       {shift.header && <ShiftHeaderCard shift={shift} />}
       <DeclaredTotalsCard key={`${shift.version}`} shift={shift} recon={recon.data} />
       <CorrectionHistory rounds={shift.corrections} />

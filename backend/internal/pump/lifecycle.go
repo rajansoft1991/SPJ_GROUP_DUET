@@ -154,23 +154,41 @@ func rowChanges(before, after map[string][]map[string]any) []rowChange {
 		if b == nil && a == nil {
 			continue // a section an older module version did not record
 		}
-		// The before rows still unmatched, by key, in order.
-		pending := map[string][]int{}
-		for j, br := range b {
-			k := rowKey(sec, br)
-			pending[k] = append(pending[k], j)
-		}
+		// Rows are paired in two passes: first a row with the same key and the same content (an
+		// unchanged row, wherever it moved, even where keys repeat, as two salesmen's rows of one
+		// mode), then the rest with the same key in order. A stable row id is part of the key.
 		matched := map[int]bool{}
+		pair := make([]int, len(a))
+		for i := range pair {
+			pair[i] = -1
+		}
 		for i, ar := range a {
+			k, body := rowKey(sec, ar), canonical(ar)
+			for j, br := range b {
+				if !matched[j] && rowKey(sec, br) == k && canonical(br) == body {
+					pair[i], matched[j] = j, true
+					break
+				}
+			}
+		}
+		for i, ar := range a {
+			if pair[i] >= 0 {
+				continue
+			}
 			k := rowKey(sec, ar)
-			q := pending[k]
-			if len(q) == 0 {
+			for j, br := range b {
+				if !matched[j] && rowKey(sec, br) == k {
+					pair[i], matched[j] = j, true
+					break
+				}
+			}
+		}
+		for i, ar := range a {
+			j := pair[i]
+			if j < 0 {
 				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "added", Row: ar})
 				continue
 			}
-			j := q[0]
-			pending[k] = q[1:]
-			matched[j] = true
 			if f := fieldDiff(b[j], ar); len(f) > 0 {
 				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "changed", Fields: f})
 			}
@@ -182,6 +200,12 @@ func rowChanges(before, after map[string][]map[string]any) []rowChange {
 		}
 	}
 	return out
+}
+
+// canonical is a row's content as JSON with its keys sorted (encoding/json sorts map keys).
+func canonical(row map[string]any) string {
+	b, _ := json.Marshal(row)
+	return string(b)
 }
 
 func str(v any) string {
@@ -315,36 +339,22 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 // (kept in the record), and it reads Correction with the next round. cause names the earlier shift
 // whose correction pulled this one in, if any.
 func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today time.Time, cause uuid.UUID) (takenBack, error) {
+	// Rajan's rule (31 Dec 2026): a posted sale is corrected in place, on its pump day, keeping its
+	// voucher. So a reopen cancels nothing: the first close's invoices, receipts, stock and journal
+	// stay posted and linked, and the shift's posted entries stay as they are until Common can amend
+	// a posted voucher in place (C-AMEND-1). What does not touch a posting (Shift Details, declared
+	// reasons, handovers) can be corrected meanwhile, and the reclose posts nothing.
 	var round int
-	var cashAccepted bool
-	if err := tx.QueryRow(q.ctx, `SELECT correction_round, EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL)
-		FROM pump_shifts s WHERE s.id = $1`, id).Scan(&round, &cashAccepted); err != nil {
+	if err := tx.QueryRow(q.ctx, `SELECT correction_round FROM pump_shifts WHERE id = $1`, id).Scan(&round); err != nil {
 		return takenBack{}, err
 	}
 	before, err := shiftSnapshot(q, tx, id)
 	if err != nil {
 		return takenBack{}, err
 	}
-	tb, err := takeBack(q, tx, id, "Fuel station shift reopened for correction: "+reason, trimTo(reason, 250), today, true)
-	if err != nil {
-		return takenBack{}, err
-	}
-	before["cancelled"] = tb
+	before["vouchersKept"] = true
 	if cause != uuid.Nil {
 		before["followsShift"] = cause.String()
-	}
-	// The shift's cash handed to the day manager is handed over and counted again after the
-	// reclose: the old handover is kept in the round's record (its approved difference, if any, is
-	// reversed with the shift's postings above) and goes from the shift.
-	var handover []byte
-	if err := tx.QueryRow(q.ctx, `SELECT COALESCE(json_agg(json_build_object('amount', amount::text, 'counted', counted::text, 'acceptedAt', accepted_at,
-		'difference', difference::text, 'resolution', resolution, 'note', note)), '[]') FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id).Scan(&handover); err != nil {
-		return takenBack{}, err
-	}
-	before["dayHandover"] = json.RawMessage(handover)
-	before["cashAccepted"] = cashAccepted
-	if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day'`, id); err != nil {
-		return takenBack{}, err
 	}
 	round++
 	b, _ := json.Marshal(before)
@@ -355,9 +365,14 @@ func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today tim
 	if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'correction', correction_round = $2, version = version + 1 WHERE id = $1`, id, round); err != nil {
 		return takenBack{}, err
 	}
-	q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": no, "round": round, "reason": reason,
-		"receipts": tb.Receipts, "invoices": tb.Invoices, "journals": tb.Journals})
-	return tb, nil
+	q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": no, "round": round, "reason": reason, "vouchersKept": true})
+	return takenBack{Receipts: []string{}, Invoices: []string{}}, nil
+}
+
+// amendPending is the refusal of a change to a posted shift's entries while Common cannot amend a
+// posted voucher in place (C-AMEND-1).
+func amendPending() error {
+	return problem(http.StatusConflict, "amend_pending", "This shift's sale, money and meters are posted. Rajan's rule is to correct the same posted vouchers in place, which waits on Common's amendment of posted vouchers (C-AMEND-1); until then they stay as posted. Shift Details, declared reasons and handovers can be corrected.")
 }
 
 // metersLocked reports whether a shift in correction has a standing shift after it at the branch:

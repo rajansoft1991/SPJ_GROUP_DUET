@@ -78,14 +78,17 @@ describe("Correction Mode", () => {
     expect(screen.getByText("Customer slip c-2 was 12 L, not 10 L")).toBeTruthy();
   });
 
-  it("edits a shift in correction, shows its declared totals and recloses it", async () => {
+  it("keeps a shift's posted entries in correction, shows why and its declared totals, and recloses it", async () => {
     server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "correction", state: "Correction", correctionRound: 1 });
     server.replace("GET", /\/pump\/shifts\/s1\/reconciliation$/, { nozzleSale: "9000.00", cashLoading: "0.00", duesReceipt: "0.00", collectionTotal: "9000.00", paymentMade: "0.00", grandTotal: "9000.00",
       overview: [], problems: [], canClose: true, state: "Correction", correctionRound: 1 });
     server.on("POST", /\/pump\/shifts\/s1\/close$/, { ...base, status: "closed" });
     show({ "pump.shift": ["VIEW", "EDIT", "APPROVE"] });
     const reclose = await screen.findAllByRole("button", { name: "Reclose shift" });
-    expect((screen.getByLabelText("Closing N1") as HTMLInputElement).disabled).toBe(false);
+    // Posted entries stay as posted until Common can amend a posted voucher (C-AMEND-1).
+    expect((screen.getByLabelText("Closing N1") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.getByText("Posted entries stay as posted")).toBeTruthy();
     expect((screen.getByLabelText("Declared Nozzle Sale") as HTMLInputElement).value).toBe("9100.00");
     expect(screen.getByText("In correction")).toBeTruthy();
     await userEvent.click(reclose[0]);

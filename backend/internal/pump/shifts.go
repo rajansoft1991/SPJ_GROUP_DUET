@@ -1260,6 +1260,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		if in.Version != v.Version {
 			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
 		}
+		if v.Status == "correction" {
+			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
+		}
 		shiftDay, err := time.Parse(tax.DateLayout, v.Header.Day)
 		if err != nil {
 			shiftDay = tax.Today()
@@ -2228,13 +2231,16 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if len(cancelled) > 0 {
 			return problem(http.StatusConflict, "bill_cancelled", "Invoice "+strings.Join(cancelled, ", ")+" is no longer approved. Remove it from the shift's bills and resolve its litres.")
 		}
-		numbers, err := postShiftSales(q, tx, id, v.BranchID, day)
-		if err != nil {
-			return postErr(err)
-		}
-		receipts, err := postShiftCash(q, tx, id, v.BranchID, v.No, day)
-		if err != nil {
-			return postErr(err)
+		// A reclose posts nothing: the first close's vouchers were kept, and the entries behind them could
+		// not change in correction (amendPending).
+		var numbers, receipts []string
+		if v.Status != "correction" {
+			if numbers, err = postShiftSales(q, tx, id, v.BranchID, day); err != nil {
+				return postErr(err)
+			}
+			if receipts, err = postShiftCash(q, tx, id, v.BranchID, v.No, day); err != nil {
+				return postErr(err)
+			}
 		}
 		// The day's last shift ends with the day (06:00:00 the next date, excluded); another where it was set, or now.
 		// A reclose keeps the first close's time: the rates in force while the shift sold run to it, so a
