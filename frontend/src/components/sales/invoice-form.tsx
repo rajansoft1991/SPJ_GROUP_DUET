@@ -33,7 +33,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Dialog, DialogContent, Tooltip, TooltipProvider } from "@/components/ui/overlay";
-import { Field, Input } from "@/components/ui/form";
+import { Field, Input, Label } from "@/components/ui/form";
 import { useCompany } from "@/components/shell/context";
 import { ENTRY_TEXT, useEntryContext, useKeepOpen } from "@/lib/form-context";
 import { formYearDates } from "@/lib/fiscal-year";
@@ -1216,9 +1216,9 @@ function GatePassDialog({
   const set = (patch: Partial<GatePass>) => setDraft((cur) => ({ ...cur, ...patch }));
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent title="Gate Pass Info" description="Dispatch gate pass details" className="max-w-5xl">
+      <DialogContent title="Dispatch Detail Information" description="Dispatch detail information" className="max-w-5xl">
         <div className="flex items-center justify-between border-b px-5 py-3">
-          <h2 className="text-base font-semibold">Gate Pass Info</h2>
+          <h2 className="text-base font-semibold">Dispatch Detail Information</h2>
           <button type="button" className="rounded p-1 text-muted-foreground hover:bg-hover hover:text-foreground" aria-label="Close gate pass" onClick={onClose}>
             ×
           </button>
@@ -1254,28 +1254,26 @@ function GatePassDialog({
           </div>
           <div className="grid gap-4 md:grid-cols-12">
             <div className="md:col-span-4">
-              <Field
-                label="Truck No"
-                htmlFor="gp-truck"
-                action={
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="gp-truck">Truck No / Vehicle No</Label>
                   <label className="flex items-center gap-1.5 text-[0.75rem] text-muted-foreground">
                     {draft.truckText ? "On" : "Off"}
                     <Switch
                       size="sm"
                       checked={draft.truckText}
-                      aria-label="Truck No text entry"
+                      aria-label="Truck No / Vehicle No text entry"
                       onCheckedChange={(truckText) => set({ truckText, truckNo: "" })}
                     />
                   </label>
-                }
-              >
+                </div>
                 {draft.truckText ? (
                   <Input id="gp-truck" placeholder="Enter Truck Number" value={draft.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
                 ) : (
                   <Lookup<{ id: string; vehicleNo: string }>
                     module="sales"
                     id="gp-truck"
-                    ariaLabel="Truck No"
+                    ariaLabel="Truck No / Vehicle No"
                     placeholder="Search Truck / Vehicle"
                     path={(q) => `invoices/vehicles?q=${encodeURIComponent(q)}`}
                     value={draft.truckNo}
@@ -1284,7 +1282,7 @@ function GatePassDialog({
                     onPick={(v) => set({ truckNo: v.vehicleNo })}
                   />
                 )}
-              </Field>
+              </div>
             </div>
             <div className="md:col-span-4">
               <Field label="Driver Name" htmlFor="gp-driver">
@@ -1308,18 +1306,17 @@ function GatePassDialog({
                 <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={draft.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
               </Field>
             </div>
-          </div>
-          <div className="flex justify-center gap-3 pt-2">
-            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { onChange(draft); onClose(); }}>
-              Save
-            </Button>
-            <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
-              Close
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setDraft(blankGatePass())}>
-              <RotateCw />
-              Clear
-            </Button>
+            <div className="flex items-end gap-3 md:col-span-4">
+              <Button type="button" variant="primary" onClick={() => { onChange(draft); onClose(); }}>
+                Save
+              </Button>
+              <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
+                Close
+              </Button>
+              <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => setDraft(blankGatePass())}>
+                Clear
+              </Button>
+            </div>
           </div>
         </div>
       </DialogContent>

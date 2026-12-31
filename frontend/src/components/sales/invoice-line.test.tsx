@@ -196,11 +196,11 @@ describe("sales invoice line master fields", () => {
     expect(localStorage.getItem("spj-invoice-line-mode:u1")).toBe("rows");
   });
 
-  it("opens Gate Pass Info from Dispatch, clears the fields, and closes", async () => {
+  it("opens Dispatch Detail Information from Dispatch, clears the fields, and closes", async () => {
     const u = userEvent.setup();
     show();
     await u.click(await screen.findByRole("button", { name: "Dispatch" }));
-    expect((await screen.findAllByRole("heading", { name: "Gate Pass Info" })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole("heading", { name: "Dispatch Detail Information" })).length).toBeGreaterThan(0);
     expect((screen.getByLabelText("Transporter Type") as HTMLSelectElement).value).toBe("");
     expect(screen.getByRole("option", { name: "Select Transporter Type" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "Registered Transporter" })).toBeTruthy();
@@ -209,7 +209,9 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByLabelText("Transporter Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Mobile No")).toBeTruthy();
     expect(screen.queryByLabelText("Registered Truck")).toBeNull();
-    expect(screen.getByLabelText("Truck No text entry").getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByLabelText("Truck No / Vehicle No text entry").getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByText("Truck No / Vehicle No")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clear" }).querySelector("svg")).toBeNull();
     expect(screen.getByPlaceholderText("Search Truck / Vehicle")).toBeTruthy();
     expect(screen.queryByPlaceholderText("Enter Truck Number")).toBeNull();
     expect(screen.getByPlaceholderText("Enter Driver Name")).toBeTruthy();
@@ -219,23 +221,23 @@ describe("sales invoice line master fields", () => {
     await u.click(screen.getByPlaceholderText("Search Truck / Vehicle"));
     expect(await screen.findByRole("option", { name: "MH12AB1234" })).toBeTruthy();
     await u.keyboard("{Enter}");
-    expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("MH12AB1234");
-    await u.click(screen.getByLabelText("Truck No text entry"));
+    expect((screen.getByLabelText("Truck No / Vehicle No") as HTMLInputElement).value).toBe("MH12AB1234");
+    await u.click(screen.getByLabelText("Truck No / Vehicle No text entry"));
     expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
-    await u.type(screen.getByLabelText("Truck No"), "MH14XY9999");
+    await u.type(screen.getByLabelText("Truck No / Vehicle No"), "MH14XY9999");
     await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     await u.click(screen.getByRole("button", { name: "Clear" }));
-    expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Truck No / Vehicle No") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Driver Name") as HTMLInputElement).value).toBe("");
-    await u.click(screen.getByLabelText("Truck No text entry"));
-    await u.type(screen.getByLabelText("Truck No"), "MH14XY9999");
+    await u.click(screen.getByLabelText("Truck No / Vehicle No text entry"));
+    await u.type(screen.getByLabelText("Truck No / Vehicle No"), "MH14XY9999");
     await u.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.queryByRole("heading", { name: "Gate Pass Info" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Dispatch Detail Information" })).toBeNull();
     await u.click(screen.getByRole("button", { name: "Dispatch" }));
-    expect((await screen.findByLabelText("Truck No") as HTMLInputElement).value).toBe("MH14XY9999");
+    expect((await screen.findByLabelText("Truck No / Vehicle No") as HTMLInputElement).value).toBe("MH14XY9999");
     await u.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("heading", { name: "Gate Pass Info" })).toBeNull();
-    expect(screen.queryByLabelText("Truck No")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Dispatch Detail Information" })).toBeNull();
+    expect(screen.queryByLabelText("Truck No / Vehicle No")).toBeNull();
   });
 });
