@@ -182,7 +182,7 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
   for (const x of DESTINATIONS) {
     if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: "Organization Structure" });
-    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "admin.recycle-bin" ? "Master Audit" : x.key === "admin.users" || x.key === "admin.roles" || x.key === "admin.audit" || x.key === "admin.backups" ? "User Management" : "Business Structure" });
+    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "admin.recycle-bin" ? "Master Audit" : x.key === "admin.users" || x.key === "admin.roles" ? "User Management" : x.key === "admin.audit" || x.key === "admin.backups" ? "Administration Setting" : "Business Structure" });
   }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
