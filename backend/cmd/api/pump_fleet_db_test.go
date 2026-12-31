@@ -76,8 +76,9 @@ func TestPumpFleetCards(t *testing.T) {
 	var v struct {
 		Version    int
 		FleetLines []struct {
-			ID, Kind, Amount           string
-			Remaining, RemainingLitres *string
+			ID, Kind, Amount                                     string
+			Remaining, RemainingLitres                           *string
+			TDS, ExpectedCredit, PendingCredit, NetLoadingStatus *string
 		}
 		Check struct{ Problems []string }
 	}
@@ -193,6 +194,13 @@ func TestPumpFleetCards(t *testing.T) {
 	load()
 	if p := strings.Join(v.Check.Problems, " "); strings.Contains(p, "Apna Card") || strings.Contains(p, "Tenders total") {
 		t.Fatalf("problems after reconcile: %v", v.Check.Problems)
+	}
+	// Net Loading: ₹1,800 gross less 0.10% TDS (₹1.80) is ₹1,798.20 expected, all confirmed; confirmed
+	// is not settled, and nothing is pending.
+	for _, l := range v.FleetLines {
+		if l.Kind == "fleet" && (l.TDS == nil || *l.TDS != "1.80" || *l.ExpectedCredit != "1798.20" || *l.PendingCredit != "0.00" || *l.NetLoadingStatus != "confirmed") {
+			t.Fatalf("net loading figures: %+v", l)
+		}
 	}
 	var rc struct {
 		NozzleSale, CashLoading, DuesReceipt, CollectionTotal, PaymentMade, GrandTotal string

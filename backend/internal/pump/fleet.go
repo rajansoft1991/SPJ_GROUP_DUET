@@ -279,6 +279,14 @@ type fleetLineView struct {
 	// operational confirmation only, never proof that the money was settled: settlement is the fleet
 	// card settlement posted against the clearing account.
 	Confirmed *bool `json:"confirmed,omitempty"`
+	// A fleet sale's Net Loading figures: the TDS the oil company keeps back at the branch's percent,
+	// the credit expected (gross less TDS), the credit confirmed by Net Loading lines, what is still
+	// pending, and a status: pending (nothing confirmed), partial, confirmed (within ₹1), or over.
+	TDS              *string `json:"tds,omitempty"`
+	ExpectedCredit   *string `json:"expectedCredit,omitempty"`
+	ConfirmedCredit  *string `json:"confirmedCredit,omitempty"`
+	PendingCredit    *string `json:"pendingCredit,omitempty"`
+	NetLoadingStatus *string `json:"netLoadingStatus,omitempty"`
 }
 
 func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error) {
@@ -300,6 +308,11 @@ func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error)
 		out = []fleetLineView{}
 	}
 	if err != nil {
+		return out, err
+	}
+	// The branch's Net Loading TDS percent (thousandths of a percent; 0.100% unless set).
+	tdsRate := int64(100)
+	if err := tx.QueryRow(q.ctx, `SELECT (p.net_loading_tds * 1000)::bigint FROM pump_shifts s JOIN pump_branches p ON p.branch_id = s.branch_id WHERE s.id = $1`, shift).Scan(&tdsRate); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	// Link each line to its source by place, and add up what each source's linked lines account for.
@@ -341,6 +354,20 @@ func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error)
 		if x.Kind == "fleet" {
 			confirmed := s[1] > 0
 			out[i].Confirmed = &confirmed
+			t := tdsPaise(a, tdsRate)
+			exp := a - t
+			st := "pending"
+			switch d := exp - s[1]; {
+			case s[1] == 0:
+			case d > 100:
+				st = "partial"
+			case d < -100:
+				st = "over"
+			default:
+				st = "confirmed"
+			}
+			ts, es, cs, ps := tax.Money(t), tax.Money(exp), tax.Money(s[1]), tax.Money(exp-s[1])
+			out[i].TDS, out[i].ExpectedCredit, out[i].ConfirmedCredit, out[i].PendingCredit, out[i].NetLoadingStatus = &ts, &es, &cs, &ps, &st
 		}
 	}
 	return out, nil
@@ -699,4 +726,13 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 		}
 	}
 	return nil
+}
+
+// tdsPaise is the TDS on a gross in paise at a percent given in thousandths (100 = 0.10%), rounded to
+// the paisa, half up.
+func tdsPaise(gross, rate int64) int64 {
+	if gross <= 0 || rate <= 0 {
+		return 0
+	}
+	return (gross*rate + 50000) / 100000
 }

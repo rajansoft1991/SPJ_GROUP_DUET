@@ -35,7 +35,7 @@ type Setup = {
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
     fleetAccountId?: string | null; fleetAccount?: string | null;
     upiAccountId?: string | null; upiAccount?: string | null; cardAccountId?: string | null; cardAccount?: string | null;
-    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string } | null;
+    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string; netLoadingTds?: string } | null;
   tenderAccounts: { id: string; name: string }[];
   lossLimits?: { itemId: string; item: string; pct: string }[];
   expenseAccounts?: { id: string; name: string }[];
@@ -245,8 +245,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
   const [upiAccountId, setUpi] = useState(current?.upiAccountId ?? "");
   const [cardAccountId, setCardAcc] = useState(current?.cardAccountId ?? "");
   const [testingLimit, setTestingLimit] = useState(current?.testingLimit ?? "");
+  const [netLoadingTds, setNetLoadingTds] = useState(current?.netLoadingTds ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, upiAccountId, cardAccountId, testingLimit }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, upiAccountId, cardAccountId, testingLimit, netLoadingTds }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -278,6 +279,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
         </Field>
         <Field label="Testing allowed a nozzle a shift (L)" htmlFor="sp-testing" error={fe.testingLimit}>
           <Input id="sp-testing" className="w-24" inputMode="decimal" placeholder="5" value={testingLimit} onChange={(e) => setTestingLimit(e.target.value)} />
+        </Field>
+        <Field label="Net Loading TDS kept by the oil company (%)" htmlFor="sp-tds" error={fe.netLoadingTds}>
+          <Input id="sp-tds" className="w-24" inputMode="decimal" placeholder="0.10" value={netLoadingTds} onChange={(e) => setNetLoadingTds(e.target.value)} />
         </Field>
         <Field label="Fleet card tenders wait in" htmlFor="sp-fleet" error={fe.fleetAccountId}>
           <Select id="sp-fleet" value={fleetAccountId} onChange={(e) => setFleet(e.target.value)}>
@@ -2438,7 +2442,8 @@ type MopSummary = { lines: { particular: string; kind: string; amount: string }[
 type FleetLine = { id?: string; kind: string; cardId: string | null; cardNo: string | null; cardName: string | null; cardVerified?: boolean | null; particular: string | null; category?: string | null; partyId?: string | null;
   mopId?: string | null; mop?: string | null; vehicle: string | null; itemId: string | null; item: string | null; rateType?: string | null;
   litres: string | null; rate: string | null; amount: string; challanNo: string | null; mode: string | null; remarks: string | null; receiptNo: string | null;
-  source?: number | null; linked?: string; remaining?: string; linkedLitres?: string; remainingLitres?: string; confirmed?: boolean };
+  source?: number | null; linked?: string; remaining?: string; linkedLitres?: string; remainingLitres?: string; confirmed?: boolean;
+  tds?: string; expectedCredit?: string; confirmedCredit?: string; pendingCredit?: string; netLoadingStatus?: string };
 type FleetRow = RateRow & { id?: string; kind: string; cardId: string; cardNo: string; cardName: string; particular: string; category: string; partyId: string; mopId: string; source: number | null;
   vehicle: string; itemId: string; challanNo: string; mode: string; remarks: string };
 type FleetCard = { id: string; cardNo: string; cardName: string; own: boolean; customerId: string | null; customer: string | null; active: boolean; verified?: boolean };
@@ -2461,7 +2466,8 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
   const total = (kind: string) => part(kind).reduce((a, [r]) => a + (Number(r.amount) || 0), 0);
   const label = (r: FleetRow) => (r.cardId ? all.find((c) => c.id === r.cardId)?.cardNo : r.cardNo) || "card";
   const sources = (kind: string) => rows.map((r, i) => [r, i] as const).filter(([r]) => r.kind === kind);
-  const saved = (i: number) => (shift.fleetLines ?? [])[i];
+  // The saved line a row stands for, by its id (a row added since the last save has none).
+  const saved = (i: number) => (rows[i]?.id ? (shift.fleetLines ?? []).find((l) => l.id === rows[i].id) : undefined);
   const linked = (src: number, kind: string) => rows.filter((r) => r.kind === kind && r.source === src).reduce((a, r) => a + (Number(r.amount) || 0), 0);
   const linkedLitres = (src: number) => rows.filter((r) => r.kind === "reconcile" && r.source === src).reduce((a, r) => a + (Number(r.litres) || 0), 0);
   const section = (kind: string, title: string) => (
@@ -2524,7 +2530,11 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
             const litres = Math.abs((Number(r.litres) || 0) - linkedLitres(i)) <= 0.005;
             return <Badge tone={money && litres ? "success" : "warning"}>Reconciled ₹{linked(i, "reconcile").toFixed(2)} of ₹{(Number(r.amount) || 0).toFixed(2)}, {linkedLitres(i).toFixed(3)} L of {(Number(r.litres) || 0).toFixed(3)} L</Badge>;
           })()}
-          {kind === "fleet" && saved(i)?.confirmed !== undefined && <Badge tone="neutral">Net Loading confirmed ₹{linked(i, "netload").toFixed(2)}, difference ₹{((Number(r.amount) || 0) - linked(i, "netload")).toFixed(2)} (settlement is posted separately)</Badge>}
+          {kind === "fleet" && saved(i)?.netLoadingStatus && (
+            <Badge tone={saved(i)?.netLoadingStatus === "confirmed" ? "success" : saved(i)?.netLoadingStatus === "pending" ? "neutral" : "warning"} data-net-loading={saved(i)?.netLoadingStatus}>
+              Net Loading {saved(i)?.netLoadingStatus}: gross ₹{saved(i)?.amount}, TDS ₹{saved(i)?.tds}, credit expected ₹{saved(i)?.expectedCredit}, confirmed ₹{saved(i)?.confirmedCredit}, pending ₹{saved(i)?.pendingCredit}. Settlement is posted separately.
+            </Badge>
+          )}
           {saved(i)?.cardVerified === false && <Badge tone="warning">New card, to check in Fleet cards</Badge>}
           {saved(i)?.receiptNo && <Badge tone="success">Receipt {saved(i)?.receiptNo}</Badge>}
           {open && <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i).map((x) => ({ ...x, source: x.source === null ? null : x.source === i ? null : x.source > i ? x.source - 1 : x.source })))}>Remove</Button>}

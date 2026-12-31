@@ -470,18 +470,19 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			DeliveryRate   *string    `json:"deliveryRate"`  // a litre, tax included
 			TestingLimit   string     `json:"testingLimit"`  // testing litres a nozzle may return a shift without approval
 			RoundingLimit  string     `json:"roundingLimit"` // the largest rounding off a shift may book, in rupees
+			NetLoadingTDS  string     `json:"netLoadingTds"` // percent of a fleet sale kept back as TDS
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
 			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name,
-			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text, p.rounding_limit::text
+			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text, p.rounding_limit::text, trim_scale(p.net_loading_tds)::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
 			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
 			  LEFT JOIN accounts fa ON fa.id = p.fleet_account_id LEFT JOIN accounts ua ON ua.id = p.upi_account_id LEFT JOIN accounts ka ON ka.id = p.card_account_id
 			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
 			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
 				&sp.FleetAccountID, &sp.FleetAccount, &sp.UPIAccountID, &sp.UPIAccount, &sp.CardAccountID, &sp.CardAccount,
-				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit, &sp.RoundingLimit)
+				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit, &sp.RoundingLimit, &sp.NetLoadingTDS)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil
