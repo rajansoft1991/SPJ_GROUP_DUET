@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-771 routes are registered under /api/v1; 21 are in the contract. 75 frontend call sites name a path whose module could not be worked out and are not checked.
+776 routes are registered under /api/v1; 21 are in the contract. 75 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -27,7 +27,7 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
-| c/mpump | 38 | 0 | 20 |
+| c/mpump | 43 | 0 | 20 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
@@ -392,10 +392,12 @@ is a hint, not proof.
 | POST | `/c/{companyID}/mpump/days` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | GET | `/c/{companyID}/mpump/days/new` | mfa-ready | company | yes | not yet | components/mpump/daily.tsx |
 | PUT | `/c/{companyID}/mpump/days/{dayID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/mpump/daily.tsx |
+| POST | `/c/{companyID}/mpump/days/{dayID}/close` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/days/{dayID}/reopen` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/mpump/days/{dayID}/shifts` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
@@ -413,10 +415,13 @@ is a hint, not proof.
 | GET | `/c/{companyID}/mpump/shifts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | GET | `/c/{companyID}/mpump/shifts/{shiftID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/mpump/shifts/{shiftID}/breakdown` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/shifts/{shiftID}/close` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/shifts/{shiftID}/entries` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/mpump/shifts/{shiftID}/entries` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/mpump/shifts/{shiftID}/lines` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/shifts/{shiftID}/posting-preview` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/mpump/shifts/{shiftID}/reconciliation` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/shifts/{shiftID}/reopen` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/shifts/{shiftID}/tankers` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/shifts/{shiftID}/units/{unitID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | PUT | `/c/{companyID}/mpump/staff-roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |

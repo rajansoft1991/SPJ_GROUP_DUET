@@ -386,6 +386,8 @@
   "mpump_expense_items": "inventory",
   "mpump_fleet_cards": "inventory",
   "mpump_entries": "inventory",
+  "mpump_postings": "inventory",
+  "mpump_corrections": "inventory",
   "pump_day_corrections": "inventory",
   "pump_shift_corrections": "inventory",
   "pump_shift_declared": "inventory",
@@ -2132,6 +2134,21 @@
    "package": "internal/pump",
    "table": "sales_invoices",
    "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "sales_invoices",
+   "reason": "Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): closing a Moving Pump shift posts each Net Sale as an approved sales invoice at billed quantity and rate, in the same transaction, numbered in the shared sales invoice series; a correction cancels it the way Common's own cancel does; the stock and ledger engines keep every posting rule."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "sales_invoice_lines",
+   "reason": "Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): the one line of each Net Sale invoice a shift close posts; the stock and ledger engines keep every posting rule."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Moving Pump stage 4: the shift close numbers the Net Sale invoices and stock adjustments it posts."
   },
   {
    "package": "internal/pump",

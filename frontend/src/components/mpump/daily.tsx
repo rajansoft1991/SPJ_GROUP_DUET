@@ -59,6 +59,11 @@ export function MpDayStartView() {
     },
     onSuccess: () => { toast.success(form?.id ? "Day Start saved." : "Day started."); setForm(null); refresh(); },
   });
+  const [correct, setCorrect] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const closeDay = useMutation({ mutationFn: (id: string) => call(`days/${id}/close`, "POST"), onSuccess: () => { toast.success("Day closed."); refresh(); },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Day not closed.") });
+  const reopen = useMutation({ mutationFn: (id: string) => call(`days/${id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Day opened for correction."); setCorrect(null); refresh(); } });
   if (!allowed) return <MpNoAccess />;
   const fe = fieldErrors(save.error);
   const products = Array.from(new Map((days.data?.days ?? []).flatMap((d) => d.rates.map((r) => [r.itemId, r.item] as const))).entries());
@@ -121,6 +126,15 @@ export function MpDayStartView() {
         </Card>
       )}
       <h2 className="text-lg font-medium">Past Days Records</h2>
+      {correct && (
+        <Card className="space-y-2 p-3" data-day-correction>
+          <h2 className="font-medium">Open the day for correction</h2>
+          <p className="text-sm text-muted-foreground">The day opens as Correction; open each shift to change for correction, then close the shifts and the day again. Nothing posted is deleted: a correction reverses it and the reclose posts afresh.</p>
+          {reopen.error && <Alert tone="error" title="Not opened">{formError(reopen.error, ["reason"]) ?? fieldErrors(reopen.error).reason}</Alert>}
+          <Field label="Reason for the correction" htmlFor="day-reason" error={fieldErrors(reopen.error).reason}><Input id="day-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+          <div className="flex gap-2"><Button size="sm" loading={reopen.isPending} onClick={() => reopen.mutate(correct)}>Open for correction</Button><Button size="sm" variant="outline" onClick={() => setCorrect(null)}>Cancel</Button></div>
+        </Card>
+      )}
       <Loaded query={days}>
         {(d) => (
           <RecordsTable name="Moving Pump Past Days Records" rows={d.days} cols={cols} rowKey={(x) => x.id} empty="No Moving Pump day yet."
@@ -128,6 +142,8 @@ export function MpDayStartView() {
               <span className="flex gap-2">
                 <button type="button" className="text-primary underline" onClick={() => setForm(fromRow(x, true))}>View</button>
                 {mpDayEditable(x) && can(perms, "mpump.day", "EDIT") && <button type="button" className="text-primary underline" onClick={() => setForm(fromRow(x, false))}>Update</button>}
+                {mpDayEditable(x) && can(perms, "mpump.day", "APPROVE") && <button type="button" className="text-primary underline" onClick={() => closeDay.mutate(x.id)}>Close day</button>}
+                {x.status === "closed" && can(perms, "mpump.day", "APPROVE") && <button type="button" className="text-primary underline" onClick={() => { setCorrect(x.id); setReason(""); }}>Correction</button>}
               </span>
             )} />
         )}

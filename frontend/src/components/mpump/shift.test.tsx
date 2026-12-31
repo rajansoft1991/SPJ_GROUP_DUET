@@ -32,6 +32,7 @@ beforeEach(() => {
     shift: { ref: shift.ref, eodNo: 7, day: "2026-12-31", startAt: shift.startAt, endAt: shift.endAt, status: "open", rates: shift.rates } });
   server.on("GET", /\/mpump\/people\?branch=b1&role=customer/, { options: [{ id: "c1", name: "SITE1 Synthetic site" }] });
   server.on("POST", /\/mpump\/shifts\/s1\/lines$/, { id: "l9" });
+  server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, { blockers: [], missing: [], unaccounted: "0.00", money: {}, totals: {}, postings: [], corrections: [] });
   server.on("GET", /\/mpump\/money-masters/, { mops: [], expenseItems: [], fleetCards: [], mopKinds: {}, mopSources: {}, accounts: [], postingAccounts: {}, postingLabels: [] });
   server.on("GET", /\/mpump\/shifts\/s1\/entries$/, { entries: [], totals: {}, money: {}, deliveries: [], kinds: {}, categories: {}, categoriesFor: {} });
   server.otherwise({ options: [], units: [] });

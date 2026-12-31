@@ -337,3 +337,60 @@ function PostingPreview({ shiftId }: { shiftId: string }) {
     </Loaded>
   );
 }
+
+// Stage 4: the shift's Final Reconciliation, close and Shift Correction Mode.
+
+type Recon = { blockers: string[]; missing: string[]; unaccounted: string; money: Record<string, string>; totals: Record<string, string>;
+  postings: { round: number; kind: string; docNo: string | null; what: string; amount: string | null; reversedAt: string | null }[];
+  corrections: { round: number; reason: string; by: string | null; at: string; reclosedAt: string | null }[] };
+
+export function MpShiftClose({ shift }: { shift: MpShift }) {
+  const { perms } = useCompany();
+  const q = useMp<Recon>(`shifts/${shift.id}/reconciliation`);
+  const { call, refresh } = useMpCall();
+  const [reason, setReason] = useState("");
+  const close = useMutation({ mutationFn: () => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version: shift.version }),
+    onSuccess: (r) => { toast.success(`Shift closed; ${r.posted.length} documents posted.`); refresh(); } });
+  const reopen = useMutation({ mutationFn: () => call(`shifts/${shift.id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Shift opened for correction."); setReason(""); refresh(); } });
+  const approve = can(perms, "mpump.shift", "APPROVE");
+  const open = shift.status === "open" || shift.status === "correction";
+  return (
+    <Card className="space-y-3 p-3" data-final-reconciliation>
+      <h2 className="font-medium">Shift Final Reconciliation</h2>
+      <Loaded query={q}>
+        {(d) => (
+          <div className="space-y-3">
+            <div className="grid gap-2 text-sm sm:grid-cols-3">
+              <div><span className="text-muted-foreground">Not yet accounted for: </span><b className="tabular-nums">₹{d.unaccounted}</b></div>
+              <div><span className="text-muted-foreground">Collection Total: </span><b className="tabular-nums">₹{d.money.collection}</b></div>
+              <div><span className="text-muted-foreground">Shift Grand Total: </span><b className="tabular-nums">₹{d.money.grandTotal}</b></div>
+            </div>
+            {open && (d.blockers.length > 0
+              ? <Alert tone="info" title="Before the shift closes"><ul className="list-disc pl-4">{d.blockers.map((b) => <li key={b}>{b}</li>)}</ul></Alert>
+              : <Alert tone="success" title="Ready to close">Every tanker is reconciled and every rupee is accounted for.</Alert>)}
+            {close.error && <Alert tone="error" title="Not closed">{errorMessage(close.error)}</Alert>}
+            {open && approve && <Button disabled={d.blockers.length > 0} loading={close.isPending} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
+            {shift.status === "closed" && approve && (
+              <div className="space-y-2 rounded-md border p-2" data-shift-correction>
+                <p className="text-sm text-muted-foreground">Correction reverses what this shift posted, on today&apos;s date, and opens it again; the reclose posts afresh. The day must be open or in correction.</p>
+                {reopen.error && <Alert tone="error" title="Not opened">{errorMessage(reopen.error)}</Alert>}
+                <Field label="Reason for the correction" htmlFor="shift-reason"><Input id="shift-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+                <Button size="sm" variant="outline" loading={reopen.isPending} onClick={() => reopen.mutate()}>Open for correction</Button>
+              </div>
+            )}
+            {d.postings.length > 0 && (
+              <Table data-postings>
+                <THead><tr><TH>Round</TH><TH>Document</TH><TH>What</TH><TH>Amount</TH><TH>State</TH></tr></THead>
+                <tbody>{d.postings.map((p, i) => (
+                  <TR key={i}><TD>{p.round}</TD><TD>{p.docNo ?? p.kind}</TD><TD>{p.what}</TD><TD className="text-right tabular-nums">{p.amount ?? ""}</TD>
+                    <TD><Badge tone={p.reversedAt ? "neutral" : "success"}>{p.reversedAt ? "Reversed" : "Posted"}</Badge></TD></TR>
+                ))}</tbody>
+              </Table>
+            )}
+            {d.corrections.length > 0 && <div className="text-sm" data-corrections>{d.corrections.map((c) => <p key={c.round}>Correction round {c.round}: {c.reason}{c.by ? ` (${c.by})` : ""}{c.reclosedAt ? ", reclosed" : ", open"}</p>)}</div>}
+          </div>
+        )}
+      </Loaded>
+    </Card>
+  );
+}

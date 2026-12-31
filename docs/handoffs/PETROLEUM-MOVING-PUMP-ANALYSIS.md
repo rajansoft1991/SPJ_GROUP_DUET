@@ -19,8 +19,8 @@ A branch that runs the Fixed Pump is refused: the two businesses never share a b
 | --- | --- | --- |
 | 1 | Masters (RO, products, units with own charts, staff roles, rates), unit stock, Day Start with Past Days Records, Tank Position, Morning Meter Reading, MIS | Done |
 | 2 | Shift, Tanker Detail, Pump Test, Transfer Qty, Net Sale Qty (actual and billed), Shortage/Excess, Total Transfer Breakdown | Done |
-| 3 | Sales By MOP, fleet sales, Apna Card, DSM shortage, expenses, credit receipt, payment made, Net Loading, accounting | Done (posting runs at close, stage 4) |
-| 4 | Shift Final Reconciliation, Day and Shift Correction Mode, full regression, the remaining deliverables of this document | Later |
+| 3 | Sales By MOP, fleet sales, Apna Card, DSM shortage, expenses, credit receipt, payment made, Net Loading, accounting | Done |
+| 4 | Shift Final Reconciliation, shift close with posting, day close, Day and Shift Correction Mode, full regression | Done |
 
 ## Stage 1
 
@@ -147,9 +147,10 @@ Grand Total = Collection Total − Payment Made; Net Loading shown on its own.
 
 ### Posting rules (Rajan's yes, 31 Dec 2026)
 
-1. A Net Sale is invoiced at billed quantity × billed rate; the unit's stock leaves by actual litres
-   (litres apart from the invoice as a stock adjustment at cost); actual − billed amount to Invoice Rate
-   Difference against the summary party.
+1. A Net Sale is invoiced at billed quantity × billed rate (to the customer, or to the summary party for a
+   cash sale or fuel to staff); the unit's stock leaves by actual litres (litres apart from the invoice as
+   a stock adjustment at cost); actual − billed amount moves between Sales and Invoice Rate Difference, so
+   Sales stands at the actual amount (Amount As Company).
 2. Tanker shortage and excess: stock adjustment at cost, shortage to expense, excess to income; no person
    charged automatically.
 3. A test returned to the unit moves no stock; a flush test (now allowed) leaves at cost to Pump Expenses.
@@ -159,7 +160,7 @@ Grand Total = Collection Total − Payment Made; Net Loading shown on its own.
 6. Net Sale is the sale; Sales By MOP and fleet vouchers only show how its money came in.
 
 The posting preview (Shift money, Posting preview) lists every voucher a shift will post and any account
-still to set. Posting itself runs at shift close, in stage 4.
+still to set; the close posts exactly that plan.
 
 ### Evidence
 
@@ -171,6 +172,62 @@ Nozzle ₹10,000, billed ₹11,000, difference −₹1,000, Cash Loading ₹2,00
 payments ₹200, grand ₹12,500, Net Loading ₹1,000. Preview names missing accounts, none after they are
 set; no entry moved stock; a cancelled entry stays listed and leaves the totals. `money.test.tsx` checks
 the summary, the mode list and the preview.
+
+## Stage 4
+
+### Shift Final Reconciliation and close
+
+The Final Reconciliation (on the shift screen) lists what stops the close:
+- a tanker or metered unit with no closing meter, or a Difference Qty that is not zero;
+- an account the plan needs that is not set (money masters);
+- the summary party's balance from the shift not zero: everything billed to it (cash sales, fuel to
+  staff) must be accounted for by Sales By MOP, fleet, Apna Card, DSM Shortage, Shift Expenses or Net
+  Loading; an excess is booked with an adjustment mode such as Rounding Off. A credit customer's Net Sale
+  is billed to the customer and is not part of it.
+
+Close shift (mpump.shift APPROVE, on the shift's current version) then, in one transaction and dated
+the shift's day:
+1. moves each unit's stock: Net Sale and shortage out by actual litres, flush out, excess in;
+2. posts each Net Sale as an approved sales invoice through Common's invoice, stock and ledger engines
+   (series SI, total to the rupee with its round off, billing holds and negative stock rules applied);
+3. posts each litres-apart, shortage, excess and flush as a stock adjustment at cost (series SA), and
+   moves its value from Stock differences to the rule's account;
+4. posts one shift journal (source mpump.shift): money vouchers, fuel to staff, Invoice Rate Difference
+   and the reclasses.
+Every document is kept in mpump_postings with its round. A closed shift takes no lines or entries.
+
+Close day (mpump.day APPROVE): every shift of the day closed, at least one.
+
+### Day and Shift Correction Mode
+
+- Day: a closed day opens as Correction with a reason (mpump.day APPROVE); no other day of the branch
+  may be open. Its shifts stay closed until each is opened for correction; the day recloses once its
+  shifts are closed again.
+- Shift: a closed shift in an open or correcting day opens as Correction with a reason (mpump.shift
+  APPROVE). Every document its round posted is reversed on the correction date (invoices cancelled the
+  way Common's cancel does, stock adjustments cancelled, the journal reversed); its unit moves are
+  reversed; nothing is deleted. The reclose posts afresh as the next round (journal number ending /C1).
+- Each correction is kept in mpump_corrections with its reason, who opened it, what it reversed and
+  when it was reclosed; the screen lists every posting of every round, posted or reversed.
+
+### Evidence
+
+`TestMovingPumpStage4` on synthetic data: 100 L to a credit site at ₹100 actual billed ₹110, a 5 L
+flush, 5 L to the cash party, 2 L to the driver. Close refused while accounts are missing, then while
+₹500.00 is not accounted for, then on a stale version; after ₹400 cash and a ₹100 DSM shortage it closes
+with 3 invoices (the credit site's ₹11,000), 1 adjustment and the shift journal; branch stock 6,000 →
+5,888, tanker A 3,000 → 2,888; every journal balanced; a closed shift refuses entries. Day close, shift
+correction refused in a closed day, day correction (reason required), shift correction reverses 3
+invoices, 1 adjustment and 1 journal (stock back to 6,000 and 3,000), day close refused while a shift is
+in correction, reclose posts 5 documents afresh (journal /C1), stock 5,888 and 2,888 again, day recloses.
+`money.test.tsx` checks that Close shift stays off while the reconciliation lists a blocker.
+
+### Duet defaults (not Rajan's words), easy to change
+
+- Rule 1's difference is moved between Sales and Invoice Rate Difference, so Sales shows the actual
+  amount; the invoice's rupee round off stays on the invoice.
+- A cash sale is a Net Sale to the summary party; the money vouchers account for what is billed to it.
+- A correction reverses on the correction date (Rajan's D1 rule for wrong entries: cancel date).
 
 ## Owner decisions (prompt section 32)
 

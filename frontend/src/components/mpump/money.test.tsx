@@ -12,7 +12,7 @@ import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-const { MpShiftMoney } = await import("./money");
+const { MpShiftClose, MpShiftMoney } = await import("./money");
 
 const shift = { id: "s1", branchId: "b1", rates: [{ itemId: "hsd", item: "HSD", rate: "100.00" }] } as never;
 const money = { nozzleSale: "10000.00", billedSale: "11000.00", rateDifference: "-1000.00", cashLoading: "2000.00", duesReceipt: "700.00", collection: "12700.00",
@@ -30,6 +30,8 @@ beforeEach(() => {
   server.on("GET", /\/mpump\/shifts\/s1\/posting-preview$/, { vouchers: [{ kind: "sales_invoice", what: "Net Sale TA, HSD, vehicle XX01ZZ3333", qty: "100.000", amount: "11000.00",
     lines: [{ account: "Receivables: Synthetic site", debit: "11000.00", narration: "" }], missing: ["summary party"] }] });
   server.on("POST", /\/mpump\/shifts\/s1\/entries$/, { id: "e9" });
+  server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, { blockers: ["₹500.00 of the Net Sale is not accounted for yet."], missing: [], unaccounted: "500.00", money, totals,
+    postings: [], corrections: [] });
   server.otherwise({ options: [] });
 });
 
@@ -74,5 +76,23 @@ describe("Moving Pump shift money", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Posting preview" }));
     expect(await screen.findByText("Net Sale TA, HSD, vehicle XX01ZZ3333")).toBeTruthy();
     expect(screen.getByText("Set first: summary party")).toBeTruthy();
+  });
+});
+
+describe("Moving Pump Final Reconciliation", () => {
+  it("lists what stops the close and keeps Close shift off until it is clear", async () => {
+    const { sdfa } = world();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["mpump"], permissions: { "mpump.shift": ["VIEW", "CREATE", "EDIT", "APPROVE"] } }) }}>
+          <MpShiftClose shift={{ id: "s1", status: "open", version: 4 } as never} />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("₹500.00 of the Net Sale is not accounted for yet.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Close shift" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(server.mutations().length).toBe(0);
   });
 });

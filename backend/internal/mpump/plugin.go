@@ -31,7 +31,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Moving Pump package's version.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 // Code is the module's code in the modules table.
 const Code = "mpump"
@@ -107,6 +107,12 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Create)).Post("/shifts/{shiftID}/entries", h.addEntry)
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/entries/{entryID}/cancel", h.cancelEntry)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/posting-preview", h.postingPreview)
+		// Stage 4: Final Reconciliation, close with posting, and Day and Shift Correction Mode
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/reconciliation", h.shiftReconciliation)
+		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/close", h.closeShift)
+		r.With(authz.Require(ResShift, authz.Approve)).Post("/shifts/{shiftID}/reopen", h.reopenShift)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/close", h.closeDay)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/days/{dayID}/reopen", h.reopenDay)
 	})
 }
 

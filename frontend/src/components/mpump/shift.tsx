@@ -18,7 +18,7 @@ import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/re
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
 import { MpBranchPick, MpNoAccess, useMp, useMpAllowed, useMpCall } from "./shared";
 import type { MpDay } from "./daily";
-import { MpShiftMoney } from "./money";
+import { MpShiftClose, MpShiftMoney } from "./money";
 
 /**
  * Moving Pump Shift Update (stage 2): Shift Sale Records with the shift opening, Shift Details and the
@@ -173,6 +173,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
             {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
             {!voucher && <MpShiftMoney shift={s} edit={edit} />}
+            {!voucher && <MpShiftClose shift={s} />}
           </div>
         );
       }}
