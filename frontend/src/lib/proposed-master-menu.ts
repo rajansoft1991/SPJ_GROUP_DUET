@@ -12,6 +12,7 @@ const leaf = (title: string): ProposedMenuNode => ({ title });
 const link = (title: string, path: string, key: string): ProposedMenuNode => ({ title, path, key });
 const group = (title: string, children: ProposedMenuNode[]): ProposedMenuNode => ({ title, children });
 const auditWise = (title: string): ProposedMenuNode => group(title, [leaf("New"), leaf("Modified"), leaf("Audited"), leaf("Disable")]);
+const AUDIT_WISE = ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Type Wise", "Business Category Wise", "Business Sub Category Wise"];
 
 /** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
 export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
@@ -101,14 +102,8 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
     ]),
   ]),
   group("Master Audit", [
-    auditWise("User Wise"),
-    auditWise("Master Wise"),
-    auditWise("Branch Wise"),
-    auditWise("Company Wise"),
-    auditWise("Business Type Wise"),
-    auditWise("Business Category Wise"),
-    auditWise("Business Sub Category Wise"),
-    leaf("Pending Approvals"),
+    ...AUDIT_WISE.map(auditWise),
+    group("Pending Approval", AUDIT_WISE.map(auditWise)),
     leaf("Change History"),
     link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
   ]),

@@ -104,7 +104,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(27);
-    expect(proposedMenuLeaves()).toHaveLength(62);
+    expect(proposedMenuLeaves()).toHaveLength(89);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
@@ -179,9 +179,18 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Business Type Wise",
       "Business Category Wise",
       "Business Sub Category Wise",
-      "Pending Approvals",
+      "Pending Approval",
       "Change History",
       "Recycle Bin",
+    ]);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Master Audit")?.children?.find((g) => g.title === "Pending Approval")?.children?.map((g) => g.title)).toEqual([
+      "User Wise",
+      "Master Wise",
+      "Branch Wise",
+      "Company Wise",
+      "Business Type Wise",
+      "Business Category Wise",
+      "Business Sub Category Wise",
     ]);
     for (const title of ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Type Wise", "Business Category Wise", "Business Sub Category Wise"]) {
       expect(within(nav).getByRole("button", { name: title })).toBeTruthy();
@@ -197,7 +206,10 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).getAllByText("Modified")).toHaveLength(2);
     expect(within(nav).getAllByText("Audited")).toHaveLength(2);
     expect(within(nav).getAllByText("Disable")).toHaveLength(2);
-    expect(within(nav).getByText("Pending Approvals")).toBeTruthy();
+    expect(within(nav).queryByText("Pending Approvals")).toBeNull();
+    await user.click(within(nav).getByRole("button", { name: "Pending Approval" }));
+    expect(within(nav).getAllByRole("button", { name: "User Wise" })).toHaveLength(2);
+    expect(within(nav).getAllByRole("button", { name: "Business Sub Category Wise" })).toHaveLength(2);
     expect(within(nav).getByText("Change History")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
   });
