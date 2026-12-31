@@ -292,7 +292,15 @@ describe("sales invoice line master fields", () => {
   it("opens Dispatch Detail Information from Dispatch, clears the fields, and closes", async () => {
     const u = userEvent.setup();
     show();
-    await u.click(await screen.findByRole("button", { name: "Dispatch" }));
+    const dispatchButton = await screen.findByRole("button", { name: "Dispatch" });
+    await u.hover(dispatchButton);
+    expect(await screen.findByRole("heading", { name: "Dispatch Detail Information" })).toBeTruthy();
+    expect((screen.getByLabelText("Transporter Type") as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Driver Name") as HTMLInputElement).readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await u.unhover(dispatchButton);
+    expect(screen.queryByRole("heading", { name: "Dispatch Detail Information" })).toBeNull();
+    await u.click(dispatchButton);
     expect((await screen.findAllByRole("heading", { name: "Dispatch Detail Information" })).length).toBeGreaterThan(0);
     expect((screen.getByLabelText("Transporter Type") as HTMLSelectElement).value).toBe("");
     expect(screen.getByRole("option", { name: "Select Transporter Type" })).toBeTruthy();
