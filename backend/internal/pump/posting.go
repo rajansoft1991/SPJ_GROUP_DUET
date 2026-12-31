@@ -35,6 +35,24 @@ func pumpKey(kind string, id uuid.UUID) uuid.UUID {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("spjerp.pump."+kind+":"+id.String()))
 }
 
+// roundKey is pumpKey for a voucher a shift posts in a correction round: round 0 (the first close)
+// keeps the plain key, so vouchers posted before the Correction Mode rework keep theirs; a reclose
+// after a correction posts under keys of its own round, so it never meets the cancelled vouchers of
+// the round before.
+func roundKey(kind string, round int, id uuid.UUID) uuid.UUID {
+	if round == 0 {
+		return pumpKey(kind, id)
+	}
+	return pumpKey(fmt.Sprintf("%s#%d", kind, round), id)
+}
+
+// shiftRound is the correction round a shift is in (0 until it is first reopened).
+func shiftRound(q *req, tx pgx.Tx, shift uuid.UUID) (int, error) {
+	var r int
+	err := tx.QueryRow(q.ctx, `SELECT correction_round FROM pump_shifts WHERE id = $1`, shift).Scan(&r)
+	return r, err
+}
+
 // summaryParty is the party and line of business a branch's summary sales are billed to.
 type summaryParty struct {
 	customer, businessType uuid.UUID
@@ -65,6 +83,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		UPIAccountID   string  `json:"upiAccountId"`   // a clearing account UPI tenders wait in until the bank settles; empty: the bank account
 		CardAccountID  string  `json:"cardAccountId"`  // a clearing account card tenders wait in until the bank settles; empty: the bank account
 		TestingLimit   tax.Dec `json:"testingLimit"`   // testing litres a nozzle may return a shift without approval; empty keeps it
+		RoundingLimit  tax.Dec `json:"roundingLimit"`  // the largest rounding off a shift may book (₹10 unless set); empty keeps it
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -158,7 +177,16 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "upiAccount": upiAcc, "cardAccount": cardAcc, "testingLimit": in.TestingLimit})
+		if strings.TrimSpace(string(in.RoundingLimit)) != "" {
+			l, err := tax.ParseFixed(strings.TrimSpace(string(in.RoundingLimit)), tax.ScaleMoney)
+			if err != nil || l < 0 || l > 100000 {
+				return fieldErrors{"roundingLimit": "Give the largest rounding off a shift may book, from ₹0 to ₹1000."}
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE pump_branches SET rounding_limit = $2::numeric / 100 WHERE branch_id = $1`, branch, l); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "upiAccount": upiAcc, "cardAccount": cardAcc, "testingLimit": in.TestingLimit, "roundingLimit": in.RoundingLimit})
 		return nil
 	})
 	if err != nil {
@@ -380,6 +408,7 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		id, item, customer           uuid.UUID
 		litres, rate, amount, charge int64
 		ref, notes, kind             string
+		staff                        bool // a credit slip to a staff member: billed to the summary party, then moved to Salary advances
 	}
 	rows, err := tx.Query(q.ctx, `
 		SELECT id, item_id, NULL::uuid, (litres * 1000)::bigint, (rate * 100)::bigint, (amount * 100)::bigint, 0::bigint, '', 'Summary sale of ' || trim_scale(litres)::text || ' L', 'summary'
@@ -401,15 +430,21 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		err := r.Scan(&x.id, &x.item, &cust, &x.litres, &x.rate, &x.amount, &x.charge, &x.ref, &x.notes, &x.kind)
 		if cust != nil {
 			x.customer = *cust
+		} else if x.kind == "slip" {
+			x.staff = true
 		}
 		return x, err
 	})
 	if err != nil || len(sales) == 0 {
 		return nil, err
 	}
+	round, err := shiftRound(q, tx, shift)
+	if err != nil {
+		return nil, err
+	}
 	// A credit delivery is billed only to a party Common lets bill on credit now (Cursor contract C-HOLD-1).
 	for _, s := range sales {
-		if s.kind == "slip" {
+		if s.kind == "slip" && !s.staff {
 			if err := partyHold(q, tx, s.customer); err != nil {
 				return nil, err
 			}
@@ -434,13 +469,16 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 		mark := `UPDATE pump_credit_slips SET invoice_id = $2 WHERE id = $1`
 		switch s.kind {
 		case "summary":
-			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station summary sale", "the summary sale", pumpKey("summary", s.id)
+			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station summary sale", "the summary sale", roundKey("summary", round, s.id)
 			mark = `UPDATE pump_resolutions SET invoice_id = $2 WHERE id = $1`
 		case "counter":
-			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station counter sale", "the counter sale", pumpKey("counter", s.id)
+			ps.customer, ps.reference, ps.what, ps.key = party.customer, "Fuel station counter sale", "the counter sale", roundKey("counter", round, s.id)
 			mark = `UPDATE pump_counter_sales SET invoice_id = $2 WHERE id = $1`
 		default:
-			ps.what, ps.key = "the credit slip", pumpKey("slip", s.id)
+			ps.what, ps.key = "the credit slip", roundKey("slip", round, s.id)
+			if s.staff { // the staff member owes it through Salary advances (the shift's journal)
+				ps.customer, ps.reference = party.customer, "Fuel station credit to staff, "+s.ref
+			}
 		}
 		id, no, err := in.post(ps)
 		if err != nil {
@@ -769,6 +807,10 @@ func deref(s *string) string {
 // cash paid out (shortages, payments to employees, expenses, returns, transfers) as one entry
 // through journalShift. Each source keeps what it made, so a retry makes nothing twice.
 func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day time.Time) ([]string, error) {
+	round, err := shiftRound(q, tx, shift)
+	if err != nil {
+		return nil, err
+	}
 	type tender struct {
 		id        uuid.UUID
 		mode, ref string
@@ -793,22 +835,25 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		id, customer     uuid.UUID
 		name, note, mode string
 		amount           int64
+		account          *uuid.UUID // the transaction mode's own account
 	}
-	rows, err = tx.Query(q.ctx, `SELECT l.id, l.customer_id, c.name, l.note, l.mode, (l.amount * 100)::bigint FROM pump_cash_lines l
-		JOIN customers c ON c.id = l.customer_id WHERE l.shift_id = $1 AND l.kind = 'collection' AND l.payment_id IS NULL ORDER BY l.id FOR UPDATE OF l`, shift)
+	rows, err = tx.Query(q.ctx, `SELECT l.id, l.customer_id, c.name, l.note, l.mode, (l.amount * 100)::bigint, m.account_id FROM pump_cash_lines l
+		JOIN customers c ON c.id = l.customer_id LEFT JOIN pump_mops m ON m.id = l.mop_id
+		WHERE l.shift_id = $1 AND l.kind = 'collection' AND l.payment_id IS NULL ORDER BY l.id FOR UPDATE OF l`, shift)
 	if err != nil {
 		return nil, err
 	}
 	collections, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cashLine, error) {
 		var x cashLine
-		return x, r.Scan(&x.id, &x.customer, &x.name, &x.note, &x.mode, &x.amount)
+		return x, r.Scan(&x.id, &x.customer, &x.name, &x.note, &x.mode, &x.amount, &x.account)
 	})
 	if err != nil {
 		return nil, err
 	}
 	var paidOut, adjusted int
 	if err := tx.QueryRow(q.ctx, `SELECT (SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind <> 'collection'),
-		(SELECT count(*) FROM pump_adjustments WHERE shift_id = $1) + (SELECT count(*) FROM pump_fleet_lines WHERE shift_id = $1 AND kind IN ('own', 'loading'))`, shift).Scan(&paidOut, &adjusted); err != nil {
+		(SELECT count(*) FROM pump_adjustments WHERE shift_id = $1) + (SELECT count(*) FROM pump_fleet_lines WHERE shift_id = $1 AND kind IN ('own', 'loading', 'reconcile'))
+		+ (SELECT count(*) FROM pump_credit_slips WHERE shift_id = $1 AND employee_id IS NOT NULL) + (SELECT count(*) FROM pump_cash_lines WHERE shift_id = $1 AND kind = 'collection' AND employee_id IS NOT NULL)`, shift).Scan(&paidOut, &adjusted); err != nil {
 		return nil, err
 	}
 	// A fleet customer's fuel on the card (Net Loading): a receipt into fleet card clearing, like a
@@ -901,7 +946,7 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 			label = t.mop
 		}
 		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *account,
-			day: day, amount: t.amount, mode: mode, ref: t.ref, key: pumpKey("tender", t.id),
+			day: day, amount: t.amount, mode: mode, ref: t.ref, key: roundKey("tender", round, t.id),
 			narration: fmt.Sprintf("Fuel station shift %d %s tender", shiftNo, label)}, dues)
 		if err != nil {
 			return nil, err
@@ -916,7 +961,7 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 	}
 	for _, t := range fleetSales {
 		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: party.customer, customerName: party.name, account: *party.fleet,
-			day: day, amount: t.amount, mode: "card", ref: t.ref, key: pumpKey("fleetsale", t.id),
+			day: day, amount: t.amount, mode: "card", ref: t.ref, key: roundKey("fleetsale", round, t.id),
 			narration: fmt.Sprintf("Fuel station shift %d %s (Net Loading)", shiftNo, t.mop)}, dues)
 		if err != nil {
 			return nil, err
@@ -937,11 +982,14 @@ func postShiftCash(q *req, tx pgx.Tx, shift, branch uuid.UUID, shiftNo int, day 
 		case "cheque", "transfer":
 			account = party.bank
 		}
+		if c.account != nil {
+			account = c.account
+		}
 		if account == nil {
 			return nil, problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; credit receipts are received there.")
 		}
 		id, no, err := postReceipt(q, tx, receiptSpec{branch: branch, customer: c.customer, customerName: c.name, account: *account,
-			day: day, amount: c.amount, mode: mode, key: pumpKey("collection", c.id),
+			day: day, amount: c.amount, mode: mode, key: roundKey("collection", round, c.id),
 			narration: fmt.Sprintf("Fuel station shift %d collection: %s", shiftNo, c.note)}, nil)
 		if err != nil {
 			return nil, err

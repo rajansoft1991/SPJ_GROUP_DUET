@@ -57,7 +57,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "day_closed", "This day is closed.")
 		}
 		var open, next int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status = 'open'), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status IN ('open', 'correction')), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
 			return err
 		}
 		if open > 0 {
@@ -262,6 +262,13 @@ type shiftView struct {
 	rates        map[uuid.UUID][]shiftRate
 	// Shift header (Shift Update): the day's header and the shift's own.
 	Header shiftHeader `json:"header"`
+	// Correction Mode: the round the shift is in (0 until first reopened), its state as the screens
+	// show it (Open, Closed, Correction, Reclosed, Reversed), each round's record, and the four totals
+	// a corrector declared.
+	Round       int               `json:"correctionRound"`
+	State       string            `json:"state"`
+	Corrections []correctionRound `json:"corrections"`
+	Declared    []declaredTotal   `json:"declared"`
 }
 
 type shiftHeader struct {
@@ -380,9 +387,11 @@ type resolveView struct {
 }
 type slipView struct {
 	SlipNo     string     `json:"slipNo"`   // the challan number, once per branch
-	RateType   string     `json:"rateType"` // pump: the pump rate; customer: the customer's agreed rate
-	CustomerID uuid.UUID  `json:"customerId"`
-	Customer   string     `json:"customer"`
+	RateType   string     `json:"rateType"` // pump, customer (legacy), day, up, down or manual
+	Category   string     `json:"category"`
+	CustomerID *uuid.UUID `json:"customerId"`
+	EmployeeID *uuid.UUID `json:"employeeId"`
+	Customer   string     `json:"customer"` // the customer's or staff member's name
 	Vehicle    string     `json:"vehicle"`
 	Site       *string    `json:"site"`
 	Charge     string     `json:"charge"`
@@ -414,7 +423,9 @@ type tenderView struct {
 	Salesman  *string `json:"salesman"`  // who handed it in
 }
 type adjustView struct {
-	Kind      string    `json:"kind"`   // rounding or difference
+	Kind      string    `json:"kind"` // rounding, difference, or mop (an adjustment transaction mode)
+	MopID     *string   `json:"mopId"`
+	Mop       *string   `json:"mop"`
 	Amount    string    `json:"amount"` // positive: collected less than the nozzle sale; negative: more
 	AccountID uuid.UUID `json:"accountId"`
 	Account   string    `json:"account"`
@@ -431,15 +442,20 @@ type cashView struct {
 	ReceiptNo  *string    `json:"receiptNo"`  // a collection's receipt, once the shift closed
 	Mode       string     `json:"mode"`       // cash, or a credit receipt's or party payment's mode
 	SupplierID *uuid.UUID `json:"supplierId"` // a party payment's party
+	Category   *string    `json:"category"`
+	MopID      *string    `json:"mopId"`
+	Mop        *string    `json:"mop"`
+	ExpenseID  *string    `json:"expenseId"`
+	Expense    *string    `json:"expense"` // head: particular
 }
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
 	var v shiftView
-	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count FROM pump_shifts WHERE id = $1`
+	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count, correction_round FROM pump_shifts WHERE id = $1`
 	if lock {
 		sel += ` FOR UPDATE`
 	}
-	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount); err != nil {
+	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round); err != nil {
 		return v, Shift{}, err
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
@@ -573,12 +589,12 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT s.slip_no, s.customer_id, c.name, s.vehicle, s.site, s.charge::text, s.latitude::text, s.longitude::text, s.pinned_at, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no, s.salesman, s.machine, s.received_by, s.rate_type
-			FROM pump_credit_slips s JOIN customers c ON c.id = s.customer_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
+		err = collect(`SELECT s.slip_no, s.category, s.customer_id, s.employee_id, COALESCE(c.name, e.code || ' ' || e.name), s.vehicle, s.site, s.charge::text, s.latitude::text, s.longitude::text, s.pinned_at, s.order_id::text, o.order_no, s.item_id, trim_scale(s.litres)::text, s.rate::text, s.amount::text, i.invoice_no, s.salesman, s.machine, s.received_by, s.rate_type
+			FROM pump_credit_slips s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN employees e ON e.id = s.employee_id LEFT JOIN sales_invoices i ON i.id = s.invoice_id
 			LEFT JOIN pump_orders o ON o.id = s.order_id
 			WHERE s.shift_id = $1 ORDER BY s.slip_no`, func(rows pgx.Rows) error {
 			var x slipView
-			err := rows.Scan(&x.SlipNo, &x.CustomerID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.Latitude, &x.Longitude, &x.PinnedAt, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo, &x.Salesman, &x.Machine, &x.ReceivedBy, &x.RateType)
+			err := rows.Scan(&x.SlipNo, &x.Category, &x.CustomerID, &x.EmployeeID, &x.Customer, &x.Vehicle, &x.Site, &x.Charge, &x.Latitude, &x.Longitude, &x.PinnedAt, &x.OrderID, &x.OrderNo, &x.ItemID, &x.Litres, &x.Rate, &x.Amount, &x.InvoiceNo, &x.Salesman, &x.Machine, &x.ReceivedBy, &x.RateType)
 			v.Slips = append(v.Slips, x)
 			return err
 		})
@@ -661,22 +677,35 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		v.FleetLines, err = loadFleetLines(q, tx, id)
 	}
 	if err == nil {
-		err = collect(`SELECT j.kind, j.amount::text, j.account_id, a.code || ' ' || a.name, j.note FROM pump_adjustments j JOIN accounts a ON a.id = j.account_id
-			WHERE j.shift_id = $1 ORDER BY j.kind, j.id`, func(rows pgx.Rows) error {
+		v.Corrections, err = loadCorrections(q, tx, id)
+	}
+	if err == nil {
+		v.Declared, err = loadDeclared(q, tx, id)
+	}
+	v.State = map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed"}[v.Status]
+	if v.Status == "closed" && v.Round > 0 {
+		v.State = "Reclosed"
+	}
+	if err == nil {
+		err = collect(`SELECT j.kind, j.mop_id::text, m.name, j.amount::text, j.account_id, a.code || ' ' || a.name, j.note FROM pump_adjustments j JOIN accounts a ON a.id = j.account_id
+			LEFT JOIN pump_mops m ON m.id = j.mop_id WHERE j.shift_id = $1 ORDER BY j.kind, j.id`, func(rows pgx.Rows) error {
 			var x adjustView
-			err := rows.Scan(&x.Kind, &x.Amount, &x.AccountID, &x.Account, &x.Note)
+			err := rows.Scan(&x.Kind, &x.MopID, &x.Mop, &x.Amount, &x.AccountID, &x.Account, &x.Note)
 			v.Adjustments = append(v.Adjustments, x)
 			return err
 		})
 	}
 	if err == nil {
 		err = collect(`SELECT l.kind, l.amount::text, l.note, l.customer_id, l.employee_id, l.account_id,
-			       COALESCE(c.name, e.code || ' ' || e.name, a.code || ' ' || a.name, su.name, ''), p.payment_no, l.mode, l.supplier_id
+			       COALESCE(c.name, e.code || ' ' || e.name, su.name, a.code || ' ' || a.name, ''), p.payment_no, l.mode, l.supplier_id,
+			       l.category, l.mop_id::text, m.name, l.expense_id::text, x.head || ': ' || x.particular
 			  FROM pump_cash_lines l LEFT JOIN customers c ON c.id = l.customer_id LEFT JOIN employees e ON e.id = l.employee_id
 			  LEFT JOIN accounts a ON a.id = l.account_id LEFT JOIN payments p ON p.id = l.payment_id LEFT JOIN suppliers su ON su.id = l.supplier_id
+			  LEFT JOIN pump_mops m ON m.id = l.mop_id LEFT JOIN pump_expense_items x ON x.id = l.expense_id
 			 WHERE l.shift_id = $1 ORDER BY l.kind, l.id`, func(rows pgx.Rows) error {
 			var x cashView
-			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo, &x.Mode, &x.SupplierID)
+			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo, &x.Mode, &x.SupplierID,
+				&x.Category, &x.MopID, &x.Mop, &x.ExpenseID, &x.Expense)
 			v.CashLines = append(v.CashLines, x)
 			return err
 		})
@@ -745,7 +774,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		switch {
 		case l.Kind == "fleet": // a fleet customer's fuel: the oil company pays for it, like a fleet card tender
 			s.Tenders["fleet"] += p(l.Amount, 2)
-		case l.Kind == "loading" && l.Mode != nil && *l.Mode == "cash": // Cash Loading paid in cash: into the drawer
+		case l.Kind == "own": // an own card draw: its fuel is paid for by what Apna Card Reconcile says
+			s.Tenders["own"] += p(l.Amount, 2)
+		case (l.Kind == "loading" || l.Kind == "reconcile") && l.Mode != nil && *l.Mode == "cash": // paid in cash: into the drawer
 			s.CashIn += p(l.Amount, 2)
 		}
 	}
@@ -788,13 +819,13 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return v, Shift{}, err
 		}
-		if v.Status == "open" && (v.Trip == nil || v.Trip.KmEnd == nil) {
+		if v.editable() && (v.Trip == nil || v.Trip.KmEnd == nil) {
 			v.Check.Problems = append(v.Check.Problems, "Give the trip's driver and the bowser vehicle's km at the start and end.")
 		}
 	}
 	// Testing above the branch's limit, and a meter replaced or reset, hide litres from the sale
 	// unless someone other than who entered them approves them.
-	if v.Status == "open" {
+	if v.editable() {
 		rows, err := tx.Query(q.ctx, `SELECT n.code, trim_scale(r.testing)::text, trim_scale(p.testing_limit)::text,
 			       r.testing > COALESCE(p.testing_limit, 5) AND r.testing_ok_by IS NULL, r.change_new IS NOT NULL AND r.change_ok_by IS NULL
 			  FROM pump_readings r JOIN pump_nozzles n ON n.id = r.nozzle_id LEFT JOIN pump_branches p ON p.branch_id = $2
@@ -824,7 +855,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		rows.Close()
 	}
 	// A counter sale below the item's price stands once someone other than who entered it approves it.
-	if v.Status == "open" {
+	if v.editable() {
 		rows, err := tx.Query(q.ctx, `SELECT i.name, c.rate::text, c.list_rate::text FROM pump_counter_sales c JOIN items i ON i.id = c.item_id
 			WHERE c.shift_id = $1 AND c.list_rate IS NOT NULL AND c.approved_by IS NULL ORDER BY i.name`, id)
 		if err != nil {
@@ -845,24 +876,26 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	} else if v.Handovers, err = scanHandovers(rows); err != nil {
 		return v, Shift{}, err
 	}
-	// Apna Card Reconcile: the own-card fuel is accounted for, part by part.
-	if v.Status == "open" {
-		var own, rec int64
+	// Apna Card Reconcile: each own draw is accounted for, part by part, before the shift closes. A
+	// customer's card typed on the shift waits for a check in Fleet cards (listed, not blocking).
+	if v.editable() {
 		for _, l := range v.FleetLines {
-			switch l.Kind {
-			case "own":
-				own += p(l.Amount, 2)
-			case "reconcile":
-				rec += p(l.Amount, 2)
+			if l.Kind == "own" && l.Remaining != nil && *l.Remaining != "0.00" {
+				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own card %s drew ₹%s; Apna Card Reconcile accounts for ₹%s, so ₹%s is still to account for (cash, PhonePe, card, a credit customer or staff).",
+					deref(l.CardNo), l.Amount, deref(l.Linked), *l.Remaining))
 			}
 		}
-		if own != rec {
-			v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own cards drew ₹%s but Apna Card Reconcile accounts for ₹%s: say how all of it went (cash, PhonePe, card or credit).", tax.Money(own), tax.Money(rec)))
+	}
+	// Declared totals meet the calculated ones; on a day with Day Start the shift names its supervisor.
+	if p := fillDeclared(&v); v.editable() {
+		v.Check.Problems = append(v.Check.Problems, p...)
+		if v.Header.DayStart != nil && v.Header.SupervisorID == nil {
+			v.Check.Problems = append(v.Check.Problems, "Choose the shift supervisor in Shift Details.")
 		}
 	}
 	// The drawer's counted cash is what the shift manager took from the salesmen, counted on each
 	// handover.
-	if v.Status == "open" && v.CountedCash != nil {
+	if v.editable() && v.CountedCash != nil {
 		if c, err := tax.ParseFixed(*v.CountedCash, 2); err == nil && c > 0 {
 			var taken int64
 			if err := tx.QueryRow(q.ctx, `SELECT (COALESCE(sum(counted), 0) * 100)::bigint FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'salesman'`, id).Scan(&taken); err != nil {
@@ -875,7 +908,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	// A salesman's shortage goes to their account to recover: it stands once someone other than who
 	// entered it approves it.
-	if v.Status == "open" {
+	if v.editable() {
 		rows, err := tx.Query(q.ctx, `SELECT e.name, l.amount::text FROM pump_cash_lines l JOIN employees e ON e.id = l.employee_id
 			WHERE l.shift_id = $1 AND l.kind = 'shortage' AND l.approved_by IS NULL ORDER BY 1`, id)
 		if err != nil {
@@ -893,7 +926,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	// A variance is a write-off of litres: it stands only once someone other than who entered it
 	// approves it, and the check names one beyond the product's allowed loss.
-	if v.Status == "open" {
+	if v.editable() {
 		for _, x := range v.Resolutions {
 			if x.Kind == "variance" && x.ApprovedBy == nil {
 				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("The variance of %s L of %s waits for approval by someone other than who entered it.", x.Litres, names[x.ItemID]))
@@ -901,7 +934,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		}
 	}
 	// A nozzle whose latest 5-litre measure check failed sells nothing until a later check passes.
-	if v.Status == "open" {
+	if v.editable() {
 		for _, rd := range v.Readings {
 			if rd.Closing == nil || *rd.Closing == rd.Opening {
 				continue
@@ -929,7 +962,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		}
 	}
 	// A billing hold stops the bills an open shift would post when it closes.
-	if v.Status == "open" && (len(v.Slips) > 0 || hasSummary(v.Resolutions)) {
+	if v.editable() && (len(v.Slips) > 0 || hasSummary(v.Resolutions)) {
 		var items []uuid.UUID
 		for _, sl := range v.Slips {
 			items = append(items, sl.ItemID)
@@ -1051,11 +1084,15 @@ type shiftInput struct {
 	// Credit slips: litres a credit customer's vehicle took, at the pump rate in effect.
 	Slips []struct {
 		SlipNo     string  `json:"slipNo"`
+		Category   string  `json:"category"` // customer (default), manager, supervisor, dsm, driver or employee
 		CustomerID string  `json:"customerId"`
+		EmployeeID string  `json:"employeeId"` // the staff member a non-customer category names
 		Vehicle    string  `json:"vehicle"`
 		ItemID     string  `json:"itemId"`
+		RateType   string  `json:"rateType"` // day, up, down, manual; empty or pump/customer: the pump rate less the customer's discount
 		Litres     tax.Dec `json:"litres"`
-		Rate       tax.Dec `json:"rate"`   // needed only when the rate changed during the shift
+		Amount     tax.Dec `json:"amount"` // with the new rate types, the amount may be given in place of the litres
+		Rate       tax.Dec `json:"rate"`   // needed only when the rate changed during the shift, or a manual rate
 		Site       string  `json:"site"`   // where a bowser delivered; needed at a Fuel On Call Delivery branch
 		Charge     tax.Dec `json:"charge"` // a delivery charge, tax included; empty takes the branch's rate a litre
 		// Where the bowser delivered, as the driver's phone placed it, and when.
@@ -1115,10 +1152,17 @@ type shiftInput struct {
 		AccountID  string  `json:"accountId"`
 		SupplierID string  `json:"supplierId"` // a party payment's party
 		Mode       string  `json:"mode"`       // a collection's or party payment's mode; cash when none
+		// Correction Mode rework: the person category and its particular (Credit Receipt, DSM Shortage,
+		// Payment Made), the transaction mode, and an expense particular (Shift Expenses).
+		Category  string `json:"category"`
+		PartyID   string `json:"partyId"`
+		MopID     string `json:"mopId"`
+		ExpenseID string `json:"expenseId"`
 	} `json:"cashLines"`
 	// Rounding off and invoice differences: kind, a signed amount and the income or expense account.
 	Adjustments []struct {
 		Kind      string  `json:"kind"`
+		MopID     string  `json:"mopId"` // an adjustment transaction mode (Rounding Off, Meter Variance...); its account is used
 		Amount    tax.Dec `json:"amount"`
 		AccountID string  `json:"accountId"`
 		Note      string  `json:"note"`
@@ -1149,12 +1193,17 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if v.Status != "open" {
+		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
 		}
 		if in.Version != v.Version {
 			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
 		}
+		shiftDay, err := time.Parse(tax.DateLayout, v.Header.Day)
+		if err != nil {
+			shiftDay = tax.Today()
+		}
+		checks := fleetChecks{manual: q.branchAllowed(ResShift, authz.Approve, v.BranchID), day: shiftDay}
 		f := fieldErrors{}
 		items := map[uuid.UUID]bool{}
 		for _, rd := range v.Readings {
@@ -1510,59 +1559,92 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				}
 				order = &oid
 			}
+			cat := strings.TrimSpace(sl.Category)
+			if cat == "" {
+				cat = "customer"
+			}
 			item, err1 := uuid.Parse(sl.ItemID)
-			cust, err2 := uuid.Parse(sl.CustomerID)
-			l := qty(sl.Litres, f, key)
 			no, vehicle, site := strings.TrimSpace(sl.SlipNo), strings.ToUpper(strings.TrimSpace(sl.Vehicle)), strings.TrimSpace(sl.Site)
 			if (v.Delivery && site == "") || len([]rune(site)) > 120 {
 				f[key] = "Give the site the bowser delivered to, up to 120 characters."
 				continue
 			}
-			if err1 != nil || err2 != nil || !items[item] || l <= 0 || no == "" || vehicle == "" || len(no) > 30 || len(vehicle) > 20 {
-				f[key] = "Give the slip number, the customer, the vehicle number, a product of this shift and its litres."
+			if err1 != nil || !items[item] || no == "" || vehicle == "" || len([]rune(no)) > 50 || len([]rune(vehicle)) > 15 {
+				f[key] = "Give the challan number (up to 50), the vehicle number (up to 15) and a product of this shift."
 				continue
 			}
-			var active bool
-			if err := tx.QueryRow(q.ctx, `SELECT is_active FROM customers WHERE id = $1 AND company_id = $2`, cust, q.company).Scan(&active); err != nil || !active {
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				f[key] = "Choose an active customer of this company."
-				continue
-			}
-			if msg, err := vehicleAllowed(q, tx, cust, vehicle); err != nil {
-				return err
-			} else if msg != "" {
-				f[key] = msg
-				continue
-			}
-			// A customer's agreed discount a litre comes off the pump rate. A slip saved again gives back
-			// its discounted rate: the pump rate it came from is that plus the discount.
-			var disc int64
-			if err := tx.QueryRow(q.ctx, `SELECT (discount * 100)::bigint FROM pump_customer_discounts WHERE customer_id = $1 AND item_id = $2`, cust, item).Scan(&disc); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			given := sl.Rate
-			if g := strings.TrimSpace(string(given)); g != "" && disc > 0 {
-				if gv, err := tax.ParseFixed(g, 2); err == nil {
-					if _, ok := matchRate(v.rates[item], gv+disc); ok {
-						given = tax.Dec(tax.Money(gv + disc))
-					}
+			var cust, emp *uuid.UUID
+			pid := sl.CustomerID
+			if cat != "customer" {
+				pid = sl.EmployeeID
+				if order != nil {
+					f[key] = "A delivery for a booked order goes to that order's customer."
+					continue
 				}
 			}
-			r, msg := pickRate(v.rates[item], given)
+			who, msg, err := pickPerson(q, tx, v.BranchID, cat, pid, shiftDay, "", "customer", "manager", "supervisor", "dsm", "driver", "employee")
+			if err != nil {
+				return err
+			}
 			if msg != "" {
 				f[key] = msg
 				continue
 			}
-			if disc >= r {
-				f[key] = "The customer's discount is not below the pump rate."
-				continue
+			cust, emp = who.customer, who.employee
+			if cust != nil {
+				if msg, err := vehicleAllowed(q, tx, *cust, vehicle); err != nil {
+					return err
+				} else if msg != "" {
+					f[key] = msg
+					continue
+				}
 			}
-			r -= disc
-			rateType := "pump"
-			if disc > 0 {
-				rateType = "customer"
+			var l, r int64
+			rateType := strings.TrimSpace(sl.RateType)
+			if rateType == "" || rateType == "pump" || rateType == "customer" {
+				l = qty(sl.Litres, f, key)
+				if l <= 0 {
+					f[key] = "Give the litres."
+					continue
+				}
+				// A customer's agreed discount a litre comes off the pump rate. A slip saved again gives back
+				// its discounted rate: the pump rate it came from is that plus the discount.
+				var disc int64
+				if cust != nil {
+					if err := tx.QueryRow(q.ctx, `SELECT (discount * 100)::bigint FROM pump_customer_discounts WHERE customer_id = $1 AND item_id = $2`, *cust, item).Scan(&disc); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+				}
+				given := sl.Rate
+				if g := strings.TrimSpace(string(given)); g != "" && disc > 0 {
+					if gv, err := tax.ParseFixed(g, 2); err == nil {
+						if _, ok := matchRate(v.rates[item], gv+disc); ok {
+							given = tax.Dec(tax.Money(gv + disc))
+						}
+					}
+				}
+				var msg string
+				r, msg = pickRate(v.rates[item], given)
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
+				if disc >= r {
+					f[key] = "The customer's discount is not below the pump rate."
+					continue
+				}
+				r -= disc
+				rateType = "pump"
+				if disc > 0 {
+					rateType = "customer"
+				}
+			} else {
+				ls, rt, _, msg := fuelCalc(v.rates[item], fuelLine{RateType: rateType, Rate: sl.Rate, Litres: sl.Litres, Amount: sl.Amount}, checks.manual)
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
+				l, r = ls, rt
 			}
 			// A delivery charge (tax included): the one given, or the branch's rate a litre.
 			var charge int64
@@ -1615,10 +1697,10 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec(q.ctx, `SAVEPOINT pump_slip`); err != nil {
 				return err
 			}
-			_, err := tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id,
-				latitude, longitude, pinned_at, salesman, machine, received_by, rate_type)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13, $14::numeric, $15::numeric, $16, $17, NULLIF($18, ''), NULLIF($19, ''), $20)`,
-				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order, lat, lng, pinned, slipSM, machine, receivedBy, rateType)
+			_, err = tx.Exec(q.ctx, `INSERT INTO pump_credit_slips (company_id, shift_id, branch_id, slip_no, customer_id, vehicle, site, item_id, litres, rate, amount, charge, order_id,
+				latitude, longitude, pinned_at, salesman, machine, received_by, rate_type, category, employee_id)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9::numeric / 1000, $10::numeric / 100, $11::numeric / 100, $12::numeric / 100, $13, $14::numeric, $15::numeric, $16, $17, NULLIF($18, ''), NULLIF($19, ''), $20, $21, $22)`,
+				q.company, id, v.BranchID, no, cust, vehicle, site, item, l, r, amount, charge, order, lat, lng, pinned, slipSM, machine, receivedBy, rateType, cat, emp)
 			var pg *pgconn.PgError
 			if errors.As(err, &pg) && pg.Code == "23505" {
 				if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT pump_slip`); err != nil {
@@ -1755,6 +1837,20 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					f[key] = "Choose an active MOP of this branch."
 					continue
 				}
+				if kind == "allocation" {
+					f[key] = "This transaction mode is filled from its own screen (credit sales, fleet sales, shortages, expenses or Cash Loading), not typed in Sales By MOP."
+					continue
+				}
+				if kind == "adjustment" {
+					in.Adjustments = append(in.Adjustments, struct {
+						Kind      string  `json:"kind"`
+						MopID     string  `json:"mopId"`
+						Amount    tax.Dec `json:"amount"`
+						AccountID string  `json:"accountId"`
+						Note      string  `json:"note"`
+					}{Kind: "mop", MopID: m.String(), Amount: t.Amount, Note: t.Reference})
+					continue
+				}
 				mop, t.Mode = &m, kind
 			}
 			// Credit goes on a credit slip to the customer who owes it, never as an unnamed tender.
@@ -1776,6 +1872,10 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		var roundLimit int64 = 1000
+		if err := tx.QueryRow(q.ctx, `SELECT (rounding_limit * 100)::bigint FROM pump_branches WHERE branch_id = $1`, v.BranchID).Scan(&roundLimit); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		for i, a := range in.Adjustments {
 			key := fmt.Sprintf("adjustments.%d", i)
 			raw := strings.TrimSpace(string(a.Amount))
@@ -1787,12 +1887,29 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(raw, "-") {
 				n = -n
 			}
-			if a.Kind != "rounding" && a.Kind != "difference" {
-				f[key] = "Choose rounding off or invoice difference."
+			var mop *uuid.UUID
+			if s := strings.TrimSpace(a.MopID); s != "" {
+				a.Kind = "mop"
+				m, err := uuid.Parse(s)
+				var acc *uuid.UUID
+				if err == nil {
+					err = tx.QueryRow(q.ctx, `SELECT account_id FROM pump_mops WHERE id = $1 AND branch_id = $2 AND active AND kind = 'adjustment'`, m, v.BranchID).Scan(&acc)
+				}
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.HasPrefix(err.Error(), "invalid UUID") {
+					return err
+				}
+				if err != nil || acc == nil {
+					f[key] = "Choose an active adjustment mode of this branch that names its account."
+					continue
+				}
+				mop, a.AccountID = &m, acc.String()
+			}
+			if a.Kind != "rounding" && a.Kind != "difference" && a.Kind != "mop" {
+				f[key] = "Choose rounding off, invoice difference or an adjustment mode."
 				continue
 			}
-			if a.Kind == "rounding" && (n > 1000 || n < -1000) {
-				f[key] = "Rounding off is up to ₹10; put a larger amount as the invoice difference."
+			if a.Kind == "rounding" && (n > roundLimit || n < -roundLimit) {
+				f[key] = fmt.Sprintf("Rounding off is up to ₹%s at this branch; put a larger amount as the invoice difference.", tax.Money(roundLimit))
 				continue
 			}
 			acc, err := uuid.Parse(a.AccountID)
@@ -1807,19 +1924,28 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 				f[key] = "Choose an active income or expense account: the difference goes to profit and loss."
 				continue
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_adjustments (company_id, shift_id, kind, amount, account_id, note) VALUES ($1, $2, $3, $4::numeric / 100, $5, NULLIF($6, ''))`,
-				q.company, id, a.Kind, n, acc, strings.TrimSpace(a.Note)); err != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_adjustments (company_id, shift_id, kind, amount, account_id, note, mop_id) VALUES ($1, $2, $3, $4::numeric / 100, $5, NULLIF($6, ''), $7)`,
+				q.company, id, a.Kind, n, acc, strings.TrimSpace(a.Note), mop); err != nil {
 				return err
 			}
 		}
-		if err := saveFleetLines(q, tx, id, v.BranchID, v.rates, in.FleetLines, f); err != nil {
+		if err := saveFleetLines(q, tx, id, v.BranchID, v.rates, in.FleetLines, f, checks); err != nil {
 			return err
 		}
 		for i, c := range in.CashLines {
 			key := fmt.Sprintf("cashLines.%d", i)
 			a := money(c.Amount, f, key)
 			note := strings.TrimSpace(c.Note)
-			if note == "" || a <= 0 {
+			if a <= 0 {
+				f[key] = "Give the amount."
+				continue
+			}
+			if len([]rune(note)) > 250 {
+				f[key] = "Keep the remarks to 250 characters."
+				continue
+			}
+			legacy := c.Kind == "employee_payment" || c.Kind == "return" || c.Kind == "transfer_out" || c.Kind == "excess"
+			if note == "" && legacy {
 				f[key] = "Give the amount and what it was for."
 				continue
 			}
@@ -1827,27 +1953,80 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 			if mode == "" {
 				mode = "cash"
 			}
+			var mop *uuid.UUID
+			if s := strings.TrimSpace(c.MopID); s != "" && (c.Kind == "collection" || c.Kind == "party_payment") {
+				use := map[string]string{"collection": "receipt", "party_payment": "payment"}[c.Kind]
+				p, msg, err := pickPerson(q, tx, v.BranchID, "mode", s, shiftDay, use, "mode")
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = "Choose a transaction mode that may " + map[string]string{"receipt": "take a receipt.", "payment": "make a payment."}[use]
+					continue
+				}
+				mop = p.mop
+				switch p.mopKind {
+				case "cash", "upi", "card":
+					mode = p.mopKind
+				default:
+					mode = "transfer"
+				}
+			}
 			if mode != "cash" && mode != "upi" && mode != "card" && mode != "cheque" && mode != "transfer" || mode != "cash" && c.Kind != "collection" && c.Kind != "party_payment" {
 				f[key] = "Only a credit receipt or a party payment can be by UPI, card, cheque or transfer."
 				continue
 			}
-			var supplier *uuid.UUID
+			var supplier, expense *uuid.UUID
 			var ref cashRef
-			if c.Kind == "party_payment" {
-				sid, err := uuid.Parse(c.SupplierID)
-				var active bool
+			var category *string
+			cat := strings.TrimSpace(c.Category)
+			switch {
+			case c.Kind == "party_payment" || c.Kind == "collection" && cat != "" || c.Kind == "shortage" && cat != "":
+				allowed := map[string][]string{
+					"party_payment": {"customer", "supplier", "manager", "supervisor", "dsm", "driver", "employee"},
+					"collection":    {"customer", "manager", "supervisor", "dsm", "driver", "employee"},
+					"shortage":      {"manager", "supervisor", "dsm", "driver", "employee"},
+				}[c.Kind]
+				pid := c.PartyID
+				if cat == "" { // a party payment saved before the rework names a supplier
+					cat, pid = "supplier", c.SupplierID
+				}
+				p, msg, err := pickPerson(q, tx, v.BranchID, cat, pid, shiftDay, "", allowed...)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					f[key] = msg
+					continue
+				}
+				supplier, ref.customer, ref.employee, category = p.supplier, p.customer, p.employee, &cat
+				if note == "" {
+					note = p.name
+				}
+			case c.Kind == "expense" && strings.TrimSpace(c.ExpenseID) != "":
+				eid, err := uuid.Parse(c.ExpenseID)
+				var acc uuid.UUID
+				var name string
 				if err == nil {
-					err = tx.QueryRow(q.ctx, `SELECT is_active FROM suppliers WHERE id = $1 AND company_id = $2`, sid, q.company).Scan(&active)
+					err = tx.QueryRow(q.ctx, `SELECT x.account_id, x.head || ': ' || x.particular FROM pump_expense_items x JOIN accounts a ON a.id = x.account_id
+						WHERE x.id = $1 AND x.company_id = $2 AND x.active AND a.is_active AND a.nature = 'expense'`, eid, q.company).Scan(&acc, &name)
 				}
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) && !strings.HasPrefix(err.Error(), "invalid UUID") {
 					return err
 				}
-				if err != nil || !active {
-					f[key] = "Choose an active party (supplier) of this company."
+				if err != nil {
+					f[key] = "Choose an active expense particular whose account is an active expense account (Petroleum masters, Expense heads)."
 					continue
 				}
-				supplier = &sid
-			} else {
+				expense, ref.account = &eid, &acc
+				if note == "" {
+					note = name
+				}
+			default:
+				if note == "" && c.Kind == "expense" {
+					f[key] = "Choose the expense head and particular, or give the account and what it was for."
+					continue
+				}
 				var msg string
 				var err error
 				ref, msg, err = cashLineRef(q, tx, v.BranchID, day, c.Kind, c.CustomerID, c.EmployeeID, c.AccountID)
@@ -1858,6 +2037,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					f[key] = msg
 					continue
 				}
+				if note == "" {
+					note = map[string]string{"collection": "Credit receipt", "shortage": "DSM shortage"}[c.Kind]
+				}
 			}
 			prop, appr := &q.p.UserID, (*uuid.UUID)(nil)
 			if c.Kind == "shortage" && ref.employee != nil {
@@ -1865,8 +2047,10 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 					prop, appr = m.proposed, m.approved
 				}
 			}
-			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id, proposed_by, approved_by, mode, supplier_id)
-				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8, $9, $10, $11, $12)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account, prop, appr, mode, supplier); err != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_lines (company_id, shift_id, kind, amount, note, customer_id, employee_id, account_id, proposed_by, approved_by, mode, supplier_id,
+				category, mop_id, expense_id)
+				VALUES ($1, $2, $3, $4::numeric / 100, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`, q.company, id, c.Kind, a, note, ref.customer, ref.employee, ref.account, prop, appr, mode, supplier,
+				category, mop, expense); err != nil {
 				return err
 			}
 		}
@@ -1922,7 +2106,7 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if v.Status != "open" {
+		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
 		}
 		if len(v.Check.Problems) > 0 {
@@ -1960,7 +2144,12 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
-		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers, "receipts": receipts})
+		if v.Status == "correction" {
+			if err := closeCorrection(q, tx, id, v.Round); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "shift_closed", "pump_shift", id.String(), map[string]any{"summarySales": v.Check.SummarySales, "expectedCash": v.Check.ExpectedCash, "invoices": numbers, "receipts": receipts, "round": v.Round})
 		out, _, err = loadShift(q, tx, id, false)
 		return err
 	})
@@ -2312,3 +2501,6 @@ func tankBookAt(q *req, tx pgx.Tx, tank uuid.UUID, at time.Time) (*int64, error)
 	b := measured + f.net()
 	return &b, nil
 }
+
+// editable is true while the shift may be changed: open, or reopened for correction.
+func (v shiftView) editable() bool { return v.Status == "open" || v.Status == "correction" }

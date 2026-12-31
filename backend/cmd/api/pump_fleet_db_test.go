@@ -53,7 +53,7 @@ func TestPumpFleetCards(t *testing.T) {
 	if st, b := w.call("PUT", base+"/fleet-cards?branch="+br, map[string]any{"ownCardAccountId": accountID("sales_goods"), "cards": []map[string]any{}}); st != 422 || !strings.Contains(string(b), "asset account") {
 		t.Fatalf("own card account not an asset: %d %s", st, b)
 	}
-	if st, b := w.call("PUT", base+"/fleet-cards?branch="+br, map[string]any{"cards": []map[string]any{{"cardNo": "12", "cardName": "X"}}}); st != 422 || !strings.Contains(string(b), "4 to 30") {
+	if st, b := w.call("PUT", base+"/fleet-cards?branch="+br, map[string]any{"cards": []map[string]any{{"cardNo": "12", "cardName": "X"}}}); st != 422 || !strings.Contains(string(b), "4 to 20") {
 		t.Fatalf("short card number: %d %s", st, b)
 	}
 	w.must(204, "PUT", base+"/fleet-cards?branch="+br, map[string]any{"ownCardAccountId": ownAcc, "cards": []map[string]any{
@@ -85,9 +85,17 @@ func TestPumpFleetCards(t *testing.T) {
 		}
 	}
 	load()
+	// Transaction modes for Apna Card Reconcile and Net Loading.
+	w.must(204, "PUT", base+"/mops?branch="+br, map[string]any{"mops": []map[string]any{{"name": "Cash", "kind": "cash"}, {"name": "Reliance fleet", "kind": "fleet"}}})
+	var mops struct{ Mops []struct{ ID, Name string } }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/mops?branch="+br, nil), &mops); err != nil || len(mops.Mops) != 2 {
+		t.Fatalf("mops: %v %+v", err, mops)
+	}
+	cashMop, fleetMop := mops.Mops[0].ID, mops.Mops[1].ID
 	// 100 L at ₹90 = ₹9,000: 20 L (₹1,800) a fleet customer's card; 30 L (₹2,700) drawn on an own card and
-	// sold for ₹1,000 cash and ₹1,700 credit; the rest ₹7,200 by cash. A customer brings ₹5,000 cash to top
-	// up their card (Cash Loading).
+	// given out for ₹1,000 cash and ₹1,700 credit (Apna Card Reconcile); the rest ₹4,500 by cash. A customer
+	// brings ₹5,000 cash to top up their card (Cash Loading). The oil company records the fleet sale less
+	// 0.10% TDS (Net Loading).
 	fleet := map[string]any{"kind": "fleet", "cardId": cust, "vehicle": "jh01ab1234", "itemId": hsd, "litres": "20", "challanNo": "fc-1"}
 	ownLine := map[string]any{"kind": "own", "cardId": own, "vehicle": "", "itemId": hsd, "litres": "30", "challanNo": "OC-1"}
 	body := map[string]any{
@@ -95,9 +103,9 @@ func TestPumpFleetCards(t *testing.T) {
 		"readings":    []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman A"}},
 		"allocations": []map[string]any{{"tankId": tank, "litres": "100"}},
 		"resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in and fleet sales"}},
-		"tenders":     []map[string]any{{"mode": "cash", "amount": "7200"}},
+		"tenders":     []map[string]any{{"mode": "cash", "amount": "4500"}},
 		"fleetLines":  []map[string]any{{"kind": "fleet", "cardId": own, "vehicle": "X1", "itemId": hsd, "litres": "20"}},
-		"countedCash": "11700",
+		"countedCash": "10000",
 	}
 	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "own card") {
 		t.Fatalf("own card as a fleet customer's: %d %s", st, b)
@@ -106,16 +114,36 @@ func TestPumpFleetCards(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "given twice") {
 		t.Fatalf("challan twice: %d %s", st, b)
 	}
-	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"},
-		{"kind": "reconcile", "particular": "Cash", "amount": "1000", "mode": "cash"}}
+	// An own card typed on the shift must already be an own card in the master.
+	body["fleetLines"] = []map[string]any{{"kind": "own", "cardNo": "OWN9999", "cardName": "Unknown", "itemId": hsd, "litres": "30"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "not among the branch's own cards") {
+		t.Fatalf("unknown own card: %d %s", st, b)
+	}
+	// A customer's card typed with another name than the master's.
+	body["fleetLines"] = []map[string]any{{"kind": "fleet", "cardNo": "fc10001", "cardName": "Someone else", "vehicle": "X3", "itemId": hsd, "litres": "20"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "is in Fleet cards as") {
+		t.Fatalf("card name differs from the master: %d %s", st, b)
+	}
+	// Over-reconcile, and a reconcile line without its draw.
+	recCash := map[string]any{"kind": "reconcile", "source": 1, "category": "mode", "partyId": cashMop, "itemId": hsd, "rateType": "day", "amount": "1000"}
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "reconcile", "source": 1, "category": "customer", "partyId": w.cust, "itemId": hsd, "litres": "31"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "cannot account for more") {
+		t.Fatalf("over-reconcile: %d %s", st, b)
+	}
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "reconcile", "source": 0, "category": "customer", "partyId": w.cust, "itemId": hsd, "litres": "1"}}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "Own Party draw") {
+		t.Fatalf("reconcile linked to a fleet sale: %d %s", st, b)
+	}
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"}, recCash}
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
 	load()
-	if len(v.FleetLines) != 4 || !strings.Contains(strings.Join(v.Check.Problems, " "), "Apna Card Reconcile accounts for ₹1000.00") {
+	if len(v.FleetLines) != 4 || !strings.Contains(strings.Join(v.Check.Problems, " "), "Apna Card Reconcile accounts for ₹1000.00, so ₹1700.00 is still to account for") {
 		t.Fatalf("own card not reconciled: %+v", v)
 	}
 	body["version"] = v.Version
-	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"},
-		{"kind": "reconcile", "particular": "Cash", "amount": "1000", "mode": "cash"}, {"kind": "reconcile", "particular": "Synthetic credit customer", "amount": "1700", "mode": "credit"}}
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"}, recCash,
+		{"kind": "reconcile", "source": 1, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "day", "amount": "1700"},
+		{"kind": "netload", "source": 0, "amount": "1798.20", "mopId": fleetMop, "remarks": "Less 0.10% TDS"}}
 	// Credit Receipt by PhonePe (not in the drawer) and Payment Made to a party in cash (out of it).
 	supplier := w.field(w.must(201, "POST", w.base+"/purchase/suppliers", map[string]any{"code": "SUP1", "name": "Synthetic oil supplier", "stateCode": "27",
 		"address": map[string]string{"line1": "Depot road", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 0}), "id")
@@ -139,10 +167,10 @@ func TestPumpFleetCards(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh+"/reconciliation", nil), &rc); err != nil || rc.NozzleSale != "9000.00" || rc.CashLoading != "5000.00" ||
 		rc.DuesReceipt != "300.00" || rc.CollectionTotal != "14300.00" || rc.PaymentMade != "500.00" || rc.GrandTotal != "13800.00" || len(rc.Overview) != 10 ||
-		rc.Overview[2].Title != "Fleet Sale Customer" || rc.Overview[2].Total != "1800.00" || rc.Overview[4].Total != "2700.00" || rc.Overview[9].Total != "1800.00" {
+		rc.Overview[2].Title != "Fleet Sale Customer" || rc.Overview[2].Total != "1800.00" || rc.Overview[4].Total != "2700.00" || rc.Overview[9].Total != "1798.20" {
 		t.Fatalf("shift reconciliation: %v %+v", err, rc)
 	}
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "11700", "counted": "11700"})
+	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "10000", "counted": "10000"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_fleet_lines l ON l.payment_id = p.id WHERE p.account_id = '` + clearing + `' AND p.amount = 1800`); n != 1 {
 		t.Fatal("the fleet customer's fuel did not post into fleet card clearing")
@@ -153,6 +181,16 @@ func TestPumpFleetCards(t *testing.T) {
 	}
 	if jl(clearing, "2700", "0") != 1 || jl(ownAcc, "0", "2700") != 1 || jl(cashAcc, "5000", "0") != 1 || jl(clearing, "0", "5000") != 1 {
 		t.Fatal("own card draw and Cash Loading journal lines")
+	}
+	// Apna Card Reconcile settles the summary party's sale: ₹1,000 into cash, ₹1,700 on the credit customer.
+	if jl(cashAcc, "1000", "0") != 1 || w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.source = 'pump.shift' AND j.source_id = '`+sh+`'
+		AND l.party_type = 'customer' AND l.party_id = '`+w.cust+`' AND l.debit = 1700`) != 1 || w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
+		WHERE j.source = 'pump.shift' AND j.source_id = '`+sh+`' AND l.party_type = 'customer' AND l.party_id = '`+cash+`' AND l.credit IN (1000, 1700)`) != 2 {
+		t.Fatal("Apna Card Reconcile journal lines")
+	}
+	// Net Loading posts nothing of its own: the fleet sale's receipt is the only posting of that fuel.
+	if n := w.count(`SELECT count(*) FROM pump_fleet_lines WHERE kind = 'netload' AND payment_id IS NULL AND source_id IS NOT NULL`); n != 1 {
+		t.Fatal("net loading line")
 	}
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_cash_lines l ON l.payment_id = p.id WHERE l.kind = 'collection' AND p.mode = 'upi' AND p.amount = 300`); n != 1 {
 		t.Fatal("credit receipt by PhonePe")

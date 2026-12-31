@@ -91,6 +91,50 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
 			return err
 		}
+		tb, err := takeBack(q, tx, id, "Fuel station shift taken back: "+reason, reason, today, false)
+		if err != nil {
+			return err
+		}
+		out.Receipts, out.Invoices, out.Journals = tb.Receipts, tb.Invoices, tb.Journals
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'reversed', reversed_by = $2, reversed_at = now(), reverse_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
+			return err
+		}
+		// Delivery orders count what the shifts still standing delivered.
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres = 0 THEN 'booked' WHEN d.litres + o.cancelled_litres >= o.litres THEN 'delivered' ELSE 'part_delivered' END
+			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status = 'closed'), 0) AS litres
+			        FROM pump_orders x WHERE x.id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1 AND order_id IS NOT NULL)) d
+			WHERE o.id = d.id AND o.status IN ('part_delivered', 'delivered')`, id); err != nil {
+			return err
+		}
+		q.audit(tx, "shift_reversed", "pump_shift", id.String(), map[string]any{"shiftNo": s.no, "reason": reason, "receipts": out.Receipts, "invoices": out.Invoices, "journals": out.Journals})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// takenBack is what taking back a shift's postings cancelled and reversed.
+type takenBack struct {
+	Receipts []string `json:"receipts"`
+	Invoices []string `json:"invoices"`
+	Journals int      `json:"journals"`
+}
+
+// takeBack cancels everything a closed shift's close posted, on the given date: its receipts, its
+// invoices (their stock comes back) and its journals (the shift's journal of the current correction
+// round, and approved cash differences). With unlink, the shift's lines forget their vouchers, so the
+// shift can be corrected and posted again under the next round's keys; without it (a shift taken back
+// whole) the links stay as the record.
+func takeBack(q *req, tx pgx.Tx, id uuid.UUID, why, reason string, today time.Time, unlink bool) (takenBack, error) {
+	out := takenBack{Receipts: []string{}, Invoices: []string{}}
+	err := func() error {
+		round, err := shiftRound(q, tx, id)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL
 			UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 AND payment_id IS NOT NULL
 			UNION SELECT payment_id FROM pump_fleet_lines WHERE shift_id = $1 AND payment_id IS NOT NULL`, id)
@@ -102,7 +146,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, p := range pays {
-			no, err := commonCancelReceipt(q, tx, p, "Fuel station shift taken back: "+reason, today)
+			no, err := commonCancelReceipt(q, tx, p, why, today)
 			if err != nil {
 				return err
 			}
@@ -119,7 +163,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		for _, inv := range invs {
-			no, err := commonCancelInvoice(q, tx, inv, "Fuel station shift taken back: "+reason, today)
+			no, err := commonCancelInvoice(q, tx, inv, why, today)
 			if err != nil {
 				return err
 			}
@@ -128,7 +172,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		for _, src := range []struct {
 			source string
 			id     uuid.UUID
-		}{{SourcePumpShift, id}} {
+		}{{SourcePumpShift, shiftJournalID(id, round)}} {
 			if posted, err := ledger.Posted(q.ctx, tx, src.source, src.id); err != nil {
 				return err
 			} else if posted {
@@ -156,24 +200,20 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 				out.Journals++
 			}
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'reversed', reversed_by = $2, reversed_at = now(), reverse_reason = $3 WHERE id = $1`, id, q.p.UserID, reason); err != nil {
-			return err
+		if unlink {
+			for _, sql := range []string{
+				`UPDATE pump_tenders SET payment_id = NULL WHERE shift_id = $1`, `UPDATE pump_cash_lines SET payment_id = NULL WHERE shift_id = $1`,
+				`UPDATE pump_fleet_lines SET payment_id = NULL WHERE shift_id = $1`, `UPDATE pump_resolutions SET invoice_id = NULL WHERE shift_id = $1`,
+				`UPDATE pump_counter_sales SET invoice_id = NULL WHERE shift_id = $1`, `UPDATE pump_credit_slips SET invoice_id = NULL WHERE shift_id = $1`,
+			} {
+				if _, err := tx.Exec(q.ctx, sql, id); err != nil {
+					return err
+				}
+			}
 		}
-		// Delivery orders count what the shifts still standing delivered.
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres = 0 THEN 'booked' WHEN d.litres + o.cancelled_litres >= o.litres THEN 'delivered' ELSE 'part_delivered' END
-			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status = 'closed'), 0) AS litres
-			        FROM pump_orders x WHERE x.id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1 AND order_id IS NOT NULL)) d
-			WHERE o.id = d.id AND o.status IN ('part_delivered', 'delivered')`, id); err != nil {
-			return err
-		}
-		q.audit(tx, "shift_reversed", "pump_shift", id.String(), map[string]any{"shiftNo": s.no, "reason": reason, "receipts": out.Receipts, "invoices": out.Invoices, "journals": out.Journals})
 		return nil
-	})
-	if err != nil {
-		reply(w, r, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, out)
+	}()
+	return out, err
 }
 
 // ---------- Common adapter (Cursor contract C-REV-1) ----------

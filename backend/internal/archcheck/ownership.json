@@ -366,7 +366,11 @@
   "pump_mops": "inventory",
   "pump_adjustments": "inventory",
   "pump_fleet_cards": "inventory",
-  "pump_fleet_lines": "inventory"
+  "pump_fleet_lines": "inventory",
+  "pump_shift_corrections": "inventory",
+  "pump_shift_declared": "inventory",
+  "pump_staff_roles": "inventory",
+  "pump_expense_items": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

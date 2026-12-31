@@ -1,0 +1,215 @@
+package pump
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/ledger"
+	"spjerp/internal/tax"
+)
+
+// ---------- Correction Mode: reopen, correct, reclose (Rajan's prompt of 31 Dec 2026) ----------
+
+// A closed shift found wrong can be reopened for correction, with a reason, by someone who may
+// approve the day. Everything its close posted is cancelled on today's date through the same
+// machinery a take-back uses (receipts, invoices with their stock, the shift's journal), its lines
+// forget their vouchers, and it reads Correction: it is edited like an open shift and closes again
+// with the usual checks, posting under keys of the new round (roundKey, shiftJournalID), so nothing
+// is posted twice. Each round keeps its reason, who reopened and reclosed it and when, and the
+// shift's totals and vouchers before and after (pump_shift_corrections).
+//
+// Only the branch's latest standing shift is reopened, while its day is open and before the day
+// manager has taken its cash, so later shifts' meter openings and cash never depend on what changes.
+
+// shiftSnapshot is a shift's totals and posted vouchers, as kept on each correction round.
+func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
+	v, _, err := loadShift(q, tx, id, false)
+	if err != nil {
+		return nil, err
+	}
+	t := shiftTotals(v)
+	out := map[string]any{"status": v.Status, "nozzleSale": tax.Money(t.nozzle), "cashLoading": tax.Money(t.loading), "duesReceipt": tax.Money(t.dues),
+		"paymentMade": tax.Money(t.paid), "collectionTotal": tax.Money(t.nozzle + t.loading + t.dues), "grandTotal": tax.Money(t.nozzle + t.loading + t.dues - t.paid)}
+	rows, err := tx.Query(q.ctx, `
+		SELECT 'receipt', p.payment_no FROM payments p WHERE p.id IN (SELECT payment_id FROM pump_tenders WHERE shift_id = $1
+		  UNION SELECT payment_id FROM pump_cash_lines WHERE shift_id = $1 UNION SELECT payment_id FROM pump_fleet_lines WHERE shift_id = $1)
+		UNION ALL
+		SELECT 'invoice', i.invoice_no FROM sales_invoices i WHERE i.id IN (SELECT invoice_id FROM pump_resolutions WHERE shift_id = $1
+		  UNION SELECT invoice_id FROM pump_counter_sales WHERE shift_id = $1 UNION SELECT invoice_id FROM pump_credit_slips WHERE shift_id = $1)
+		UNION ALL
+		SELECT 'journal', j.entry_no FROM journal_entries j WHERE j.source = $2 AND j.source_id = $3 AND j.reversal_of IS NULL
+		ORDER BY 1, 2`, id, SourcePumpShift, shiftJournalID(id, v.Round))
+	if err != nil {
+		return nil, err
+	}
+	vouchers := map[string][]string{"receipt": {}, "invoice": {}, "journal": {}}
+	for rows.Next() {
+		var kind string
+		var no *string
+		if err := rows.Scan(&kind, &no); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		vouchers[kind] = append(vouchers[kind], deref(no))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out["receipts"], out["invoices"], out["journals"] = vouchers["receipt"], vouchers["invoice"], vouchers["journal"]
+	out["lines"] = map[string]int{"tenders": len(v.Tenders), "slips": len(v.Slips), "fleetLines": len(v.FleetLines), "cashLines": len(v.CashLines), "adjustments": len(v.Adjustments)}
+	return out, nil
+}
+
+// reopenShift answers POST /pump/shifts/{shiftID}/reopen with a reason: the shift is reopened for
+// correction.
+func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 250 {
+		reply(w, r, fieldErrors{"reason": "Say what is to be corrected, in 3 to 250 characters."})
+		return
+	}
+	q := begin(r)
+	var out shiftView
+	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		var s struct {
+			branch       uuid.UUID
+			no, round    int
+			status       string
+			dayOpen      bool
+			cashAccepted bool
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.shift_no, s.correction_round, s.status, d.status = 'open',
+			EXISTS (SELECT 1 FROM pump_cash_handovers h WHERE h.shift_id = s.id AND h.stage = 'day' AND h.accepted_at IS NOT NULL)
+			FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1 FOR UPDATE OF s`, id).
+			Scan(&s.branch, &s.no, &s.round, &s.status, &s.dayOpen, &s.cashAccepted); err != nil {
+			return err
+		}
+		if !q.branchAllowed(ResDay, authz.Approve, s.branch) {
+			return errNoAccess
+		}
+		switch {
+		case s.status == "correction":
+			return problem(http.StatusConflict, "in_correction", "This shift is already open for correction.")
+		case s.status == "reversed":
+			return problem(http.StatusConflict, "reversed", "This shift was taken back; its correcting shift is corrected instead.")
+		case s.status != "closed":
+			return problem(http.StatusConflict, "shift_open", "This shift is still open; correct it and save it.")
+		case !s.dayOpen:
+			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; a closed day's shifts are not reopened.")
+		case s.cashAccepted:
+			return problem(http.StatusConflict, "cash_taken", "The day manager has already taken this shift's cash; a correction would change cash already counted. Take the shift back instead.")
+		}
+		var later *int
+		if err := tx.QueryRow(q.ctx, `SELECT l.shift_no FROM pump_shifts l JOIN pump_shifts s ON s.id = $1
+			WHERE l.branch_id = s.branch_id AND l.id <> s.id AND l.status <> 'reversed' AND l.opened_at > s.opened_at ORDER BY l.opened_at DESC LIMIT 1`, id).Scan(&later); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if later != nil {
+			return problem(http.StatusConflict, "later_shift", fmt.Sprintf("Shift %d opened after this one; its meter openings and cash follow this shift, so this shift is not reopened.", *later))
+		}
+		today := tax.Today()
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, today); err != nil {
+			return err
+		}
+		before, err := shiftSnapshot(q, tx, id)
+		if err != nil {
+			return err
+		}
+		tb, err := takeBack(q, tx, id, "Fuel station shift reopened for correction: "+reason, reason, today, true)
+		if err != nil {
+			return err
+		}
+		before["cancelled"] = tb
+		// The day manager's handover not yet taken goes: it is made again after the reclose.
+		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day' AND accepted_at IS NULL`, id); err != nil {
+			return err
+		}
+		round := s.round + 1
+		b, _ := json.Marshal(before)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_corrections (company_id, shift_id, round, reason, before, opened_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+			q.company, id, round, reason, b, q.p.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET status = 'correction', correction_round = $2, version = version + 1 WHERE id = $1`, id, round); err != nil {
+			return err
+		}
+		q.audit(tx, "shift_reopened", "pump_shift", id.String(), map[string]any{"shiftNo": s.no, "round": round, "reason": reason,
+			"receipts": tb.Receipts, "invoices": tb.Invoices, "journals": tb.Journals})
+		out, _, err = loadShift(q, tx, id, false)
+		return err
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// closeCorrection records the end of a shift's correction round as it closes again.
+func closeCorrection(q *req, tx pgx.Tx, id uuid.UUID, round int) error {
+	after, err := shiftSnapshot(q, tx, id)
+	if err != nil {
+		return err
+	}
+	b, _ := json.Marshal(after)
+	tag, err := tx.Exec(q.ctx, `UPDATE pump_shift_corrections SET after = $3, closed_by = $4, closed_at = now() WHERE shift_id = $1 AND round = $2 AND closed_at IS NULL`,
+		id, round, b, q.p.UserID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("fuel station: shift %s has no open correction round %d", id, round)
+	}
+	q.audit(tx, "shift_reclosed", "pump_shift", id.String(), map[string]any{"round": round, "after": after})
+	return nil
+}
+
+// correctionRound is one correction round of a shift, as its history shows it.
+type correctionRound struct {
+	Round    int             `json:"round"`
+	Reason   string          `json:"reason"`
+	OpenedBy string          `json:"openedBy"`
+	OpenedAt string          `json:"openedAt"`
+	ClosedBy *string         `json:"closedBy"`
+	ClosedAt *string         `json:"closedAt"`
+	Before   json.RawMessage `json:"before"`
+	After    json.RawMessage `json:"after"`
+}
+
+func loadCorrections(q *req, tx pgx.Tx, id uuid.UUID) ([]correctionRound, error) {
+	rows, err := tx.Query(q.ctx, `SELECT c.round, c.reason, ou.full_name, to_char(c.opened_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), cu.full_name,
+		to_char(c.closed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), c.before, c.after
+		FROM pump_shift_corrections c JOIN users ou ON ou.id = c.opened_by LEFT JOIN users cu ON cu.id = c.closed_by WHERE c.shift_id = $1 ORDER BY c.round`, id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (correctionRound, error) {
+		var x correctionRound
+		return x, r.Scan(&x.Round, &x.Reason, &x.OpenedBy, &x.OpenedAt, &x.ClosedBy, &x.ClosedAt, &x.Before, &x.After)
+	})
+	if out == nil {
+		out = []correctionRound{}
+	}
+	return out, err
+}

@@ -80,7 +80,7 @@ func offGuard(ctx context.Context, tx pgx.Tx, company uuid.UUID) (string, error)
 	var days, shifts, dips, receipts, orders int
 	if err := tx.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM pump_days WHERE company_id = $1 AND status = 'open'),
-		(SELECT count(*) FROM pump_shifts WHERE company_id = $1 AND status = 'open'),
+		(SELECT count(*) FROM pump_shifts WHERE company_id = $1 AND status IN ('open', 'correction')),
 		(SELECT count(*) FROM pump_dips WHERE company_id = $1 AND status = 'pending'),
 		(SELECT count(*) FROM pump_receipts WHERE company_id = $1 AND status = 'pending'),
 		(SELECT count(*) FROM pump_orders WHERE company_id = $1 AND status = 'booked')`, company).Scan(&days, &shifts, &dips, &receipts, &orders); err != nil {
