@@ -1114,7 +1114,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
-                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} taxEdit={taxEdit} onTaxEdit={setTaxEdit} /></td>
+                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), lessOther: "0.00", roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} taxEdit={taxEdit} onTaxEdit={setTaxEdit} /></td>
                 {!challanId && <td className="px-2 py-2.5" />}
               </tr>
             </tfoot>
@@ -1527,6 +1527,7 @@ type InfoLine = {
   taxable: string;
   addAmount: string;
   lessAmount: string;
+  lessOther: string;
   roundOff: string;
   totalTaxable: string;
 };
@@ -1557,20 +1558,22 @@ function infoLine(
     taxable: amounts ? formatAmount(amounts.taxable) : "",
     addAmount: "0.00",
     lessAmount: formatAmount(lessPaise(line, date, intra)),
+    lessOther: "0.00",
     roundOff: formatAmount(totals.roundOff),
     totalTaxable: formatAmount(totals.subtotal),
   };
 }
 
-type InfoCharges = { addAmount: string; lessAmount: string; roundOff: string };
+type InfoCharges = { addAmount: string; lessAmount: string; lessOther: string; roundOff: string };
 
-const blankInfoCharges = (): InfoCharges => ({ addAmount: "", lessAmount: "", roundOff: "" });
+const blankInfoCharges = (): InfoCharges => ({ addAmount: "", lessAmount: "", lessOther: "", roundOff: "" });
 
 function withInfoCharges(line: InfoLine, charges: InfoCharges): InfoLine {
   return {
     ...line,
     addAmount: charges.addAmount || line.addAmount,
     lessAmount: charges.lessAmount || line.lessAmount,
+    lessOther: charges.lessOther || line.lessOther,
     roundOff: charges.roundOff || line.roundOff,
   };
 }
@@ -1720,7 +1723,6 @@ function LineTaxInfo({
     <div className="space-y-1 text-left text-[0.75rem]">
       <div>Tax amount: {draftAddTax ? tax.totalTax : "0.00"}</div>
       <div>{withTax}: {draftAddTax ? tax.grandTotal : taxOff.grandTotal}</div>
-      {discount !== undefined && <div>Disc %: {open ? draftDiscount || "—" : discount || "—"}</div>}
     </div>
   );
   const openDialog = () => {
@@ -1728,6 +1730,7 @@ function LineTaxInfo({
     setDraftCharges({
       addAmount: charges.addAmount || line.addAmount,
       lessAmount: charges.lessAmount || line.lessAmount,
+      lessOther: charges.lessOther || line.lessOther,
       roundOff: charges.roundOff || line.roundOff,
     });
     setDraftAddTax(addTax);
@@ -1765,33 +1768,23 @@ function LineTaxInfo({
               </button>
             </div>
             <div className="space-y-4 p-5">
-              <div className="grid gap-4 md:grid-cols-12">
-                <div className="md:col-span-3">
-                  <InfoBox label="Qty" htmlFor="line-info-qty" value={line.quantity} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Alt Qty" htmlFor="line-info-alt-qty" value={line.altQty} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Rate" htmlFor="line-info-rate" value={line.rate} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={line.taxable} />
-                </div>
+              <div className="grid gap-4 md:grid-cols-5">
+                <InfoBox label="Qty" htmlFor="line-info-qty" value={line.quantity} />
+                <InfoBox label="Alt Qty" htmlFor="line-info-alt-qty" value={line.altQty} />
+                <InfoBox label="Rate" htmlFor="line-info-rate" value={line.rate} />
+                {onDiscount ? (
+                  <InfoAmount label="Disc %" htmlFor="line-info-discount" value={draftDiscount} onChange={setDraftDiscount} />
+                ) : (
+                  <InfoBox label="Disc %" htmlFor="line-info-discount" value={discount ?? ""} />
+                )}
+                <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={line.taxable} />
               </div>
-              <div className="grid gap-4 md:grid-cols-12">
-                <div className="md:col-span-3">
-                  <InfoAmount label="Add Amount" htmlFor="line-info-add" value={draftCharges.addAmount} onChange={(addAmount) => setDraftCharges((cur) => ({ ...cur, addAmount }))} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoAmount label="Freight / Less Amount" htmlFor="line-info-less" value={draftCharges.lessAmount} onChange={(lessAmount) => setDraftCharges((cur) => ({ ...cur, lessAmount }))} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoAmount label="Rounding Off" htmlFor="line-info-round" value={draftCharges.roundOff} negative onChange={(roundOff) => setDraftCharges((cur) => ({ ...cur, roundOff }))} />
-                </div>
-                <div className="md:col-span-3">
-                  <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={line.totalTaxable} />
-                </div>
+              <div className="grid gap-4 md:grid-cols-5">
+                <InfoAmount label="Add Amount" htmlFor="line-info-add" value={draftCharges.addAmount} onChange={(addAmount) => setDraftCharges((cur) => ({ ...cur, addAmount }))} />
+                <InfoAmount label="Less Freight amount" htmlFor="line-info-less" value={draftCharges.lessAmount} onChange={(lessAmount) => setDraftCharges((cur) => ({ ...cur, lessAmount }))} />
+                <InfoAmount label="Less Other Amount" htmlFor="line-info-less-other" value={draftCharges.lessOther} onChange={(lessOther) => setDraftCharges((cur) => ({ ...cur, lessOther }))} />
+                <InfoAmount label="Rounding Off" htmlFor="line-info-round" value={draftCharges.roundOff} negative onChange={(roundOff) => setDraftCharges((cur) => ({ ...cur, roundOff }))} />
+                <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={line.totalTaxable} />
               </div>
               {draftAddTax && (
                 <div className="grid gap-4 md:grid-cols-5">
@@ -1818,7 +1811,6 @@ function LineTaxInfo({
               )}
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium">Add Tax</span>
-                <span className="text-[0.75rem] text-muted-foreground">{draftAddTax ? "On" : "Off"}</span>
                 <Switch
                   size="sm"
                   checked={draftAddTax}
@@ -1827,19 +1819,6 @@ function LineTaxInfo({
                 />
               </div>
               {detail}
-              {discount !== undefined && (
-                <Field label="Disc %" htmlFor="line-info-discount">
-                  <Input
-                    id="line-info-discount"
-                    aria-label="Line discount percent"
-                    inputMode="decimal"
-                    value={draftDiscount}
-                    readOnly={!onDiscount}
-                    tabIndex={onDiscount ? 0 : -1}
-                    onChange={(e) => setDraftDiscount(e.target.value)}
-                  />
-                </Field>
-              )}
               <div className="flex justify-end gap-3 pt-2">
                 <Button type="button" variant="primary" onClick={() => { onDiscount?.(draftDiscount); onCharges(draftCharges); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
                   Save
