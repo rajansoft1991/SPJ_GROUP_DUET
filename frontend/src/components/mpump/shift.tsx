@@ -1,0 +1,371 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { useParams } from "next/navigation";
+import { useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
+import { Alert, Badge, Card } from "@/components/ui/display";
+import { Field, Input } from "@/components/ui/form";
+import { PageHeader } from "@/components/shell/page-header";
+import { useCompany } from "@/components/shell/context";
+import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
+import { can } from "@/lib/permissions";
+import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
+import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
+import { MpBranchPick, MpNoAccess, useMp, useMpAllowed, useMpCall } from "./shared";
+import type { MpDay } from "./daily";
+
+/**
+ * Moving Pump Shift Update (stage 2): Shift Sale Records with the shift opening, Shift Details and the
+ * Tanker Detail grid, each tanker's transfer voucher with its four tabs (Pump Test, Transfer Qty, Net
+ * Sale Qty, Shortage/Excess) and the Total Transfer Breakdown. Every total is the server's, from the lines.
+ */
+
+type ShiftRec = { id: string; dayId: string; state: string; status: string; eodNo: number; no: number; day: string; startAt: string; endAt: string; supervisor: string;
+  litres: Record<string, string>; nozzleSaleAmount: string; enteredBy: string | null; enteredAt: string; updatedBy: string | null; updatedAt: string | null };
+
+export function MpShiftRecordsView() {
+  const { company, branchId, perms, href } = useCompany();
+  const allowed = useMpAllowed("mpump.shift");
+  const [branch, setBranch] = useState(branchId ?? company.branches[0]?.id ?? "");
+  const q = useMp<{ shifts: ShiftRec[] }>(`shifts?branch=${branch}`, allowed && !!branch);
+  const days = useMp<{ days: MpDay[] }>(`days?branch=${branch}`, allowed && !!branch);
+  const sups = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${branch}&role=supervisor`, allowed && !!branch);
+  const { call, refresh } = useMpCall();
+  const [sup, setSup] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const open = (days.data?.days ?? []).find((d) => d.status === "open");
+  const openShift = useMutation({ mutationFn: () => call<{ id: string }>(`days/${open?.id}/shifts`, "POST", { supervisorId: sup, endTime }),
+    onSuccess: () => { toast.success("Shift opened."); setSup(""); refresh(); } });
+  if (!allowed) return <MpNoAccess />;
+  const fe = fieldErrors(openShift.error);
+  const products = Array.from(new Set((q.data?.shifts ?? []).flatMap((s) => Object.keys(s.litres))));
+  const cols: RecordCol<ShiftRec>[] = [
+    { label: "Shift Status", cell: (r) => <Badge tone={STATE_TONE[r.state] ?? "neutral"}>{r.state}</Badge>, text: (r) => r.state },
+    { label: "EOD No.", cell: (r) => String(r.eodNo), numeric: true },
+    { label: "Shift No.", cell: (r) => String(r.no), numeric: true },
+    { label: "Shift Date", cell: (r) => dmy(r.day), sort: (r) => r.day },
+    { label: "Start Time", cell: (r) => istTime(r.startAt), sort: (r) => r.startAt },
+    { label: "End Time", cell: (r) => istTime(r.endAt), sort: (r) => r.endAt },
+    { label: "Supervisor", cell: (r) => r.supervisor },
+    ...products.map((p): RecordCol<ShiftRec> => ({ label: `${p} Sale Ltr`, cell: (r) => r.litres[p] ?? "0.000", numeric: true })),
+    { label: "Nozzle Sale Amount", cell: (r) => r.nozzleSaleAmount, numeric: true },
+    { label: "Entry User", cell: (r) => r.enteredBy ?? "" },
+    { label: "Entry Date & Time", cell: (r) => istTime(r.enteredAt), sort: (r) => r.enteredAt },
+    { label: "Modified User", cell: (r) => r.updatedBy ?? "" },
+    { label: "Modified Date & Time", cell: (r) => istTime(r.updatedAt), sort: (r) => r.updatedAt ?? "" },
+  ];
+  const lastShift = open ? open.shifts + 1 >= open.shiftsPlanned : true;
+  return (
+    <div className="space-y-4">
+      <PageHeader title="Moving Pump Shift Sale Records" description="Each shift of the Fuel On Call Delivery with its sale litres by product (deliveries only) and amount; View opens the shift's Tanker Detail." />
+      <MpBranchPick value={branch} onChange={setBranch} />
+      {open && can(perms, "mpump.shift", "CREATE") && open.shifts < open.shiftsPlanned && (
+        <Card className="flex flex-wrap items-end gap-3 p-3" data-open-shift>
+          <span className="text-sm">Day {dmy(open.day)} (EOD {open.eodNo}): shift {open.shifts + 1} of {open.shiftsPlanned}</span>
+          <Field label="Shift Supervisor Incharge" htmlFor="ms-sup" error={fe.supervisorId}>
+            <Select id="ms-sup" value={sup} onChange={(e) => setSup(e.target.value)}>
+              <option value="">Choose…</option>
+              {(sups.data?.options ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+          </Field>
+          {!lastShift && <Field label="Shift End Time" htmlFor="ms-end" error={fe.endTime}><Input id="ms-end" type="time" step={1} value={endTime} onChange={(e) => setEndTime(e.target.value)} /></Field>}
+          <Button loading={openShift.isPending} onClick={() => openShift.mutate()}>Open shift</Button>
+          {openShift.error && !fe.supervisorId && <span className="text-sm text-destructive">{errorMessage(openShift.error)}</span>}
+        </Card>
+      )}
+      <Loaded query={q}>
+        {(d) => <RecordsTable name="Moving Pump Shift Sale Records" rows={d.shifts} cols={cols} rowKey={(x) => x.id} empty="No Moving Pump shift yet."
+          action={(x) => <Link className="text-primary underline" href={href(`mpump/shifts/${x.id}`)}>View</Link>} />}
+      </Loaded>
+    </div>
+  );
+}
+
+export type Tanker = { unitId: string; code: string; name: string; kind: string; vehicle: string | null; itemId: string; item: string; opening: string; closing: string | null;
+  dispensed: string; pumpTest: string; transfer: string; netSales: string; delivered: string; shortage: string; excess: string; difference: string; amount: string; billedQty: string;
+  billedAmount: string; differenceAmount: string; driverId: string | null; driver: string | null; lines: number; transferIn: string; book: string };
+export type MpShift = { id: string; ref: string; dayId: string; branchId: string; no: number; status: string; correctionRound: number; state: string; version: number; eodNo: number; day: string;
+  manager: string; dayStart: string; dayEnd: string; supervisorId: string; supervisor: string; startAt: string; endAt: string; rates: { itemId: string; item: string; rate: string }[];
+  tankers: Tanker[]; totals: Record<string, string> };
+
+export function MpShiftRoute() {
+  const { shiftId } = useParams<{ shiftId: string }>();
+  return <MpShiftView shiftId={shiftId} />;
+}
+
+export function MpShiftView({ shiftId }: { shiftId: string }) {
+  const { perms } = useCompany();
+  const allowed = useMpAllowed("mpump.shift");
+  const q = useMp<MpShift>(`shifts/${shiftId}`, allowed);
+  const drivers = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${q.data?.branchId}&role=driver`, allowed && !!q.data);
+  const { call, refresh } = useMpCall();
+  const [edits, setEdits] = useState<Record<string, { closing: string; driverId: string }>>({});
+  const [voucher, setVoucher] = useState<string | null>(null);
+  const [breakdown, setBreakdown] = useState(false);
+  const save = useMutation({ mutationFn: (s: MpShift) => call(`shifts/${shiftId}/tankers`, "PUT", { version: s.version,
+    lines: s.tankers.map((t) => ({ unitId: t.unitId, closing: edits[t.unitId]?.closing ?? t.closing ?? "", driverId: edits[t.unitId]?.driverId ?? t.driverId ?? "" })) }),
+    onSuccess: () => { toast.success("Tanker Detail saved."); setEdits({}); refresh(); } });
+  if (!allowed) return <MpNoAccess />;
+  const fe = fieldErrors(save.error);
+  return (
+    <Loaded query={q}>
+      {(s) => {
+        const edit = (s.status === "open" || s.status === "correction") && can(perms, "mpump.shift", "CREATE");
+        const v = (t: Tanker) => edits[t.unitId] ?? { closing: t.closing ?? "", driverId: t.driverId ?? "" };
+        return (
+          <div className="space-y-4">
+            <PageHeader title={`Moving Pump shift ${s.no} · ${dmy(s.day)}`} description="Shift Details and the Tanker Detail of each tanker and metered unit. Transfer opens the tanker's Pump Test, Transfer Qty, Net Sale Qty and Shortage/Excess." />
+            <Card className="grid gap-2 p-3 text-sm sm:grid-cols-3 lg:grid-cols-4" data-shift-details>
+              <div><span className="text-muted-foreground">Shift Sale Reference Number: </span>{s.ref}</div>
+              <div><span className="text-muted-foreground">EOD Number: </span>{s.eodNo}</div>
+              <div><span className="text-muted-foreground">EOD Date: </span>{dmy(s.day)}</div>
+              <div><span className="text-muted-foreground">Day Manager Incharge: </span>{s.manager}</div>
+              <div><span className="text-muted-foreground">EOD Start / End: </span>{istTime(s.dayStart)} to {istTime(s.dayEnd)}</div>
+              <div><span className="text-muted-foreground">Shift Sequence: </span>{s.no}</div>
+              {s.rates.map((r) => <div key={r.itemId}><span className="text-muted-foreground">{r.item} Rate: </span>₹{r.rate}</div>)}
+              <div><span className="text-muted-foreground">Shift Supervisor Incharge: </span>{s.supervisor}</div>
+              <div><span className="text-muted-foreground">Shift Start / End: </span>{istTime(s.startAt)} to {istTime(s.endAt)}</div>
+              <div><Badge tone={STATE_TONE[s.state] ?? "neutral"}>{s.state}</Badge></div>
+            </Card>
+            <Card className="grid gap-2 p-3 text-sm sm:grid-cols-4" data-shift-totals>
+              <div><span className="text-muted-foreground">Total Nozzle Sale Amount: </span><b className="tabular-nums">₹{s.totals.nozzleSaleAmount}</b></div>
+              <div><span className="text-muted-foreground">Total Pump Test / Flush Litre: </span><b className="tabular-nums">{s.totals.pumpTest}</b></div>
+              <div><span className="text-muted-foreground">Total Stock Transfer Litre: </span><b className="tabular-nums">{s.totals.transfer}</b></div>
+              <div><span className="text-muted-foreground">Total Sale Litre: </span><b className="tabular-nums">{s.totals.sale}</b></div>
+            </Card>
+            <Card className="space-y-2 overflow-x-auto p-3" data-tanker-detail>
+              <div className="flex items-center justify-between"><h2 className="font-medium">Tanker Detail</h2>
+                <Button variant="outline" size="sm" onClick={() => setBreakdown(!breakdown)}>{breakdown ? "Hide Total Transfer Breakdown" : "Total Transfer Breakdown"}</Button></div>
+              {save.error && formError(save.error, []) && <Alert tone="error" title="Not saved">{formError(save.error, [])}</Alert>}
+              <Table>
+                <THead><tr><TH>Tanker No.</TH><TH>Product</TH><TH>Opening Meter</TH><TH>Closing Meter</TH><TH>Total Dispensed Qty</TH><TH>Transfer</TH><TH>Pump Test Qty</TH>
+                  <TH>Total Transfer Qty</TH><TH>Net Sales Qty</TH><TH>Difference Qty</TH><TH>Total Amount</TH><TH>Driver Name</TH></tr></THead>
+                <tbody>
+                  {s.tankers.map((t, i) => (
+                    <TR key={t.unitId} data-unit={t.code}>
+                      <TD><code>{t.code}</code> {t.vehicle ?? t.name}</TD><TD>{t.item}</TD><TD className="tabular-nums">{t.opening}</TD>
+                      <TD><Input aria-label={`Closing ${t.code}`} inputMode="decimal" className="w-28" disabled={!edit} value={v(t).closing}
+                        onChange={(e) => setEdits({ ...edits, [t.unitId]: { ...v(t), closing: e.target.value } })} />
+                        {fe[`lines.${i}.closing`] && <span className="block text-xs text-destructive">{fe[`lines.${i}.closing`]}</span>}</TD>
+                      <TD className="text-right tabular-nums">{t.dispensed}</TD>
+                      <TD><Button variant="ghost" size="sm" disabled={Number(t.dispensed) === 0 && t.lines === 0 && t.kind !== "storage" && Number(t.transferIn) === 0}
+                        onClick={() => setVoucher(voucher === t.unitId ? null : t.unitId)}>Transfer</Button></TD>
+                      <TD className="text-right tabular-nums">{t.pumpTest}</TD><TD className="text-right tabular-nums">{t.transfer}</TD>
+                      <TD className="text-right tabular-nums">{t.netSales}</TD>
+                      <TD className="text-right tabular-nums">{Number(t.difference) !== 0 ? <Badge tone="warning">{t.difference}</Badge> : t.difference}</TD>
+                      <TD className="text-right tabular-nums">{t.amount}</TD>
+                      <TD><Select aria-label={`Driver ${t.code}`} disabled={!edit} value={v(t).driverId} onChange={(e) => setEdits({ ...edits, [t.unitId]: { ...v(t), driverId: e.target.value } })}>
+                        <option value="">Choose…</option>
+                        {(drivers.data?.options ?? []).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                      </Select></TD>
+                    </TR>
+                  ))}
+                </tbody>
+              </Table>
+              {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate(s)}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
+            </Card>
+            {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} onClose={() => setVoucher(null)} />}
+            {breakdown && <Breakdown shiftId={s.id} />}
+          </div>
+        );
+      }}
+    </Loaded>
+  );
+}
+
+type Line = { id: string; kind: string; unitId: string; unit: string; to: string | null; opening: string | null; closing: string | null; qty: string; qtyReason: string | null;
+  disposal: string | null; category: string | null; particular: string | null; vehicleNo: string | null; item: string; rateType: string | null; rate: string | null; amount: string | null;
+  billedRateType: string | null; billedRate: string | null; billedQty: string | null; billedAmount: string | null; differenceAmount: string | null; challan: string | null; remarks: string | null;
+  status: string; cancelReason: string | null; by: string | null; at: string };
+type Voucher = { tanker: Tanker; lines: Line[]; available: string; categories: Record<string, string>;
+  shift: { ref: string; eodNo: number; day: string; startAt: string; endAt: string; status: string; rates: { itemId: string; item: string; rate: string }[] } };
+
+const TABS: [string, string][] = [["test", "Pump Test"], ["transfer", "Transfer Qty"], ["delivery", "Net Sale Qty"], ["variance", "Shortage/Excess"]];
+const RATE_LABEL = Object.fromEntries(RATE_TYPES);
+
+/** A tanker's transfer voucher: its meter and what is allocated, then the four tabs. */
+function TankerVoucher({ shift, unitId, edit, onClose }: { shift: MpShift; unitId: string; edit: boolean; onClose: () => void }) {
+  const q = useMp<Voucher>(`shifts/${shift.id}/units/${unitId}`);
+  const { call, refresh } = useMpCall();
+  const [tab, setTab] = useState("test");
+  const cancel = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => call(`lines/${id}/cancel`, "POST", { reason }),
+    onSuccess: () => { toast.success("Line cancelled."); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  return (
+    <Card className="space-y-3 p-3" data-tanker-voucher={unitId}>
+      <Loaded query={q}>
+        {(v) => {
+          const t = v.tanker;
+          const remaining = t.difference;
+          const lines = v.lines.filter((l) => (tab === "variance" ? l.kind === "shortage" || l.kind === "excess" : l.kind === tab));
+          const total = lines.filter((l) => l.status === "active").reduce((a, l) => a + Number(l.qty) * (l.kind === "excess" ? -1 : 1), 0);
+          return (<>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-medium">Transfer: <code>{t.code}</code> {t.vehicle ?? t.name} · {t.item}</h2>
+              <Button variant="outline" size="sm" onClick={onClose}>Close</Button>
+            </div>
+            <div className="grid gap-1 text-sm sm:grid-cols-4">
+              <div>EOD {v.shift.eodNo} · {dmy(v.shift.day)}</div><div>Shift {istTime(v.shift.startAt)} to {istTime(v.shift.endAt)}</div>
+              <div>Meter {t.opening} to {t.closing ?? "(closing not saved)"}</div><div>Available stock: <b className="tabular-nums">{v.available}</b> L</div>
+              <div>Dispensed {t.dispensed} L</div><div>Allocated: test {t.pumpTest}, transfer {t.transfer}, delivered {t.delivered}</div>
+              <div>Unreconciled: <b className="tabular-nums">{remaining}</b> L</div>
+            </div>
+            <div className="flex gap-1" role="tablist">
+              {TABS.map(([k, l]) => <Button key={k} role="tab" aria-selected={tab === k} variant={tab === k ? "primary" : "outline"} size="sm" onClick={() => setTab(k)}>{l}</Button>)}
+            </div>
+            {edit && <LineForm key={tab} tab={tab} shift={shift} tanker={t} voucher={v} />}
+            <Table>
+              <THead><tr><TH>S.No.</TH>{tab === "delivery" ? <><TH>Particular</TH><TH>Vehicle No.</TH><TH>Product</TH><TH>Rate Type</TH><TH>Rate</TH></> : <><TH>From</TH><TH>{tab === "variance" ? "Status" : "To"}</TH></>}
+                {tab !== "variance" && <><TH>Opening Meter</TH><TH>Closing Meter</TH></>}<TH>Qty</TH>{tab === "delivery" && <><TH>Amount</TH><TH>Billed</TH><TH>Difference</TH><TH>Challan No.</TH></>}
+                <TH>Remarks</TH><TH>Action</TH></tr></THead>
+              <tbody>
+                {lines.map((l, i) => (
+                  <TR key={l.id} data-line={l.kind} className={l.status === "cancelled" ? "opacity-50 line-through" : ""}>
+                    <TD>{i + 1}</TD>
+                    {tab === "delivery" ? <><TD>{l.particular}</TD><TD>{l.vehicleNo}</TD><TD>{l.item}</TD><TD>{RATE_LABEL[l.rateType ?? ""]}</TD><TD className="tabular-nums">{l.rate}</TD></>
+                      : <><TD>{l.unit}</TD><TD>{tab === "variance" ? (l.kind === "shortage" ? "Shortage" : "Excess") : l.to ?? l.unit}</TD></>}
+                    {tab !== "variance" && <><TD className="tabular-nums">{l.opening}</TD><TD className="tabular-nums">{l.closing}</TD></>}
+                    <TD className="text-right tabular-nums">{l.qty}</TD>
+                    {tab === "delivery" && <><TD className="text-right tabular-nums">{l.amount}</TD>
+                      <TD className="text-right text-xs tabular-nums">{l.billedQty} L × ₹{l.billedRate} ({RATE_LABEL[l.billedRateType ?? ""]}) = ₹{l.billedAmount}</TD>
+                      <TD className="text-right tabular-nums">{l.differenceAmount}</TD><TD>{l.challan}</TD></>}
+                    <TD>{l.remarks}{l.qtyReason ? ` (quantity: ${l.qtyReason})` : ""}{l.cancelReason ? ` · Cancelled: ${l.cancelReason}` : ""}</TD>
+                    <TD>{edit && l.status === "active" && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.mutate({ id: l.id, reason }); }}>Cancel</Button>}</TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+            <p className="text-sm">Total: <b className="tabular-nums">{total.toFixed(3)}</b> L</p>
+          </>);
+        }}
+      </Loaded>
+    </Card>
+  );
+}
+
+function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift; tanker: Tanker; voucher: Voucher }) {
+  const { perms } = useCompany();
+  const { call, refresh } = useMpCall();
+  const [f, setF] = useState<Record<string, string>>({ opening: "", closing: "", qty: "", qtyReason: "", toUnitId: "", category: "customer", partyId: "", vehicleNo: "", rateType: "day", rate: "",
+    billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "", status: "shortage" });
+  const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category === "customer" ? "customer" : f.category}`, tab === "delivery");
+  const setup = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`setup?branch=${shift.branchId}`, tab === "transfer" && can(perms, "mpump.setup", "VIEW"));
+  const stock = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`stock?branch=${shift.branchId}`, tab === "transfer" && !can(perms, "mpump.setup", "VIEW"));
+  const add = useMutation({
+    mutationFn: () => {
+      const kind = tab === "variance" ? f.status : tab;
+      const body: Record<string, unknown> = { kind, unitId: tanker.unitId, remarks: f.remarks };
+      if (tab !== "variance") Object.assign(body, { opening: f.opening, closing: f.closing });
+      if (tab === "test" || tab === "transfer" || tab === "variance") Object.assign(body, { qty: f.qty, qtyReason: f.qtyReason });
+      if (tab === "test") Object.assign(body, { disposal: "returned", toUnitId: tanker.unitId });
+      if (tab === "transfer") body.toUnitId = f.toUnitId;
+      if (tab === "delivery") Object.assign(body, { category: f.category, partyId: f.partyId, vehicleNo: f.vehicleNo, itemId: tanker.itemId, rateType: f.rateType, rate: f.rateType === "manual" ? f.rate : "",
+        billedRateType: f.billedRateType, billedRate: f.billedRateType === "manual" ? f.billedRate : "", billedQty: f.billedQty, billedAmount: f.billedAmount, challan: f.challan });
+      return call("shifts/" + shift.id + "/lines", "POST", body);
+    },
+    onSuccess: () => { toast.success("Line added."); refresh(); setF({ ...f, opening: f.closing, closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" }); },
+  });
+  const fe = fieldErrors(add.error);
+  const set = (p: Record<string, string>) => setF({ ...f, ...p });
+  const metered = f.opening !== "" && f.closing !== "" ? (Number(f.closing) - Number(f.opening)).toFixed(3) : "";
+  const dayRate = shift.rates.find((r) => r.itemId === tanker.itemId)?.rate ?? "";
+  const rate = f.rateType === "manual" ? f.rate : rateFor(f.rateType, dayRate, "");
+  const bRate = f.billedRateType === "manual" ? f.billedRate : rateFor(f.billedRateType, dayRate, "");
+  const actualAmount = metered && rate ? (Number(metered) * Number(rate)).toFixed(2) : "";
+  const billedQty = f.billedQty || (f.billedAmount && bRate ? (Number(f.billedAmount) / Number(bRate)).toFixed(3) : metered);
+  const billedAmount = f.billedAmount || (billedQty && bRate ? (Number(billedQty) * Number(bRate)).toFixed(2) : "");
+  const diff = actualAmount && billedAmount ? (Number(actualAmount) - Number(billedAmount)).toFixed(2) : "";
+  const units = (setup.data ?? stock.data)?.units ?? [];
+  const fields = ["opening", "closing", "qty", "qtyReason", "toUnitId", "category", "partyId", "vehicleNo", "rateType", "billedRateType", "billedQty", "remarks", "disposal", "itemId", "challan"];
+  return (
+    <div className="space-y-2 rounded-md border p-2" data-line-form={tab}>
+      {add.error && formError(add.error, fields) && <Alert tone="error" title="Not added">{formError(add.error, fields)}</Alert>}
+      <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        {tab === "variance" ? (<>
+          <Field label="From Tanker" htmlFor="lf-from"><Input id="lf-from" value={tanker.code} readOnly disabled /></Field>
+          <Field label="Status" htmlFor="lf-status"><Select id="lf-status" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="shortage">Shortage</option><option value="excess">Excess</option></Select></Field>
+          <Field label="Quantity" htmlFor="lf-qty" error={fe.qty}><Input id="lf-qty" inputMode="decimal" value={f.qty} onChange={(e) => set({ qty: e.target.value })} /></Field>
+        </>) : (<>
+          <Field label={tab === "transfer" ? "From Tanker" : "From"} htmlFor="lf-from"><Input id="lf-from" value={tanker.code} readOnly disabled /></Field>
+          {tab === "test" && <Field label="To" htmlFor="lf-to"><Input id="lf-to" value={tanker.code} readOnly disabled /></Field>}
+          {tab === "transfer" && (
+            <Field label="To Tanker" htmlFor="lf-to" error={fe.toUnitId}>
+              <Select id="lf-to" value={f.toUnitId} onChange={(e) => set({ toUnitId: e.target.value })}>
+                <option value="">Choose…</option>
+                {units.filter((u) => u.id !== tanker.unitId && u.active && (u.kind === "tanker" || u.kind === "storage") && u.itemId === tanker.itemId).map((u) => <option key={u.id} value={u.id}>{u.code} {u.name}</option>)}
+              </Select>
+            </Field>
+          )}
+          <Field label="Opening Meter" htmlFor="lf-open" error={fe.opening}><Input id="lf-open" inputMode="decimal" value={f.opening} onChange={(e) => set({ opening: e.target.value })} /></Field>
+          <Field label="Closing Meter" htmlFor="lf-close" error={fe.closing}><Input id="lf-close" inputMode="decimal" value={f.closing} onChange={(e) => set({ closing: e.target.value })} /></Field>
+          {tab === "delivery" ? <Field label="Quantity" htmlFor="lf-qty"><Input id="lf-qty" value={metered} readOnly disabled /></Field>
+            : <Field label="Quantity" htmlFor="lf-qty" error={fe.qty}><Input id="lf-qty" inputMode="decimal" placeholder={metered} value={f.qty} onChange={(e) => set({ qty: e.target.value })} /></Field>}
+          {tab !== "delivery" && f.qty !== "" && metered !== "" && Number(f.qty) !== Number(metered) && (
+            <Field label="Reason for the quantity" htmlFor="lf-qr" error={fe.qtyReason}><Input id="lf-qr" maxLength={250} value={f.qtyReason} onChange={(e) => set({ qtyReason: e.target.value })} /></Field>
+          )}
+        </>)}
+        {tab === "delivery" && (<>
+          <Field label="Category Type" htmlFor="lf-cat" error={fe.category}>
+            <Select id="lf-cat" value={f.category} onChange={(e) => set({ category: e.target.value, partyId: "" })}>
+              {Object.entries(voucher.categories).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </Select>
+          </Field>
+          <Field label="Particular" htmlFor="lf-party" error={fe.partyId}>
+            <Select id="lf-party" value={f.partyId} onChange={(e) => set({ partyId: e.target.value })}>
+              <option value="">Choose…</option>
+              {(people.data?.options ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </Select>
+          </Field>
+          <Field label="Vehicle No." htmlFor="lf-veh" error={fe.vehicleNo}><Input id="lf-veh" maxLength={15} value={f.vehicleNo} onChange={(e) => set({ vehicleNo: e.target.value.toUpperCase() })} /></Field>
+          <Field label="Product" htmlFor="lf-item"><Input id="lf-item" value={tanker.item} readOnly disabled /></Field>
+          <Field label="Rate Type" htmlFor="lf-rt" error={fe.rateType}><Select id="lf-rt" value={f.rateType} onChange={(e) => set({ rateType: e.target.value })}>{RATE_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>
+          <Field label="Rate" htmlFor="lf-rate"><Input id="lf-rate" inputMode="decimal" readOnly={f.rateType !== "manual"} value={rate} onChange={(e) => set({ rate: e.target.value })} /></Field>
+          <Field label="Amount" htmlFor="lf-amt"><Input id="lf-amt" value={actualAmount} readOnly disabled /></Field>
+          <Field label="Billed Rate Type" htmlFor="lf-brt" error={fe.billedRateType}><Select id="lf-brt" value={f.billedRateType} onChange={(e) => set({ billedRateType: e.target.value })}>{RATE_TYPES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></Field>
+          <Field label="Billed Rate" htmlFor="lf-brate"><Input id="lf-brate" inputMode="decimal" readOnly={f.billedRateType !== "manual"} value={bRate} onChange={(e) => set({ billedRate: e.target.value })} /></Field>
+          <Field label="Billed Quantity" htmlFor="lf-bq" error={fe.billedQty}><Input id="lf-bq" inputMode="decimal" placeholder={billedQty} value={f.billedQty} onChange={(e) => set({ billedQty: e.target.value, billedAmount: "" })} /></Field>
+          <Field label="Billed Amount" htmlFor="lf-ba"><Input id="lf-ba" inputMode="decimal" placeholder={billedAmount} value={f.billedAmount} onChange={(e) => set({ billedAmount: e.target.value, billedQty: "" })} /></Field>
+          <Field label="Difference Amount" htmlFor="lf-diff"><Input id="lf-diff" value={diff} readOnly disabled /></Field>
+          <Field label="Challan No." htmlFor="lf-ch" error={fe.challan}><Input id="lf-ch" maxLength={50} value={f.challan} onChange={(e) => set({ challan: e.target.value })} /></Field>
+        </>)}
+        <Field label="Remarks" htmlFor="lf-rem" error={fe.remarks}><Input id="lf-rem" maxLength={250} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
+      </div>
+      <div className="flex gap-2"><Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add</Button>
+        <Button size="sm" variant="outline" onClick={() => setF({ ...f, opening: "", closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" })}>Clear</Button></div>
+    </div>
+  );
+}
+
+type Breakdown = { units: { tanker: Tanker; groups: Record<string, { lines: Line[]; total: string }> }[]; products: Record<string, Record<string, string>> };
+const GROUPS: [string, string][] = [["test", "Total Pump Test"], ["transfer", "Total Transfer Qty"], ["delivery", "Total Net Sale Transfer"], ["shortage", "Total Shortage"], ["excess", "Total Excess"]];
+
+/** Total Transfer Breakdown: every unit's four groups, read only. */
+function Breakdown({ shiftId }: { shiftId: string }) {
+  const q = useMp<Breakdown>(`shifts/${shiftId}/breakdown`);
+  return (
+    <Card className="space-y-3 p-3" data-breakdown>
+      <h2 className="font-medium">Total Transfer Breakdown</h2>
+      <Loaded query={q}>
+        {(b) => (<>
+          {b.units.map((u) => (
+            <details key={u.tanker.unitId} className="rounded-md border p-2" data-breakdown-unit={u.tanker.code}>
+              <summary className="cursor-pointer text-sm"><code>{u.tanker.code}</code> {u.tanker.vehicle ?? u.tanker.name}: dispensed {u.tanker.dispensed} L, test {u.groups.test.total}, transfer {u.groups.transfer.total},
+                sale {u.groups.delivery.total}, shortage {u.groups.shortage.total}, excess {u.groups.excess.total}; actual ₹{u.tanker.amount}, billed ₹{u.tanker.billedAmount}</summary>
+              {GROUPS.map(([k, l]) => u.groups[k].lines.length > 0 && (
+                <div key={k} className="mt-2">
+                  <p className="text-sm font-medium">{l}: {u.groups[k].total} L</p>
+                  <ul className="text-sm text-muted-foreground">{u.groups[k].lines.map((x) => <li key={x.id}>{x.opening ? `${x.opening} to ${x.closing}: ` : ""}{x.qty} L{x.to ? ` to ${x.to}` : ""}{x.particular ? ` · ${x.particular}` : ""}{x.amount ? ` · ₹${x.amount} (billed ₹${x.billedAmount})` : ""}{x.remarks ? ` · ${x.remarks}` : ""}</li>)}</ul>
+                </div>
+              ))}
+            </details>
+          ))}
+          <div className="text-sm">{Object.entries(b.products).map(([p, m]) => <div key={p}><b>{p}</b>: test {m.test ?? "0.000"}, transfer {m.transfer ?? "0.000"}, sale {m.delivery ?? "0.000"} L</div>)}</div>
+        </>)}
+      </Loaded>
+    </Card>
+  );
+}

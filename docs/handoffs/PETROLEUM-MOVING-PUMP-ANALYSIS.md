@@ -18,7 +18,7 @@ A branch that runs the Fixed Pump is refused: the two businesses never share a b
 | Stage | Scope | State |
 | --- | --- | --- |
 | 1 | Masters (RO, products, units with own charts, staff roles, rates), unit stock, Day Start with Past Days Records, Tank Position, Morning Meter Reading, MIS | Done |
-| 2 | Shift, Tanker Detail, Pump Test, Transfer Qty, Net Sale Qty (actual and billed), Shortage/Excess, Total Transfer Breakdown | Next |
+| 2 | Shift, Tanker Detail, Pump Test, Transfer Qty, Net Sale Qty (actual and billed), Shortage/Excess, Total Transfer Breakdown | Done |
 | 3 | Sales By MOP, fleet sales, Apna Card, DSM shortage, expenses, credit receipt, payment made, Net Loading, accounting | Later |
 | 4 | Shift Final Reconciliation, Day and Shift Correction Mode, full regression, the remaining deliverables of this document | Later |
 
@@ -68,6 +68,48 @@ than the branch has. A move between two units (stage 2) changes no Common stock.
 1. Day Start keeps the Fixed Pump rule: the rate is set on the rate master; Day Start shows it and refuses another.
 2. One shift a day by default; the owner may set up to 5 on the branch (prompt item 32.5 stays open).
 3. Units take stock from the branch's Common stock; a Moving Pump branch is never a Fixed Pump branch.
+
+## Stage 2
+
+Pump migration `00002_tanker_shift.sql` (forward only, module version 0.2.0): `mpump_shifts`,
+`mpump_shift_meters` (Tanker Detail) and `mpump_lines` (the four tanker vouchers in one table, each
+kind's columns checked by the database; a line is never deleted, a cancelled line keeps its reason).
+
+### Shift and Tanker Detail
+
+- A shift opens on an open day with a supervisor of the branch; the day's last shift ends with the day.
+  Every active metered unit opens at the morning meter reading (first shift) or the last closing.
+- Shift Sale Records: status, EOD, shift, date, start, end, supervisor, sale litres per product (from
+  deliveries, never a rate), nozzle sale amount, entry and modified user and time.
+- Tanker Detail per metered unit, all from the lines:
+  - Total Dispensed Qty = Closing Meter − Opening Meter
+  - Net Sales Qty = Total Dispensed − Pump Test − Total Transfer
+  - Difference Qty = Net Sales − Delivered − Shortage + Excess (Duet's proposed sign: positive is
+    metered fuel not yet accounted for; the shift closes only at zero in stage 4; for the owner to confirm)
+- A closing never falls below the opening or below a line already measured; the driver comes from the
+  branch's drivers. Transfer stays open on a row with lines even at zero dispensed, so a recorded
+  transfer can always be corrected.
+
+### The four tabs
+
+| Tab | Rules | Stock |
+| --- | --- | --- |
+| Pump Test | From and To are the same unit; within the unit's meter on the shift; no overlap with another measured line; quantity from the meter, a different quantity needs a reason; no invoice or revenue | Returned to the unit: no change. Flush (used up) is refused until the owner sets the policy |
+| Transfer Qty | To another active tanker or storage tank of the same product (never a meter or logical unit); within the source's available stock and the receiver's capacity; meter interval rules as above; no revenue | Both units at once (two moves sharing the line); a cancel reverses both, only while the receiver still holds it |
+| Net Sale Qty | Category (customer, day manager, supervisor, DSM, driver, employee) and its Particular; vehicle no. up to 15; product from the unit; actual rate type and rate (manual needs approve) and amount = metered qty × rate; billed rate type, rate, quantity and amount (either drives the other, to 0.001 L and the paisa); Difference Amount = Actual − Billed; challan up to 50 | Out by the actual litres when the shift closes (stage 4) |
+| Shortage/Excess | Physical litres with a reason; never charged to a person by itself; a shortage never more than the unit holds, an excess within its capacity | Moves the unit's stock when the shift closes (valuation is an open owner decision) |
+
+Total Transfer Breakdown lists every unit's groups with their lines, actual and billed amounts, and a
+product summary; it posts nothing.
+
+### Evidence
+
+`TestMovingPumpStage2`, the prompt's scenario on synthetic data: tanker A 1,000 to 1,500 (500 L), 5 L
+test, 200 L to tanker B (cancelled and recorded again, both units back as they were in between), 295 L
+delivered on three lines (customer at day rate billed at ₹110 manual: −₹950; driver billed 98 L: +₹200;
+employee at ₹105 manual billed ₹10,000: +₹500), shortage and excess of 2 L; difference 0; tanker B
+holds the 200 L as stock with no sale; no invoice; breakdown and Shift Sale Records agree.
+`shift.test.tsx` checks the legacy figure: 10 L at ₹100 billed at ₹110 shows −₹100.
 
 ## Owner decisions still open (prompt section 32)
 

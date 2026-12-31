@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-753 routes are registered under /api/v1; 21 are in the contract. 65 frontend call sites name a path whose module could not be worked out and are not checked.
+761 routes are registered under /api/v1; 21 are in the contract. 68 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -27,7 +27,7 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
-| c/mpump | 20 | 0 | 13 |
+| c/mpump | 28 | 0 | 16 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
@@ -395,12 +395,20 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/mpump/days/{dayID}/meters` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/days/{dayID}/mis` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/days/{dayID}/shifts` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/mpump/days/{dayID}/units` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/mpump/fills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| POST | `/c/{companyID}/mpump/lines/{lineID}/cancel` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/people` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | POST | `/c/{companyID}/mpump/rates` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | GET | `/c/{companyID}/mpump/setup` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/shifts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
+| GET | `/c/{companyID}/mpump/shifts/{shiftID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
+| GET | `/c/{companyID}/mpump/shifts/{shiftID}/breakdown` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/shifts/{shiftID}/lines` | mfa-ready | company | yes | not yet | none found |
+| PUT | `/c/{companyID}/mpump/shifts/{shiftID}/tankers` | mfa-ready | company | yes | not yet | none found |
+| GET | `/c/{companyID}/mpump/shifts/{shiftID}/units/{unitID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
 | PUT | `/c/{companyID}/mpump/staff-roles` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | GET | `/c/{companyID}/mpump/stock` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | POST | `/c/{companyID}/mpump/units` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |

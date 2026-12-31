@@ -30,7 +30,7 @@ describe("Moving Pump menus", () => {
       permissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), scopedPermissions: every(["VIEW", "CREATE", "EDIT", "APPROVE"]), groupAdmin: true, superAdmin: true });
     const menu = m.businessMenu(p, { branchId: "b-pl" });
     const ops = m.navSections(menu).find((s) => s.id === "operations")!;
-    expect(ops.groups.map((g) => g.title)).toEqual(["Moving Pump Daily Update", "Moving Pump Stock"]);
+    expect(ops.groups.map((g) => g.title)).toEqual(["Moving Pump Daily Update", "Moving Pump Shift Update", "Moving Pump Stock"]);
     expect(ops.groups[0].items.map((i) => i.path)).toEqual(["mpump/day-start", "mpump/tank-position", "mpump/meter-reading", "mpump/mis"]);
     // Apart from the Fixed Pump: none of its pages comes with the Moving Pump.
     expect(menu.flatMap((g) => g.items.map((i) => i.path)).filter((x) => x.startsWith("pump/"))).toEqual([]);

@@ -137,8 +137,8 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"days": out})
 }
 
-// shiftCount is the SQL for a day's shifts; stage 1 has none yet.
-const shiftCount = `0`
+// shiftCount is the SQL for a day's shifts.
+const shiftCount = `(SELECT count(*) FROM mpump_shifts s WHERE s.day_id = d.id)::int`
 
 // newDay answers GET /mpump/days/new?branch=: Day Start filled for the next day (the EOD number plus
 // one, the last manager, the branch's shifts and the rates in force at the start).
@@ -456,8 +456,12 @@ func (h *Handler) updateDay(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// shiftsStarted counts the day's shifts; stage 1 has none.
-func shiftsStarted(q *req, tx pgx.Tx, day uuid.UUID) (int, error) { return 0, nil }
+// shiftsStarted counts the day's shifts.
+func shiftsStarted(q *req, tx pgx.Tx, day uuid.UUID) (int, error) {
+	var n int
+	err := tx.QueryRow(q.ctx, `SELECT count(*) FROM mpump_shifts WHERE day_id = $1`, day).Scan(&n)
+	return n, err
+}
 
 // dayOf loads a day for a child screen, refused when the user may not act at its branch.
 func dayOf(q *req, tx pgx.Tx, r *http.Request, res string, a authz.Action) (uuid.UUID, uuid.UUID, string, time.Time, time.Time, error) {
@@ -696,10 +700,15 @@ type meterRow struct {
 	Reason  *string `json:"reason"`
 }
 
-// lastClosing is the unit's last recorded closing meter before the day, from its last shift (stage 2
-// records shift closings; until then there is nothing to carry).
+// lastClosing is the unit's last recorded closing meter on a shift before the day.
 func lastClosing(q *req, tx pgx.Tx, unit uuid.UUID, before time.Time) (*string, error) {
-	return nil, nil
+	var v *string
+	err := tx.QueryRow(q.ctx, `SELECT m.closing::text FROM mpump_shift_meters m JOIN mpump_shifts s ON s.id = m.shift_id JOIN mpump_days d ON d.id = s.day_id
+		WHERE m.unit_id = $1 AND d.day < $2 AND m.closing IS NOT NULL ORDER BY d.day DESC, s.shift_no DESC LIMIT 1`, unit, before).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return v, err
 }
 
 // dayMeters answers GET /mpump/days/{dayID}/meters: each metered unit's opening, with the reading it
@@ -877,8 +886,8 @@ func (h *Handler) dayMIS(w http.ResponseWriter, r *http.Request) {
 		}
 		rows, err := tx.Query(q.ctx, `
 			SELECT i.name,
-			       COALESCE((SELECT -sum(m.qty) FROM mpump_unit_moves m JOIN mpump_days pd ON pd.id = m.day_id
-			                  WHERE m.branch_id = $1 AND m.item_id = i.id AND m.kind = 'sale' AND pd.day = $3::date - 1), 0)::numeric(14,3)::text,
+			       COALESCE((SELECT sum(l.qty) FROM mpump_lines l JOIN mpump_shifts s ON s.id = l.shift_id JOIN mpump_days pd ON pd.id = s.day_id
+			                  WHERE l.branch_id = $1 AND l.item_id = i.id AND l.kind = 'delivery' AND l.status = 'active' AND pd.day = $3::date - 1), 0)::numeric(14,3)::text,
 			       COALESCE((SELECT sum(COALESCE(p.manual_stock, p.atg_stock, (SELECT sum(m.qty) FROM mpump_unit_moves m WHERE m.unit_id = u.id), 0))
 			                   FROM mpump_units u LEFT JOIN mpump_day_units p ON p.unit_id = u.id AND p.day_id = $2
 			                  WHERE u.branch_id = $1 AND u.item_id = i.id AND u.kind IN ('tanker', 'storage')), 0)::numeric(14,3)::text,

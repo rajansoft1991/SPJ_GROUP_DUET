@@ -739,12 +739,13 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 }
 
 // people answers GET /mpump/people?branch=&role=: the people of a branch who hold a role (a day
-// manager, supervisor, DSM or driver), or every employee working on the day (role=employee).
+// manager, supervisor, DSM or driver), every employee working on the day (role=employee), or the
+// company's active customers (role=customer), for the dependent Particular lists.
 func (h *Handler) people(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	branch, err := uuid.Parse(r.URL.Query().Get("branch"))
 	role := r.URL.Query().Get("role")
-	if _, ok := staffRoles[role]; err != nil || (!ok && role != "employee") {
+	if _, ok := staffRoles[role]; err != nil || (!ok && role != "employee" && role != "customer") {
 		reply(w, r, fieldErrors{"role": "Choose a role."})
 		return
 	}
@@ -760,7 +761,9 @@ func (h *Handler) people(w http.ResponseWriter, r *http.Request) {
 	err = h.txAny(q, func(tx pgx.Tx) error {
 		var rows pgx.Rows
 		var err error
-		if role == "employee" {
+		if role == "customer" {
+			rows, err = tx.Query(q.ctx, `SELECT id::text, code || ' ' || name FROM customers WHERE company_id = $1 AND is_active ORDER BY name LIMIT 1000`, q.company)
+		} else if role == "employee" {
 			rows, err = tx.Query(q.ctx, `SELECT id::text, code || ' ' || name FROM employees WHERE company_id = $1 AND joining_date <= $2 AND (leaving_date IS NULL OR leaving_date >= $2)
 				ORDER BY name LIMIT 1000`, q.company, day)
 		} else {

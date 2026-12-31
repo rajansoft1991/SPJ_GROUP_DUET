@@ -31,7 +31,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Moving Pump package's version.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // Code is the module's code in the modules table.
 const Code = "mpump"
@@ -87,6 +87,15 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResDay, authz.Create)).Put("/days/{dayID}/meters", h.saveDayMeters)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/mis", h.dayMIS)
 		r.With(authz.Require(ResDay, authz.Edit)).Put("/days/{dayID}/mis", h.saveDayMIS)
+		// Shift Update: the shift, Tanker Detail and the tanker vouchers
+		r.With(authz.Require(ResShift, authz.Create)).Post("/days/{dayID}/shifts", h.openShift)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts", h.listShifts)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}", h.getShift)
+		r.With(authz.Require(ResShift, authz.Create)).Put("/shifts/{shiftID}/tankers", h.saveTankers)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/units/{unitID}", h.unitLines)
+		r.With(authz.Require(ResShift, authz.Create)).Post("/shifts/{shiftID}/lines", h.addLine)
+		r.With(authz.Require(ResShift, authz.Edit)).Post("/lines/{lineID}/cancel", h.cancelLine)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/breakdown", h.breakdown)
 	})
 }
 

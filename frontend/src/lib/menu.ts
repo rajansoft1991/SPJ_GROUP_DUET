@@ -351,7 +351,7 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection; w
   ]),
   ...(process.env.NEXT_PUBLIC_SPJ_MODULE_MPUMP !== "1" ? [] : [
     ...MPUMP_WORK_GROUPS.map(({ work, key, title, icon, sectionId, note }) => ({ key, title, module: "mpump", icon, sectionId, note, work })),
-    { key: "mpump.masters", title: MPUMP_MASTERS.title, module: "mpump", icon: MPUMP_WORK_GROUPS[1].icon, business: "masters" as const, sectionId: "setup" as const },
+    { key: "mpump.masters", title: MPUMP_MASTERS.title, module: "mpump", icon: MPUMP_WORK_GROUPS[2].icon, business: "masters" as const, sectionId: "setup" as const },
   ]),
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
