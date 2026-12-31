@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/component
 import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
 import { useActiveItem, useIsActive } from "./nav-tree";
+import { ProposedMasterMenuBar } from "./proposed-master-menu";
 import { BusinessContext } from "./menu-style";
 
 const tab =
@@ -108,6 +109,7 @@ export function HorizontalMenu() {
             </DropdownMenu>
           );
         })}
+        <ProposedMasterMenuBar />
       </div>
     </nav>
   );

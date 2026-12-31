@@ -1,0 +1,119 @@
+"use client";
+
+import {
+  Building2,
+  ChevronRight,
+  ClipboardCheck,
+  Database,
+  Droplets,
+  FolderTree,
+  Landmark,
+  Scale,
+  Truck,
+  Warehouse,
+  type LucideIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { cn } from "@/lib/utils";
+import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
+import { NavMenuContent } from "./nav-menu-content";
+
+const GROUP_ICON: Record<string, LucideIcon> = {
+  "Proposed Master Menu": FolderTree,
+  "Administration & System Settings": Building2,
+  "Common Masters": Database,
+  "Shared Logistics Masters": Truck,
+  "Petroleum Masters": Droplets,
+  "Distribution Masters": Landmark,
+  "H&T Masters": Scale,
+  "Warehousing Masters": Warehouse,
+  "Opening & Verification": ClipboardCheck,
+  "Master Audit": ClipboardCheck,
+};
+
+const itemBase =
+  "group/item flex min-h-[var(--nav-item-h)] w-full items-center gap-2 rounded-md px-2.5 py-1 text-sm text-sidebar-foreground transition-colors hover:bg-hover hover:text-foreground";
+
+/** Independent review menu. Parents only expand; leaves never navigate. */
+export function ProposedMasterMenu({ collapsed = false }: { collapsed?: boolean }) {
+  if (collapsed) {
+    return (
+      <DropdownMenu modal={false}>
+        <Tooltip content={PROPOSED_MASTER_MENU.title}>
+          <DropdownMenuTrigger asChild>
+            <button type="button" aria-label={PROPOSED_MASTER_MENU.title} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover")}>
+              <FolderTree className="size-[1.125rem]" />
+            </button>
+          </DropdownMenuTrigger>
+        </Tooltip>
+        <NavMenuContent side="right" align="start" sideOffset={14} className="max-h-[min(36rem,calc(100vh-4rem))] w-80 overflow-y-auto p-2">
+          <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} startOpen />
+        </NavMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  return (
+    <div className="space-y-1">
+      <p className="px-2.5 pb-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Review</p>
+      <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} />
+    </div>
+  );
+}
+
+/** Horizontal bar entry: a dropdown that holds the same expandable tree. */
+export function ProposedMasterMenuBar() {
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4">
+        <FolderTree />
+        {PROPOSED_MASTER_MENU.title}
+        <ChevronRight className="!size-3.5 rotate-90 opacity-60" />
+      </DropdownMenuTrigger>
+      <NavMenuContent align="start" sideOffset={8} className="max-h-[min(36rem,calc(100vh-6rem))] w-96 overflow-y-auto p-2">
+        <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} startOpen />
+      </NavMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ProposedTree({ node, depth, startOpen = false }: { node: ProposedMenuNode; depth: number; startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
+  const Icon = GROUP_ICON[node.title];
+  const children = node.children ?? [];
+
+  if (children.length === 0) {
+    return (
+      <div
+        className="flex min-h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2 py-1 text-[0.84375rem] text-muted-foreground"
+        style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
+      >
+        <span className="whitespace-normal break-words leading-snug">{node.title}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className={cn(itemBase, depth > 0 && "text-[0.84375rem]")}
+        style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
+      >
+        {Icon ? <Icon className="size-[1.125rem] shrink-0" /> : <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />}
+        <span className="flex-1 whitespace-normal break-words text-left leading-snug">{node.title}</span>
+        <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-90")} />
+      </button>
+      {open && (
+        <div className="ml-2 border-l pl-1">
+          {children.map((child) => (
+            <ProposedTree key={child.title} node={child} depth={depth + 1} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
