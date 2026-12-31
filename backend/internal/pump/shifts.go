@@ -414,6 +414,10 @@ type resolveView struct {
 }
 type slipView struct {
 	SlipNo     string     `json:"slipNo"`   // the challan number, once per branch
+	// The pump rate the slip's rate came from and what its rate type added or took off the amount at
+	// that rate (rounded rate or manual rate), shown apart from the sale at the pump rate.
+	DayRate  *string `json:"dayRate,omitempty"`
+	Rounding *string `json:"rounding,omitempty"`
 	RateType   string     `json:"rateType"` // pump, customer (legacy), day, up, down or manual
 	Category   string     `json:"category"`
 	CustomerID *uuid.UUID `json:"customerId"`
@@ -1037,6 +1041,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	if v.Slips == nil {
 		v.Slips = []slipView{}
+	}
+	for i := range v.Slips {
+		v.Slips[i].DayRate, v.Slips[i].Rounding = slipRounding(v.rates[v.Slips[i].ItemID], v.Slips[i])
 	}
 	if v.Counter == nil {
 		v.Counter = []counterView{}
@@ -2546,4 +2553,39 @@ func qtyText(s string) string {
 		return s
 	}
 	return tax.FormatFixed(n, tax.ScaleQty)
+}
+
+// slipRounding is the pump rate a credit slip's rate came from and the amount its rate type added
+// (or took off) at that rate: litres at the slip's rate less litres at the pump rate. A slip at a
+// pump rate in force shows none.
+func slipRounding(rates []shiftRate, sl slipView) (*string, *string) {
+	if len(rates) == 0 {
+		return nil, nil
+	}
+	rate, err1 := tax.ParseFixed(sl.Rate, tax.ScaleMoney)
+	litres, err2 := tax.ParseFixed(sl.Litres, tax.ScaleQty)
+	amount, err3 := tax.ParseFixed(sl.Amount, tax.ScaleMoney)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nil, nil
+	}
+	for _, x := range rates {
+		if x.Rate == rate {
+			return nil, nil
+		}
+	}
+	base := rates[len(rates)-1].Rate
+	for i := len(rates) - 1; i >= 0; i-- {
+		r := rates[i].Rate
+		up := r
+		if r%100 != 0 {
+			up = (r/100 + 1) * 100
+		}
+		if (sl.RateType == "up" && up == rate) || (sl.RateType == "down" && r/100*100 == rate) {
+			base = r
+			break
+		}
+	}
+	atBase := tax.MulDiv(litres, base, 1, 1000)
+	d, rd := tax.Money(base), signedMoney(amount-atBase)
+	return &d, &rd
 }

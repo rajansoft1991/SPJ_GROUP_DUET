@@ -66,7 +66,8 @@ type Shift = {
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
   settlement?: { salesman: string; litres: string; value: string; tendered: string; slips: string; difference: string }[];
   slips?: { slipNo: string; category?: string; customerId: string | null; employeeId?: string | null; customer: string; vehicle: string; site?: string | null; charge?: string;
-    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null; machine?: string | null; receivedBy?: string | null; rateType?: string }[];
+    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null; machine?: string | null; receivedBy?: string | null; rateType?: string;
+    dayRate?: string; rounding?: string }[];
   delivery?: boolean;
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
@@ -1481,6 +1482,7 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           <Input aria-label="Slip salesman" placeholder="Salesman" value={x.salesman ?? ""} onChange={(e) => set({ ...x, salesman: e.target.value })} />
           {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
           {"rateType" in x && x.rateType === "customer" && <Badge tone="neutral">Customer rate</Badge>}
+          {"rounding" in x && x.rounding && <Badge tone="neutral" data-slip-rounding={x.slipNo}>Pump rate ₹{x.dayRate}; rate type {Number(x.rounding) < 0 ? "takes off" : "adds"} ₹{x.rounding.replace("-", "")}</Badge>}
         </>)} />
       {errors.map((e) => <p key={e} className="text-sm text-destructive">{e}</p>)}
     </div>

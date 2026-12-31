@@ -129,10 +129,13 @@ func TestPumpCorrectionMode(t *testing.T) {
 	type shiftV struct {
 		Version, CorrectionRound int
 		Status, State            string
-		Slips                    []struct{ Category, Customer, RateType, Litres, Rate, Amount string }
-		Adjustments              []struct{ Kind, Amount string }
-		CashLines                []struct{ Kind, For, Mode, Note string }
-		Corrections              []struct {
+		Slips                    []struct {
+			Category, Customer, RateType, Litres, Rate, Amount string
+			DayRate, Rounding                                  *string
+		}
+		Adjustments []struct{ Kind, Amount string }
+		CashLines   []struct{ Kind, For, Mode, Note string }
+		Corrections []struct {
 			Round         int
 			Reason        string
 			Before, After map[string]any
@@ -189,6 +192,11 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if len(v.Slips) != 2 || v.Slips[0].Category != "driver" || v.Slips[0].Litres != "10" || v.Slips[0].Rate != "89.00" || v.Slips[0].RateType != "manual" ||
 		len(v.Adjustments) != 1 || v.Adjustments[0].Kind != "mop" || len(v.CashLines) != 3 {
 		t.Fatalf("saved shift: %+v", v)
+	}
+	// The manual rate's difference from the pump rate is shown apart: 10 L at ₹90 would be ₹900, the
+	// slip is ₹890; the customer's slip at the pump rate shows none.
+	if v.Slips[0].DayRate == nil || *v.Slips[0].DayRate != "90.00" || *v.Slips[0].Rounding != "-10.00" || v.Slips[1].Rounding != nil {
+		t.Fatalf("slip rounding: %+v", v.Slips)
 	}
 	if p := strings.Join(v.Check.Problems, " "); strings.Contains(p, "Tenders total") || strings.Contains(p, "expected") {
 		t.Fatalf("problems: %v", v.Check.Problems)
