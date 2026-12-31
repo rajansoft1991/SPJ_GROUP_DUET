@@ -298,7 +298,7 @@ func (f *f24Fixture) seed() {
 	masters := func(co uuid.UUID, tag string) (item, cust string) {
 		base := "/c/" + co.String()
 		st, b := call(t, admin, f.ts.URL, "POST", base+"/inventory/items", map[string]any{"code": "F24ITEM" + tag, "name": "Synthetic item " + tag, "kind": "goods",
-			"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "18", "reorderLevel": "0"}, nil)
+			"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "0", "reorderLevel": "0"}, nil)
 		item = must(st, b, "item "+tag)
 		st, b = call(t, admin, f.ts.URL, "POST", base+"/sales/customers", map[string]any{"code": "F24CUST" + tag, "name": "Synthetic customer " + tag, "stateCode": "20",
 			"address": map[string]string{"line1": "1 Synthetic Road", "city": "Ranchi", "postalCode": "834001"}, "creditDays": 30}, nil)
