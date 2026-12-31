@@ -407,7 +407,7 @@ export function BranchDialog({
             )}
           </p>
           {types.length === 0 ? (
-            <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Group Business, Company.</p>
+            <p className="text-[0.8125rem] text-muted-foreground">This company has no types of business yet. Add them in Own Company.</p>
           ) : (
             <>
             {canDesignate && (
@@ -1022,7 +1022,7 @@ function TypesCard({ s }: { s: CompanySettings }) {
         action={
           perms.groupAdmin && (
             <Link href={href("admin/group-companies")} className={buttonClass("ghost", "sm")}>
-              Change in Company
+              Change in Own Company
             </Link>
           )
         }

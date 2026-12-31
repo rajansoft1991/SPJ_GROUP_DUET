@@ -69,7 +69,7 @@ export function GroupView() {
 
 export function GroupCompaniesView() {
   return (
-    <GroupPage title="Company" description="The companies of the group, the types of business each runs under, and their locations.">
+    <GroupPage title="Own Company" description="The companies of the group, the types of business each runs under, and their locations.">
       {(d) => (
         <>
           <CompaniesView d={d} />

@@ -258,7 +258,7 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
   d("admin", "group", "group", { key: "group.sub-categories", title: "Business Sub-Category", path: "admin/sub-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Second level inside a business category." }),
   d("admin", "group", "group", { key: "group.types", title: "Type of Business", path: "admin/business-types", resource: "admin.company", icon: Tags, groupOnly: true, area: "admin", description: "Third level, such as Fixed Pump or Wholesale." }),
-  d("admin", "group", "group", { key: "group.companies", title: "Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, area: "admin", description: "Companies of the group, their types of business and locations." }),
+  d("admin", "group", "group", { key: "group.companies", title: "Own Company", path: "admin/group-companies", resource: "admin.company", icon: Building2, groupOnly: true, area: "admin", description: "Companies of the group, their types of business and locations." }),
   d("admin", "group", "group", { key: "group.branches", title: "Branch Location", path: "admin/group-branches", resource: "admin.company", icon: MapPin, groupOnly: true, area: "admin", description: "Branch locations of the companies, each kept by its own company." }),
   // Administration (company-wide rights only)
   d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
@@ -323,8 +323,6 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
-  // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
-  { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
   { key: "admin", title: "Administration", module: "admin", icon: Settings, business: "admin", sectionId: "system" },
 ];
 
@@ -502,5 +500,7 @@ export function findMenuItem(path: string): { group: MenuGroup; item: MenuItem }
     const item = group.items.find((i) => i.path === path);
     if (item) return { group, item };
   }
-  return null;
+  const dest = DESTINATIONS.find((x) => x.path === path);
+  if (!dest) return null;
+  return { group: { key: dest.business, title: dest.business, module: dest.module, icon: dest.icon, sectionId: "organisation", items: [strip(dest)] }, item: strip(dest) };
 }

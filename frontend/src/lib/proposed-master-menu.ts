@@ -1,23 +1,26 @@
-/** Proposed Master Menu for owner review. Display only: no routes, pages or rights. */
+/** Proposed Master Menu for owner review. Most leaves stay display-only. */
 export type ProposedMenuNode = {
   title: string;
+  /** Existing page path. Only the six moved Organisation items navigate. */
+  path?: string;
+  /** Destination key used for the same open check as the old Organisation menu. */
+  key?: string;
   children?: ProposedMenuNode[];
 };
 
 const leaf = (title: string): ProposedMenuNode => ({ title });
+const link = (title: string, path: string, key: string): ProposedMenuNode => ({ title, path, key });
 const group = (title: string, children: ProposedMenuNode[]): ProposedMenuNode => ({ title, children });
 
 export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Menu", [
   group("Administration & System Settings", [
     group("Organization Structure", [
-      leaf("Group of Companies"),
-      leaf("Business Category"),
-      leaf("Business Subcategory"),
-      leaf("Business Type"),
-      leaf("Own Company / Firm"),
-      leaf("Own Franchisee"),
-      leaf("Branch / Business Location"),
-      leaf("Headquarters"),
+      link("Business Category", "admin/business-categories", "group.categories"),
+      link("Business Sub-Category", "admin/sub-categories", "group.sub-categories"),
+      link("Type of Business", "admin/business-types", "group.types"),
+      link("Group Company", "admin/group", "group.group"),
+      link("Own Company", "admin/group-companies", "group.companies"),
+      link("Branch Location", "admin/group-branches", "group.branches"),
     ]),
     group("Geographical Masters", [
       leaf("State"),

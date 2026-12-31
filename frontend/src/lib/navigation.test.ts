@@ -42,7 +42,6 @@ const LEGACY = [
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
-  "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
   "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
 
@@ -78,7 +77,7 @@ describe("one table of pages", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(keys(b).sort()).toEqual(keys(m).sort());
     expect(new Set(keys(b)).size).toBe(keys(b).length);
-    expect(keys(m)).toHaveLength(DESTINATIONS.length - 1);
+    expect(keys(m)).toHaveLength(DESTINATIONS.length - 1 - DESTINATIONS.filter((d) => d.business === "group").length);
     for (const g of [...m, ...b]) expect(g.items.length, g.key).toBeGreaterThan(0);
     expect(keys(b, true).sort()).toEqual(ACTIONS_NEW.map((a) => a.key).sort());
   });
@@ -105,7 +104,8 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("inventory.items");
     expect(operations).not.toContain("admin.company");
     expect(operations).not.toContain("group.group");
-    expect(admin).toEqual(expect.arrayContaining(["admin.dashboard", "admin.modules", "admin.company", "admin.users", "admin.roles", "admin.audit", "admin.backups", "group.group"]));
+    expect(admin).toEqual(expect.arrayContaining(["admin.dashboard", "admin.modules", "admin.company", "admin.users", "admin.roles", "admin.audit", "admin.backups"]));
+    expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
@@ -134,7 +134,7 @@ describe("one table of pages", () => {
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Administration");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Orders & workflows");
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).not.toContain("Registers");
-    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard").sort());
+    expect([...masters, ...operations, ...admin].sort()).toEqual(DESTINATIONS.map((d) => d.key).filter((k) => k !== "masters.dashboard" && !k.startsWith("group.")).sort());
     expect(keys(menuFor("business", full(), { branchId: null }, "operations"))).not.toContain("sales.customers");
     const customerOnly = p({ permissions: { "sales.customer": ["VIEW"] } });
     expect(keys(menuFor("modules", customerOnly, null, "masters"))).toEqual(["sales.customers"]);
@@ -144,7 +144,7 @@ describe("one table of pages", () => {
   it("Business groups daily work by purpose, frequent entries first", () => {
     const b = businessMenu(full(), { branchId: null });
     expect(b.map((g) => g.title)).toEqual([
-      "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Group Business", "Administration",
+      "Orders & workflows", "Registers", "HR & payroll", "Compliance & closing", "Reports", "Masters", "Party Masters", "Administration",
     ]);
     expect(b.find((g) => g.title === "Registers")!.items.find((i) => i.key === "sales.invoices")!.creates?.map((c) => c.title)).toEqual(["Sales invoice"]);
     expect(b.find((g) => g.title === "Registers")!.items.map((i) => i.path)).toContain("sales/invoices");
@@ -218,7 +218,8 @@ describe("rights decide; a menu style never adds access", () => {
     const perm = p({ branchPermissions: { "b-pl": { "admin.user": ["VIEW"] } }, permissions: { "admin.audit": ["VIEW"], "admin.company": ["VIEW"] } });
     expect(same(perm).sort()).toEqual(["admin.audit", "admin.company", "admin.dashboard", "admin.modules"]);
     const ga = p({ permissions: { "admin.company": ["VIEW"] }, groupAdmin: true });
-    expect(same(ga).sort()).toEqual(["admin.company", "admin.dashboard", "admin.modules", "group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
+    expect(same(ga).sort()).toEqual(["admin.company", "admin.dashboard", "admin.modules"]);
+    expect(searchEntries(ga, { branchId: null }).map((e) => e.item.key).filter((k) => k.startsWith("group.")).sort()).toEqual(["group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
     expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual(["admin.backups", "admin.company", "admin.dashboard", "admin.modules"]);
   });
 
@@ -382,23 +383,21 @@ describe("one current item (point 2)", () => {
 });
 
 describe("sections by stable id (point 3)", () => {
-  it("every group has a known section; Group Business sits under Organisation in both menus", () => {
+  it("every group has a known section; Organisation is empty after the six group pages moved", () => {
     expect(unclassifiedGroups(MENU)).toEqual([]);
     expect(unclassifiedGroups(businessMenu(full(), { branchId: "b-pl" }))).toEqual([]);
     for (const menu of [visibleMenu(full()), businessMenu(full(), { branchId: "b-pl" })]) {
-      const org = navSections(menu).find((s) => s.id === "organisation")!;
-      expect(org.label).toBe("Organisation");
-      expect(org.groups.map((g) => g.title)).toEqual(["Group Business"]);
+      expect(navSections(menu).find((s) => s.id === "organisation")).toBeUndefined();
     }
-    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
-    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "organisation", "system"]);
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup", "system"]);
+    expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup", "system"]);
   });
 
   it("separated groups of one section are grouped once, in the approved order, each group once", () => {
     const m = visibleMenu(full());
     const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
     const s = navSections(reordered);
-    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "organisation", "system"]);
+    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup", "system"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
     expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));

@@ -78,12 +78,12 @@ branch the user may see; never filtered by line of business. "Whole company" = t
 | reports.gst | GST returns | `reports/gst` | Open list/page | `reports.gst` | reports.gst VIEW; module `reports` on | Follows the working branch | Reports | Reports | Built, in both menus |
 | masters.dashboard | Master Dashboard | `masters` | Open list/page | `master.uom` | master.uom VIEW (company-wide grant only); module `admin` on | Shared by the group's companies | Masters | Masters | Built in MASTER-02, in both menus |
 | masters.units | Units of measure | `masters/units` | Open list/page | `master.uom` | master.uom VIEW (company-wide grant only); module `admin` on; Add, Rename and Make inactive need CREATE or EDIT given at the group | Shared by the group's companies | Inventory | Masters | Built in MASTER-02, in both menus |
-| group.group | Group Company | `admin/group` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
-| group.categories | Business Category | `admin/business-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
-| group.sub-categories | Business Sub-Category | `admin/sub-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
-| group.types | Type of Business | `admin/business-types` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
-| group.companies | Company | `admin/group-companies` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
-| group.branches | Branch Location | `admin/group-branches` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Group Business | Group Business | Built, in both menus |
+| group.group | Group Company | `admin/group` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
+| group.categories | Business Category | `admin/business-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
+| group.sub-categories | Business Sub-Category | `admin/sub-categories` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
+| group.types | Type of Business | `admin/business-types` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
+| group.companies | Own Company | `admin/group-companies` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
+| group.branches | Branch Location | `admin/group-branches` | Open list/page | `admin.company` | Group admin; module `admin` on | Whole group | Proposed Master Menu › Organization Structure | Proposed Master Menu › Organization Structure | Built, linked from Proposed Master Menu |
 | admin.company | Company settings | `admin/company` | Open list/page | `admin.company` | admin.company VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
 | admin.branches | This company's branches | `admin/branches` | Open list/page | `admin.branch` | admin.branch VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
 | admin.users | Users and access | `admin/users` | Open list/page | `admin.user` | admin.user VIEW (company-wide grant only); module `admin` on | Whole company | Administration | Administration | Built, in both menus |
@@ -162,7 +162,7 @@ group the user opened by hand stays open. Tested in `components/shell/nav-active
 
 **Sections by id.** Business-menu sections are grouped by a stable `sectionId` (Daily work, Modules, Insights, Setup,
 Organisation, System), not by label, so reordering or renaming a module group never makes two sections share a key.
-Group Business sits under Organisation; the move is navigation only and changes no right or scope.
+The six group pages left the Organisation heading and open from Proposed Master Menu › Organization Structure, with the same names and rights.
 
 | Key | Title | Path | Action | Resource | Permission needed | List scope | Entry scope (label shown) | Modules placement | Business placement | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

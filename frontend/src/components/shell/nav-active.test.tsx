@@ -286,8 +286,7 @@ describe("sections by stable id, rendered (point 3)", () => {
   it.each([
     ["normal order", (m: MenuGroup[]) => m],
     ["Reports moved between Sales and Purchase", (m: MenuGroup[]) => [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])]],
-    ["admin and group split around Reports", (m: MenuGroup[]) => [m.find((g) => g.key === "admin")!, ...m.filter((g) => g.key !== "admin")]],
-    ["Group Business moved under System (two groups, one heading)", (m: MenuGroup[]) => m.map((g) => (g.key === "group" ? { ...g, sectionId: "system" as const } : g))],
+    ["admin split around Reports", (m: MenuGroup[]) => [m.find((g) => g.key === "admin")!, ...m.filter((g) => g.key !== "admin")]],
   ])("%s: each permitted page once, sections once each, no duplicate-key warning", (_n, shape) => {
     const menu = shape(visibleMenu(full()));
     const { container } = renderTree(menu);
@@ -300,11 +299,10 @@ describe("sections by stable id, rendered (point 3)", () => {
     expect(ids).toEqual(ids.slice().sort((a, b) => ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(a!) - ["daily", "modules", "insights", "setup", "organisation", "system"].indexOf(b!)));
   });
 
-  it("Group Business is under the Organisation heading; restricted, non-group-admin and disabled-module menus stay unique", () => {
+  it("Organisation heading is gone; restricted and disabled-module menus stay unique", () => {
     const { container, unmount } = renderTree(visibleMenu(full()));
-    const org = container.querySelector('[data-section="organisation"]')!;
-    expect(org.textContent).toContain("Organisation");
-    expect(within(org as HTMLElement).getByRole("button", { name: "Group Business" })).toBeTruthy();
+    expect(container.querySelector('[data-section="organisation"]')).toBeNull();
+    expect(within(container).queryByRole("button", { name: "Group Business" })).toBeNull();
     unmount();
     for (const p of [
       full({ groupAdmin: false }),
@@ -318,7 +316,6 @@ describe("sections by stable id, rendered (point 3)", () => {
         r.unmount();
       }
     }
-    expect(renderTree(visibleMenu(full({ groupAdmin: false }))).container.querySelector('[data-section="organisation"]')).toBeNull();
   });
 
   it("repeated switching between the two menus never warns and never repeats an item", async () => {

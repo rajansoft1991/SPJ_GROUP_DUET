@@ -2,18 +2,18 @@
 
 | Field | Entry |
 |---|---|
-| Assignment, ID, original branch → main, PR and permitted paths | Proposed Master Menu for owner review. Branch `cursor-proposed-master-menu-9bfb` → `main`. Paths: `frontend/src/lib/proposed-master-menu.ts`, `frontend/src/components/shell/proposed-master-menu.tsx`, its test, sidebar and horizontal menu insertion only, this handoff. |
-| Reserved files, schema objects, migration numbers, API routes and named registrations | No migration, API, route, page or permission change. `lib/proposed-master-menu.ts` is owned by `client-shell` in `ownership.json`. |
+| Assignment, ID, original branch → main, PR and permitted paths | Proposed Master Menu for owner review. Branch `cursor-proposed-master-menu-9bfb` → `main`. Paths: proposed menu files, sidebar and horizontal insertion, `menu.ts` / `navigation.ts` for moving the six Organisation pages, tests, `docs/NAVIGATION_COVERAGE.md`, this handoff. |
+| Reserved files, schema objects, migration numbers, API routes and named registrations | No migration, API, new page or permission change. Existing group pages and rights stay. `lib/proposed-master-menu.ts` is owned by `client-shell`. |
 | Peer branch and head checked, overlap decision, upstream owner and next safe integration point | Base `origin/main` `5fe469e6415738bf91749c5a257a8b93fb1915ee`. Separate from `cursor-channel-setup-9bfb`. |
-| Queue state, prerequisites, waiting reason, next independent item | Draft for owner review. No page linking until Rajan approves each item. |
+| Queue state, prerequisites, waiting reason, next independent item | Draft for owner review. Other Proposed items stay unlinked until Rajan approves each item. |
 | Current developer, session and start time (the PR line controls writes) | Cursor, session `CURSOR-20261231-9bfb`. |
 | Previous contributors to this candidate, including earlier sessions | Cursor. |
 | Review requested by Rajan, if any: none, the writer, or the named reviewer | Owner review of the menu structure. |
 | Cloud session, assigned branch → main and starting main full SHA | `5fe469e6415738bf91749c5a257a8b93fb1915ee` |
-| Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | none |
-| Per ID or group, status, proof, CI result and residual risks including any accepted deferral | Display-only hierarchy. Existing Master, Administration, routes and rights unchanged. |
-| Current ID and exact next action | Open the draft PR and stop for owner review. |
-| Owner decisions received (date and where) and decisions still needed | 31 December 2026, this chat: build only the proposed menu structure. Each item still needs owner approval before any page or right is built. |
-| Checks run and the SHA each ran on; checks pending, failed or skipped | Frontend proposed-menu test, navigation tests, typecheck. Browser review of the expandable tree. |
-| Blockers, unpushed work and anything unknown | None after the draft PR. |
+| Previous pushed full SHA (after a takeover, the starting SHA; `none` before the first push) | `91cfd07384528491a9d8cee7920194cfeb86eac3` |
+| Per ID or group, status, proof, CI result and residual risks including any accepted deferral | Six Organisation pages moved to Proposed › Organization Structure as links. Own Franchisee and Headquarters removed. Company renamed Own Company. Group Company sits under Type of Business. Other Proposed leaves stay display-only. |
+| Current ID and exact next action | Push the move and wait for owner review. |
+| Owner decisions received (date and where) and decisions still needed | 31 December 2026, this chat: move the six existing Organisation items into Proposed Organization Structure and make them links; keep existing names except Company, which is Own Company; remove Own Franchisee and Headquarters; put Group Company under Type of Business. |
+| Checks run and the SHA each ran on; checks pending, failed or skipped | Frontend proposed-menu, navigation and nav-active tests, typecheck. Browser: Organisation heading gone; six links open existing pages. |
+| Blockers, unpushed work and anything unknown | None after this push. |
 | Data effects, recovery and rollback | No data change. Revert the branch to undo. |

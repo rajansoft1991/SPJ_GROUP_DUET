@@ -3,7 +3,7 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Network, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
+import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, Settings, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
 import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, MENU, NAV_SECTIONS, REPORT_REGISTERS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
@@ -31,7 +31,6 @@ export const BUSINESS_SECTIONS: SectionDef[] = [
   { key: "reports", title: "Reports", icon: ChartColumn, section: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice." },
   { key: "masters", title: "Masters", icon: Database, section: "setup", note: "Company masters are shared by this company's branches and lines of business only, not yet by other companies." },
   { key: "party", title: "Party Masters", icon: Database, section: "setup", note: "Customers and suppliers stay this company's own records. Parties and Group ledgers are the group's. The same lists open from Master Dashboard." },
-  { key: "group", title: "Group Business", icon: Network, section: "organisation", note: "The whole group of companies." },
   { key: "admin", title: "Administration", icon: Settings, section: "system", note: "Company-wide settings." },
 ];
 
@@ -175,6 +174,10 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   if (!p) return [];
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
+  for (const x of DESTINATIONS) {
+    if (x.business !== "group" || !mayOpen(p, x.module, x)) continue;
+    out.push({ item: pageItem(x), hint: "Organization Structure" });
+  }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {
     const { module: _m, business: _b, area: _a, place: _p, ...item } = masterHome;

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   Building2,
   ChevronRight,
@@ -14,10 +16,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
+import { DESTINATIONS, mayOpen } from "@/lib/menu";
 import { PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
+import { useCompany } from "./context";
 
 const GROUP_ICON: Record<string, LucideIcon> = {
   "Proposed Master Menu": FolderTree,
@@ -35,7 +39,18 @@ const GROUP_ICON: Record<string, LucideIcon> = {
 const itemBase =
   "group/item flex min-h-[var(--nav-item-h)] w-full items-center gap-2 rounded-md px-2.5 py-1 text-sm text-sidebar-foreground transition-colors hover:bg-hover hover:text-foreground";
 
-/** Independent review menu. Parents only expand; leaves never navigate. */
+const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
+
+function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["perms"]): boolean {
+  if (node.path && node.key) {
+    const dest = BY_KEY.get(node.key);
+    return !!dest && mayOpen(perms, dest.module, dest);
+  }
+  if (node.children?.length) return node.children.some((child) => canShow(child, perms));
+  return true;
+}
+
+/** Review menu. Organisation Structure items that moved here open their existing pages. */
 export function ProposedMasterMenu({ collapsed = false }: { collapsed?: boolean }) {
   if (collapsed) {
     return (
@@ -81,9 +96,30 @@ export function ProposedMasterMenuBar() {
 function ProposedTree({ node, depth, startOpen = false }: { node: ProposedMenuNode; depth: number; startOpen?: boolean }) {
   const [open, setOpen] = useState(startOpen);
   const Icon = GROUP_ICON[node.title];
-  const children = node.children ?? [];
+  const { href, perms, companyId } = useCompany();
+  const pathname = usePathname();
+  const children = (node.children ?? []).filter((child) => canShow(child, perms));
+  if ((node.children?.length ?? 0) > 0 && children.length === 0) return null;
 
   if (children.length === 0) {
+    if (node.path && node.key) {
+      const dest = BY_KEY.get(node.key);
+      if (!dest || !mayOpen(perms, dest.module, dest)) return null;
+      const active = pathname === `/c/${companyId}/${node.path}` || pathname.startsWith(`/c/${companyId}/${node.path}/`);
+      return (
+        <Link
+          href={href(node.path)}
+          aria-current={active ? "page" : undefined}
+          className={cn(
+            "flex min-h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2 py-1 text-[0.84375rem] text-sidebar-foreground hover:bg-hover hover:text-foreground",
+            active && "bg-hover font-medium text-foreground",
+          )}
+          style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
+        >
+          <span className="whitespace-normal break-words leading-snug">{node.title}</span>
+        </Link>
+      );
+    }
     return (
       <div
         className="flex min-h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2 py-1 text-[0.84375rem] text-muted-foreground"
