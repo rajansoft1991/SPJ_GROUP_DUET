@@ -24,7 +24,7 @@ import { NavMenuContent } from "./nav-menu-content";
 import { useCompany } from "./context";
 
 const GROUP_ICON: Record<string, LucideIcon> = {
-  "Proposed Master Menu": FolderTree,
+  Setup: FolderTree,
   "Administration Setting": Building2,
   "Common Masters": Database,
   "Shared Logistics Masters": Truck,

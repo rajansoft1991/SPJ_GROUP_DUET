@@ -28,8 +28,8 @@ const BUSINESS_LINKS = [
 ] as const;
 
 const ACCESS_LINKS = [
-  ["Access Control", "/c/c-sdfa/admin/users"],
   ["Roles", "/c/c-sdfa/admin/roles"],
+  ["Access Control", "/c/c-sdfa/admin/users"],
 ] as const;
 
 const DIRECT_LINKS = [
@@ -66,7 +66,7 @@ function renderMenus(groupAdmin: boolean) {
       <nav aria-label="Administration Setting">
         <AdministrationSettingMenu />
       </nav>
-      <nav aria-label="Proposed Master Menu">
+      <nav aria-label="Setup">
         <ProposedMasterMenu />
       </nav>
     </CompanyContext.Provider>,
@@ -80,15 +80,17 @@ describe("Administration Setting and Proposed Master Menu", () => {
 
     expect(ADMINISTRATION_SETTING.title).toBe("Administration Setting");
     expect(ADMINISTRATION_SETTING.children?.map((g) => g.title)).toEqual([
+      "Geographical Masters",
       "Organization Structure",
       "Business Structure",
-      "Geographical Masters",
       "User Management",
       "User Permission",
       "Audit log",
       "Database Backup",
       "Device Registration",
     ]);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control"]);
+    expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
     expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
       "Common Masters",
       "Shared Logistics Masters",
@@ -103,7 +105,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(proposedMenuLeaves()).toHaveLength(131);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title)));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining(AUDIT_LINKS.map(([title]) => title)));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management"]) {
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves()]).not.toContain(gone);
     }
 
@@ -120,14 +122,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
     await user.click(within(admin).getByRole("button", { name: "Geographical Masters" }));
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...GEO_LINKS, ...ORG_LINKS, ...BUSINESS_LINKS, ...DIRECT_LINKS].map(([title]) => title));
     for (const [title, href] of GEO_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
     expect(within(admin).queryByText("States and union territories")).toBeNull();
     expect(within(admin).queryByText("Villages and panchayats")).toBeNull();
     await user.click(within(admin).getByRole("button", { name: "User Management" }));
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...GEO_LINKS, ...ORG_LINKS, ...BUSINESS_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title));
     for (const [title, href] of ACCESS_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
@@ -149,8 +151,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     await user.click(within(admin).getByRole("button", { name: "Organization Structure" }));
     expect(within(admin).queryByText("Group Company")).toBeNull();
 
-    const nav = screen.getByRole("navigation", { name: "Proposed Master Menu" });
-    await user.click(within(nav).getByRole("button", { name: "Proposed Master Menu" }));
+    const nav = screen.getByRole("navigation", { name: "Setup" });
+    await user.click(within(nav).getByRole("button", { name: "Setup" }));
+    expect(within(nav).queryByRole("button", { name: "Proposed Master Menu" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration Setting" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Master Audit" }));
@@ -178,8 +181,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByRole("link", { name: "Database Backup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/backups");
     expect(within(admin).getByText("Device Registration")).toBeTruthy();
     expect(within(admin).queryByRole("button", { name: "System Configuration" })).toBeNull();
-    const nav = screen.getByRole("navigation", { name: "Proposed Master Menu" });
-    await user.click(within(nav).getByRole("button", { name: "Proposed Master Menu" }));
+    const nav = screen.getByRole("navigation", { name: "Setup" });
+    await user.click(within(nav).getByRole("button", { name: "Setup" }));
     await user.click(within(nav).getByRole("button", { name: "Master Audit" }));
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
     expect(DESTINATIONS.filter((d) => d.business === "group")).toHaveLength(6);

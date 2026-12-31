@@ -33,7 +33,7 @@ export function RecycleBinView() {
   return (
     <AdminPage
       resource="admin.recycle_bin"
-      section="Proposed Master Menu"
+      section="Setup"
       title="Recycle Bin"
       description="Nothing is deleted for good. Deleted vouchers and closed masters wait here, and Restore puts them back where they were."
     >

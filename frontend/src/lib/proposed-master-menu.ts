@@ -14,6 +14,17 @@ const group = (title: string, children: ProposedMenuNode[]): ProposedMenuNode =>
 
 /** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
 export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
+  group("Geographical Masters", [
+    link("Countries", "masters/ref/countries", "masters.ref.countries"),
+    link("State", "masters/ref/states", "masters.ref.states"),
+    link("Districts", "masters/ref/districts", "masters.ref.districts"),
+    link("Sub-districts", "masters/ref/sub-districts", "masters.ref.sub-districts"),
+    link("Blocks", "masters/ref/blocks", "masters.ref.blocks"),
+    link("Towns and cities", "masters/ref/towns", "masters.ref.towns"),
+    link("Panchayat", "masters/ref/villages", "masters.ref.villages"),
+    link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
+    link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
+  ]),
   group("Organization Structure", [
     link("Business Category", "admin/business-categories", "group.categories"),
     link("Business Sub-Category", "admin/sub-categories", "group.sub-categories"),
@@ -27,20 +38,9 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     link("Branch Setting", "admin/branches", "admin.branches"),
     link("Business Module", "admin/modules", "admin.modules"),
   ]),
-  group("Geographical Masters", [
-    link("Countries", "masters/ref/countries", "masters.ref.countries"),
-    link("State", "masters/ref/states", "masters.ref.states"),
-    link("Districts", "masters/ref/districts", "masters.ref.districts"),
-    link("Sub-districts", "masters/ref/sub-districts", "masters.ref.sub-districts"),
-    link("Blocks", "masters/ref/blocks", "masters.ref.blocks"),
-    link("Towns and cities", "masters/ref/towns", "masters.ref.towns"),
-    link("Panchayat", "masters/ref/villages", "masters.ref.villages"),
-    link("Police stations", "masters/ref/police-stations", "masters.ref.police-stations"),
-    link("Post offices", "masters/ref/post-offices", "masters.ref.post-offices"),
-  ]),
   group("User Management", [
-    link("Access Control", "admin/users", "admin.users"),
     link("Roles", "admin/roles", "admin.roles"),
+    link("Access Control", "admin/users", "admin.users"),
   ]),
   group("User Permission", [
     leaf("Company-wise Permissions"),
@@ -53,7 +53,7 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
   leaf("Device Registration"),
 ]);
 
-export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Proposed Master Menu", [
+export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Common Masters", [
     group("Accounting Masters", [
       leaf("Group Category"),

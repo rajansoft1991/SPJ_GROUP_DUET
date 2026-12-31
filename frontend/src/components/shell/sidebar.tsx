@@ -43,7 +43,7 @@ export function Sidebar() {
         <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
           <AdministrationSettingMenu collapsed={collapsed} />
         </nav>
-        <nav aria-label="Proposed Master Menu" className={cn("mt-5", collapsed && "flex justify-center")}>
+        <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
           <ProposedMasterMenu collapsed={collapsed} />
         </nav>
       </nav>
@@ -98,7 +98,7 @@ export function MobileNav() {
         <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
           <AdministrationSettingMenu />
         </nav>
-        <nav aria-label="Proposed Master Menu" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+        <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
           <ProposedMasterMenu />
         </nav>
       </SheetContent>
