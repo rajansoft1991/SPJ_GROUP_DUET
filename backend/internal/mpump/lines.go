@@ -24,7 +24,8 @@ func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
 //   - A measured line (test, transfer, delivery) lies inside the unit's meter interval on the shift,
 //     after its closing is recorded, and never overlaps another measured line of the unit.
 //   - A pump test goes back into the same unit ("returned"): it is excluded from sales and makes no
-//     invoice. Fuel used up by a flush waits for the owner's stock policy and is refused for now.
+//     invoice. Fuel used up by a flush leaves the unit's stock at close and is booked at cost to Pump
+//     Expenses (Rajan's yes, 31 Dec 2026).
 //   - A transfer moves litres from one unit to another at once (both sides, same product, within the
 //     source's stock and the receiving unit's capacity); it is never a sale and makes no revenue.
 //   - A delivery keeps the physical litres and their actual rate and amount apart from the billed
@@ -183,11 +184,11 @@ func (h *Handler) addLine(w http.ResponseWriter, r *http.Request) {
 			if d == "" {
 				d = "returned"
 			}
-			if d == "flush" {
-				return fieldErrors{"disposal": "Fuel used up in a flush waits for the owner's stock policy; record a test returned to " + code + " for now."}
+			if d != "returned" && d != "flush" {
+				return fieldErrors{"disposal": "Choose returned to the same unit, or used up in a flush."}
 			}
-			if d != "returned" {
-				return fieldErrors{"disposal": "Choose returned to the same unit."}
+			if d == "flush" && qty > avail {
+				return fieldErrors{"qty": code + " has " + litres(avail) + " L available; a flush of " + litres(qty) + " L is more than it holds."}
 			}
 			if in.ToUnitID != "" && in.ToUnitID != in.UnitID {
 				return fieldErrors{"toUnitId": "A pump test goes back into " + code + " itself; a move to another unit is a transfer."}

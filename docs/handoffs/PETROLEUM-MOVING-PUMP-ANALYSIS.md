@@ -19,7 +19,7 @@ A branch that runs the Fixed Pump is refused: the two businesses never share a b
 | --- | --- | --- |
 | 1 | Masters (RO, products, units with own charts, staff roles, rates), unit stock, Day Start with Past Days Records, Tank Position, Morning Meter Reading, MIS | Done |
 | 2 | Shift, Tanker Detail, Pump Test, Transfer Qty, Net Sale Qty (actual and billed), Shortage/Excess, Total Transfer Breakdown | Done |
-| 3 | Sales By MOP, fleet sales, Apna Card, DSM shortage, expenses, credit receipt, payment made, Net Loading, accounting | Later |
+| 3 | Sales By MOP, fleet sales, Apna Card, DSM shortage, expenses, credit receipt, payment made, Net Loading, accounting | Done (posting runs at close, stage 4) |
 | 4 | Shift Final Reconciliation, Day and Shift Correction Mode, full regression, the remaining deliverables of this document | Later |
 
 ## Stage 1
@@ -94,7 +94,7 @@ kind's columns checked by the database; a line is never deleted, a cancelled lin
 
 | Tab | Rules | Stock |
 | --- | --- | --- |
-| Pump Test | From and To are the same unit; within the unit's meter on the shift; no overlap with another measured line; quantity from the meter, a different quantity needs a reason; no invoice or revenue | Returned to the unit: no change. Flush (used up) is refused until the owner sets the policy |
+| Pump Test | From and To are the same unit; within the unit's meter on the shift; no overlap with another measured line; quantity from the meter, a different quantity needs a reason; no invoice or revenue | Returned to the unit: no change. Flush (used up): leaves the unit at cost to Pump Expenses at close (rule 3, allowed since stage 3) |
 | Transfer Qty | To another active tanker or storage tank of the same product (never a meter or logical unit); within the source's available stock and the receiver's capacity; meter interval rules as above; no revenue | Both units at once (two moves sharing the line); a cancel reverses both, only while the receiver still holds it |
 | Net Sale Qty | Category (customer, day manager, supervisor, DSM, driver, employee) and its Particular; vehicle no. up to 15; product from the unit; actual rate type and rate (manual needs approve) and amount = metered qty × rate; billed rate type, rate, quantity and amount (either drives the other, to 0.001 L and the paisa); Difference Amount = Actual − Billed; challan up to 50 | Out by the actual litres when the shift closes (stage 4) |
 | Shortage/Excess | Physical litres with a reason; never charged to a person by itself; a shortage never more than the unit holds, an excess within its capacity | Moves the unit's stock when the shift closes (valuation is an open owner decision) |
@@ -111,11 +111,67 @@ employee at ₹105 manual billed ₹10,000: +₹500), shortage and excess of 2 L
 holds the 200 L as stock with no sale; no invoice; breakdown and Shift Sale Records agree.
 `shift.test.tsx` checks the legacy figure: 10 L at ₹100 billed at ₹110 shows −₹100.
 
-## Owner decisions still open (prompt section 32)
+## Stage 3
 
-1. Ledger treatment of actual against billed quantity and rate differences.
-2. Tanker shortage and excess valuation and who bears it.
-3. Pump test fuel returned against flush consumed.
-4. Any oil-company settlement difference for the Moving Pump.
-5. More than one shift a day.
-6. How Net Sale lines map to MOP and fleet allocations where they overlap.
+### Masters (Moving Pump money masters)
+
+- Transaction modes: kind (cash, UPI, card, fleet card, account, adjustment, allocation), the screen an
+  allocation mode is filled from, its account, and whether it takes receipts or makes payments. "Add
+  standard modes" adds the 22 generic modes of the legacy Sales By MOP list; branch-specific cash ledgers
+  are added by each branch. A mode left out of a saved list is switched off, never deleted.
+- Expense heads with particulars and their account; fleet cards (customers' and the business's own).
+- Summary party, cash and bank accounts, and the posting accounts: fleet card clearing, own fleet cards,
+  Invoice Rate Difference, tanker shortage (expense), tanker excess (income), Pump Expenses (flush), TDS
+  receivable (Net Loading). Saving the RO settings keeps them.
+
+### The nine shift vouchers
+
+| Voucher | Checks |
+|---|---|
+| Sales By MOP | A tender or adjustment mode; Cash Loading (a customer topping up a fleet card) is entered here; any other allocation mode is refused (filled from its own screen); an adjustment mode needs its account |
+| Fleet Sale Customer | Card no. up to 20, name up to 50, vehicle up to 15, product, rate type, qty × rate = amount, challan up to 50; a card in the master must match its name and be a customer's card; a line may name the Net Sale it settles, never above its billed amount |
+| Fleet Sale Own Party | As above, and the card must be one of the business's own cards |
+| Apna Card Reconcile | Against an own-card line of the shift, split over customer, mode or people; never more than the own-card line; that line cannot be cancelled while reconciliations stand |
+| DSM Shortage | Day manager, supervisor, DSM, driver or employee of the branch; money short, never a tanker shortage; no payroll deduction |
+| Shift Expenses | Expense head and particular |
+| Credit Receipt | Customer or person, by a mode that takes receipts |
+| Payment Made | Customer or person, by a mode that makes payments |
+| Net Loading | Card no. and name, mode, amount; kept apart from Cash Loading |
+
+Every entry is cancelled with its reason while the shift is open; cancelled entries stay listed. No
+entry moves stock.
+
+Monetary summary: Nozzle Sale = the Net Sale lines' actual amount (Amount As Company); billed amount and
+Invoice Rate Difference beside it; Collection Total = Nozzle Sale + Cash Loading + Dues Receipt; Shift
+Grand Total = Collection Total − Payment Made; Net Loading shown on its own.
+
+### Posting rules (Rajan's yes, 31 Dec 2026)
+
+1. A Net Sale is invoiced at billed quantity × billed rate; the unit's stock leaves by actual litres
+   (litres apart from the invoice as a stock adjustment at cost); actual − billed amount to Invoice Rate
+   Difference against the summary party.
+2. Tanker shortage and excess: stock adjustment at cost, shortage to expense, excess to income; no person
+   charged automatically.
+3. A test returned to the unit moves no stock; a flush test (now allowed) leaves at cost to Pump Expenses.
+4. Net Loading as at the Fixed Pump: oil company credits next day less 0.10% TDS, through fleet card
+   clearing.
+5. One shift a day (branch default).
+6. Net Sale is the sale; Sales By MOP and fleet vouchers only show how its money came in.
+
+The posting preview (Shift money, Posting preview) lists every voucher a shift will post and any account
+still to set. Posting itself runs at shift close, in stage 4.
+
+### Evidence
+
+`TestMovingPumpStage3` on synthetic data: 22 standard modes (none twice); allocation mode and an
+adjustment mode with no account refused; card name unlike the master refused; a Net Sale settled twice
+refused; a customer card as own refused; Apna above its own-card line refused, and the own line cannot
+be cancelled under it; customer as DSM shortage refused; payment by a receipt-only mode refused. Summary:
+Nozzle ₹10,000, billed ₹11,000, difference −₹1,000, Cash Loading ₹2,000, dues ₹700, collection ₹12,700,
+payments ₹200, grand ₹12,500, Net Loading ₹1,000. Preview names missing accounts, none after they are
+set; no entry moved stock; a cancelled entry stays listed and leaves the totals. `money.test.tsx` checks
+the summary, the mode list and the preview.
+
+## Owner decisions (prompt section 32)
+
+Decisions 1 to 6 were settled by Rajan's yes on 31 Dec 2026 to the six posting rules above.

@@ -31,7 +31,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Moving Pump package's version.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // Code is the module's code in the modules table.
 const Code = "mpump"
@@ -96,6 +96,17 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Create)).Post("/shifts/{shiftID}/lines", h.addLine)
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/lines/{lineID}/cancel", h.cancelLine)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/breakdown", h.breakdown)
+		// Stage 3: the money masters, the shift's money vouchers and the posting preview
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/accounts", h.saveAccounts)
+		r.With(requireAny(ResSetup, ResShift)).Get("/money-masters", h.moneyMasters)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/mops", h.saveMops)
+		r.With(authz.Require(ResSetup, authz.Edit)).Post("/mops/standard", h.addStandardMops)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/expense-items", h.saveExpenseItems)
+		r.With(authz.Require(ResSetup, authz.Edit)).Put("/fleet-cards", h.saveFleetCards)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/entries", h.shiftEntries)
+		r.With(authz.Require(ResShift, authz.Create)).Post("/shifts/{shiftID}/entries", h.addEntry)
+		r.With(authz.Require(ResShift, authz.Edit)).Post("/entries/{entryID}/cancel", h.cancelEntry)
+		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/posting-preview", h.postingPreview)
 	})
 }
 

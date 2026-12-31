@@ -79,7 +79,21 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		out["branch"] = map[string]any{"configured": err == nil, "roCode": roCode, "roName": roName, "maxShifts": maxShifts, "customerId": customer, "cashAccountId": cashAcc, "bankAccountId": bankAcc}
+		br := map[string]any{"configured": err == nil, "roCode": roCode, "roName": roName, "maxShifts": maxShifts, "customerId": customer, "cashAccountId": cashAcc, "bankAccountId": bankAcc}
+		if err == nil {
+			vals := make([]*string, len(postingAccounts))
+			dest, cols := []any{}, []string{}
+			for i, a := range postingAccounts {
+				dest, cols = append(dest, &vals[i]), append(cols, a.col+"::text")
+			}
+			if err := tx.QueryRow(q.ctx, `SELECT `+strings.Join(cols, ", ")+` FROM mpump_branches WHERE branch_id = $1`, branch).Scan(dest...); err != nil {
+				return err
+			}
+			for i, a := range postingAccounts {
+				br[a.field] = vals[i]
+			}
+		}
+		out["branch"] = br
 		type product struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -251,7 +265,8 @@ func (h *Handler) saveBranch(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := tx.Exec(q.ctx, `INSERT INTO mpump_branches (company_id, branch_id, ro_code, ro_name, max_shifts, customer_id, cash_account_id, bank_account_id, updated_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-			ON CONFLICT (branch_id) DO UPDATE SET ro_code = $3, ro_name = $4, max_shifts = $5, customer_id = $6, cash_account_id = $7, bank_account_id = $8, updated_by = $9, updated_at = now()`,
+			ON CONFLICT (branch_id) DO UPDATE SET ro_code = $3, ro_name = $4, max_shifts = $5, customer_id = COALESCE($6, mpump_branches.customer_id), cash_account_id = COALESCE($7, mpump_branches.cash_account_id),
+			       bank_account_id = COALESCE($8, mpump_branches.bank_account_id), updated_by = $9, updated_at = now()`,
 			q.company, branch, nilIfBlank(in.ROCode), nilIfBlank(in.ROName), in.MaxShifts, customer, cash, bank, q.p.UserID); err != nil {
 			return err
 		}

@@ -63,9 +63,9 @@ func TestMovingPumpStage2(t *testing.T) {
 	}
 	w.must(204, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{
 		{"unitId": m.tankerA, "closing": "1500", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
-	// Pump Test: within the meter, returned to the same unit; a flush waits for the owner's policy.
-	if st, b := line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1000", "closing": "1005", "disposal": "flush"}); st != 422 || !strings.Contains(string(b), "owner's stock policy") {
-		t.Fatalf("flush: %d %s", st, b)
+	// Pump Test: within the meter, returned to the same unit (a flush is used up).
+	if st, b := line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1000", "closing": "1005", "disposal": "spilled"}); st != 422 || !strings.Contains(string(b), "flush") {
+		t.Fatalf("unknown disposal: %d %s", st, b)
 	}
 	if st, b := line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1000", "closing": "1005", "qty": "4"}); st != 422 || !strings.Contains(string(b), "reason for 4.000 L") {
 		t.Fatalf("test quantity unlike the meter: %d %s", st, b)

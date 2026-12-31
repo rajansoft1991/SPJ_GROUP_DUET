@@ -24,6 +24,7 @@ export const MPUMP_DESTINATIONS: [BusinessSection, MpumpWork | null, Page][] = [
   ["reports", "daily", { key: "mpump.mis", title: "Moving Pump MIS Report", path: "mpump/mis", resource: "mpump.day", icon: BookOpenCheck, description: "Previous day sale, today's opening stock and rates of the Fuel On Call RO." }],
   ["vouchers", "shift", { key: "mpump.shifts", title: "Moving Pump Shift Sale Records", path: "mpump/shifts", resource: "mpump.shift", icon: Fuel, description: "Open the shift; each shift's sale litres and amount; View opens its Tanker Detail." }],
   ["vouchers", "stock", { key: "mpump.unit-stock", title: "Moving Pump unit stock", path: "mpump/stock", resource: "mpump.stock", icon: Truck, description: "Fill a tanker or storage tank from the branch stock; each unit's litres." }],
+  ["masters", null, { key: "mpump.money-masters", title: "Moving Pump money masters", path: "mpump/money-masters", resource: "mpump.setup", icon: Truck, description: "Transaction modes, expense heads, fleet cards and the posting accounts." }],
   ["masters", null, { key: "mpump.setup", title: "Moving Pump masters", path: "mpump/setup", resource: "mpump.setup", icon: Truck, description: "RO and products, tankers and units with their charts, staff roles and rates." }],
 ];
 
@@ -36,5 +37,9 @@ export const MPUMP_MASTERS = {
     { title: "Tankers and units", path: "mpump/setup#units" },
     { title: "Staff roles", path: "mpump/setup#staff" },
     { title: "Rates", path: "mpump/setup#rates" },
+    { title: "Posting accounts", path: "mpump/money-masters#accounts" },
+    { title: "Transaction modes", path: "mpump/money-masters#modes" },
+    { title: "Expense heads", path: "mpump/money-masters#expenses" },
+    { title: "Fleet cards", path: "mpump/money-masters#cards" },
   ],
 };

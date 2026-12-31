@@ -18,6 +18,7 @@ import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/re
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
 import { MpBranchPick, MpNoAccess, useMp, useMpAllowed, useMpCall } from "./shared";
 import type { MpDay } from "./daily";
+import { MpShiftMoney } from "./money";
 
 /**
  * Moving Pump Shift Update (stage 2): Shift Sale Records with the shift opening, Shift Details and the
@@ -171,6 +172,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
             </Card>
             {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
+            {!voucher && <MpShiftMoney shift={s} edit={edit} />}
           </div>
         );
       }}
@@ -251,7 +253,7 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
   const { perms } = useCompany();
   const { call, refresh } = useMpCall();
   const [f, setF] = useState<Record<string, string>>({ opening: "", closing: "", qty: "", qtyReason: "", toUnitId: "", category: "customer", partyId: "", vehicleNo: "", rateType: "day", rate: "",
-    billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "", status: "shortage" });
+    billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "", status: "shortage", disposal: "returned" });
   const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category === "customer" ? "customer" : f.category}`, tab === "delivery");
   const setup = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`setup?branch=${shift.branchId}`, tab === "transfer" && can(perms, "mpump.setup", "VIEW"));
   const stock = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`stock?branch=${shift.branchId}`, tab === "transfer" && !can(perms, "mpump.setup", "VIEW"));
@@ -261,7 +263,7 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
       const body: Record<string, unknown> = { kind, unitId: tanker.unitId, remarks: f.remarks };
       if (tab !== "variance") Object.assign(body, { opening: f.opening, closing: f.closing });
       if (tab === "test" || tab === "transfer" || tab === "variance") Object.assign(body, { qty: f.qty, qtyReason: f.qtyReason });
-      if (tab === "test") Object.assign(body, { disposal: "returned", toUnitId: tanker.unitId });
+      if (tab === "test") Object.assign(body, { disposal: f.disposal, toUnitId: tanker.unitId });
       if (tab === "transfer") body.toUnitId = f.toUnitId;
       if (tab === "delivery") Object.assign(body, { category: f.category, partyId: f.partyId, vehicleNo: f.vehicleNo, itemId: tanker.itemId, rateType: f.rateType, rate: f.rateType === "manual" ? f.rate : "",
         billedRateType: f.billedRateType, billedRate: f.billedRateType === "manual" ? f.billedRate : "", billedQty: f.billedQty, billedAmount: f.billedAmount, challan: f.challan });
@@ -292,6 +294,8 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
         </>) : (<>
           <Field label={tab === "transfer" ? "From Tanker" : "From"} htmlFor="lf-from"><Input id="lf-from" value={tanker.code} readOnly disabled /></Field>
           {tab === "test" && <Field label="To" htmlFor="lf-to"><Input id="lf-to" value={tanker.code} readOnly disabled /></Field>}
+          {tab === "test" && <Field label="Fuel" htmlFor="lf-disp"><Select id="lf-disp" value={f.disposal} onChange={(e) => set({ disposal: e.target.value })}>
+            <option value="returned">Returned to {tanker.code}</option><option value="flush">Used up in a flush</option></Select></Field>}
           {tab === "transfer" && (
             <Field label="To Tanker" htmlFor="lf-to" error={fe.toUnitId}>
               <Select id="lf-to" value={f.toUnitId} onChange={(e) => set({ toUnitId: e.target.value })}>
