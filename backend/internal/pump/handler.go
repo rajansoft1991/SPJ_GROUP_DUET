@@ -465,8 +465,8 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			CardAccount    *string    `json:"cardAccount"`
 			DeliveryItemID *uuid.UUID `json:"deliveryItemId"` // Fuel On Call: what a delivery charge is billed as
 			DeliveryItem   *string    `json:"deliveryItem"`
-			DeliveryRate   *string    `json:"deliveryRate"` // a litre, tax included
-			TestingLimit   string     `json:"testingLimit"` // testing litres a nozzle may return a shift without approval
+			DeliveryRate   *string    `json:"deliveryRate"`  // a litre, tax included
+			TestingLimit   string     `json:"testingLimit"`  // testing litres a nozzle may return a shift without approval
 			RoundingLimit  string     `json:"roundingLimit"` // the largest rounding off a shift may book, in rupees
 		}
 		var sp summary

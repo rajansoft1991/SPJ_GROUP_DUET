@@ -498,7 +498,7 @@ func (h *Handler) shiftReconciliation(w http.ResponseWriter, r *http.Request) {
 		}
 		type nozzleRow struct {
 			Nozzle, Item, Dispensed, Testing, NetSale, Amount string
-			CompanyAmount, Difference                          *string
+			CompanyAmount, Difference                         *string
 		}
 		prods := map[string]*[4]int64{}
 		order := []string{}

@@ -113,7 +113,9 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("expense particular on a cash account: %d %s", st, b)
 	}
 	w.must(204, "PUT", base+"/expense-items", map[string]any{"items": []map[string]any{{"head": "Office", "particular": "Tea", "accountId": officeExp}, {"head": "Office", "particular": "Stationery", "accountId": officeExp}}})
-	var ex struct{ Items []struct{ ID, Head, Particular string } }
+	var ex struct {
+		Items []struct{ ID, Head, Particular string }
+	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/expense-items", nil), &ex); err != nil || len(ex.Items) != 2 {
 		t.Fatalf("expense items: %v %+v", err, ex)
 	}
