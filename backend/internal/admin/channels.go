@@ -54,11 +54,11 @@ type channelSettings struct {
 }
 
 type storedChannels struct {
-	emailSettings
-	emailSealed []byte
-	smsSettings
-	smsSealed []byte
-	whatsappSettings
+	email          emailSettings
+	emailSealed    []byte
+	sms            smsSettings
+	smsSealed      []byte
+	whatsapp       whatsappSettings
 	whatsappSealed []byte
 }
 
@@ -102,7 +102,7 @@ func (h *Handler) saveEmailChannel(w http.ResponseWriter, r *http.Request) {
 				return st, nil, nil, err
 			}
 		}
-		st.emailSettings = emailSettings{Enabled: in.Enabled, Host: in.Host, Port: in.Port, User: in.User, From: in.From}
+		st.email = emailSettings{Enabled: in.Enabled, Host: in.Host, Port: in.Port, User: in.User, From: in.From}
 		st.emailSealed = sealed
 		return st, nil, sealed, nil
 	})
@@ -126,7 +126,7 @@ func (h *Handler) saveSMSChannel(w http.ResponseWriter, r *http.Request) {
 				return st, nil, nil, err
 			}
 		}
-		st.smsSettings = smsSettings{Enabled: in.Enabled, Provider: in.Provider, Sender: in.Sender, APIURL: in.APIURL}
+		st.sms = smsSettings{Enabled: in.Enabled, Provider: in.Provider, Sender: in.Sender, APIURL: in.APIURL}
 		st.smsSealed = sealed
 		return st, nil, sealed, nil
 	})
@@ -150,7 +150,7 @@ func (h *Handler) saveWhatsAppChannel(w http.ResponseWriter, r *http.Request) {
 				return st, nil, nil, err
 			}
 		}
-		st.whatsappSettings = whatsappSettings{Enabled: in.Enabled, Provider: in.Provider, PhoneNumberID: in.PhoneNumberID, APIURL: in.APIURL}
+		st.whatsapp = whatsappSettings{Enabled: in.Enabled, Provider: in.Provider, PhoneNumberID: in.PhoneNumberID, APIURL: in.APIURL}
 		st.whatsappSealed = sealed
 		return st, nil, sealed, nil
 	})
@@ -197,25 +197,25 @@ func (h *Handler) saveChannel(w http.ResponseWriter, r *http.Request, kind strin
 func channelEnabled(kind string, st storedChannels) bool {
 	switch kind {
 	case "email":
-		return st.emailSettings.Enabled
+		return st.email.Enabled
 	case "sms":
-		return st.smsSettings.Enabled
+		return st.sms.Enabled
 	default:
-		return st.whatsappSettings.Enabled
+		return st.whatsapp.Enabled
 	}
 }
 
 func publicChannels(st storedChannels) channelSettings {
-	email := st.emailSettings
+	email := st.email
 	email.Password = ""
 	email.PasswordSet = len(st.emailSealed) > 0
 	if email.Port == 0 {
 		email.Port = 587
 	}
-	sms := st.smsSettings
+	sms := st.sms
 	sms.APIKey = ""
 	sms.APIKeySet = len(st.smsSealed) > 0
-	wa := st.whatsappSettings
+	wa := st.whatsapp
 	wa.Token = ""
 	wa.TokenSet = len(st.whatsappSealed) > 0
 	return channelSettings{Email: email, SMS: sms, WhatsApp: wa}
@@ -228,11 +228,11 @@ func loadChannels(ctx context.Context, tx pgx.Tx, company uuid.UUID) (storedChan
 		       sms_enabled, sms_provider, sms_sender, sms_api_url, sms_api_key_sealed,
 		       whatsapp_enabled, whatsapp_provider, whatsapp_phone_id, whatsapp_api_url, whatsapp_token_sealed
 		FROM company_channel_settings WHERE company_id=$1`, company).Scan(
-		&st.emailSettings.Enabled, &st.Host, &st.Port, &st.User, &st.From, &st.emailSealed,
-		&st.smsSettings.Enabled, &st.smsSettings.Provider, &st.smsSettings.Sender, &st.smsSettings.APIURL, &st.smsSealed,
-		&st.whatsappSettings.Enabled, &st.whatsappSettings.Provider, &st.whatsappSettings.PhoneNumberID, &st.whatsappSettings.APIURL, &st.whatsappSealed)
+		&st.email.Enabled, &st.email.Host, &st.email.Port, &st.email.User, &st.email.From, &st.emailSealed,
+		&st.sms.Enabled, &st.sms.Provider, &st.sms.Sender, &st.sms.APIURL, &st.smsSealed,
+		&st.whatsapp.Enabled, &st.whatsapp.Provider, &st.whatsapp.PhoneNumberID, &st.whatsapp.APIURL, &st.whatsappSealed)
 	if err == pgx.ErrNoRows {
-		st.Port = 587
+		st.email.Port = 587
 		return st, nil
 	}
 	return st, err
@@ -254,9 +254,9 @@ func saveChannels(ctx context.Context, tx pgx.Tx, company, user uuid.UUID, st st
 		  whatsapp_enabled=EXCLUDED.whatsapp_enabled, whatsapp_provider=EXCLUDED.whatsapp_provider,
 		  whatsapp_phone_id=EXCLUDED.whatsapp_phone_id, whatsapp_api_url=EXCLUDED.whatsapp_api_url,
 		  whatsapp_token_sealed=EXCLUDED.whatsapp_token_sealed, updated_by=EXCLUDED.updated_by, updated_at=now()`,
-		company, st.emailSettings.Enabled, st.Host, portOrDefault(st.Port), st.User, st.From, st.emailSealed,
-		st.smsSettings.Enabled, st.smsSettings.Provider, st.smsSettings.Sender, st.smsSettings.APIURL, st.smsSealed,
-		st.whatsappSettings.Enabled, st.whatsappSettings.Provider, st.whatsappSettings.PhoneNumberID, st.whatsappSettings.APIURL, st.whatsappSealed,
+		company, st.email.Enabled, st.email.Host, portOrDefault(st.email.Port), st.email.User, st.email.From, st.emailSealed,
+		st.sms.Enabled, st.sms.Provider, st.sms.Sender, st.sms.APIURL, st.smsSealed,
+		st.whatsapp.Enabled, st.whatsapp.Provider, st.whatsapp.PhoneNumberID, st.whatsapp.APIURL, st.whatsappSealed,
 		user)
 	return err
 }

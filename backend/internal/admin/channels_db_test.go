@@ -35,10 +35,10 @@ func TestChannelSettingsKeepSecretsSealed(t *testing.T) {
 	}
 
 	if err := saveChannels(ctx, tx, org.a, user, storedChannels{
-		emailSettings:    emailSettings{Enabled: true, Host: "smtp.example.test", Port: 587, User: "billing", From: "billing@example.test"},
-		emailSealed:      sealed,
-		smsSettings:      smsSettings{Provider: "Example", Sender: "SPJGRP", APIURL: "https://sms.example.test/send"},
-		whatsappSettings: whatsappSettings{Provider: "Example", PhoneNumberID: "1099", APIURL: "https://graph.example.test"},
+		email:       emailSettings{Enabled: true, Host: "smtp.example.test", Port: 587, User: "billing", From: "billing@example.test"},
+		emailSealed: sealed,
+		sms:         smsSettings{Provider: "Example", Sender: "SPJGRP", APIURL: "https://sms.example.test/send"},
+		whatsapp:    whatsappSettings{Provider: "Example", PhoneNumberID: "1099", APIURL: "https://graph.example.test"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -47,8 +47,8 @@ func TestChannelSettingsKeepSecretsSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Host != "smtp.example.test" || !st.emailSettings.Enabled {
-		t.Fatalf("saved email: %+v", st.emailSettings)
+	if st.email.Host != "smtp.example.test" || !st.email.Enabled {
+		t.Fatalf("saved email: %+v", st.email)
 	}
 	got, err := svc.OpenChannelSecret(st.emailSealed)
 	if err != nil || string(got) != "smtp-secret" {

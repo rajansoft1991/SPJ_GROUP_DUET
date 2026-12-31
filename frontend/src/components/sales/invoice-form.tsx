@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Boxes, Building2, Info, Pencil, Plus, RotateCw, Trash2, UserRound } from "lucide-react";
 import { toast } from "sonner";
@@ -298,24 +298,17 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   };
   const { goodsItem, choices: godownChoices } = choicesFor(lineDraft.itemId);
   const onlyGodown = godownChoices[0] ?? null;
-  useEffect(() => {
-    if (!lineDraft.itemId || lineDraft.godownName || !onlyGodown) return;
+  if (lineDraft.itemId && !lineDraft.godownName && onlyGodown) {
     setLineDraft((l) => (l.itemId === lineDraft.itemId && !l.godownName ? { ...l, godownId: onlyGodown.godownId, godownName: onlyGodown.label } : l));
-  }, [lineDraft.itemId, lineDraft.godownName, onlyGodown?.id, onlyGodown?.label, onlyGodown?.godownId]);
-  useEffect(() => {
-    if (lineMode !== "rows" || !godownStock.isSuccess) return;
-    setLines((ls) => {
-      let changed = false;
-      const next = ls.map((l) => {
-        if (!l.itemId || l.godownName) return l;
-        const only = choicesFor(l.itemId).choices;
-        if (only.length === 0) return l;
-        changed = true;
-        return { ...l, godownId: only[0].godownId, godownName: only[0].label };
-      });
-      return changed ? next : ls;
-    });
-  }, [lineMode, godownStock.isSuccess, godownStock.data, godownNames.data, lines]);
+  }
+  if (lineMode === "rows" && godownStock.isSuccess && lines.some((l) => l.itemId && !l.godownName && choicesFor(l.itemId).choices.length > 0)) {
+    setLines(lines.map((l) => {
+      if (!l.itemId || l.godownName) return l;
+      const only = choicesFor(l.itemId).choices;
+      if (only.length === 0) return l;
+      return { ...l, godownId: only[0].godownId, godownName: only[0].label };
+    }));
+  }
 
   const pickCustomer = (c: PickedCustomer) => {
     setCustomer(c);

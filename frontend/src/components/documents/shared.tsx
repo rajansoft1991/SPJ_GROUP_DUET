@@ -281,10 +281,7 @@ export function Lookup<T extends { id: string }>({
     close();
   };
   useLayoutEffect(() => {
-    if (!open) {
-      setMenu(null);
-      return;
-    }
+    if (!open) return;
     const place = () => {
       const r = box.current?.getBoundingClientRect();
       if (!r) return;

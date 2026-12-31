@@ -51,6 +51,8 @@ export function Select({ className, children, onChange, onMouseDown, onKeyDown, 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [place, setPlace] = useState<{ top: number; left: number; width: number; up: boolean } | null>(null);
+  const [picked, setPicked] = useState(String(props.value ?? props.defaultValue ?? ""));
+  const selected = props.value !== undefined ? String(props.value) : picked;
   const options = selectOptions(children);
   const shown = options.filter((option) => matchesSearch(query, optionFields(option.label)));
 
@@ -65,10 +67,7 @@ export function Select({ className, children, onChange, onMouseDown, onKeyDown, 
   }, [open]);
 
   useLayoutEffect(() => {
-    if (!open) {
-      setPlace(null);
-      return;
-    }
+    if (!open) return;
     const locate = () => {
       const r = box.current?.getBoundingClientRect();
       if (!r) return;
@@ -105,7 +104,10 @@ export function Select({ className, children, onChange, onMouseDown, onKeyDown, 
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         {...props}
-        onChange={onChange}
+        onChange={(event) => {
+          setPicked(event.target.value);
+          onChange?.(event);
+        }}
         onMouseDown={(event) => {
           onMouseDown?.(event);
           if (disabled || event.defaultPrevented) return;
@@ -157,7 +159,7 @@ export function Select({ className, children, onChange, onMouseDown, onKeyDown, 
                 role="option"
                 data-value={option.value}
                 disabled={option.disabled}
-                aria-selected={String(props.value ?? select.current?.value ?? "") === option.value}
+                aria-selected={selected === option.value}
                 className="flex w-full rounded px-2 py-1.5 text-left text-sm hover:bg-hover disabled:opacity-50"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(option.value)}
