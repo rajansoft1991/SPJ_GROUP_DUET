@@ -44,9 +44,11 @@ export function Sidebar() {
       <nav aria-label="Main menu" className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
         {!collapsed && <BusinessContext className="mb-4" />}
         <NavTree collapsed={collapsed} />
-        <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
-          <AdministrationSettingMenu collapsed={collapsed} />
-        </nav>
+        {showBusinessMasters && (
+          <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
+            <AdministrationSettingMenu collapsed={collapsed} />
+          </nav>
+        )}
         {showSetup && (
           <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
             <ProposedMasterMenu collapsed={collapsed} />
@@ -110,9 +112,11 @@ export function MobileNav() {
           <BusinessContext className="mb-4" />
           <NavTree onNavigate={() => setMobileNavOpen(false)} />
         </nav>
-        <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
-          <AdministrationSettingMenu />
-        </nav>
+        {showBusinessMasters && (
+          <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
+            <AdministrationSettingMenu />
+          </nav>
+        )}
         {showSetup && (
           <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
             <ProposedMasterMenu />

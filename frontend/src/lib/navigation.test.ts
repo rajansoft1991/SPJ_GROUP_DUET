@@ -116,6 +116,8 @@ describe("one table of pages", () => {
     expect(areaOfPath("admin/recycle-bin")).toBe("masters");
     expect(areaOfPath("dashboard")).toBe("operations");
     expect(areaOfPath("masters")).toBe("masters");
+    expect(areaOfPath("masters/ref/countries")).toBe("admin");
+    expect(areaOfPath("masters/geography-import")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));

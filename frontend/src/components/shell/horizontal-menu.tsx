@@ -114,7 +114,7 @@ export function HorizontalMenu() {
             </DropdownMenu>
           );
         })}
-        <AdministrationSettingMenuBar />
+        {showBusinessMasters && <AdministrationSettingMenuBar />}
         {showSetup && <ProposedMasterMenuBar />}
         {showBusinessMasters && <BusinessMasterMenusBar />}
       </div>
