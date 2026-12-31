@@ -79,10 +79,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Other Parties"),
     ]),
     group("Inventory Masters", [
-      leaf("Product Unit"),
-      leaf("Product Group"),
-      leaf("Product Subgroup"),
-      leaf("Product / Item"),
       leaf("Product Business Mapping"),
       leaf("Inventory Location Classification"),
     ]),
