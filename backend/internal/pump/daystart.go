@@ -33,6 +33,9 @@ type dayHeader struct {
 	EndTime   string             `json:"endTime"`   // HH:MM; earlier than the start: the next date
 	Shifts    int                `json:"shifts"`    // shifts operated, 1 to 5
 	Rates     map[string]tax.Dec `json:"rates"`     // item id -> rate at the start
+	// locked holds the day's saved rates once a shift has opened: the rates and hours then stay as
+	// they were (a later change in the rate master neither blocks nor reprices the day).
+	locked []dayRate
 }
 
 type dayRate struct {
@@ -123,8 +126,10 @@ func (h *Handler) newDay(w http.ResponseWriter, r *http.Request) {
 			}
 			next = n
 		}
-		// Every pump's day runs 06:00:01 to 05:59:59 the next date (Rajan, 30 Dec 2026).
-		st, et, ns := "06:00:01", "05:59:59", 3
+		// The operating day begins at 06:00 and runs to 06:00 the next date, start included and end
+		// excluded, so one day ends exactly where the next begins (Rajan's correction prompt, 31 Dec 2026,
+		// replacing the 06:00:01 to 05:59:59 default of 30 Dec; days saved before keep their times).
+		st, et, ns := "06:00:00", "06:00:00", 3
 		if start != nil && end != nil && shifts != nil {
 			st, et, ns = start.In(istZone).Format("15:04:05"), end.In(istZone).Format("15:04:05"), *shifts
 		}
@@ -170,7 +175,9 @@ func checkHeader(q *req, tx pgx.Tx, in dayHeader, branch uuid.UUID, day time.Tim
 		}
 	}
 	var rates []dayRate
-	if len(f) == 0 {
+	if in.locked != nil {
+		rates = in.locked
+	} else if len(f) == 0 {
 		var err error
 		if rates, err = ratesAt(q, tx, branch, from); err != nil {
 			return from, to, manager, nil, err
@@ -284,6 +291,12 @@ func (h *Handler) updateDay(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT count(*), COALESCE(max(shift_no), 0) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &started); err != nil {
 			return err
 		}
+		if shifts > 0 {
+			// Once a shift has opened, its hours and rates are fixed: a change is refused, not ignored.
+			if err := lockedHeader(q, tx, id, day, &in); err != nil {
+				return err
+			}
+		}
 		from, to, manager, rates, err := checkHeader(q, tx, in, branch, day, &id)
 		if err != nil {
 			return err
@@ -373,4 +386,51 @@ func (h *Handler) staff(w http.ResponseWriter, r *http.Request) {
 		out = []row{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"staff": out})
+}
+
+// lockedHeader refuses a change to a day's hours or rates once one of its shifts has opened, and keeps
+// the day's saved rate snapshot for the rest of the check.
+func lockedHeader(q *req, tx pgx.Tx, id uuid.UUID, day time.Time, in *dayHeader) error {
+	var start, end *time.Time
+	if err := tx.QueryRow(q.ctx, `SELECT start_at, end_at FROM pump_days WHERE id = $1`, id).Scan(&start, &end); err != nil {
+		return err
+	}
+	f := fieldErrors{}
+	if start != nil && end != nil {
+		from, to := window(day, in.StartTime, in.EndTime, f)
+		if len(f) == 0 && !from.Equal(*start) {
+			f["startTime"] = "A shift of this day has opened; the day starts at " + start.In(istZone).Format("15:04:05") + " and stays so."
+		}
+		if len(f) == 0 && !to.Equal(*end) {
+			f["endTime"] = "A shift of this day has opened; the day ends at " + end.In(istZone).Format("15:04:05") + " and stays so."
+		}
+	}
+	rows, err := tx.Query(q.ctx, `SELECT r.item_id::text, i.name, r.rate::text FROM pump_day_rates r JOIN items i ON i.id = r.item_id WHERE r.day_id = $1 ORDER BY i.name`, id)
+	if err != nil {
+		return err
+	}
+	saved, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (dayRate, error) {
+		var x dayRate
+		return x, r.Scan(&x.ItemID, &x.Item, &x.Rate)
+	})
+	if err != nil {
+		return err
+	}
+	for _, x := range saved {
+		if typed, ok := in.Rates[x.ItemID]; ok && strings.TrimSpace(string(typed)) != "" {
+			v, err := tax.ParseFixed(strings.TrimSpace(string(typed)), tax.ScaleMoney)
+			old, _ := tax.ParseFixed(x.Rate, tax.ScaleMoney)
+			if err != nil || v != old {
+				f["rates."+x.ItemID] = "A shift of this day has opened; its " + x.Item + " rate stays ₹" + x.Rate + ". A rate change inside the day goes in Petroleum masters > Rates."
+			}
+		}
+	}
+	if len(f) > 0 {
+		return f
+	}
+	if saved == nil {
+		saved = []dayRate{}
+	}
+	in.locked = saved
+	return nil
 }

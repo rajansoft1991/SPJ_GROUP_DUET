@@ -19,6 +19,29 @@ import (
 	"spjerp/internal/tax"
 )
 
+// shiftStateName is a shift's state as every screen and register shows it: Open, Closed, Correction,
+// Reclosed (closed again after a correction round) or Reversed.
+func shiftStateName(status string, round int) string {
+	if status == "closed" && round > 0 {
+		return "Reclosed"
+	}
+	return map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed"}[status]
+}
+
+// readingAmountSQL is a nozzle reading's sale amount, the one authoritative calculation used by the
+// shift, the Shift Sale Records register, the MIS and exports: the net litres at the rate in force when
+// the shift opened, plus, for each rate change inside the shift, the litres after its meter reading at
+// the difference from the rate before it. It reads a pump_readings row as r and its shift as s, with
+// pr the rate in force when the shift opened (a LATERAL join on pump_rates).
+const readingAmountSQL = `round(CASE WHEN r.closing IS NULL THEN 0 ELSE (r.closing - r.opening + r.jump - r.testing) * COALESCE(pr.rate, 0)
+	+ COALESCE((SELECT sum(GREATEST(r.closing - GREATEST(r.opening, rr.reading), 0) * (p1.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = p1.branch_id
+	    AND p0.item_id = p1.item_id AND p0.effective_from < p1.effective_from ORDER BY p0.effective_from DESC LIMIT 1)))
+	   FROM pump_rate_readings rr JOIN pump_rates p1 ON p1.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id), 0) END, 2)`
+
+// openingRateSQL joins pr, the rate of a reading's product in force when its shift opened.
+const openingRateSQL = `LEFT JOIN LATERAL (SELECT x.rate FROM pump_rates x WHERE x.branch_id = s.branch_id AND x.item_id = r.item_id AND x.effective_from <= s.opened_at
+	ORDER BY x.effective_from DESC LIMIT 1) pr ON true`
+
 // openShift starts the next shift of an open day. Each active nozzle gets a reading row that starts
 // where its last closed reading ended, from the tank it draws from now.
 func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
@@ -102,11 +125,12 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
 				return err
 			}
-			// The day's first shift starts with the day (06:00:01); a later one where the one before ended.
+			// The day's first shift starts with the day (06:00:00); a later one exactly where the one before
+			// ended (a shift's end is excluded from it and is the next shift's start).
 			if next == 1 && dayStart != nil {
 				startAt = *dayStart
 			} else if prevEnd != nil && startAt.Before(*prevEnd) {
-				startAt = prevEnd.Add(2 * time.Second)
+				startAt = *prevEnd
 			}
 			if t := strings.TrimSpace(in.StartTime); t != "" {
 				from, _ := window(dayDate, t, t, hf)
@@ -502,10 +526,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump END)::text,
 			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump - r.testing END)::text,
 			       pr.rate::text,
-			       (round(CASE WHEN r.closing IS NULL THEN 0 ELSE (r.closing - r.opening + r.jump - r.testing) * COALESCE(pr.rate, 0)
-			          + COALESCE((SELECT sum(GREATEST(r.closing - GREATEST(r.opening, rr.reading), 0) * (p1.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = p1.branch_id
-			              AND p0.item_id = p1.item_id AND p0.effective_from < p1.effective_from ORDER BY p0.effective_from DESC LIMIT 1)))
-			             FROM pump_rate_readings rr JOIN pump_rates p1 ON p1.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id), 0) END, 2) * 100)::bigint,
+			       (`+readingAmountSQL+` * 100)::bigint,
 			       r.company_amount::text
 			  FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_nozzles n ON n.id = r.nozzle_id
 			  LEFT JOIN pump_dispensers dp ON dp.id = n.dispenser_id
@@ -685,10 +706,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if err == nil {
 		v.Declared, err = loadDeclared(q, tx, id)
 	}
-	v.State = map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed"}[v.Status]
-	if v.Status == "closed" && v.Round > 0 {
-		v.State = "Reclosed"
-	}
+	v.State = shiftStateName(v.Status, v.Round)
 	if err == nil {
 		err = collect(`SELECT j.kind, j.mop_id::text, m.name, j.amount::text, j.account_id, a.code || ' ' || a.name, j.note FROM pump_adjustments j JOIN accounts a ON a.id = j.account_id
 			LEFT JOIN pump_mops m ON m.id = j.mop_id WHERE j.shift_id = $1 ORDER BY j.kind, j.id`, func(rows pgx.Rows) error {
@@ -2141,7 +2159,7 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return postErr(err)
 		}
-		// The day's last shift ends with the day (05:59:59); another where it was set, or now.
+		// The day's last shift ends with the day (06:00:00 the next date, excluded); another where it was set, or now.
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = now(),
 			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
 			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {

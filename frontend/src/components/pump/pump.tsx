@@ -808,7 +808,9 @@ function Settlements({ branch }: { branch: string }) {
 function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }) {
   const { call, refresh } = usePumpCall();
   const setup = usePump<Setup>(`setup?branch=${shift.branchId}`, shift.status === "closed");
-  const open = shift.status === "open";
+  // A salesman's cash is handed over while the shift is Open or in Correction (handover.go); the
+  // day manager accepts it only once the shift is closed.
+  const open = shift.status === "open" || shift.status === "correction";
   const [f, setF] = useState({ salesman: "", amount: "", counted: "", note: "", toUserId: "" });
   const run = useMutation({
     mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
@@ -2402,7 +2404,8 @@ function ShiftHeaderCard({ shift }: { shift: Shift }) {
   const [f, setF] = useState({ supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) });
   const save = useMutation({ mutationFn: () => call(`shifts/${shift.id}/header`, "PUT", f), onSuccess: () => { toast.success("Shift header saved."); refresh(); } });
   const fe = fieldErrors(save.error);
-  const edit = shift.status === "open" && can(perms, "pump.shift", "EDIT");
+  // Server-authoritative: Shift Details edit while the shift is Open or in Correction (shiftrec.go).
+  const edit = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "EDIT");
   const ro = (label: string, value: string) => <div><div className="text-xs text-muted-foreground">{label}</div><div className="font-medium">{value || "—"}</div></div>;
   return (
     <Card className="space-y-3 p-3" data-shift-header>

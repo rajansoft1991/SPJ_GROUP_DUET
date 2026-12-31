@@ -936,6 +936,11 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if planned != nil && shifts < *planned {
 			return problem(http.StatusConflict, "shift_missing", fmt.Sprintf("This day runs %d shift(s) and %d are closed. Run the rest, or reduce the shifts on Day Start, then close the day.", *planned, shifts))
 		}
+		if msg, err := dayCoverage(q, tx, id); err != nil {
+			return err
+		} else if msg != "" {
+			return problem(http.StatusConflict, "day_interval_gap", msg)
+		}
 		var dips, receipts int
 		if err := tx.QueryRow(q.ctx, `SELECT
 			(SELECT count(*) FROM pump_dips p JOIN pump_tanks t ON t.id = p.tank_id JOIN pump_days d ON d.branch_id = t.branch_id WHERE d.id = $1 AND p.status = 'pending'),

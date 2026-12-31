@@ -39,11 +39,14 @@ export const dayEditable = (d?: { status: string }) => d?.status === "open" || d
 type NewDay = { day: string; eodNo: number; managerId: string | null; startTime: string; endTime: string; shifts: number; rates: { itemId: string; item: string; rate: string }[] };
 type Staff = { id: string; code: string; name: string; atBranch: boolean };
 
-type Form = { id?: string; ref?: string | null; day: string; eodNo: string; managerId: string; startTime: string; endTime: string; shifts: string; rates: { itemId: string; item: string; rate: string }[]; readOnly?: boolean };
+type Form = { id?: string; ref?: string | null; day: string; eodNo: string; managerId: string; startTime: string; endTime: string; shifts: string; rates: { itemId: string; item: string; rate: string }[]; readOnly?: boolean;
+  /** A shift of the day has opened: its hours and rates are fixed (the server refuses a change). */
+  locked?: boolean };
 
 const fromRow = (d: DayRow, readOnly: boolean): Form => ({
   id: d.id, ref: d.ref, day: d.day, eodNo: d.eodNo ? String(d.eodNo) : "", managerId: d.managerId ?? "",
-  startTime: istClock(d.startAt) || "06:00:01", endTime: istClock(d.endAt) || "05:59:59", shifts: String(d.shiftsPlanned ?? d.shifts.length ?? 1), rates: d.rates, readOnly,
+  startTime: istClock(d.startAt) || "06:00:00", endTime: istClock(d.endAt) || "06:00:00", shifts: String(d.shiftsPlanned ?? d.shifts.length ?? 1), rates: d.rates, readOnly,
+  locked: d.shifts.length > 0,
 });
 
 export function DayStartView() {
@@ -119,8 +122,8 @@ export function DayStartView() {
                 {(staff.data?.staff ?? []).map((s) => <option key={s.id} value={s.id}>{s.name} ({s.code})</option>)}
               </Select>
             </Field>
-            <Field label="EOD Start Time" htmlFor="ds-start" error={fe.startTime}><Input id="ds-start" type="time" step={1} value={form.startTime} disabled={form.readOnly} onChange={(e) => set({ startTime: e.target.value })} /></Field>
-            <Field label={overnight ? "EOD End Time (next date)" : "EOD End Time"} htmlFor="ds-end" error={fe.endTime}><Input id="ds-end" type="time" step={1} value={form.endTime} disabled={form.readOnly} onChange={(e) => set({ endTime: e.target.value })} /></Field>
+            <Field label="EOD Start Time" htmlFor="ds-start" error={fe.startTime}><Input id="ds-start" type="time" step={1} value={form.startTime} disabled={form.readOnly || form.locked} onChange={(e) => set({ startTime: e.target.value })} /></Field>
+            <Field label={overnight ? "EOD End Time (next date)" : "EOD End Time"} htmlFor="ds-end" error={fe.endTime}><Input id="ds-end" type="time" step={1} value={form.endTime} disabled={form.readOnly || form.locked} onChange={(e) => set({ endTime: e.target.value })} /></Field>
             <Field label="Shift Operated in EOD" htmlFor="ds-shifts" error={fe.shifts}>
               <Select id="ds-shifts" value={form.shifts} disabled={form.readOnly} onChange={(e) => set({ shifts: e.target.value })}>
                 {["1", "2", "3", "4", "5"].map((x) => <option key={x} value={x}>{x}</option>)}
@@ -128,7 +131,7 @@ export function DayStartView() {
             </Field>
             {form.rates.map((r, i) => (
               <Field key={r.itemId} label={`${r.item} Rate (₹/L)`} htmlFor={`ds-rate-${i}`} error={fe[`rates.${r.itemId}`]}>
-                <Input id={`ds-rate-${i}`} inputMode="decimal" value={r.rate} disabled={form.readOnly || (!!form.id && (days.data?.days.find((d) => d.id === form.id)?.shifts.length ?? 0) > 0)}
+                <Input id={`ds-rate-${i}`} inputMode="decimal" value={r.rate} disabled={form.readOnly || form.locked}
                   onChange={(e) => set({ rates: form.rates.map((x, k) => (k === i ? { ...x, rate: e.target.value } : x)) })} />
               </Field>
             ))}
@@ -378,7 +381,7 @@ export function DailyMisView() {
   );
 }
 
-type ShiftRec = { id: string; dayId: string; status: string; ref: string | null; eodNo: number | null; no: number; day: string; startAt: string | null; endAt: string | null; supervisor: string | null;
+type ShiftRec = { id: string; dayId: string; status: string; state?: string; correctionRound?: number; ref: string | null; eodNo: number | null; no: number; day: string; startAt: string | null; endAt: string | null; supervisor: string | null;
   products: { item: string; litres: string }[]; nozzleSale: string; cashLoading: string; duesReceipt: string; paymentMade: string; entryUser: string | null; entryAt: string; modifiedUser: string | null; modifiedAt: string | null };
 
 /** Shift Sale Records: one row a shift, each opening its shift (and so its child entries). */
@@ -395,9 +398,10 @@ export function ShiftRecordsView() {
   const all = q.data?.shifts ?? [];
   const rows = all.filter((r) => !sup || r.supervisor === sup);
   const products = Array.from(new Set(all.flatMap((r) => r.products.map((p) => p.item)))).sort();
-  const status = (s: string) => (s === "open" ? "Open" : s === "closed" ? "Closed" : s === "reversed" ? "Taken back" : s);
+  // The server names the state (Open, Closed, Correction, Reclosed, Reversed) with its correction round.
+  const status = (r: ShiftRec) => (r.state ?? (r.status === "open" ? "Open" : r.status === "closed" ? "Closed" : r.status === "reversed" ? "Reversed" : r.status)) + (r.correctionRound ? ` (round ${r.correctionRound})` : "");
   const cols: RecordCol<ShiftRec>[] = [
-    { label: "Shift Status", cell: (r) => <Badge tone={r.status === "open" ? "warning" : r.status === "closed" ? "success" : "neutral"}>{status(r.status)}</Badge>, text: (r) => status(r.status) },
+    { label: "Shift Status", cell: (r) => <Badge tone={r.status === "open" || r.status === "correction" ? "warning" : r.status === "closed" ? "success" : "neutral"}>{status(r)}</Badge>, text: (r) => status(r) },
     { label: "Shift Sale Ref No", cell: (r) => r.ref ?? "" },
     { label: "EOD No.", cell: (r) => (r.eodNo ? String(r.eodNo) : ""), numeric: true },
     { label: "Shift No.", cell: (r) => String(r.no), numeric: true },
