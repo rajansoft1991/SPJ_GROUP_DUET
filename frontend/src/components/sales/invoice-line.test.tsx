@@ -194,4 +194,29 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByRole("button", { name: "Add line" }).className).toContain("animate-mode-flip");
     expect(localStorage.getItem("spj-invoice-line-mode:u1")).toBe("rows");
   });
+
+  it("opens Gate Pass Info from Dispatch, clears the fields, and closes", async () => {
+    const u = userEvent.setup();
+    show();
+    await u.click(await screen.findByRole("button", { name: "Dispatch" }));
+    expect((await screen.findAllByRole("heading", { name: "Gate Pass Info" })).length).toBeGreaterThan(0);
+    expect((screen.getByLabelText("Registered Transporter") as HTMLSelectElement).value).toBe("yes");
+    expect(screen.getByLabelText("Transporter Name")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "Select Transporter" })).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Mobile No")).toBeTruthy();
+    expect((screen.getByLabelText("Registered Truck") as HTMLSelectElement).value).toBe("no");
+    expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Driver Name")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Driver Mobile No")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Receiver Name")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Enter Receiver Mobile No")).toBeTruthy();
+    await u.type(screen.getByLabelText("Truck No"), "MH12AB1234");
+    await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
+    await u.click(screen.getByRole("button", { name: "Clear" }));
+    expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Driver Name") as HTMLInputElement).value).toBe("");
+    await u.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("heading", { name: "Gate Pass Info" })).toBeNull();
+    expect(screen.queryByLabelText("Truck No")).toBeNull();
+  });
 });

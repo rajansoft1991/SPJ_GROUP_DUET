@@ -221,6 +221,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const [lineDraft, setLineDraft] = useState<LineDraft>(blankLine);
   const [editing, setEditing] = useState<{ key: string; index: number } | null>(null);
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [gatePass, setGatePass] = useState(blankGatePass);
   const [entryError, setEntryError] = useState("");
   const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
@@ -1158,14 +1159,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       </div>
 
       {dispatchOpen && (
-        <Dialog open onOpenChange={(open) => { if (!open) setDispatchOpen(false); }}>
-          <DialogContent title="Dispatch" description="Dispatch details">
-            <div className="space-y-3 p-5">
-              <h2 className="text-base font-semibold">Dispatch</h2>
-              <p className="text-sm text-muted-foreground">Entry fields will be added here.</p>
-            </div>
-          </DialogContent>
-        </Dialog>
+        <GatePassDialog value={gatePass} onChange={setGatePass} onClose={() => setDispatchOpen(false)} />
       )}
       {newCustomer && <CustomerDialog customer={null} onClose={() => setNewCustomer(false)} onSaved={pickCustomer} />}
     </form>
@@ -1183,6 +1177,110 @@ function TotalRow({ label, value, muted }: { label: string; value: bigint; muted
 
 function CellError({ text }: { text?: string }) {
   return text ? <p className="mt-1 text-[0.75rem] leading-tight text-destructive">{text}</p> : null;
+}
+
+type GatePass = {
+  registeredTransporter: "yes" | "no";
+  transporterName: string;
+  transporterMobile: string;
+  registeredTruck: "yes" | "no";
+  truckNo: string;
+  driverName: string;
+  driverMobile: string;
+  receivedBy: string;
+  receiverMobile: string;
+};
+
+const blankGatePass = (): GatePass => ({
+  registeredTransporter: "yes",
+  transporterName: "",
+  transporterMobile: "",
+  registeredTruck: "no",
+  truckNo: "",
+  driverName: "",
+  driverMobile: "",
+  receivedBy: "",
+  receiverMobile: "",
+});
+
+function GatePassDialog({
+  value,
+  onChange,
+  onClose,
+}: {
+  value: GatePass;
+  onChange: (next: GatePass) => void;
+  onClose: () => void;
+}) {
+  const set = (patch: Partial<GatePass>) => onChange({ ...value, ...patch });
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent title="Gate Pass Info" description="Dispatch gate pass details" className="max-w-5xl">
+        <div className="flex items-center justify-between bg-[#0f6f78] px-5 py-3 text-white">
+          <h2 className="text-base font-semibold">Gate Pass Info</h2>
+          <button type="button" className="rounded p-1 text-white/90 hover:bg-white/10" aria-label="Close gate pass" onClick={onClose}>
+            ×
+          </button>
+        </div>
+        <div className="space-y-4 p-5">
+          <div className="grid gap-4 md:grid-cols-3">
+            <Field label="Registered Transporter" htmlFor="gp-reg-transporter">
+              <Select id="gp-reg-transporter" value={value.registeredTransporter} onChange={(e) => set({ registeredTransporter: e.target.value as "yes" | "no", transporterName: "" })}>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </Select>
+            </Field>
+            <Field label="Transporter Name" htmlFor="gp-transporter">
+              {value.registeredTransporter === "yes" ? (
+                <Select id="gp-transporter" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })}>
+                  <option value="">Select Transporter</option>
+                </Select>
+              ) : (
+                <Input id="gp-transporter" placeholder="Enter Transporter Name" value={value.transporterName} onChange={(e) => set({ transporterName: e.target.value })} />
+              )}
+            </Field>
+            <Field label="Transporter Mobile No" htmlFor="gp-transporter-mobile">
+              <Input id="gp-transporter-mobile" placeholder="Enter Mobile No" value={value.transporterMobile} onChange={(e) => set({ transporterMobile: e.target.value })} />
+            </Field>
+          </div>
+          <div className="grid gap-4 md:grid-cols-4">
+            <Field label="Registered Truck" htmlFor="gp-reg-truck">
+              <Select id="gp-reg-truck" value={value.registeredTruck} onChange={(e) => set({ registeredTruck: e.target.value as "yes" | "no" })}>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </Select>
+            </Field>
+            <Field label="Truck No" htmlFor="gp-truck">
+              <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
+            </Field>
+            <Field label="Driver Name" htmlFor="gp-driver">
+              <Input id="gp-driver" placeholder="Enter Driver Name" value={value.driverName} onChange={(e) => set({ driverName: e.target.value })} />
+            </Field>
+            <Field label="Driver Mobile No" htmlFor="gp-driver-mobile">
+              <Input id="gp-driver-mobile" placeholder="Enter Driver Mobile No" value={value.driverMobile} onChange={(e) => set({ driverMobile: e.target.value })} />
+            </Field>
+          </div>
+          <div className="grid gap-4 md:grid-cols-4">
+            <Field label="Document Received By" htmlFor="gp-receiver">
+              <Input id="gp-receiver" placeholder="Enter Receiver Name" value={value.receivedBy} onChange={(e) => set({ receivedBy: e.target.value })} />
+            </Field>
+            <Field label="Receiver Mobile No" htmlFor="gp-receiver-mobile">
+              <Input id="gp-receiver-mobile" placeholder="Enter Receiver Mobile No" value={value.receiverMobile} onChange={(e) => set({ receiverMobile: e.target.value })} />
+            </Field>
+          </div>
+          <div className="flex justify-center gap-3 pt-2">
+            <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={onClose}>
+              Close
+            </Button>
+            <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => onChange(blankGatePass())}>
+              <RotateCw />
+              Clear
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 const lineModeKey = (userId: string) => `spj-invoice-line-mode:${userId}`;
