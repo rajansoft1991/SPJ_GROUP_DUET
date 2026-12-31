@@ -223,6 +223,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [gatePass, setGatePass] = useState(blankGatePass);
   const [infoCharges, setInfoCharges] = useState(blankInfoCharges);
+  const [addTax, setAddTax] = useState(() => !invoice || invoice.lines.some((l) => (parseFixed(l.gstRate, 2) ?? BigInt(0)) > BigInt(0)));
   const [entryError, setEntryError] = useState("");
   const identity = useRequestIdentity();
   const [newCustomer, setNewCustomer] = useState(false);
@@ -234,11 +235,31 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
       lines.map((l): LineAmounts | null => {
         const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
         if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
+        return computeLineOn(invoiceDate, qty, rate, disc, addTax ? gst : BigInt(0), intra);
+      }),
+    [lines, intra, invoiceDate, addTax],
+  );
+  const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null));
+  const taxedAmounts = useMemo(
+    () =>
+      lines.map((l): LineAmounts | null => {
+        const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+        if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
         return computeLineOn(invoiceDate, qty, rate, disc, gst, intra);
       }),
     [lines, intra, invoiceDate],
   );
-  const totals = computeTotals(amounts.filter((a): a is LineAmounts => a !== null));
+  const untaxedAmounts = useMemo(
+    () =>
+      lines.map((l): LineAmounts | null => {
+        const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
+        if (qty === null || rate === null || disc === null || gst === null || disc > BigInt(10000)) return null;
+        return computeLineOn(invoiceDate, qty, rate, disc, BigInt(0), intra);
+      }),
+    [lines, intra, invoiceDate],
+  );
+  const taxOn = taxView(computeTotals(taxedAmounts.filter((a): a is LineAmounts => a !== null)));
+  const taxOff = taxView(computeTotals(untaxedAmounts.filter((a): a is LineAmounts => a !== null)));
   const canApprove = !!branchId && can(perms, "sales.invoice", "APPROVE", branchId);
   const canAddCustomer = can(perms, "sales.customer", "CREATE");
   const godownStock = useQuery({
@@ -481,10 +502,10 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
     version: invoice?.version ?? 0,
     challanId,
     lines: (lineMode === "rows" ? lines.filter(lineFilled) : lines).map((l) => ({
-      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: rateText(l.rate), discountPct: l.discountPct || "0", gstRate: l.gstRate,
+      itemId: l.itemId, description: l.description, hsn: l.hsn, quantity: l.quantity, unit: l.unit, rate: rateText(l.rate), discountPct: l.discountPct || "0", gstRate: addTax ? l.gstRate : "0",
       challanLineNo: l.challanLineNo, godownId: l.godownId, manufacturerId: l.manufacturerId, packId: l.packId,
     })),
-    lineDraft: challanId || lineMode === "rows" || !entryFilled ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: rateText(lineDraft.rate), discountPct: lineDraft.discountPct, gstRate: lineDraft.gstRate, altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
+    lineDraft: challanId || lineMode === "rows" || !entryFilled ? null : { itemId: lineDraft.itemId, description: lineDraft.description, hsn: lineDraft.hsn, quantity: lineDraft.quantity, unit: lineDraft.unit, rate: rateText(lineDraft.rate), discountPct: lineDraft.discountPct, gstRate: addTax ? lineDraft.gstRate : "0", altQty: lineDraft.altQty, altUnit: lineDraft.altUnit },
   };
 
   const save = useMutation({
@@ -829,7 +850,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 const l = lineDraft;
                 const cell = "h-9 px-2 text-[0.8125rem]";
                 const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
-                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
+                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, addTax ? gst : BigInt(0), intra) : null;
                 return (
                   <tr key={l.key} className="border-t align-top">
                     <td className="px-2 py-2.5 text-muted-foreground tabular-nums">{editing ? editing.index + 1 : lines.length + 1}</td>
@@ -900,7 +921,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       shown={a ? formatFixed(a.taxable, 2) : ""}
                       onRate={(rate) => setEntryLine({ rate })}
                     />
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setEntryLine({ discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <Button type="button" size="sm" className="ml-auto h-9" onClick={saveEntry}>{editing ? "Update" : "Add"}</Button>
                     </td>
@@ -933,7 +954,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
               {lines.map((l, i) => {
                 const cell = "h-9 px-2 text-[0.8125rem]";
                 const qty = parseFixed(l.quantity, 3), rate = rateMoney(l.rate), disc = parseFixed(l.discountPct || "0", 2), gst = parseFixed(l.gstRate, 2);
-                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, gst, intra) : null;
+                const a = customer && qty !== null && rate !== null && disc !== null && gst !== null && disc <= BigInt(10000) ? computeLineOn(invoiceDate, qty, rate, disc, addTax ? gst : BigInt(0), intra) : null;
                 const stock = choicesFor(l.itemId);
                 return (
                   <tr key={l.key} className="border-t align-top">
@@ -996,7 +1017,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                       shown={a ? formatFixed(a.taxable, 2) : ""}
                       onRate={(rate) => setLine(l.key, { rate })}
                     />
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={(discountPct) => setLine(l.key, { discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} /></td>
                     <td className="px-2 py-1.5 text-right">
                       <div className="flex justify-end gap-1">
                         {i === lines.length - 1 && <Button type="button" size="sm" className="h-9" onClick={() => addRow(i)}>Add</Button>}
@@ -1063,7 +1084,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                     <td className="px-2 py-2.5 text-right tabular-nums">{l.altQty || "—"}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(l.rate)}</td>
                     <td className="px-2 py-1.5"><Input aria-label={`Saved line ${i + 1} taxable`} className={cn("h-9 px-2 text-right text-[0.8125rem] tabular-nums", lockedField)} value={a ? formatAmount(a.taxable) : ""} readOnly tabIndex={-1} aria-disabled="true" /></td>
-                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} /></td>
+                    <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={a} withTax={withTaxHeading(invoiceDate)} discount={l.discountPct} onDiscount={challanId ? undefined : (discountPct) => setLine(l.key, { discountPct })} line={withInfoCharges(infoLine(l, branch?.name ?? "", a, invoiceDate, intra, totals), infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} /></td>
                     {!challanId && (
                     <td className="px-2 py-1.5">
                       <div className="flex justify-end gap-1">
@@ -1090,7 +1111,7 @@ function InvoiceForm({ options, invoice, onReload, seed }: { options: InvoiceOpt
                 <td className="px-2 py-2.5 text-right tabular-nums">{sumFixed(lines.map((l) => l.altQty), 3)}</td>
                 <td className="px-2 py-2.5" />
                 <td className="px-2 py-2.5 text-right tabular-nums">{formatAmount(totals.subtotal)}</td>
-                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} /></td>
+                <td className="px-2 py-1.5 text-right"><LineTaxInfo amounts={{ taxable: totals.subtotal, cgst: totals.cgst, sgst: totals.sgst, igst: totals.igst, total: totals.total } as LineAmounts} withTax={withTaxHeading(invoiceDate)} line={withInfoCharges({ description: "Grand total", warehouse: branch?.name ?? "", godown: "", quantity: sumFixed(lines.map((l) => l.quantity), 3), altQty: sumFixed(lines.map((l) => l.altQty), 3), rate: "", taxable: formatAmount(totals.subtotal), addAmount: "0.00", lessAmount: formatAmount(lines.reduce((sum, l) => sum + lessPaise(l, invoiceDate, intra), BigInt(0))), roundOff: formatAmount(totals.roundOff), totalTaxable: formatAmount(totals.subtotal) }, infoCharges)} charges={infoCharges} onCharges={setInfoCharges} addTax={addTax} onAddTax={setAddTax} taxOn={taxOn} taxOff={taxOff} /></td>
                 {!challanId && <td className="px-2 py-2.5" />}
               </tr>
             </tfoot>
@@ -1551,6 +1572,18 @@ function withInfoCharges(line: InfoLine, charges: InfoCharges): InfoLine {
   };
 }
 
+type TaxView = { cgst: string; sgst: string; igst: string; totalTax: string; grandTotal: string };
+
+function taxView(totals: { cgst: bigint; sgst: bigint; igst: bigint; total: bigint }): TaxView {
+  return {
+    cgst: formatAmount(totals.cgst),
+    sgst: formatAmount(totals.sgst),
+    igst: formatAmount(totals.igst),
+    totalTax: formatAmount(totals.cgst + totals.sgst + totals.igst),
+    grandTotal: formatAmount(totals.total),
+  };
+}
+
 function amountText(value: string, negative: boolean) {
   if (negative) return value === "-" || value === "-." || /^-?\d*(\.\d{0,2})?$/.test(value);
   return /^\d*(\.\d{0,2})?$/.test(value);
@@ -1598,6 +1631,10 @@ function LineTaxInfo({
   line,
   charges,
   onCharges,
+  addTax,
+  onAddTax,
+  taxOn,
+  taxOff,
 }: {
   amounts: LineAmounts | null;
   withTax: string;
@@ -1606,10 +1643,16 @@ function LineTaxInfo({
   line: InfoLine;
   charges: InfoCharges;
   onCharges: (next: InfoCharges) => void;
+  addTax: boolean;
+  onAddTax: (next: boolean) => void;
+  taxOn: TaxView;
+  taxOff: TaxView;
 }) {
   const [open, setOpen] = useState(false);
   const [draftDiscount, setDraftDiscount] = useState(discount ?? "");
   const [draftCharges, setDraftCharges] = useState(charges);
+  const [draftAddTax, setDraftAddTax] = useState(addTax);
+  const tax = draftAddTax ? taxOn : taxOff;
   const detail = (
     <div className="space-y-1 text-left text-[0.75rem]">
       <div>Tax amount: {amounts ? formatAmount(lineTax(amounts)) : "—"}</div>
@@ -1624,6 +1667,7 @@ function LineTaxInfo({
       lessAmount: charges.lessAmount || line.lessAmount,
       roundOff: charges.roundOff || line.roundOff,
     });
+    setDraftAddTax(addTax);
     setOpen(true);
   };
   return (
@@ -1683,6 +1727,36 @@ function LineTaxInfo({
                   <InfoBox label="Total Taxable Amount" htmlFor="line-info-total-taxable" value={line.totalTaxable} />
                 </div>
               </div>
+              <div className="grid gap-4 md:grid-cols-12">
+                <div className="md:col-span-2">
+                  <Field label="Add Tax" htmlFor="line-info-add-tax">
+                    <div className="flex h-10 items-center gap-2">
+                      <span className="text-[0.75rem] text-muted-foreground">{draftAddTax ? "On" : "Off"}</span>
+                      <Switch
+                        size="sm"
+                        checked={draftAddTax}
+                        aria-label="Add Tax"
+                        onCheckedChange={setDraftAddTax}
+                      />
+                    </div>
+                  </Field>
+                </div>
+                <div className="md:col-span-2">
+                  <InfoBox label="CGST (Central Tax)" htmlFor="line-info-cgst" value={tax.cgst} />
+                </div>
+                <div className="md:col-span-2">
+                  <InfoBox label="SGST (State Tax)" htmlFor="line-info-sgst" value={tax.sgst} />
+                </div>
+                <div className="md:col-span-2">
+                  <InfoBox label="IGST (Integrated Tax)" htmlFor="line-info-igst" value={tax.igst} />
+                </div>
+                <div className="md:col-span-2">
+                  <InfoBox label="Total Tax" htmlFor="line-info-total-tax" value={tax.totalTax} />
+                </div>
+                <div className="md:col-span-2">
+                  <InfoBox label="Grand Total Amount" htmlFor="line-info-grand-total" value={tax.grandTotal} />
+                </div>
+              </div>
               {detail}
               {discount !== undefined && (
                 <Field label="Disc %" htmlFor="line-info-discount">
@@ -1698,13 +1772,13 @@ function LineTaxInfo({
                 </Field>
               )}
               <div className="flex justify-end gap-3 pt-2">
-                <Button type="button" variant="primary" onClick={() => { onDiscount?.(draftDiscount); onCharges(draftCharges); setOpen(false); }}>
+                <Button type="button" variant="primary" onClick={() => { onDiscount?.(draftDiscount); onCharges(draftCharges); onAddTax(draftAddTax); setOpen(false); }}>
                   Save
                 </Button>
                 <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
                   Close
                 </Button>
-                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount(""); setDraftCharges(blankInfoCharges()); }}>
+                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount(""); setDraftCharges(blankInfoCharges()); setDraftAddTax(true); }}>
                   Clear
                 </Button>
               </div>
