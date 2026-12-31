@@ -353,7 +353,7 @@ export const REFERENCE_MASTER_KEYS = [
 
 const REFERENCE_MASTER = new Set<string>(REFERENCE_MASTER_KEYS);
 
-const HR_MENU_ORDER = ["hr.employees", "masters.ref.departments", "masters.ref.designations", "hr.attendance", "hr.leave"];
+const HR_MENU_ORDER = ["masters.ref.departments", "masters.ref.designations", "hr.employees", "hr.attendance", "hr.leave"];
 
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;

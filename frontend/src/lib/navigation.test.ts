@@ -38,7 +38,7 @@ const LEGACY = [
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
-  "HR:hr/employees,masters/ref/departments,masters/ref/designations,hr/attendance,hr/leave",
+  "HR:masters/ref/departments,masters/ref/designations,hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
@@ -121,7 +121,7 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties", "masters.ref.departments", "masters.ref.designations"]));
-    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["hr.employees", "masters.ref.departments", "masters.ref.designations"]);
+    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")!.items.map((i) => i.key)).not.toEqual(expect.arrayContaining(["masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
       "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
