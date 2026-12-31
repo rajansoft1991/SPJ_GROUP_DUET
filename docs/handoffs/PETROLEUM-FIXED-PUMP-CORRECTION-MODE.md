@@ -200,3 +200,65 @@ Position, Meter Reading, MIS Report) the same way. Forward only: pump migration
 Frontend: `daycorrection.test.tsx` (state names, reopen only on the latest closed day with its reason, correct a day in correction with its history, MIS locked when closed and open in correction).
 
 Checks run locally: `go test ./cmd/api -run 'Pump|Module|Plugin'`, readiness, release, roles, regression and backup suites; route inventory and module diagram regenerated; `tsc`, `eslint`, `vitest src/components/pump`. Recovery runs in CI only.
+
+## 14. Deep correction pass (Rajan's review of 31 Dec 2026)
+
+Branch `duet-d3`, PR #126 (Draft, base `demo`). Synthetic data only; no live ERP data touched.
+Status words: **Verified** = implemented and covered by a DB integration or frontend test that
+passes; **Awaiting environment** = implemented, but the check needs a browser or device this
+environment does not have; **Blocked** = waits on an owner decision or on Common work.
+
+### 14.1 Traceability matrix
+
+| # | Requirement (review section) | Code | Test | Status |
+|---|---|---|---|---|
+| 3 | Shift Details editable in Correction (pump.tsx ShiftHeaderCard) | `pump.tsx`, `shiftrec.go` | `pump_daily_db_test` header save; vitest pump | Verified |
+| 3 | One state name: Open, Closed, Correction, Reclosed, Reversed with round | `shiftStateName`, Shift Sale Records `state (round n)` | `TestPumpCorrectionMode` (State = Reclosed, round 1) | Verified |
+| 3 | No duplicate reopen; reason; who/when; version bump | `lifecycle.go` (row lock, status check) | reopen twice → 409; reason < 3 → 422 | Verified |
+| 4.1 | Day 06:00:00 start-inclusive, next 06:00:00 exclusive; first shift at day start, next at previous end | `daystart.go`, `shifts.go` | `pump_daystart_db_test` | Verified |
+| 4.1 | Day close refuses gaps or overlaps between shifts | `dayCoverage` (`shiftrec.go`), `closeDay` | Pump DB suite | Verified |
+| 4.1 | Protected Day Start fields refused (not ignored) once shifts exist; rate snapshot kept | `lockedHeader` (`daystart.go`), form `locked` | Pump DB suite | Verified |
+| 4.2 | Checked or approved morning dip: new dip or stock refused, ATG and density still editable | `tankpos.go` | `TestPumpDailyUpdate` | Verified |
+| 4.3 | MIS follows reclosed shifts | `dayMIS` reads closed shifts live | existing MIS tests | Verified |
+| 4.4 | Day close: no shift in Correction, closing dip after the reclose | `closeDay` | `TestPumpDayCorrection` | Verified |
+| 5.1 | Register Nozzle Sale uses rate-change intervals | `readingAmountSQL` shared by shift, register | Pump DB suite | Verified |
+| 5.2 | Cash MOP with its own account is not drawer cash; staff journal books it to that account | `mopsAwayFromDrawer`, `journal.go` | Pump DB suite (no regression); dedicated case not yet written | Implemented, test pending |
+| 5.3 | Credit slip shows pump rate and rounding or manual difference apart | `slipRounding`, slip badge | `TestPumpCorrectionMode` (₹890 manual vs ₹900 → −10.00) | Verified |
+| 5.4/5.7 | Net Loading: gross, TDS at branch % (0.10 default), expected credit, confirmed, pending, status; confirmed is not settled; no bank receipt | `fleet.go`, `pump_branches.net_loading_tds` | `TestPumpFleetCards` (1800 → TDS 1.80, expected 1798.20) | Verified |
+| 5.5 | Own Party drawn vs reconciled litres and amount, both remainders | `fleetLineView.LinkedLitres/RemainingLitres` | `TestPumpFleetCards` | Verified |
+| 5.6 | Apna Card: money matching is not enough, litres must match (10 L ₹1,000 vs 5 L ₹1,000 does not pass) | close check in `shifts.go` | `TestPumpFleetCards` (30 L vs 15 L at ₹180) | Verified |
+| 5.6 | Stable fleet line ids; link by source id, not array place | `saveFleetLines` | `TestPumpFleetCards` (ids and link kept after reorder) | Verified |
+| 5.6 | Vehicle and challan on Apna Card Reconcile lines | `pump.tsx` FleetLinesCard | tsc, vitest | Verified |
+| 5.10 | DSM shortage employee-wise | `shortages` report (charged per employee) | existing | Verified for charged amounts; outstanding after recovery **Blocked** on C-PAY-1 (Common payroll recovery) |
+| 7 | Cash Handover editable in Correction | `pump.tsx` CashHandovers | vitest | Verified |
+| 8 | Reversal on correction date; replacement posting date | `lifecycle.go` (reopen reverses on today) | `TestPumpCorrectionMode` | Replacement date **Blocked**: owner decision pending |
+| 9 | A settlement that took the shift's UPI, card or fleet money blocks reopen until reversed | `settlementDependency` (`correction.go`) | `TestPumpCorrectionMode` (UPI-SET-C1) | Verified |
+| 9 | Fleet clearing outstanding counts fleet sales, own draws and Cash Loading | `modeTenderedSQL` | Pump DB suite | Verified |
+| 10 | Field-wise record per round: rows added, deleted, changed, with before and after, voucher refs | `snapshotRows`, `rowChanges` | `TestPumpCorrectionMode` (slip 10→12 L, summary 80→78 L, UPI tender deleted) | Verified |
+| 11 | Totals formulas unchanged | `shiftTotals` | `TestPumpFleetCards` reconciliation | Verified |
+| 12 | Registers show Reclosed and round | `shiftrec.go`, `daily.tsx` | Pump DB suite | Verified |
+| — | A rate cannot reach into a shift in correction; reclose keeps the first close's time | `handler.go` createRate, `shifts.go` close | `TestPumpCorrectionMode` | Verified |
+| 13 | Browser screenshots | — | no headless browser here | Awaiting environment |
+
+### 14.2 Migration
+
+Pump `00007_deep_correction.sql` (forward only): `pump_branches.net_loading_tds numeric(5,3) NOT NULL
+DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives in the existing
+`pump_shift_corrections.before/after` JSON (`rows`, `changes`).
+
+### 14.3 Duet defaults (not Rajan's words; change on his word)
+
+- Apna Card litre tolerance 0.005 L (half of what two decimals show).
+- A reconcile at a rate other than the draw's: litres still have to match; a rule for selling own-card
+  fuel at another rate is not set, so it is refused at close.
+- Net Loading status: confirmed within ₹1 of the expected credit, partial below, over above.
+- Rows other than fleet lines are compared by line number in the correction record (their ids change
+  on save); fleet lines by id.
+
+### 14.4 Open
+
+1. Owner: date of the replacement posting after a correction (correction date, or the original pump
+   day if its period is open).
+2. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
+3. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
+   machine with a browser.
