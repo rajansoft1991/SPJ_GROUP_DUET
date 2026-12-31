@@ -15,4 +15,12 @@ describe("matchesSearch", () => {
     expect(matchesSearch("itm", item)).toBe(true);
     expect(matchesSearch("cement", item)).toBe(false);
   });
+
+  it("keeps a dropdown label searchable by code digits or name letters", () => {
+    const state = { code: "27", name: "Maharashtra" };
+    expect(matchesSearch("27", state)).toBe(true);
+    expect(matchesSearch("maha", state)).toBe(true);
+    expect(matchesSearch("27", { code: "29", name: "Karnataka" })).toBe(false);
+    expect(matchesSearch("maha", { code: "29", name: "Karnataka" })).toBe(false);
+  });
 });
