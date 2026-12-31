@@ -156,7 +156,7 @@ describe("sales invoice line master fields", () => {
     expect((screen.getByLabelText("Qty") as HTMLInputElement).value).toBe("150");
     expect((screen.getByLabelText("Alt Qty") as HTMLInputElement).value).toBe("3");
     expect((screen.getByLabelText("Rate") as HTMLInputElement).value).toBe("10.00");
-    expect(screen.getByLabelText("Disc %")).toBeTruthy();
+    expect((screen.getByLabelText("Disc %") as HTMLInputElement).value).toBe("0.00");
     expect((screen.getByLabelText("Taxable Value") as HTMLInputElement).value).toBe("1,500.00");
     expect((screen.getByLabelText("Qty") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("Alt Qty") as HTMLInputElement).readOnly).toBe(true);
@@ -175,7 +175,10 @@ describe("sales invoice line master fields", () => {
     expect(screen.queryByText("On")).toBeNull();
     expect(screen.queryByText("Off")).toBeNull();
     expect(screen.queryByText(/^Disc %:/)).toBeNull();
-    await u.clear(screen.getByLabelText("Add Amount"));
+    expect(screen.queryByText(/^Tax amount:/)).toBeNull();
+    expect(screen.queryByText(/^With GST:/)).toBeNull();
+    await u.click(screen.getByLabelText("Add Amount"));
+    expect((screen.getByLabelText("Add Amount") as HTMLInputElement).value).toBe("");
     await u.type(screen.getByLabelText("Add Amount"), "25");
     await u.clear(screen.getByLabelText("Less Freight amount"));
     await u.type(screen.getByLabelText("Less Freight amount"), "10");
@@ -210,8 +213,8 @@ describe("sales invoice line master fields", () => {
     await u.click(saved.querySelector("[aria-label='Info']") as HTMLElement);
     expect(screen.getByLabelText("Add Tax").getAttribute("data-state")).toBe("unchecked");
     expect(screen.queryByLabelText("Total Tax")).toBeNull();
-    expect((await screen.findAllByText("Tax amount: 0.00")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("With GST: 1,500.00").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/^Tax amount:/)).toBeNull();
+    expect(screen.queryByText(/^With GST:/)).toBeNull();
     expect(screen.getByLabelText("Disc %")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();

@@ -1571,11 +1571,16 @@ const blankInfoCharges = (): InfoCharges => ({ addAmount: "", lessAmount: "", le
 function withInfoCharges(line: InfoLine, charges: InfoCharges): InfoLine {
   return {
     ...line,
-    addAmount: charges.addAmount || line.addAmount,
-    lessAmount: charges.lessAmount || line.lessAmount,
-    lessOther: charges.lessOther || line.lessOther,
-    roundOff: charges.roundOff || line.roundOff,
+    addAmount: charges.addAmount || "0.00",
+    lessAmount: charges.lessAmount || "0.00",
+    lessOther: charges.lessOther || "0.00",
+    roundOff: charges.roundOff || "0.00",
   };
+}
+
+function zeroAmount(value: string) {
+  const n = parseFixed(value.replaceAll(",", ""), 2);
+  return value.trim() === "" || value === "-" || value === "." || value === "-." || n === BigInt(0);
 }
 
 type TaxView = { cgst: string; sgst: string; igst: string; totalTax: string; grandTotal: string };
@@ -1672,6 +1677,8 @@ function InfoAmount({
         aria-label={label}
         inputMode="decimal"
         value={value}
+        onFocus={() => { if (zeroAmount(value)) onChange(""); }}
+        onBlur={() => { if (zeroAmount(value)) onChange("0.00"); }}
         onChange={(e) => { if (amountText(e.target.value, !!negative)) onChange(e.target.value); }}
       />
     </Field>
@@ -1726,12 +1733,12 @@ function LineTaxInfo({
     </div>
   );
   const openDialog = () => {
-    setDraftDiscount(discount ?? "");
+    setDraftDiscount(discount && !zeroAmount(discount) ? discount : "0.00");
     setDraftCharges({
-      addAmount: charges.addAmount || line.addAmount,
-      lessAmount: charges.lessAmount || line.lessAmount,
-      lessOther: charges.lessOther || line.lessOther,
-      roundOff: charges.roundOff || line.roundOff,
+      addAmount: charges.addAmount || "0.00",
+      lessAmount: charges.lessAmount || "0.00",
+      lessOther: charges.lessOther || "0.00",
+      roundOff: charges.roundOff || "0.00",
     });
     setDraftAddTax(addTax);
     setDraftTax(taxEdit);
@@ -1775,7 +1782,7 @@ function LineTaxInfo({
                 {onDiscount ? (
                   <InfoAmount label="Disc %" htmlFor="line-info-discount" value={draftDiscount} onChange={setDraftDiscount} />
                 ) : (
-                  <InfoBox label="Disc %" htmlFor="line-info-discount" value={discount ?? ""} />
+                  <InfoBox label="Disc %" htmlFor="line-info-discount" value={discount && !zeroAmount(discount) ? discount : "0.00"} />
                 )}
                 <InfoBox label="Taxable Value" htmlFor="line-info-taxable" value={line.taxable} />
               </div>
@@ -1818,15 +1825,14 @@ function LineTaxInfo({
                   onCheckedChange={(next) => { setDraftAddTax(next); if (!next) { setDraftTax(null); setCgstOpen(false); setIgstOpen(false); } }}
                 />
               </div>
-              {detail}
               <div className="flex justify-end gap-3 pt-2">
-                <Button type="button" variant="primary" onClick={() => { onDiscount?.(draftDiscount); onCharges(draftCharges); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
+                <Button type="button" variant="primary" onClick={() => { onDiscount?.(zeroAmount(draftDiscount) ? "" : draftDiscount); onCharges({ addAmount: zeroAmount(draftCharges.addAmount) ? "0.00" : draftCharges.addAmount, lessAmount: zeroAmount(draftCharges.lessAmount) ? "0.00" : draftCharges.lessAmount, lessOther: zeroAmount(draftCharges.lessOther) ? "0.00" : draftCharges.lessOther, roundOff: zeroAmount(draftCharges.roundOff) ? "0.00" : draftCharges.roundOff }); onAddTax(draftAddTax); onTaxEdit(draftAddTax ? draftTax : null); setOpen(false); }}>
                   Save
                 </Button>
                 <Button type="button" className="bg-[#f26b4d] text-white hover:bg-[#e45d40]" onClick={() => setOpen(false)}>
                   Close
                 </Button>
-                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount(""); setDraftCharges(blankInfoCharges()); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
+                <Button type="button" className="bg-[#1f9d4a] text-white hover:bg-[#18853e]" onClick={() => { setDraftDiscount("0.00"); setDraftCharges({ addAmount: "0.00", lessAmount: "0.00", lessOther: "0.00", roundOff: "0.00" }); setDraftAddTax(true); setDraftTax(null); setCgstOpen(false); setIgstOpen(false); }}>
                   Clear
                 </Button>
               </div>
