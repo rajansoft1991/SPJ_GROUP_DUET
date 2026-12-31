@@ -103,11 +103,11 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Master Audit", [
     auditWise("User Wise"),
     auditWise("Master Wise"),
+    auditWise("Branch Wise"),
+    auditWise("Company Wise"),
     auditWise("Business Category Wise"),
     auditWise("Business Sub Category Wise"),
     auditWise("Business Type Wise"),
-    auditWise("Company Wise"),
-    auditWise("Branch Wise"),
     leaf("Pending Approvals"),
     leaf("Change History"),
     link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),

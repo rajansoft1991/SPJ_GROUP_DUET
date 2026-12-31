@@ -171,7 +171,19 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Module-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Company-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Branch-wise Audit")).toBeNull();
-    for (const title of ["User Wise", "Master Wise", "Business Category Wise", "Business Sub Category Wise", "Business Type Wise", "Company Wise", "Branch Wise"]) {
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Master Audit")?.children?.map((g) => g.title)).toEqual([
+      "User Wise",
+      "Master Wise",
+      "Branch Wise",
+      "Company Wise",
+      "Business Category Wise",
+      "Business Sub Category Wise",
+      "Business Type Wise",
+      "Pending Approvals",
+      "Change History",
+      "Recycle Bin",
+    ]);
+    for (const title of ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Category Wise", "Business Sub Category Wise", "Business Type Wise"]) {
       expect(within(nav).getByRole("button", { name: title })).toBeTruthy();
     }
     expect(within(nav).queryByText("New")).toBeNull();
