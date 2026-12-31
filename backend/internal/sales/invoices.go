@@ -1345,6 +1345,40 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
 }
 
+type vehicleRow struct {
+	ID        string `json:"id"`
+	VehicleNo string `json:"vehicleNo"`
+}
+
+func (h *Handler) lookupVehicles(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	var list []vehicleRow
+	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT vehicle_no, vehicle_no FROM (
+				SELECT DISTINCT vehicle_no FROM ewaybills WHERE coalesce(vehicle_no, '') <> ''
+				UNION
+				SELECT DISTINCT vehicle_no FROM goods_receipts WHERE deleted_at IS NULL AND coalesce(vehicle_no, '') <> ''
+			) v
+			 WHERE $1 = '' OR search_match($1, vehicle_no, vehicle_no, vehicle_no)
+			 ORDER BY vehicle_no LIMIT 20`, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, pgx.RowToStructByPos[vehicleRow])
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []vehicleRow{}
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
 // billingHold refuses a bill while billing is held (DUET-FIX 14): the company or the branch has All
 // Billing turned off, or a product on the bill has Stop Billing on. Approved bills are untouched.
 func billingHold(q *req, tx pgx.Tx, branch uuid.UUID, items []uuid.UUID) error {

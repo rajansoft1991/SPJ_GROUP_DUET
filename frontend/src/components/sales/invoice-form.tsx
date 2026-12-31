@@ -30,7 +30,7 @@ import {
 import { MakerSelect, StockPicker, type Picked } from "@/components/stockpick/stock-picker";
 import { cn } from "@/lib/utils";
 import { Button, buttonClass } from "@/components/ui/button";
-import { Select, Textarea } from "@/components/ui/controls";
+import { Select, Switch, Textarea } from "@/components/ui/controls";
 import { Alert, Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Dialog, DialogContent, Tooltip, TooltipProvider } from "@/components/ui/overlay";
 import { Field, Input } from "@/components/ui/form";
@@ -1183,6 +1183,7 @@ type GatePass = {
   transporterType: "" | "registered" | "unregistered" | "party";
   transporterName: string;
   transporterMobile: string;
+  truckText: boolean;
   truckNo: string;
   driverName: string;
   driverMobile: string;
@@ -1194,6 +1195,7 @@ const blankGatePass = (): GatePass => ({
   transporterType: "",
   transporterName: "",
   transporterMobile: "",
+  truckText: false,
   truckNo: "",
   driverName: "",
   driverMobile: "",
@@ -1251,8 +1253,35 @@ function GatePassDialog({
           </div>
           <div className="grid gap-4 md:grid-cols-12">
             <div className="md:col-span-4">
-              <Field label="Truck No" htmlFor="gp-truck">
-                <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
+              <Field
+                label="Truck No"
+                htmlFor="gp-truck"
+                action={
+                  <label className="flex items-center gap-1.5 text-[0.75rem] text-muted-foreground">
+                    {value.truckText ? "On" : "Off"}
+                    <Switch
+                      checked={value.truckText}
+                      aria-label="Truck No text entry"
+                      onCheckedChange={(truckText) => set({ truckText, truckNo: "" })}
+                    />
+                  </label>
+                }
+              >
+                {value.truckText ? (
+                  <Input id="gp-truck" placeholder="Enter Truck Number" value={value.truckNo} onChange={(e) => set({ truckNo: e.target.value })} />
+                ) : (
+                  <Lookup<{ id: string; vehicleNo: string }>
+                    module="sales"
+                    id="gp-truck"
+                    ariaLabel="Truck No"
+                    placeholder="Search Truck / Vehicle"
+                    path={(q) => `invoices/vehicles?q=${encodeURIComponent(q)}`}
+                    value={value.truckNo}
+                    onValueChange={(truckNo) => set({ truckNo })}
+                    render={(v) => v.vehicleNo}
+                    onPick={(v) => set({ truckNo: v.vehicleNo })}
+                  />
+                )}
               </Field>
             </div>
             <div className="md:col-span-4">

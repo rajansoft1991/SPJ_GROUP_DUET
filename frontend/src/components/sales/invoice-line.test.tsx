@@ -61,6 +61,7 @@ beforeEach(() => {
   server.on("GET", /\/sales\/invoices\/options$/, docOptions(w.sdfa, { "b-pl": [...ALL] }, true));
   server.on("GET", /\/sales\/invoices\/customers\?q=/, { items: [customer] });
   server.on("GET", /\/sales\/invoices\/items\?q=/, { items: [item, noStock, service] });
+  server.on("GET", /\/sales\/invoices\/vehicles\?q=/, { items: [{ id: "MH12AB1234", vehicleNo: "MH12AB1234" }] });
   server.on("GET", /\/inventory\/godown-stock\?/, { rows: [
     { itemId: "i1", godownId: "g1", godownCode: "MAIN", quantity: "200", unassigned: false },
     { itemId: "i2", godownId: "g1", godownCode: "MAIN", quantity: "0", unassigned: false },
@@ -208,12 +209,20 @@ describe("sales invoice line master fields", () => {
     expect(screen.getByLabelText("Transporter Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Mobile No")).toBeTruthy();
     expect(screen.queryByLabelText("Registered Truck")).toBeNull();
-    expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
+    expect(screen.getByLabelText("Truck No text entry").getAttribute("data-state")).toBe("unchecked");
+    expect(screen.getByPlaceholderText("Search Truck / Vehicle")).toBeTruthy();
+    expect(screen.queryByPlaceholderText("Enter Truck Number")).toBeNull();
     expect(screen.getByPlaceholderText("Enter Driver Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Driver Mobile No")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Receiver Name")).toBeTruthy();
     expect(screen.getByPlaceholderText("Enter Receiver Mobile No")).toBeTruthy();
-    await u.type(screen.getByLabelText("Truck No"), "MH12AB1234");
+    await u.click(screen.getByPlaceholderText("Search Truck / Vehicle"));
+    expect(await screen.findByRole("option", { name: "MH12AB1234" })).toBeTruthy();
+    await u.keyboard("{Enter}");
+    expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("MH12AB1234");
+    await u.click(screen.getByLabelText("Truck No text entry"));
+    expect(screen.getByPlaceholderText("Enter Truck Number")).toBeTruthy();
+    await u.type(screen.getByLabelText("Truck No"), "MH14XY9999");
     await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
     await u.click(screen.getByRole("button", { name: "Clear" }));
     expect((screen.getByLabelText("Truck No") as HTMLInputElement).value).toBe("");
