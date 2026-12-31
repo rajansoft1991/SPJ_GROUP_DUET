@@ -119,6 +119,20 @@ func TestPumpDayCorrection(t *testing.T) {
 	if st, b := w.call("POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
 		t.Fatalf("day reopen without a reason: %d %s", st, b)
 	}
+	// A day in closed books is not reopened, and is left closed.
+	if _, err := w.pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, today); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "Day manager was named wrong"}); st != 409 || !strings.Contains(string(b), "books closed up to") {
+		t.Fatalf("reopen of a day in closed books: %d %s", st, b)
+	}
+	if n := w.count(`SELECT count(*) FROM pump_days WHERE id = '` + day + `' AND status = 'closed' AND correction_round = 0`); n != 1 {
+		t.Fatal("a refused day reopen changed the day")
+	}
+	if _, err := w.pool.Exec(ctx, `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {
+		t.Fatal(err)
+	}
 	w.must(200, "POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "Day manager was named wrong"})
 	load()
 	if hist.State != "Correction" || hist.CorrectionRound != 1 || len(hist.Corrections) != 1 || hist.Corrections[0].Before["manager"] == nil || hist.Corrections[0].After != nil {

@@ -269,7 +269,17 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if _, err := w.pool.Exec(context.Background(), `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {
 		t.Fatal(err)
 	}
-	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"})
+	// Two reopen requests at once: one reopens the shift, the other is refused; nothing is reversed twice.
+	codes := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			st, _ := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 12 L, not 10 L"})
+			codes <- st
+		}()
+	}
+	if a, b := <-codes, <-codes; a+b != 200+409 {
+		t.Fatalf("concurrent reopens: %d %d", a, b)
+	}
 	load()
 	if v.Status != "correction" || v.State != "Correction" || v.CorrectionRound != 1 || len(v.Corrections) != 1 || v.Corrections[0].After != nil ||
 		len(v.Corrections[0].Before["invoices"].([]any)) != 3 {
@@ -293,7 +303,13 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	// Correct: the customer's slip is 12 L; the summary sale 78 L (₹7,020) collected ₹7,015 cash and ₹5 rounding.
 	slips[1]["litres"] = "12"
-	body["version"], body["slips"] = v.Version, slips
+	// A form saved before the reopen (an older version) is refused, not saved over the correction.
+	body["version"], body["slips"] = v.Version-1, []map[string]any{slips[1], slips[0]}
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 {
+		t.Fatalf("stale form during correction: %d %s", st, b)
+	}
+	// The slips come back in another order: the round's record shows no change for slip c-1.
+	body["version"] = v.Version
 	body["resolutions"] = []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "78", "rate": "90", "reason": "Walk-in sales"}}
 	body["tenders"] = []map[string]any{{"mode": "cash", "amount": "7015", "salesman": "Synthetic salesman A"}, {"mopId": mop["Rounding Off"], "amount": "5", "salesman": "Synthetic salesman A"}}
 	body["countedCash"] = "7115"
@@ -324,6 +340,20 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	if !has("slips", "changed", "litres", "10", "12") || !has("resolutions", "changed", "litres", "80", "78") || !has("tenders", "deleted", "", "", "") {
 		t.Fatalf("field-wise correction record: %v", changes)
+	}
+	for _, c := range changes {
+		m := c.(map[string]any)
+		if m["section"] == "slips" && m["action"] != "changed" {
+			t.Fatalf("reordered slips read as added or deleted: %v", m)
+		}
+		if f, ok := m["fields"].(map[string]any); ok && m["section"] == "slips" {
+			if _, ok := f["employeeId"]; ok {
+				t.Fatalf("slip c-1 shows a change though only its place moved: %v", m)
+			}
+		}
+	}
+	if !has("handovers", "changed", "amount", "7195.00", "7115.00") || !has("settlement", "changed", "tendered", "7195.00", "7015.00") {
+		t.Fatalf("the salesman's cash handover is not in the round's record: %v", changes)
 	}
 	// The corrected shift's invoices are dated on the pump day.
 	if n := posted(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id WHERE s.shift_id = '` + sh + `' AND i.status = 'posted' AND i.invoice_date = '` + today + `'`); n != 2 {

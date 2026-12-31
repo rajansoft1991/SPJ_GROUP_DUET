@@ -79,7 +79,29 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 }
 
 // snapshotSections are the parts of a shift a correction round records row by row.
-var snapshotSections = []string{"header", "readings", "bills", "resolutions", "counterSales", "slips", "allocations", "tenders", "cashLines", "adjustments", "fleetLines", "rateReadings", "trip"}
+var snapshotSections = []string{"header", "readings", "bills", "resolutions", "counterSales", "slips", "allocations", "tenders", "cashLines", "adjustments", "fleetLines", "rateReadings", "trip",
+	"rateChanges", "declared", "settlement", "handovers"}
+
+// sectionKeys are the fields that name a row of a section across saves: rows are matched by them,
+// so reordering rows shows no change, and a row whose key is gone reads as deleted. Rows with the
+// same key are matched in order. A section not listed is a single object.
+var sectionKeys = map[string][]string{
+	"readings": {"nozzleId"}, "bills": {"invoiceId", "lineNo"}, "resolutions": {"itemId", "kind"}, "counterSales": {"itemId"},
+	"slips": {"slipNo"}, "allocations": {"tankId"}, "tenders": {"mopId", "mode"},
+	"cashLines": {"kind", "customerId", "employeeId", "supplierId", "accountId", "expenseId"}, "adjustments": {"kind", "mopId"},
+	"fleetLines": {"id"}, "rateReadings": {"nozzleId", "rateId"}, "rateChanges": {"rateId"}, "declared": {"field"},
+	"settlement": {"salesman", "itemId"}, "handovers": {"stage", "from"},
+}
+
+func rowKey(sec string, row map[string]any) string {
+	var b strings.Builder
+	for _, k := range sectionKeys[sec] {
+		v, _ := json.Marshal(row[k])
+		b.Write(v)
+		b.WriteByte('|')
+	}
+	return b.String()
+}
 
 // snapshotRows is each section of the shift as a list of rows (a single object as a list of one).
 func snapshotRows(v shiftView) (map[string][]map[string]any, error) {
@@ -129,28 +151,27 @@ func rowChanges(before, after map[string][]map[string]any) []rowChange {
 	secs := append(append([]string{}, snapshotSections...), "cash")
 	for _, sec := range secs {
 		b, a := before[sec], after[sec]
-		byID := sec == "fleetLines"
+		if b == nil && a == nil {
+			continue // a section an older module version did not record
+		}
+		// The before rows still unmatched, by key, in order.
+		pending := map[string][]int{}
+		for j, br := range b {
+			k := rowKey(sec, br)
+			pending[k] = append(pending[k], j)
+		}
 		matched := map[int]bool{}
 		for i, ar := range a {
-			j := -1
-			if byID {
-				id, _ := ar["id"].(string)
-				for k, br := range b {
-					if bid, _ := br["id"].(string); id != "" && bid == id {
-						j = k
-						break
-					}
-				}
-			} else if i < len(b) {
-				j = i
-			}
-			if j < 0 {
+			k := rowKey(sec, ar)
+			q := pending[k]
+			if len(q) == 0 {
 				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "added", Row: ar})
 				continue
 			}
+			j := q[0]
+			pending[k] = q[1:]
 			matched[j] = true
-			f := fieldDiff(b[j], ar)
-			if len(f) > 0 {
+			if f := fieldDiff(b[j], ar); len(f) > 0 {
 				out = append(out, rowChange{Section: sec, Line: i + 1, ID: str(ar["id"]), Action: "changed", Fields: f})
 			}
 		}

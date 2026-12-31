@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -105,6 +106,20 @@ func (h *Handler) reopenDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if later != nil {
 			return problem(http.StatusConflict, "later_day", fmt.Sprintf("The day of %s started after this one; its openings follow this day, so this day is not reopened.", *later))
+		}
+		// A day in closed books is not reopened: its shifts post again on the pump day (Rajan, 31 Dec
+		// 2026), so nothing of it could be corrected, and the day is refused before anything changes.
+		var pumpDay time.Time
+		if err := tx.QueryRow(q.ctx, `SELECT day FROM pump_days WHERE id = $1`, id).Scan(&pumpDay); err != nil {
+			return err
+		}
+		if err := ledger.CheckOpen(q.ctx, tx, q.company, pumpDay); err != nil {
+			var locked *ledger.LockedError
+			if errors.As(err, &locked) {
+				return problem(http.StatusConflict, "pump_day_closed", fmt.Sprintf("The day of %s is in books closed up to %s; reopen that year first, then correct the day.",
+					pumpDay.Format("02 Jan 2006"), locked.Through.Format("02 Jan 2006")))
+			}
+			return err
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, tax.Today()); err != nil {
 			return err
