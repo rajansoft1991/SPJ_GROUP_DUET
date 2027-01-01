@@ -117,6 +117,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers/day", h.dayHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/accept", h.acceptHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/resolve", h.resolveDifference)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/responsible", h.nameResponsible)
 		r.With(authz.Require(ResShift, authz.View)).Get("/days/{dayID}/summary", h.daySummary)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/vouchers", h.dayVouchers)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
@@ -470,18 +471,19 @@ func (h *Handler) setup(w http.ResponseWriter, r *http.Request) {
 			DeliveryRate   *string    `json:"deliveryRate"`  // a litre, tax included
 			TestingLimit   string     `json:"testingLimit"`  // testing litres a nozzle may return a shift without approval
 			RoundingLimit  string     `json:"roundingLimit"` // the largest rounding off a shift may book, in rupees
+			NetLoadingTDS  string     `json:"netLoadingTds"` // percent of a fleet sale kept back as TDS
 		}
 		var sp summary
 		err = tx.QueryRow(q.ctx, `SELECT p.customer_id, c.name, p.business_type_id, t.name, p.cash_account_id, ca.code || ' ' || ca.name,
 			       p.bank_account_id, ba.code || ' ' || ba.name, p.fleet_account_id, fa.code || ' ' || fa.name,
-			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text, p.rounding_limit::text
+			       p.upi_account_id, ua.code || ' ' || ua.name, p.card_account_id, ka.code || ' ' || ka.name, p.delivery_item_id, di.name, p.delivery_rate::text, trim_scale(p.testing_limit)::text, p.rounding_limit::text, trim_scale(p.net_loading_tds)::text
 			  FROM pump_branches p JOIN customers c ON c.id = p.customer_id JOIN business_types t ON t.id = p.business_type_id
 			  LEFT JOIN accounts ca ON ca.id = p.cash_account_id LEFT JOIN accounts ba ON ba.id = p.bank_account_id
 			  LEFT JOIN accounts fa ON fa.id = p.fleet_account_id LEFT JOIN accounts ua ON ua.id = p.upi_account_id LEFT JOIN accounts ka ON ka.id = p.card_account_id
 			  LEFT JOIN items di ON di.id = p.delivery_item_id WHERE p.branch_id = $1`, branch).
 			Scan(&sp.CustomerID, &sp.Customer, &sp.BusinessTypeID, &sp.BusinessType, &sp.CashAccountID, &sp.CashAccount, &sp.BankAccountID, &sp.BankAccount,
 				&sp.FleetAccountID, &sp.FleetAccount, &sp.UPIAccountID, &sp.UPIAccount, &sp.CardAccountID, &sp.CardAccount,
-				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit, &sp.RoundingLimit)
+				&sp.DeliveryItemID, &sp.DeliveryItem, &sp.DeliveryRate, &sp.TestingLimit, &sp.RoundingLimit, &sp.NetLoadingTDS)
 		if errors.Is(err, pgx.ErrNoRows) {
 			out["summaryParty"] = nil
 			return nil
@@ -715,9 +717,10 @@ func (h *Handler) createRate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.tx(q, ResSetup, authz.Create, func(tx pgx.Tx) error {
-		// A rate never reaches back into a closed shift: what it sold at stays as it was.
+		// A rate never reaches back into a closed shift, nor into one reopened for correction (it closed
+		// before and recloses at the rates it sold at): what it sold at stays as it was.
 		var last *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT max(closed_at) FROM pump_shifts WHERE branch_id = $1 AND status = 'closed'`, branch).Scan(&last); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT max(closed_at) FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction')`, branch).Scan(&last); err != nil {
 			return err
 		}
 		if last != nil && !in.From.After(*last) {
@@ -771,6 +774,8 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 		ID     uuid.UUID `json:"id"`
 		No     int       `json:"no"`
 		Status string    `json:"status"`
+		// Recovery: why the shift needs recovery (FPR-12), so no list offers to close or reclose it.
+		Recovery *recoveryView `json:"recovery,omitempty"`
 	}
 	type dayRow struct {
 		ID        uuid.UUID  `json:"id"`
@@ -814,7 +819,25 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 			x.State = dayState(x.Status, x.Round)
 			return x, err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		rec, err := recoveryShifts(q, tx, branch, time.Time{}, time.Time{})
+		if err != nil {
+			return err
+		}
+		why := map[uuid.UUID]recoveryView{}
+		for _, r := range rec {
+			why[r.ShiftID] = r.View
+		}
+		for i := range out {
+			for j := range out[i].Shifts {
+				if v, ok := why[out[i].Shifts[j].ID]; ok {
+					out[i].Shifts[j].Recovery = &v
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
@@ -919,11 +942,18 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
 		}
 		var shifts, open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status IN ('open', 'correction')) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'open') FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
 			return err
 		}
 		if shifts == 0 {
 			return problem(http.StatusConflict, "no_shift", "A day closes after at least one shift.")
+		}
+		// A shift needing recovery does not keep the day open (Rajan, 1 Jan 2027, FPR-12): it stays out
+		// of every posted total and shows on the Day Summary until it is recovered.
+		if n, err := closableCorrections(q, tx, id); err != nil {
+			return err
+		} else {
+			open += n
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))
@@ -935,6 +965,11 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		}
 		if planned != nil && shifts < *planned {
 			return problem(http.StatusConflict, "shift_missing", fmt.Sprintf("This day runs %d shift(s) and %d are closed. Run the rest, or reduce the shifts on Day Start, then close the day.", *planned, shifts))
+		}
+		if msg, err := dayCoverage(q, tx, id); err != nil {
+			return err
+		} else if msg != "" {
+			return problem(http.StatusConflict, "day_interval_gap", msg)
 		}
 		var dips, receipts int
 		if err := tx.QueryRow(q.ctx, `SELECT
@@ -948,14 +983,16 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 		if receipts > 0 {
 			return problem(http.StatusConflict, "receipt_pending", fmt.Sprintf("%d tanker receipt(s) differ from their bill or challan and wait for their check.", receipts))
 		}
-		// The day's stock closes on a dip of every active tank taken after its last shift closed.
+		// The day's stock closes on a dip of every active tank taken after its last shift closed (or
+		// reclosed: a reclose keeps the first close's time on the shift and its own on the round).
 		var missing []string
 		rows, err := tx.Query(q.ctx, `
 			SELECT t.code FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id AND t.is_active
 			 WHERE d.id = $1 AND NOT EXISTS (
 			   SELECT 1 FROM pump_dips p WHERE p.tank_id = t.id AND p.status <> 'rejected'
 			      AND (p.measured_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN d.day AND COALESCE((d.end_at AT TIME ZONE 'Asia/Kolkata')::date, d.day)
-			      AND p.measured_at >= COALESCE((SELECT max(s.closed_at) FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
+			      AND p.measured_at >= COALESCE((SELECT max(GREATEST(s.closed_at, (SELECT max(c.closed_at) FROM pump_shift_corrections c WHERE c.shift_id = s.id)))
+			                                    FROM pump_shifts s WHERE s.day_id = d.id), '-infinity'))
 			 ORDER BY t.code`, id)
 		if err != nil {
 			return err

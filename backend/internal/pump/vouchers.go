@@ -44,7 +44,8 @@ pay AS (
   UNION SELECT l.payment_id, s.id, s.shift_no, 'Collection' FROM pump_cash_lines l JOIN s ON s.id = l.shift_id WHERE l.payment_id IS NOT NULL
 ),
 jr AS (
-  SELECT j.id, s.id AS shift_id, s.shift_no, 'Shift cash lines' AS src FROM journal_entries j JOIN s ON j.source = 'pump.shift' AND j.source_id = s.id
+  SELECT j.id, s.id AS shift_id, s.shift_no, 'Shift cash lines' AS src FROM journal_entries j
+    JOIN unnest($2::uuid[], $3::uuid[]) AS k(key, shift_id) ON j.source = 'pump.shift' AND j.source_id = k.key JOIN s ON s.id = k.shift_id
   UNION SELECT j.id, s.id, s.shift_no, 'Cash difference' FROM journal_entries j JOIN pump_cash_handovers h ON j.source = 'pump.cashdiff' AND j.source_id = h.id JOIN s ON s.id = h.shift_id
   UNION SELECT j.id, NULL::uuid, NULL::int, 'Settlement' FROM journal_entries j JOIN pump_settlements st ON j.source = 'pump.settlement' AND j.source_id = st.id JOIN d ON st.branch_id = d.branch_id AND st.day = d.day
 ),
@@ -84,7 +85,28 @@ func (h *Handler) dayVouchers(w http.ResponseWriter, r *http.Request) {
 		if !q.branchAllowed(ResDay, authz.View, branch) {
 			return errNoAccess
 		}
-		rows, err := tx.Query(q.ctx, dayVouchersSQL, id)
+		// A shift's journal stands under the key of the round that posted it.
+		var keys, owners []uuid.UUID
+		srows, err := tx.Query(q.ctx, `SELECT id, correction_round FROM pump_shifts WHERE day_id = $1`, id)
+		if err != nil {
+			return err
+		}
+		for srows.Next() {
+			var sid uuid.UUID
+			var round int
+			if err := srows.Scan(&sid, &round); err != nil {
+				srows.Close()
+				return err
+			}
+			for _, k := range shiftJournalKeys(sid, round) {
+				keys, owners = append(keys, k), append(owners, sid)
+			}
+		}
+		srows.Close()
+		if err := srows.Err(); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, dayVouchersSQL, id, keys, owners)
 		if err != nil {
 			return err
 		}

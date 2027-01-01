@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fuel, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { PageHeader } from "@/components/shell/page-header";
 import { useCompany } from "@/components/shell/context";
+import { useMe } from "@/lib/session";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
 import { can } from "@/lib/permissions";
@@ -35,7 +36,7 @@ type Setup = {
     cashAccountId: string | null; cashAccount: string | null; bankAccountId: string | null; bankAccount: string | null;
     fleetAccountId?: string | null; fleetAccount?: string | null;
     upiAccountId?: string | null; upiAccount?: string | null; cardAccountId?: string | null; cardAccount?: string | null;
-    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string } | null;
+    deliveryItemId?: string | null; deliveryItem?: string | null; deliveryRate?: string | null; testingLimit?: string; netLoadingTds?: string } | null;
   tenderAccounts: { id: string; name: string }[];
   lossLimits?: { itemId: string; item: string; pct: string }[];
   expenseAccounts?: { id: string; name: string }[];
@@ -45,8 +46,8 @@ type Setup = {
 };
 type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
   counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null;
-  responsible?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
-type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[];
+  responsible?: string | null; responsibleEmployeeId?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
+type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string; recovery?: { cause: string; message: string } | null }[];
   state?: string; correctionRound?: number };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
@@ -66,14 +67,18 @@ type Shift = {
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
   settlement?: { salesman: string; litres: string; value: string; tendered: string; slips: string; difference: string }[];
   slips?: { slipNo: string; category?: string; customerId: string | null; employeeId?: string | null; customer: string; vehicle: string; site?: string | null; charge?: string;
-    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null; machine?: string | null; receivedBy?: string | null; rateType?: string }[];
+    latitude?: string | null; longitude?: string | null; pinnedAt?: string | null; orderId?: string | null; orderNo?: number | null; itemId: string; litres: string; rate: string; amount: string; invoiceNo: string | null; salesman?: string | null; machine?: string | null; receivedBy?: string | null; rateType?: string;
+    dayRate?: string; rounding?: string }[];
   delivery?: boolean;
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
   cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
-  correctionRound?: number; state?: string;
+  correctionRound?: number; state?: string; metersLocked?: boolean;
+  // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
+  recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string; reasons?: string[] } | null;
+  dayStatus?: string;
   corrections?: { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null }[];
   declared?: { field: string; label: string; amount: string; calculated: string; difference: string; reason: string; setBy: string; setAt: string }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
@@ -245,8 +250,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
   const [upiAccountId, setUpi] = useState(current?.upiAccountId ?? "");
   const [cardAccountId, setCardAcc] = useState(current?.cardAccountId ?? "");
   const [testingLimit, setTestingLimit] = useState(current?.testingLimit ?? "");
+  const [netLoadingTds, setNetLoadingTds] = useState(current?.netLoadingTds ?? "");
   const save = useMutation({
-    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, upiAccountId, cardAccountId, testingLimit }),
+    mutationFn: () => call(`branches/${branch}`, "PUT", { customerId, cashAccountId, bankAccountId, fleetAccountId, upiAccountId, cardAccountId, testingLimit, netLoadingTds }),
     onSuccess: () => { toast.success("Summary sale party saved."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -278,6 +284,9 @@ function SummaryParty({ branch, current, accounts }: { branch: string; current: 
         </Field>
         <Field label="Testing allowed a nozzle a shift (L)" htmlFor="sp-testing" error={fe.testingLimit}>
           <Input id="sp-testing" className="w-24" inputMode="decimal" placeholder="5" value={testingLimit} onChange={(e) => setTestingLimit(e.target.value)} />
+        </Field>
+        <Field label="Net Loading TDS kept by the oil company (%)" htmlFor="sp-tds" error={fe.netLoadingTds}>
+          <Input id="sp-tds" className="w-24" inputMode="decimal" placeholder="0.10" value={netLoadingTds} onChange={(e) => setNetLoadingTds(e.target.value)} />
         </Field>
         <Field label="Fleet card tenders wait in" htmlFor="sp-fleet" error={fe.fleetAccountId}>
           <Select id="sp-fleet" value={fleetAccountId} onChange={(e) => setFleet(e.target.value)}>
@@ -633,7 +642,8 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
                     <TD><Badge tone={day.status === "open" ? "warning" : STATE_TONE[day.state ?? "Closed"] ?? "success"}>{day.state ?? (day.status === "open" ? "Open" : "Closed")}</Badge></TD>
                     <TD>
                       <div className="flex flex-wrap gap-2">
-                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>{closing && (s.status === "open" || s.status === "correction") ? `${s.status === "correction" ? "Reclose" : "Close"} shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
+                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)} title={s.recovery?.message} data-shift-recovery={s.recovery ? "" : undefined}>
+                          {s.recovery ? `Shift ${s.no} (recovery required)` : closing && (s.status === "open" || s.status === "correction") ? `${s.status === "correction" ? "Reclose" : "Close"} shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
                       </div>
                     </TD>
                     <TD>{day.openedBy}</TD>
@@ -771,6 +781,7 @@ function Settlements({ branch }: { branch: string }) {
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-1 text-sm">
+            <RecoveryNotice data={[d]} />
             {d.pending.map((p) => <div key={p.mode} data-pending-mode={p.mode}>{modeNames[p.mode]} ({p.account}): tendered ₹{p.tendered}, settled ₹{p.settled}, outstanding ₹{p.outstanding ?? "—"}, reversed ₹{p.reversed ?? "0.00"}; the account holds ₹{p.balance} (a settlement takes no more than the outstanding)</div>)}
             {d.rows.map((r) => (
               <div key={r.id} data-settlement-row={r.id} className={r.reversed ? "text-muted-foreground line-through" : undefined}>
@@ -805,49 +816,86 @@ function Settlements({ branch }: { branch: string }) {
 
 // Cash handed over and taken: each salesman's cash to the shift manager while the shift is open,
 // counted on the spot; then the closed shift's cash to the day manager, who accepts it with a count.
+// Only the actions the stage, the user, the shift and the day allow are offered (handover.go checks
+// them again at the time of the write).
+export const toPaise = (v: string | null | undefined): number | null => {
+  const m = /^\s*(-)?(\d+)(?:\.(\d{1,2}))?\s*$/.exec(v ?? "");
+  if (!m) return null;
+  const n = Number(m[2]) * 100 + Number((m[3] ?? "").padEnd(2, "0"));
+  return m[1] ? -n : n;
+};
+
 function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }) {
   const { call, refresh } = usePumpCall();
+  const { perms } = useCompany();
+  const me = useMe();
+  // A posted shift: closed, or in correction with its postings standing (no recovery reason).
+  const posted = (shift.status === "closed" || shift.status === "correction") && !shift.recovery;
+  const dayOpen = shift.dayStatus === undefined || shift.dayStatus === "open" || shift.dayStatus === "correction";
   const setup = usePump<Setup>(`setup?branch=${shift.branchId}`, shift.status === "closed");
-  const open = shift.status === "open";
+  // A salesman's cash is handed over while the shift is Open or in Correction (handover.go).
+  const takes = (shift.status === "open" || (shift.status === "correction" && !shift.recovery)) && can(perms, "pump.shift", "EDIT");
   const [f, setF] = useState({ salesman: "", amount: "", counted: "", note: "", toUserId: "" });
+  const [acc, setAcc] = useState<{ counted: string; note: string; employeeId: string; responsible: string } | null>(null);
   const run = useMutation({
     mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
-    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); refresh(); },
+    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); setAcc(null); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(run.error);
   const rows = shift.handovers ?? [];
   const toDay = rows.find((h) => h.stage === "day");
+  const myId = me.data?.user?.id;
+  const approver = can(perms, "pump.day", "APPROVE");
+  const handsOver = shift.status === "closed" && dayOpen && !toDay?.acceptedAt && can(perms, "pump.shift", "EDIT");
+  const accepts = posted && dayOpen && approver && !!toDay && !toDay.acceptedAt && !!myId && toDay.toUserId === myId;
+  const employees = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, accepts);
+  const accDiffers = acc !== null && toDay !== undefined && toPaise(acc.counted) !== null && toPaise(acc.counted) !== toPaise(toDay.amount);
   return (
     <Card className="p-3">
       <h2 className="mb-1 font-medium">Cash handover</h2>
       <div className="space-y-1 text-sm">
-        {rows.map((h) => (
-          <div key={h.id} data-handover={h.stage}>
-            {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
-            {h.counted !== null ? ` · counted ₹${h.counted}${h.difference && h.difference !== "0.00" ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
-            {h.note ? ` · ${h.note}` : ""}
-            {h.responsible ? ` · answers for it: ${h.responsible}` : ""}
-            {h.resolution ? ` · resolved: ${resolutionNames[h.resolution] ?? h.resolution}${h.resolvedBy ? ` by ${h.resolvedBy}` : ""}${h.entryNo ? ` (${h.entryNo})` : ""}` : ""}
-            {h.stage === "day" && h.acceptedAt && h.difference && h.difference !== "0.00" && !h.resolution && (
-              <Button size="sm" variant="ghost" className="ml-2" data-resolve={h.id} onClick={() => {
-                const short = h.difference!.startsWith("-");
-                const kind = short ? window.prompt("Settle the shortage: type recover (from the employee) or write_off", "recover") : "excess_income";
-                if (!kind) return;
-                const accounts = kind === "write_off" ? setup.data?.expenseAccounts ?? [] : kind === "excess_income" ? setup.data?.incomeAccounts ?? [] : [];
-                let accountId = "";
-                if (accounts.length) {
-                  const pick = window.prompt(`Account: ${accounts.map((a, i) => `${i + 1}. ${a.name}`).join("  ")}`, "1");
-                  accountId = accounts[Number(pick) - 1]?.id ?? "";
-                }
-                const note = window.prompt("What was decided") ?? "";
-                run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
-              }}>Resolve difference</Button>
-            )}
-          </div>
-        ))}
+        {rows.map((h) => {
+          const diff = toPaise(h.difference) ?? 0;
+          const resolves = h.stage === "day" && !!h.acceptedAt && diff !== 0 && !h.resolution && posted && dayOpen && approver && !!myId && h.toUserId !== myId;
+          return (
+            <div key={h.id} data-handover={h.stage}>
+              {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
+              {h.counted !== null ? ` · counted ₹${h.counted}${diff !== 0 ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
+              {h.note ? ` · ${h.note}` : ""}
+              {h.responsible ? ` · answers for it: ${h.responsible}` : ""}
+              {h.resolution ? ` · resolved: ${resolutionNames[h.resolution] ?? h.resolution}${h.resolvedBy ? ` by ${h.resolvedBy}` : ""}${h.entryNo ? ` (${h.entryNo})` : ""}` : ""}
+              {h.stage === "day" && !!h.acceptedAt && diff < 0 && !h.resolution && !h.responsibleEmployeeId && (
+                <div className="text-muted-foreground" data-no-recovery="">No employee was chosen when this cash was accepted, so the shortage cannot be recovered through payroll until another manager names the employee (Name employee).</div>
+              )}
+              {resolves && !!h.acceptedAt && diff < 0 && !h.responsibleEmployeeId && (
+                <Button size="sm" variant="ghost" className="ml-2" data-name-employee={h.id} onClick={() => {
+                  const list = employees.data?.employees ?? [];
+                  const pick = window.prompt(`Employee who answers for the shortage: ${list.map((e, i) => `${i + 1}. ${e.name}`).join("  ")}`);
+                  const employeeId = list[Number(pick) - 1]?.id; if (!employeeId) return;
+                  const note = window.prompt("Why this employee") ?? "";
+                  run.mutate({ path: `cash-handovers/${h.id}/responsible`, body: { employeeId, note } });
+                }}>Name employee</Button>
+              )}
+              {resolves && (
+                <Button size="sm" variant="ghost" className="ml-2" data-resolve={h.id} onClick={() => {
+                  const kind = diff < 0 ? window.prompt("Settle the shortage: type recover (from the employee) or write_off", h.responsibleEmployeeId ? "recover" : "write_off") : "excess_income";
+                  if (!kind) return;
+                  const accounts = kind === "write_off" ? setup.data?.expenseAccounts ?? [] : kind === "excess_income" ? setup.data?.incomeAccounts ?? [] : [];
+                  let accountId = "";
+                  if (accounts.length) {
+                    const pick = window.prompt(`Account: ${accounts.map((a, i) => `${i + 1}. ${a.name}`).join("  ")}`, "1");
+                    accountId = accounts[Number(pick) - 1]?.id ?? "";
+                  }
+                  const note = window.prompt("What was decided") ?? "";
+                  run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
+                }}>Resolve difference</Button>
+              )}
+            </div>
+          );
+        })}
       </div>
-      {open && (
+      {takes && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <Field label="Salesman" htmlFor="ho-sm" error={fe.salesman}>
             <Select id="ho-sm" value={f.salesman} onChange={(e) => setF({ ...f, salesman: e.target.value })}><option value="">Choose</option>{salesmen.map((n) => <option key={n} value={n}>{n}</option>)}</Select>
@@ -859,7 +907,7 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
             onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers`, body: { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note } })}>Take cash</Button>
         </div>
       )}
-      {!open && !toDay?.acceptedAt && (
+      {handsOver && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <Field label="Hand to day manager" htmlFor="ho-to" error={fe.toUserId}>
             <Select id="ho-to" value={f.toUserId} onChange={(e) => setF({ ...f, toUserId: e.target.value })}><option value="">Choose</option>{(setup.data?.dayManagers ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select>
@@ -867,27 +915,44 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
           <Field label="Amount (₹)" htmlFor="ho-damt" error={fe.amount}><Input id="ho-damt" inputMode="decimal" value={f.amount} placeholder={shift.countedCash ?? ""} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
           <Button size="sm" loading={run.isPending} disabled={!f.toUserId}
             onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers/day`, body: { toUserId: f.toUserId, amount: f.amount || (shift.countedCash ?? "0") } })}>Hand over</Button>
-          {toDay && (
-            <Button size="sm" variant="ghost" onClick={() => {
-              const counted = window.prompt("The amount you counted"); if (!counted) return;
-              const differs = counted !== toDay.amount;
-              const note = differs ? window.prompt("Why your count differs") ?? "" : "";
-              const responsible = differs ? window.prompt("Who answers for the difference (name)") ?? "" : "";
-              run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: { counted, note, responsible } });
-            }}>Accept as day manager</Button>
-          )}
         </div>
       )}
+      {accepts && toDay && (acc === null ? (
+        <Button size="sm" variant="ghost" className="mt-2" onClick={() => setAcc({ counted: "", note: "", employeeId: "", responsible: "" })}>Accept as day manager</Button>
+      ) : (
+        <div className="mt-2 flex flex-wrap items-end gap-2" data-accept-form="">
+          <Field label="You counted (₹)" htmlFor="ho-acnt" error={fe.counted}><Input id="ho-acnt" inputMode="decimal" value={acc.counted} onChange={(e) => setAcc({ ...acc, counted: e.target.value })} /></Field>
+          {accDiffers && <>
+            <Field label="Why your count differs" htmlFor="ho-anote" error={fe.note}><Input id="ho-anote" value={acc.note} onChange={(e) => setAcc({ ...acc, note: e.target.value })} /></Field>
+            <Field label="Employee who answers for it" htmlFor="ho-aemp" error={fe.employeeId ?? fe.responsible}>
+              <Select id="ho-aemp" value={acc.employeeId} onChange={(e) => setAcc({ ...acc, employeeId: e.target.value })}>
+                <option value="">Not an employee (name below)</option>{(employees.data?.employees ?? []).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </Select>
+            </Field>
+            {!acc.employeeId && <Field label="Or the person's name (no payroll recovery)" htmlFor="ho-aresp"><Input id="ho-aresp" value={acc.responsible} onChange={(e) => setAcc({ ...acc, responsible: e.target.value })} /></Field>}
+          </>}
+          <Button size="sm" loading={run.isPending} disabled={toPaise(acc.counted) === null}
+            onClick={() => run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: accDiffers
+              ? { counted: acc.counted, note: acc.note, employeeId: acc.employeeId, responsible: acc.employeeId ? "" : acc.responsible }
+              : { counted: acc.counted, note: "", employeeId: "", responsible: "" } })}>Accept</Button>
+          <Button size="sm" variant="ghost" onClick={() => setAcc(null)}>Cancel</Button>
+        </div>
+      ))}
     </Card>
   );
 }
 
-type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; litres: string; tendered: string; cash: string; countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
-  handovers: Handover[]; totals: { litres: string; tendered: string; cash: string; counted: string; accepted: string } };
+type DayTotals = { litres: string; tendered: string; cash: string; counted: string; accepted: string };
+type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; state?: string; counts?: "posted" | "open" | "none"; recovery?: { cause: string; message: string } | null; litres: string; tendered: string; cash: string;
+  countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
+  handovers: Handover[]; totals: DayTotals; openTotals?: DayTotals };
 
-// The day manager's view of a day: every shift's sale, tenders and cash, and the day's totals.
+// The day manager's view of a day: every shift's sale, tenders and cash with its state, then the
+// posted shifts' totals (closed shifts and corrections whose postings stand, each once) and the open
+// shifts' apart. A reversed shift or one needing recovery is listed but counts in neither.
 function DaySummaryCard({ dayId }: { dayId: string }) {
   const q = usePump<DaySummary>(`days/${dayId}/summary`, true);
+  const note = { posted: "", open: " · open, not posted", none: " · not in the totals" } as const;
   return (
     <Loaded query={q}>
       {(d) => (
@@ -895,10 +960,14 @@ function DaySummaryCard({ dayId }: { dayId: string }) {
           <THead><tr><TH>Shift</TH><TH>Litres</TH><TH>Tendered</TH><TH>Cash tenders</TH><TH>Counted</TH><TH>To day manager</TH><TH>Accepted</TH></tr></THead>
           <tbody>
             {d.shifts.map((s) => (
-              <TR key={s.id} data-summary-shift={s.no}><TD>Shift {s.no} ({s.status})</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
+              <TR key={s.id} data-summary-shift={s.no} data-counts={s.counts ?? ""}><TD>Shift {s.no} ({s.recovery ? "Recovery required" : s.state ?? s.status}){s.counts ? note[s.counts] : ""}
+                {s.recovery && <div className="text-xs text-destructive" data-summary-recovery="">{s.recovery.message}</div>}</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
                 <TD>{s.handedToDay ? `₹${s.handedToDay}` : ""}</TD><TD>{s.acceptedCash ? `₹${s.acceptedCash}` : ""}</TD></TR>
             ))}
-            <TR className="font-medium"><TD>Day</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
+            <TR className="font-medium" data-summary-total="posted"><TD>Posted total</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
+            {d.openTotals && d.shifts.some((s) => s.counts === "open") && (
+              <TR data-summary-total="open"><TD>Open shifts (not posted)</TD><TD>{d.openTotals.litres}</TD><TD>₹{d.openTotals.tendered}</TD><TD>₹{d.openTotals.cash}</TD><TD>₹{d.openTotals.counted}</TD><TD /><TD>₹{d.openTotals.accepted}</TD></TR>
+            )}
           </tbody>
         </Table>
       )}
@@ -944,19 +1013,72 @@ export function PumpShiftRoute() {
 export function PumpShiftView({ shiftId }: { shiftId: string }) {
   const allowed = useAllowed("pump.shift");
   const q = usePump<Shift>(`shifts/${shiftId}`, allowed);
+  const { put } = usePumpCall();
+  // The editor starts afresh from a newer version only while it holds no unsaved change; with unsaved
+  // changes it keeps them and says the shift was saved meanwhile (no silent loss). After its own save
+  // it starts from the version the server answered, never from a version it predicted (FPR-10).
+  const dirty = useRef(false);
+  const [mounted, setMounted] = useState<number | null>(null);
+  const version = q.data?.version;
+  useEffect(() => {
+    if (version !== undefined && (mounted === null || (version !== mounted && !dirty.current))) setMounted(version);
+  }, [version, mounted]);
   if (!allowed) return <NoAccess />;
   return (
     <Loaded query={q}>
-      {(s) => <ShiftEditor key={s.version} shift={s} />}
+      {(s) => <ShiftEditor key={`${s.id}:${mounted ?? s.version}`} shift={s} onDirty={(d) => { dirty.current = d; }}
+        onSaved={(saved) => { dirty.current = false; put(`shifts/${shiftId}`, saved); setMounted(saved.version); }} />}
     </Loaded>
   );
 }
 
-function ShiftEditor({ shift }: { shift: Shift }) {
+/**
+ * Why a shift cannot be closed or reclosed now, or null when it can (FPR-09). The header's and the
+ * Final Reconciliation's buttons both read this one answer, and the close request is sent only
+ * when it is null, so a form with unsaved, stale, saving or inconsistent values sends no close.
+ */
+export function closeBlock(x: { status: string; canApprove: boolean; recovery?: { message: string } | null; problems: string[]; mainDirty: boolean; childDirty: string[];
+  saving: boolean; stale: boolean; behind: boolean; reconReady: boolean; reconCanClose?: boolean; reconVersion?: number; base: number }): string | null {
+  if (x.status !== "open" && x.status !== "correction") return "The shift is not open or in correction.";
+  if (!x.canApprove) return "Closing a shift needs the approve right on shifts.";
+  if (x.recovery) return `Recovery required: ${x.recovery.message}`;
+  if (x.saving) return "Wait until the save finishes.";
+  if (x.mainDirty) return "Save your changes first.";
+  if (x.childDirty.length > 0) return `Save or cancel your changes in ${x.childDirty.join(" and ")} first.`;
+  if (x.stale) return "Someone saved this shift after you opened it. Open it again first.";
+  if (x.behind) return "Loading the saved shift…";
+  if (x.problems.length > 0) return "The shift is not ready to close: settle what is listed first.";
+  if (!x.reconReady) return "Loading the Final Reconciliation…";
+  if (x.reconVersion !== undefined && x.reconVersion !== x.base) return "The Final Reconciliation is of another version. Open the shift again first.";
+  if (x.reconCanClose === false) return "The Final Reconciliation does not allow the close yet.";
+  return null;
+}
+
+/** The note a register or report gives when its totals leave shifts needing recovery out (FPR-12). */
+function RecoveryNotice({ data }: { data: unknown[] }) {
+  const notes = [...new Set(data.map((d) => (d && typeof d === "object" ? (d as { recoveryNote?: string }).recoveryNote : undefined)).filter((n): n is string => !!n))];
+  if (notes.length === 0) return null;
+  return <Alert tone="info" title="Shifts needing recovery are not in these totals" data-recovery-note="">{notes.map((n) => <div key={n}>{n}</div>)}</Alert>;
+}
+
+type CloseAction = { label: string; blocked: string | null; pending: boolean; run: () => void; shown: boolean };
+
+/** The Close or Reclose button, the same everywhere it shows: disabled with its reason while blocked. */
+function CloseButton({ action, className }: { action: CloseAction; className?: string }) {
+  if (!action.shown) return null;
+  return <Button className={className} data-close-shift="" loading={action.pending} disabled={action.blocked !== null} title={action.blocked ?? undefined} onClick={action.run}>{action.label}</Button>;
+}
+
+function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dirty: boolean) => void; onSaved?: (saved: Shift) => void }) {
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
-  // Open, or reopened for correction: edited the same way, closed again with the same checks.
-  const open = shift.status === "open" || shift.status === "correction";
+  // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
+  // correct the same posted vouchers in place, which waits on Common's amendment (C-AMEND-1); Shift
+  // Details, declared reasons and handovers are corrected meanwhile, and the shift recloses as it is.
+  const open = shift.status === "open";
+  const correcting = shift.status === "correction";
+  // In the correction of an earlier shift only money is corrected: its meters and tank litres stay.
+  const meters = open && !shift.metersLocked;
   const [readings, setReadings] = useState(shift.readings.map((r) => ({ nozzleId: r.nozzleId, closing: r.closing ?? "", testing: r.testing === "0" ? "" : r.testing, operator: r.operator ?? "",
     meterChange: r.meterChange ?? null, handovers: r.handovers ?? [], testingTankId: r.testingTankId ?? "", companyAmount: r.companyAmount ?? "" })));
   // Testing goes back into the nozzle's tank, or another active tank of the same product.
@@ -974,7 +1096,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
   const activeMops = (mops.data?.mops ?? []).filter((m) => m.kind !== "allocation" && (m.active || tenders.some((t) => t.mopId === m.id)));
   const recon = usePump<ReconFull>(`shifts/${shift.id}/reconciliation`, true);
   const plAccounts = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, open);
-  const [fleetLines, setFleetLines] = useState<FleetRow[]>((shift.fleetLines ?? []).map((l) => ({ kind: l.kind, cardId: l.cardId ?? "", cardNo: "", cardName: "", particular: l.particular ?? "",
+  const [fleetLines, setFleetLines] = useState<FleetRow[]>((shift.fleetLines ?? []).map((l) => ({ id: l.id, kind: l.kind, cardId: l.cardId ?? "", cardNo: "", cardName: "", particular: l.particular ?? "",
     category: l.category ?? "", partyId: l.partyId ?? "", mopId: l.mopId ?? "", source: l.source ?? null, vehicle: l.vehicle ?? "",
     itemId: l.itemId ?? "", rateType: l.rateType ?? "day", litres: l.litres ?? "", rate: l.rate ?? "", amount: l.amount, basis: "litres" as const, challanNo: l.challanNo ?? "", mode: l.mode ?? "", remarks: l.remarks ?? "" })));
   const [counter, setCounter] = useState((shift.counterSales ?? []).map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate, amount: x.amount, invoiceNo: x.invoiceNo })));
@@ -1002,9 +1124,13 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     Object.fromEntries((shift.rateReadings ?? []).map((x) => [`${x.nozzleId}:${x.rateId}`, x.reading])));
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
-  const save = useMutation({
-    // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
-    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
+  // What Save sends, against the version the form was read at. The form is dirty while it differs
+  // from what it was opened with. A section saved here (Shift Details, declared totals) moves the
+  // version on without touching these entries: the form adopts the version the server answered for
+  // that save, and only when the save started from this form's own version (FPR-10). No version is
+  // predicted or taken over from a failed save or from another person's save.
+  const [base, setBase] = useState(shift.version);
+  const body = () => ({ version: base, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, category: x.category ?? "customer", customerId: x.category === "customer" || !x.category ? x.customerId ?? "" : "", employeeId: x.category && x.category !== "customer" ? x.employeeId ?? "" : "",
         vehicle: x.vehicle, itemId: x.itemId, site: x.site ?? "", salesman: x.salesman ?? "",
         ...(x.rateType === "pump" || x.rateType === "customer" ? { litres: x.litres, rate: x.rate } : rateBody({ rateType: x.rateType ?? "day", rate: x.rate, litres: x.litres, amount: x.amount, basis: x.basis })),
@@ -1017,7 +1143,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       resolutions: resolutions.map((r) => ({ itemId: r.itemId, kind: r.kind, litres: r.litres, rate: r.rate, reason: r.reason })),
       allocations, tenders: tenders.map((t) => ({ mopId: t.mopId, mode: t.mode, amount: t.amount, reference: t.reference, salesman: t.salesman })),
       adjustments: adjustments.map((a) => ({ kind: a.kind, amount: a.amount, accountId: a.accountId, note: a.note })),
-      fleetLines: fleetLines.map((l) => ({ kind: l.kind, cardId: l.cardId, cardNo: l.cardId ? "" : l.cardNo, cardName: l.cardId ? "" : l.cardName, particular: l.particular,
+      // Each saved line keeps its id, and a linked line names its source's saved id (stable links).
+      fleetLines: fleetLines.map((l) => ({ id: l.id ?? "", sourceId: l.source !== null ? fleetLines[l.source]?.id ?? "" : "", kind: l.kind, cardId: l.cardId, cardNo: l.cardId ? "" : l.cardNo, cardName: l.cardId ? "" : l.cardName, particular: l.particular,
         category: l.category, partyId: l.partyId, mopId: l.mopId, source: l.source, vehicle: l.vehicle, itemId: l.itemId, challanNo: l.challanNo, mode: l.mode, remarks: l.remarks,
         ...(l.kind === "fleet" || l.kind === "own" || l.kind === "reconcile" ? rateBody(l) : { amount: l.amount }) })),
       counterSales: counter.map((x) => ({ itemId: x.itemId, qty: x.qty, rate: x.rate })),
@@ -1026,10 +1153,34 @@ function ShiftEditor({ shift }: { shift: Shift }) {
         ...(c.category && (c.kind === "collection" || c.kind === "party_payment" || c.kind === "shortage") ? { category: c.category, partyId: c.ref }
           : c.kind === "expense" && c.expenseId ? { expenseId: c.expenseId }
           : c.kind === "collection" ? { customerId: c.ref } : c.kind === "party_payment" ? { supplierId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
-      countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) }),
-    onSuccess: () => { toast.success("Shift saved."); refresh(); },
+      countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) });
+  const snapshot = JSON.stringify({ ...body(), version: 0 });
+  const [initial] = useState(snapshot);
+  const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
+  const [childSaving, setChildSaving] = useState<Record<string, boolean>>({});
+  const mainDirty = snapshot !== initial;
+  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals" };
+  const dirtySections = Object.entries(childDirty).filter(([, d]) => d).map(([k]) => SECTION[k] ?? k);
+  const dirty = mainDirty || dirtySections.length > 0;
+  const markChild = (name: string) => (d: boolean) => setChildDirty((c) => (c[name] === d ? c : { ...c, [name]: d }));
+  const markSaving = (name: string) => (b: boolean) => setChildSaving((c) => (c[name] === b ? c : { ...c, [name]: b }));
+  // A section's save answered the version it made from the version it sent: adopt it only if that
+  // was this form's version, so a save by someone else in between is never taken over.
+  const sectionSaved = (from: number, to: number) => setBase((b) => (b === from ? to : b));
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+  // Saved elsewhere (another tab or person) since this form was read: Save is refused by the server
+  // and the entries here are kept; closing waits until the newest shift is opened. Behind: this form
+  // already holds a version its own section save confirmed and the newest shift is still loading.
+  const stale = shift.version > base;
+  const behind = shift.version < base;
+  const save = useMutation({
+    // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
+    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", body()),
+    onSuccess: (saved) => { toast.success("Shift saved."); onSaved?.(saved); refresh(); },
+    // A refused save keeps every value typed here and adopts no version (FPR-10).
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const saving = save.isPending || Object.values(childSaving).some(Boolean);
   const approve = useMutation({
     mutationFn: () => call<Shift>(`shifts/${shift.id}/approve`, "POST"),
     onSuccess: () => { toast.success("Approved."); refresh(); },
@@ -1042,13 +1193,20 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const close = useMutation({
-    mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
-    onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; the corrected entries are posted.` : `Shift ${shift.no} closed.`); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: (version: number) => call(`shifts/${shift.id}/close`, "POST", { version }),
+    onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`); refresh(); },
+    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
+  // One close for both buttons (FPR-09): the same permission and checks, sent with the saved version
+  // this form holds, and not sent at all while anything blocks it.
+  const blocked = closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
+    childDirty: dirtySections, saving: saving || close.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
+  const requestClose = () => { if (blocked === null && !close.isPending) close.mutate(base); };
+  const closeAction = { label: shift.status === "correction" ? "Reclose shift" : "Close shift", blocked, pending: close.isPending, run: requestClose,
+    shown: shift.status === "open" || shift.status === "correction" };
   const reopen = useMutation({
     mutationFn: (reason: string) => call<Shift>(`shifts/${shift.id}/reopen`, "POST", { reason }),
-    onSuccess: () => { toast.success("Shift reopened for correction: its vouchers are cancelled today and post again when it recloses."); refresh(); },
+    onSuccess: () => { toast.success("Shift reopened for correction: its posted vouchers stay as they are."); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const state = shift.state ?? (open ? "Open" : "Closed");
@@ -1060,18 +1218,28 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       <PageHeader title={`Shift ${shift.no}`} description={`Opening cash ₹${shift.openingCash}. ${state}${shift.correctionRound ? `, correction round ${shift.correctionRound}` : ""}.`}
         actions={!open ? <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge><Button variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>
           {shift.status === "closed" && can(perms, "pump.day", "APPROVE") && <Button variant="outline" className="print:hidden" loading={reopen.isPending} onClick={() => {
-            const reason = window.prompt("What is to be corrected? The shift reopens: its receipts, invoices and journal are cancelled today, you correct it, and closing it again posts the corrected entries.");
+            const reason = window.prompt("What is to be corrected? The shift reopens with its posted invoices, receipts and journal kept as they are; Shift Details, declared reasons and handovers are corrected, and it closes again.");
             if (reason) reopen.mutate(reason);
           }}>Reopen for correction</Button>}
           {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
-          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge><Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
-            <Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
+          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving}
+              title={dirtySections.length > 0 ? `Save or cancel ${dirtySections.join(" and ")} first` : undefined} onClick={() => save.mutate()}>Save</Button>}
+            <CloseButton action={closeAction} /></>} />
+      {closeAction.shown && blocked && <p className="text-xs text-muted-foreground print:hidden" data-close-blocked="">{blocked}</p>}
+      {stale && <Alert tone="error" title="Saved elsewhere since you opened it" data-stale="">Someone saved this shift after you opened it. Your unsaved entries are kept here; Save checks them against the newest version and is refused if they clash. Open the shift again before closing it.</Alert>}
+      {dirty && !stale && <p className="text-xs text-muted-foreground print:hidden" data-unsaved="">Unsaved changes: save them before closing the shift.</p>}
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
-      {shift.header && <ShiftHeaderCard shift={shift} />}
-      <DeclaredTotalsCard key={`${shift.version}`} shift={shift} recon={recon.data} />
+      {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
+        {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}
+        {(shift.recovery?.reasons ?? []).length > 0 && <ul className="mt-1 list-disc pl-5">{shift.recovery?.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>}</Alert>}
+      {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
+        The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
+        Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
+      {shift.header && <ShiftHeaderCard shift={shift} onSaved={sectionSaved} onSaving={markSaving("header")} onDirty={markChild("header")} />}
+      <DeclaredTotalsCard shift={shift} recon={recon.data} onSaved={sectionSaved} onSaving={markSaving("declared")} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Nozzle Sale</h2>
@@ -1082,12 +1250,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {shift.readings.map((r, i) => (
               <TR key={r.nozzleId} data-nozzle={r.nozzle}>
                 <TD className="font-mono whitespace-nowrap"><span className="text-muted-foreground">{i + 1} – {r.dispenser ?? "—"} – </span><span>{r.nozzle}</span></TD><TD>{r.item}</TD><TD className="tabular-nums">{r.opening}</TD>
-                <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
+                <TD><Input aria-label={`Closing ${r.nozzle}`} disabled={!meters} inputMode="decimal" value={readings[i].closing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, closing: e.target.value } : x))} /></TD>
                 <TD className="tabular-nums">{r.dispensed ?? ""}</TD>
                 <TD>
-                  <Input aria-label={`Testing ${r.nozzle}`} disabled={!open} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
+                  <Input aria-label={`Testing ${r.nozzle}`} disabled={!meters} inputMode="decimal" value={readings[i].testing} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testing: e.target.value } : x))} />
                   {sameProductTanks(r).length > 1 && (
-                    <Select aria-label={`Testing back into ${r.nozzle}`} disabled={!open} value={readings[i].testingTankId || r.tankId} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testingTankId: e.target.value } : x))}>
+                    <Select aria-label={`Testing back into ${r.nozzle}`} disabled={!meters} value={readings[i].testingTankId || r.tankId} onChange={(e) => setReadings(readings.map((x, j) => j === i ? { ...x, testingTankId: e.target.value } : x))}>
                       {sameProductTanks(r).map((t) => <option key={t.id} value={t.id}>Back into {t.code}</option>)}
                     </Select>
                   )}
@@ -1111,7 +1279,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
                   {readings[i].meterChange ? (
                     <div className="flex flex-wrap gap-1">
                       {(["oldReading", "newReading", "reason"] as const).map((k) => (
-                        <Input key={k} aria-label={`${k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Meter change reason"} ${r.nozzle}`} disabled={!open}
+                        <Input key={k} aria-label={`${k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Meter change reason"} ${r.nozzle}`} disabled={!meters}
                           placeholder={k === "oldReading" ? "Old meter last" : k === "newReading" ? "New meter first" : "Why"} inputMode={k === "reason" ? undefined : "decimal"}
                           value={readings[i].meterChange?.[k] ?? ""}
                           onChange={(e) => setReadings(readings.map((x, j) => j === i && x.meterChange ? { ...x, meterChange: { ...x.meterChange, [k]: e.target.value } } : x))} />
@@ -1190,7 +1358,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             {x.kind === "variance" && x.approvedBy && <Badge tone="success">Approved by {x.approvedBy}</Badge>}
             {x.kind === "variance" && !x.approvedBy && x.proposedBy && <Badge tone="warning">Entered by {x.proposedBy}, waits for approval</Badge>}
           </>)} />
-        <ListCard title="Litres by tank" open={open} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
+        <ListCard title="Litres by tank" open={meters} rows={allocations} onChange={setAllocations} blank={{ tankId: tanks[0] ?? "", litres: "" }}
           render={(a, set) => (<>
             <Select aria-label="Tank" value={a.tankId} onChange={(e) => set({ ...a, tankId: e.target.value })}>{tanks.map((t) => <option key={t} value={t}>{shift.readings.find((r) => r.tankId === t)?.nozzle} tank</option>)}</Select>
             <Input aria-label="Tank litres" inputMode="decimal" value={a.litres} onChange={(e) => set({ ...a, litres: e.target.value })} />
@@ -1237,7 +1405,7 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       {Object.entries(fe).filter(([k]) => k.startsWith("counterSales") || k.startsWith("tenders") || k.startsWith("adjustments")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       <FleetLinesCard shift={shift} open={open} items={items} rows={fleetLines} onChange={setFleetLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("fleetLines")).map(([, v]) => v)} />
       <SalesMopCard shift={shift} />
-      <ShiftReconciliationCard shift={shift} />
+      <ShiftReconciliationCard shift={shift} close={closeAction} />
       {(shift.settlement ?? []).length > 0 && (
         <Card className="overflow-x-auto p-3">
           <h2 className="mb-2 font-medium">Salesman settlement</h2>
@@ -1474,6 +1642,7 @@ function CreditSlips({ shift, open, items, rates, rows, onChange, errors }: { sh
           <Input aria-label="Slip salesman" placeholder="Salesman" value={x.salesman ?? ""} onChange={(e) => set({ ...x, salesman: e.target.value })} />
           {x.invoiceNo && <Badge tone="success">Invoice {x.invoiceNo}</Badge>}
           {"rateType" in x && x.rateType === "customer" && <Badge tone="neutral">Customer rate</Badge>}
+          {"rounding" in x && x.rounding && <Badge tone="neutral" data-slip-rounding={x.slipNo}>Pump rate ₹{x.dayRate}; rate type {Number(x.rounding) < 0 ? "takes off" : "adds"} ₹{x.rounding.replace("-", "")}</Badge>}
         </>)} />
       {errors.map((e) => <p key={e} className="text-sm text-destructive">{e}</p>)}
     </div>
@@ -1637,6 +1806,7 @@ export function PumpReportView({ part = "mis" }: { part?: "mis" | "dsr" }) {
         <Field label="From" htmlFor="pr-from"><Input id="pr-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="To" htmlFor="pr-to"><Input id="pr-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
+      {!dsrOnly && <RecoveryNotice data={[q.data, sm.data, sh.data]} />}
       {!dsrOnly && <>
       <Loaded query={q}>
         {(d) => (
@@ -2307,6 +2477,7 @@ function CreditStatement({ from, to }: { from: string; to: string }) {
         </Select>
         {customerId && <Button size="sm" variant="outline" className="print:hidden" loading={excel.isPending} onClick={() => excel.mutate()}>Excel</Button>}
         {customerId && <Button size="sm" variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>}
+        <div className="w-full"><RecoveryNotice data={[q.data]} /></div>
       </div>
       {customerId && (
         <Loaded query={q}>
@@ -2392,17 +2563,34 @@ function Complaints({ branch }: { branch: string }) {
 }
 
 /** Shift header (Shift Update): the day's header, read-only, and the shift's supervisor and times. */
-function ShiftHeaderCard({ shift }: { shift: Shift }) {
+function ShiftHeaderCard({ shift, onSaved, onSaving, onDirty }: { shift: Shift; onSaved?: (from: number, to: number) => void; onSaving?: (saving: boolean) => void; onDirty?: (dirty: boolean) => void }) {
   const h = shift.header!;
   const { perms } = useCompany();
   const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${shift.branchId}&day=${h.day}`, true);
   const { call, refresh } = usePumpCall();
   const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
   const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
-  const [f, setF] = useState({ supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) });
-  const save = useMutation({ mutationFn: () => call(`shifts/${shift.id}/header`, "PUT", f), onSuccess: () => { toast.success("Shift header saved."); refresh(); } });
+  const saved = { supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) };
+  const savedText = JSON.stringify(saved);
+  // The values and the version this form was read at (FPR-10): it follows the newest saved shift
+  // only while it holds no unsaved change; with one, it keeps its values and its version, and the
+  // server refuses the save if someone saved meanwhile.
+  const [loaded, setLoaded] = useState({ text: savedText, version: shift.version });
+  const [f, setF] = useState(saved);
+  const headerDirty = JSON.stringify(f) !== loaded.text;
+  const save = useMutation({
+    mutationFn: (x: { values: typeof f; version: number }) => call<{ version: number }>(`shifts/${shift.id}/header`, "PUT", { ...x.values, version: x.version }),
+    // Only the version the server answered for this save is adopted.
+    onSuccess: (r, x) => { toast.success("Shift header saved."); setLoaded({ text: JSON.stringify(x.values), version: r.version }); onSaved?.(x.version, r.version); refresh(); },
+    onError: () => refresh(),
+  });
+  if (!headerDirty && !save.isPending && (savedText !== loaded.text || shift.version !== loaded.version)) { setF(saved); setLoaded({ text: savedText, version: shift.version }); }
+  const headerStale = headerDirty && shift.version !== loaded.version;
+  useEffect(() => { onDirty?.(headerDirty); }, [headerDirty, onDirty]);
+  useEffect(() => { onSaving?.(save.isPending); }, [save.isPending, onSaving]);
   const fe = fieldErrors(save.error);
-  const edit = shift.status === "open" && can(perms, "pump.shift", "EDIT");
+  // Server-authoritative: Shift Details edit while the shift is Open or in Correction (shiftrec.go).
+  const edit = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "EDIT");
   const ro = (label: string, value: string) => <div><div className="text-xs text-muted-foreground">{label}</div><div className="font-medium">{value || "—"}</div></div>;
   return (
     <Card className="space-y-3 p-3" data-shift-header>
@@ -2424,7 +2612,9 @@ function ShiftHeaderCard({ shift }: { shift: Shift }) {
         <Field label="Shift End Time" htmlFor="sh-end" error={fe.endTime}><Input id="sh-end" type="time" step={1} value={f.endTime} disabled={!edit} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
       </div>
       {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not saved">{errorMessage(save.error)}</Alert>}
-      {edit && <Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate()}>Save shift details</Button>}
+      {headerStale && <p className="text-xs text-destructive" data-header-stale="">Someone saved this shift after you changed Shift Details here. Your values are kept; saving them is refused until you open the shift again.</p>}
+      {edit && <div className="flex gap-2"><Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate({ values: f, version: loaded.version })}>Save shift details</Button>
+        {headerDirty && <Button size="sm" variant="ghost" onClick={() => setF(JSON.parse(loaded.text))}>Cancel</Button>}</div>}
     </Card>
   );
 }
@@ -2434,8 +2624,9 @@ type MopSummary = { lines: { particular: string; kind: string; amount: string }[
 type FleetLine = { id?: string; kind: string; cardId: string | null; cardNo: string | null; cardName: string | null; cardVerified?: boolean | null; particular: string | null; category?: string | null; partyId?: string | null;
   mopId?: string | null; mop?: string | null; vehicle: string | null; itemId: string | null; item: string | null; rateType?: string | null;
   litres: string | null; rate: string | null; amount: string; challanNo: string | null; mode: string | null; remarks: string | null; receiptNo: string | null;
-  source?: number | null; linked?: string; remaining?: string; settled?: boolean };
-type FleetRow = RateRow & { kind: string; cardId: string; cardNo: string; cardName: string; particular: string; category: string; partyId: string; mopId: string; source: number | null;
+  source?: number | null; linked?: string; remaining?: string; linkedLitres?: string; remainingLitres?: string; confirmed?: boolean;
+  tds?: string; expectedCredit?: string; confirmedCredit?: string; pendingCredit?: string; netLoadingStatus?: string };
+type FleetRow = RateRow & { id?: string; kind: string; cardId: string; cardNo: string; cardName: string; particular: string; category: string; partyId: string; mopId: string; source: number | null;
   vehicle: string; itemId: string; challanNo: string; mode: string; remarks: string };
 type FleetCard = { id: string; cardNo: string; cardName: string; own: boolean; customerId: string | null; customer: string | null; active: boolean; verified?: boolean };
 
@@ -2457,8 +2648,10 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
   const total = (kind: string) => part(kind).reduce((a, [r]) => a + (Number(r.amount) || 0), 0);
   const label = (r: FleetRow) => (r.cardId ? all.find((c) => c.id === r.cardId)?.cardNo : r.cardNo) || "card";
   const sources = (kind: string) => rows.map((r, i) => [r, i] as const).filter(([r]) => r.kind === kind);
-  const saved = (i: number) => (shift.fleetLines ?? [])[i];
+  // The saved line a row stands for, by its id (a row added since the last save has none).
+  const saved = (i: number) => (rows[i]?.id ? (shift.fleetLines ?? []).find((l) => l.id === rows[i].id) : undefined);
   const linked = (src: number, kind: string) => rows.filter((r) => r.kind === kind && r.source === src).reduce((a, r) => a + (Number(r.amount) || 0), 0);
+  const linkedLitres = (src: number) => rows.filter((r) => r.kind === "reconcile" && r.source === src).reduce((a, r) => a + (Number(r.litres) || 0), 0);
   const section = (kind: string, title: string) => (
     <Card className="space-y-2 p-3" data-fleet={kind}>
       <h2 className="font-medium">{title}</h2>
@@ -2495,10 +2688,10 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
               category={r.category} partyId={r.partyId} onChange={(cat, id, name) => set(i, { ...r, category: cat, partyId: id, particular: name })} />
           )}
           {(kind === "fleet" || kind === "own" || kind === "reconcile") && (<>
-            {kind !== "reconcile" && <Input aria-label={`${title} vehicle`} placeholder="Vehicle No." maxLength={15} className="w-32" value={r.vehicle} onChange={(e) => set(i, { ...r, vehicle: e.target.value.toUpperCase() })} />}
+            {<Input aria-label={`${title} vehicle`} placeholder="Vehicle No." maxLength={15} className="w-32" value={r.vehicle} onChange={(e) => set(i, { ...r, vehicle: e.target.value.toUpperCase() })} />}
             <Select aria-label={`${title} product`} value={r.itemId} onChange={(e) => set(i, { ...r, itemId: e.target.value })}>{items.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</Select>
             <RateQtyFields label={title} dayRate={dayRateOf(shift, r.itemId)} disabled={!open} row={r} onChange={(x) => set(i, { ...r, ...x })} />
-            {kind !== "reconcile" && <Input aria-label={`${title} challan`} placeholder="Challan No." maxLength={50} className="w-28" value={r.challanNo} onChange={(e) => set(i, { ...r, challanNo: e.target.value })} />}
+            {<Input aria-label={`${title} challan`} placeholder="Challan No." maxLength={50} className="w-28" value={r.challanNo} onChange={(e) => set(i, { ...r, challanNo: e.target.value })} />}
           </>)}
           {(kind === "loading" || kind === "netload") && (<>
             <Input aria-label={`${title} amount`} placeholder="Amount" inputMode="decimal" className="w-28" value={r.amount} onChange={(e) => set(i, { ...r, amount: e.target.value })} />
@@ -2513,8 +2706,17 @@ function FleetLinesCard({ shift, open, items, rows, onChange, errors }: { shift:
             )}
           </>)}
           <Input aria-label={`${title} remarks`} placeholder="Remarks" maxLength={250} value={r.remarks} onChange={(e) => set(i, { ...r, remarks: e.target.value })} />
-          {kind === "own" && <Badge tone={Math.abs((Number(r.amount) || 0) - linked(i, "reconcile")) < 0.005 ? "success" : "warning"}>Reconciled ₹{linked(i, "reconcile").toFixed(2)} of ₹{(Number(r.amount) || 0).toFixed(2)}</Badge>}
-          {kind === "fleet" && saved(i)?.settled !== undefined && <Badge tone={saved(i)?.settled ? "success" : "neutral"}>Net Loading ₹{linked(i, "netload").toFixed(2)}, difference ₹{((Number(r.amount) || 0) - linked(i, "netload")).toFixed(2)}</Badge>}
+          {kind === "own" && (() => {
+            // Reconciled only when both the money and the litres are (within 0.005 L).
+            const money = Math.abs((Number(r.amount) || 0) - linked(i, "reconcile")) < 0.005;
+            const litres = Math.abs((Number(r.litres) || 0) - linkedLitres(i)) <= 0.005;
+            return <Badge tone={money && litres ? "success" : "warning"}>Reconciled ₹{linked(i, "reconcile").toFixed(2)} of ₹{(Number(r.amount) || 0).toFixed(2)}, {linkedLitres(i).toFixed(3)} L of {(Number(r.litres) || 0).toFixed(3)} L</Badge>;
+          })()}
+          {kind === "fleet" && saved(i)?.netLoadingStatus && (
+            <Badge tone={saved(i)?.netLoadingStatus === "confirmed" ? "success" : saved(i)?.netLoadingStatus === "pending" ? "neutral" : "warning"} data-net-loading={saved(i)?.netLoadingStatus}>
+              Net Loading {saved(i)?.netLoadingStatus}: gross ₹{saved(i)?.amount}, TDS ₹{saved(i)?.tds}, credit expected ₹{saved(i)?.expectedCredit}, confirmed ₹{saved(i)?.confirmedCredit}, pending ₹{saved(i)?.pendingCredit}. Settlement is posted separately.
+            </Badge>
+          )}
           {saved(i)?.cardVerified === false && <Badge tone="warning">New card, to check in Fleet cards</Badge>}
           {saved(i)?.receiptNo && <Badge tone="success">Receipt {saved(i)?.receiptNo}</Badge>}
           {open && <Button variant="ghost" size="sm" onClick={() => onChange(rows.filter((_, j) => j !== i).map((x) => ({ ...x, source: x.source === null ? null : x.source === i ? null : x.source > i ? x.source - 1 : x.source })))}>Remove</Button>}
@@ -2681,7 +2883,7 @@ export function MopsView() {
 
 type Recon = { nozzleSale: string; cashLoading: string; duesReceipt: string; collectionTotal: string; paymentMade: string; grandTotal: string;
   overview: { title: string; total: string; rows: { particular: string; detail: string; amount: string }[] }[] };
-type ReconFull = Recon & { state?: string; correctionRound?: number; status?: string;
+type ReconFull = Recon & { state?: string; correctionRound?: number; status?: string; version?: number; recovery?: { cause: string; message: string; reasons?: string[] } | null;
   products?: { Item: string; Litres: string; Amount: string; CompanyAmount: string; Difference: string }[];
   nozzles?: { Nozzle: string; Item: string; Dispensed: string; Testing: string; NetSale: string; Amount: string; CompanyAmount: string | null; Difference: string | null }[];
   companyAmount?: string; companyDifference?: string; cashCollected?: string; nonCash?: string; expectedCash?: string; countedCash?: string | null;
@@ -2692,11 +2894,8 @@ type ReconFull = Recon & { state?: string; correctionRound?: number; status?: st
  * product and nozzle totals, cash against non-cash, the oil company's figure against the calculated
  * one, what still stops the close, the vouchers posted, and the close itself when nothing stops it.
  */
-function ShiftReconciliationCard({ shift }: { shift: Shift }) {
+function ShiftReconciliationCard({ shift, close }: { shift: Shift; close: CloseAction }) {
   const q = usePump<ReconFull>(`shifts/${shift.id}/reconciliation`, true);
-  const { call, refresh } = usePumpCall();
-  const { perms } = useCompany();
-  const close = useMutation({ mutationFn: () => call(`shifts/${shift.id}/close`, "POST"), onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const d = q.data;
   if (!d) return null;
@@ -2747,9 +2946,10 @@ function ShiftReconciliationCard({ shift }: { shift: Shift }) {
           {[...d.vouchers.invoices.map((v) => `Invoice ${v}`), ...d.vouchers.receipts.map((v) => `Receipt ${v}`), ...d.vouchers.journals.map((v) => `Journal ${v}`)].join(", ")}</div>
       )}
       {(d.problems ?? []).length > 0 && <Alert tone="info" title="Still to settle before the shift closes">{(d.problems ?? []).map((p) => <div key={p}>{p}</div>)}</Alert>}
-      {(shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "APPROVE") && (
-        <Button className="print:hidden" disabled={!d.canClose} loading={close.isPending} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>
-      )}
+      {d.recovery && <Alert tone="error" title="Recovery required" data-recon-recovery="">{d.recovery.message}</Alert>}
+      {/* The same close as the header's (FPR-09): one permission, one set of checks, one request. */}
+      <CloseButton className="print:hidden" action={close} />
+      {close.shown && close.blocked && <span className="ml-2 text-xs text-muted-foreground print:hidden">{close.blocked}</span>}
       <Button variant="outline" className="print:hidden ml-2" onClick={() => window.print()}>Print or save as PDF</Button>
     </Card>
   );

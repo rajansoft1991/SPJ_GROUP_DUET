@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
@@ -129,7 +129,8 @@ export const STATE_TONE: Record<string, "success" | "warning" | "neutral" | "dan
  * or the oil company says otherwise. A declared figure needs a reason, is audited with the value it
  * replaced, and holds the close until the entries meet it. Collection and Grand Total are calculated.
  */
-export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; status: string; declared?: Declared[] }; recon?: Recon }) {
+export function DeclaredTotalsCard({ shift, recon, onSaved, onSaving, onDirty }: { shift: { id: string; status: string; version?: number; declared?: Declared[] }; recon?: Recon;
+  onSaved?: (from: number, to: number) => void; onSaving?: (saving: boolean) => void; onDirty?: (dirty: boolean) => void }) {
   const { perms } = useCompany();
   const { call, refresh } = usePumpCall();
   const editable = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "APPROVE");
@@ -138,10 +139,29 @@ export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; stat
     return [f, { amount: d?.amount ?? "", reason: d?.reason ?? "" }];
   }));
   const [form, setForm] = useState<Record<string, { amount: string; reason: string }>>(start);
+  // The saved figures, as the newest shift holds them: the form follows them while it holds no
+  // unsaved change of its own, and keeps its own edits when another section is saved.
+  // The form holds the figures and the version it was read at (FPR-10): it follows the newest shift
+  // only while it holds no unsaved change, and adopts only the version the server answers for its save.
+  const savedText = JSON.stringify(start());
+  const [loaded, setLoaded] = useState({ text: savedText, version: shift.version ?? 0 });
+  const declaredDirty = JSON.stringify(form) !== loaded.text;
   const save = useMutation({
-    mutationFn: (totals: { field: string; amount: string; reason: string }[]) => call(`shifts/${shift.id}/declared`, "PUT", { totals }),
-    onSuccess: () => { toast.success("Shift Details totals updated."); refresh(); },
+    mutationFn: (x: { totals: { field: string; amount: string; reason: string }[]; version: number }) =>
+      call<{ version: number }>(`shifts/${shift.id}/declared`, "PUT", { totals: x.totals, version: x.version }),
+    onSuccess: (r, x) => {
+      toast.success("Shift Details totals updated.");
+      const next = JSON.stringify(Object.fromEntries(x.totals.map((t) => [t.field, { amount: t.amount, reason: t.reason }])));
+      setLoaded({ text: next, version: r.version });
+      onSaved?.(x.version, r.version);
+      refresh();
+    },
+    onError: () => refresh(),
   });
+  if (!declaredDirty && !save.isPending && (savedText !== loaded.text || (shift.version ?? 0) !== loaded.version)) { setForm(JSON.parse(savedText)); setLoaded({ text: savedText, version: shift.version ?? 0 }); }
+  const declaredStale = declaredDirty && (shift.version ?? 0) !== loaded.version;
+  useEffect(() => { onDirty?.(declaredDirty); }, [declaredDirty, onDirty]);
+  useEffect(() => { onSaving?.(save.isPending); }, [save.isPending, onSaving]);
   const fe = fieldErrors(save.error);
   return (
     <Card className="space-y-2 p-3" data-declared>
@@ -168,9 +188,10 @@ export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; stat
         </tbody>
       </Table>
       {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not updated">{errorMessage(save.error)}</Alert>}
+      {declaredStale && <p className="text-xs text-destructive" data-declared-stale="">Someone saved this shift after you changed these totals. Your figures are kept; updating them is refused until you open the shift again.</p>}
       {editable && <div className="flex gap-2 print:hidden">
-        <Button size="sm" loading={save.isPending} onClick={() => save.mutate(FIELDS.map(([f]) => ({ field: f, amount: form[f].amount, reason: form[f].reason })))}>Update</Button>
-        <Button size="sm" variant="ghost" onClick={() => setForm(start())}>Cancel</Button>
+        <Button size="sm" loading={save.isPending} onClick={() => save.mutate({ totals: FIELDS.map(([f]) => ({ field: f, amount: form[f].amount, reason: form[f].reason })), version: loaded.version })}>Update</Button>
+        <Button size="sm" variant="ghost" onClick={() => setForm(JSON.parse(loaded.text))}>Cancel</Button>
         <Button size="sm" variant="ghost" onClick={() => setForm(Object.fromEntries(FIELDS.map(([f]) => [f, { amount: "", reason: "" }])))}>Clear</Button>
       </div>}
     </Card>
@@ -180,24 +201,85 @@ export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; stat
 type Round = { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null;
   before: Record<string, unknown> | null; after: Record<string, unknown> | null };
 
-/** Each correction round of a shift: why, who and when, and the totals and vouchers before and after. */
+type RowChange = { section: string; line: number; id?: string; action: "added" | "deleted" | "changed"; fields?: Record<string, [unknown, unknown]>; row?: Record<string, unknown> };
+
+const SECTION_NAMES: Record<string, string> = {
+  header: "Shift Details", readings: "Meter readings", bills: "Bills", resolutions: "Unbilled litres", counterSales: "Counter sales", slips: "Credit slips",
+  allocations: "Tank allocations", tenders: "Sales by MOP", cashLines: "Cash lines", cash: "Cash lines", adjustments: "Adjustments", fleetLines: "Fleet lines",
+  rateReadings: "Rate change readings", trip: "Trip", rateChanges: "Rate changes", declared: "Declared totals and reasons", settlement: "Salesman settlement", handovers: "Cash handovers",
+};
+const shown = (v: unknown) => (v === null || v === undefined || v === "" ? "—" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const listOf = (v: unknown) => (Array.isArray(v) && v.length > 0 ? v.map(String).join(", ") : "none");
+const rowText = (row?: Record<string, unknown>) => Object.entries(row ?? {}).filter(([k]) => k !== "id").map(([k, v]) => `${k} ${shown(v)}`).join("; ");
+
+/** What a round did to the shift's vouchers, read from its own record: kept (FPR-01 on), cancelled by
+ * the earlier cancel-and-repost version, or unproven. */
+function RoundVouchers({ r }: { r: Round }) {
+  const b = r.before ?? {};
+  const kept = b.vouchersKept === true;
+  const legacy = !kept && b.cancelled && typeof b.cancelled === "object" ? (b.cancelled as { invoices?: unknown; receipts?: unknown }) : null;
+  if (kept) {
+    return (
+      <span data-vouchers="kept">Kept as posted: invoices {listOf(b.invoices)}; receipts {listOf(b.receipts)}; journals {listOf(b.journals)}.
+        {r.after ? " The reclose posted nothing." : ""}</span>
+    );
+  }
+  if (legacy) {
+    return (
+      <span data-vouchers="legacy">Cancelled by the earlier version: invoices {listOf(legacy.invoices)}; receipts {listOf(legacy.receipts)}.
+        {r.after ? ` Posted at its reclose: invoices ${listOf(r.after.invoices)}; receipts ${listOf(r.after.receipts)}.` : " Not reclosed: the shift needs recovery."}</span>
+    );
+  }
+  return <span data-vouchers="unproven">No record that the postings were kept: the shift needs recovery before it is trusted.</span>;
+}
+
+/** The round's changes, section by section and row by row, with old and new values. */
+function RoundChanges({ r }: { r: Round }) {
+  if (!r.after) return <p className="text-xs text-muted-foreground">In correction: the changes show once the shift closes again.</p>;
+  const changes = r.after.changes as RowChange[] | undefined;
+  if (!Array.isArray(changes)) return <p className="text-xs text-muted-foreground">This round was recorded by an earlier version, without row-by-row changes.</p>;
+  if (changes.length === 0) return <p className="text-xs text-muted-foreground">No row changed in this round.</p>;
+  const bySection = changes.reduce<Record<string, RowChange[]>>((m, c) => ((m[c.section] ??= []).push(c), m), {});
+  return (
+    <div className="space-y-2" data-changes>
+      {Object.entries(bySection).map(([sec, list]) => (
+        <div key={sec} data-section={sec}>
+          <div className="text-xs font-medium">{SECTION_NAMES[sec] ?? sec}</div>
+          <ul className="ml-4 list-disc text-xs">
+            {list.map((c, i) => (
+              <li key={i} data-change={c.action}>
+                {c.action === "changed" && <>Line {c.line}: {Object.entries(c.fields ?? {}).map(([f, [o, n]]) => `${f} ${shown(o)} → ${shown(n)}`).join("; ")}</>}
+                {c.action === "added" && <>Line {c.line} added: {rowText(c.row)}</>}
+                {c.action === "deleted" && <>Line {c.line} deleted: {rowText(c.row)}</>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Each correction round of a shift: why, who and when, the totals before and after, what happened to
+ * its vouchers, and its changes row by row. */
 export function CorrectionHistory({ rounds }: { rounds?: Round[] }) {
   if (!rounds || rounds.length === 0) return null;
-  const list = (v: unknown) => (Array.isArray(v) && v.length > 0 ? v.join(", ") : "—");
   return (
     <Card className="space-y-2 p-3" data-corrections>
       <h2 className="font-medium">Correction history</h2>
       <Table>
-        <THead><tr><TH>Round</TH><TH>Reason</TH><TH>Reopened</TH><TH>Reclosed</TH><TH className="text-right">Grand total before → after ₹</TH><TH>Vouchers cancelled</TH><TH>Vouchers posted</TH></tr></THead>
+        <THead><tr><TH>Round</TH><TH>Reason</TH><TH>Reopened</TH><TH>Reclosed</TH><TH className="text-right">Grand total before → after ₹</TH><TH>Vouchers</TH></tr></THead>
         <tbody>
           {rounds.map((r) => (
-            <TR key={r.round} data-round={r.round}>
-              <TD>{r.round}</TD><TD>{r.reason}</TD><TD className="text-sm">{r.openedBy}, {r.openedAt}</TD>
-              <TD className="text-sm">{r.closedBy ? `${r.closedBy}, ${r.closedAt}` : <Badge tone="warning">In correction</Badge>}</TD>
-              <TD className="text-right tabular-nums">{String(r.before?.grandTotal ?? "")} → {r.after ? String(r.after.grandTotal ?? "") : "…"}</TD>
-              <TD className="text-xs">{list(r.before?.invoices)}; {list(r.before?.receipts)}</TD>
-              <TD className="text-xs">{r.after ? `${list(r.after.invoices)}; ${list(r.after.receipts)}` : ""}</TD>
-            </TR>
+            <Fragment key={r.round}>
+              <TR data-round={r.round}>
+                <TD>{r.round}</TD><TD>{r.reason}</TD><TD className="text-sm">{r.openedBy}, {r.openedAt}</TD>
+                <TD className="text-sm">{r.closedBy ? `${r.closedBy}, ${r.closedAt}` : <Badge tone="warning">In correction</Badge>}</TD>
+                <TD className="text-right tabular-nums">{String(r.before?.grandTotal ?? "")} → {r.after ? String(r.after.grandTotal ?? "") : "…"}</TD>
+                <TD className="text-xs"><RoundVouchers r={r} /></TD>
+              </TR>
+              <TR><TD colSpan={6}><details><summary className="cursor-pointer text-xs">Changes in round {r.round}</summary><RoundChanges r={r} /></details></TD></TR>
+            </Fragment>
           ))}
         </tbody>
       </Table>
@@ -331,12 +413,26 @@ export function ExpensePick({ value, onChange, disabled }: { value: string; onCh
   </>);
 }
 
-/** A day's correction rounds: why, who and when, and the Day Start header before and after. */
+/** A day's correction rounds: why, who and when, and the Day Start header, MIS, tanks, meters and
+ * rates before and after (what a round's record holds; older records show what they kept). */
 export function DayCorrectionHistory({ dayId }: { dayId: string }) {
   const q = usePump<{ state: string; corrections: Round[] }>(`days/${dayId}/corrections`, !!dayId);
   const rounds = q.data?.corrections ?? [];
   if (rounds.length === 0) return null;
   const v = (r: Record<string, unknown> | null, k: string) => (r && r[k] != null ? String(r[k]) : "—");
+  const rows = (r: Record<string, unknown> | null, k: string, name: string, fields: string[]) => {
+    const list = r && Array.isArray(r[k]) ? (r[k] as Record<string, unknown>[]) : null;
+    if (!list) return "not recorded";
+    if (list.length === 0) return "none";
+    return list.map((x) => `${String(x[name] ?? "")}: ${fields.map((f) => `${f} ${shown(x[f])}`).join(", ")}`).join("; ");
+  };
+  const detail: [string, (r: Record<string, unknown> | null) => string][] = [
+    ["Day hours", (r) => `${v(r, "startAt")} to ${v(r, "endAt")}, ${v(r, "shiftsPlanned")} shift(s)`],
+    ["MIS narration", (r) => v(r, "narration")], ["MIS remark", (r) => v(r, "remark")],
+    ["Tank position", (r) => rows(r, "tanks", "tank", ["manualStock", "atgStock", "density"])],
+    ["Meter openings", (r) => rows(r, "meters", "nozzle", ["opening"])],
+    ["Rates", (r) => rows(r, "rates", "item", ["rate"])],
+  ];
   return (
     <Card className="space-y-2 p-3" data-day-corrections>
       <h2 className="font-medium">Day correction history</h2>
@@ -344,13 +440,20 @@ export function DayCorrectionHistory({ dayId }: { dayId: string }) {
         <THead><tr><TH>Round</TH><TH>Reason</TH><TH>Reopened</TH><TH>Reclosed</TH><TH>Manager before → after</TH><TH>EOD No. before → after</TH><TH>MIS narration after</TH></tr></THead>
         <tbody>
           {rounds.map((r) => (
-            <TR key={r.round} data-round={r.round}>
-              <TD>{r.round}</TD><TD>{r.reason}</TD><TD className="text-sm">{r.openedBy}, {r.openedAt}</TD>
-              <TD className="text-sm">{r.closedBy ? `${r.closedBy}, ${r.closedAt}` : <Badge tone="warning">In correction</Badge>}</TD>
-              <TD className="text-sm">{v(r.before, "manager")} → {r.after ? v(r.after, "manager") : "…"}</TD>
-              <TD className="text-sm">{v(r.before, "eodNo")} → {r.after ? v(r.after, "eodNo") : "…"}</TD>
-              <TD className="text-sm">{r.after ? v(r.after, "narration") : ""}</TD>
-            </TR>
+            <Fragment key={r.round}>
+              <TR data-round={r.round}>
+                <TD>{r.round}</TD><TD>{r.reason}</TD><TD className="text-sm">{r.openedBy}, {r.openedAt}</TD>
+                <TD className="text-sm">{r.closedBy ? `${r.closedBy}, ${r.closedAt}` : <Badge tone="warning">In correction</Badge>}</TD>
+                <TD className="text-sm">{v(r.before, "manager")} → {r.after ? v(r.after, "manager") : "…"}</TD>
+                <TD className="text-sm">{v(r.before, "eodNo")} → {r.after ? v(r.after, "eodNo") : "…"}</TD>
+                <TD className="text-sm">{r.after ? v(r.after, "narration") : ""}</TD>
+              </TR>
+              <TR><TD colSpan={7}><details><summary className="cursor-pointer text-xs">Details of round {r.round}</summary>
+                <Table data-day-round-detail={r.round}><THead><tr><TH>Part</TH><TH>Before</TH><TH>After</TH></tr></THead><tbody>
+                  {detail.map(([label, f]) => <TR key={label}><TD className="text-xs">{label}</TD><TD className="text-xs">{f(r.before)}</TD><TD className="text-xs">{r.after ? f(r.after) : "in correction"}</TD></TR>)}
+                </tbody></Table>
+              </details></TD></TR>
+            </Fragment>
           ))}
         </tbody>
       </Table>

@@ -84,6 +84,7 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 		CardAccountID  string  `json:"cardAccountId"`  // a clearing account card tenders wait in until the bank settles; empty: the bank account
 		TestingLimit   tax.Dec `json:"testingLimit"`   // testing litres a nozzle may return a shift without approval; empty keeps it
 		RoundingLimit  tax.Dec `json:"roundingLimit"`  // the largest rounding off a shift may book (₹10 unless set); empty keeps it
+		NetLoadingTDS  tax.Dec `json:"netLoadingTds"`  // the percent of a fleet sale the oil company keeps back as TDS (0.10 unless set); empty keeps it
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -186,7 +187,16 @@ func (h *Handler) setBranch(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "upiAccount": upiAcc, "cardAccount": cardAcc, "testingLimit": in.TestingLimit, "roundingLimit": in.RoundingLimit})
+		if strings.TrimSpace(string(in.NetLoadingTDS)) != "" {
+			l, err := tax.ParseFixed(strings.TrimSpace(string(in.NetLoadingTDS)), 3)
+			if err != nil || l < 0 || l > 10000 {
+				return fieldErrors{"netLoadingTds": "Give the TDS the oil company keeps back from a fleet sale, from 0% to 10%."}
+			}
+			if _, err := tx.Exec(q.ctx, `UPDATE pump_branches SET net_loading_tds = $2::numeric / 1000 WHERE branch_id = $1`, branch, l); err != nil {
+				return err
+			}
+		}
+		q.audit(tx, "branch_set", "branch", branch.String(), map[string]any{"netLoadingTds": in.NetLoadingTDS, "customer": cust, "businessType": t, "cashAccount": cashAcc, "bankAccount": bankAcc, "fleetAccount": fleetAcc, "upiAccount": upiAcc, "cardAccount": cardAcc, "testingLimit": in.TestingLimit, "roundingLimit": in.RoundingLimit})
 		return nil
 	})
 	if err != nil {
@@ -493,7 +503,7 @@ func postShiftSales(q *req, tx pgx.Tx, shift uuid.UUID, branch uuid.UUID, day ti
 	// shifts reach what is booked (less any given up), and part delivered until then.
 	if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres >= o.litres - o.cancelled_litres THEN 'delivered' ELSE 'part_delivered' END
 		FROM (SELECT s.order_id, sum(s.litres) AS litres FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id
-		       WHERE s.order_id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1) AND (sh.status = 'closed' OR sh.id = $1) GROUP BY s.order_id) d
+		       WHERE s.order_id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1) AND (sh.status IN ('closed', 'correction') OR sh.id = $1) GROUP BY s.order_id) d
 		WHERE o.id = d.order_id AND o.status IN ('booked', 'part_delivered')`, shift); err != nil {
 		return nil, err
 	}

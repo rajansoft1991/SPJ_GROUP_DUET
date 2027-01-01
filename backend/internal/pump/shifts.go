@@ -19,6 +19,29 @@ import (
 	"spjerp/internal/tax"
 )
 
+// shiftStateName is a shift's state as every screen and register shows it: Open, Closed, Correction,
+// Reclosed (closed again after a correction round) or Reversed.
+func shiftStateName(status string, round int) string {
+	if status == "closed" && round > 0 {
+		return "Reclosed"
+	}
+	return map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed", "recovery": "Recovery required"}[status]
+}
+
+// readingAmountSQL is a nozzle reading's sale amount, the one authoritative calculation used by the
+// shift, the Shift Sale Records register, the MIS and exports: the net litres at the rate in force when
+// the shift opened, plus, for each rate change inside the shift, the litres after its meter reading at
+// the difference from the rate before it. It reads a pump_readings row as r and its shift as s, with
+// pr the rate in force when the shift opened (a LATERAL join on pump_rates).
+const readingAmountSQL = `round(CASE WHEN r.closing IS NULL THEN 0 ELSE (r.closing - r.opening + r.jump - r.testing) * COALESCE(pr.rate, 0)
+	+ COALESCE((SELECT sum(GREATEST(r.closing - GREATEST(r.opening, rr.reading), 0) * (p1.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = p1.branch_id
+	    AND p0.item_id = p1.item_id AND p0.effective_from < p1.effective_from ORDER BY p0.effective_from DESC LIMIT 1)))
+	   FROM pump_rate_readings rr JOIN pump_rates p1 ON p1.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id), 0) END, 2)`
+
+// openingRateSQL joins pr, the rate of a reading's product in force when its shift opened.
+const openingRateSQL = `LEFT JOIN LATERAL (SELECT x.rate FROM pump_rates x WHERE x.branch_id = s.branch_id AND x.item_id = r.item_id AND x.effective_from <= s.opened_at
+	ORDER BY x.effective_from DESC LIMIT 1) pr ON true`
+
 // openShift starts the next shift of an open day. Each active nozzle gets a reading row that starts
 // where its last closed reading ended, from the tank it draws from now.
 func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
@@ -59,9 +82,17 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if status != "open" {
 			return problem(http.StatusConflict, "day_closed", "This day is closed.")
 		}
+		// A shift needing recovery does not stop the next one (Rajan, 1 Jan 2027, FPR-12): its meters are
+		// physical, so the next shift's opening meters follow its readings, and its money waits for
+		// recovery. Only a shift that can still close (open, or a correction that can reclose) is open.
 		var open, next int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status IN ('open', 'correction')), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status = 'open'), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
 			return err
+		}
+		if n, err := closableCorrections(q, tx, day); err != nil {
+			return err
+		} else {
+			open += n
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", "Close the open shift of this day first.")
@@ -99,27 +130,46 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 				sup = &s
 			}
 			var prevEnd *time.Time
-			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status = 'closed'`, day).Scan(&prevEnd); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction', 'recovery')`, day).Scan(&prevEnd); err != nil {
 				return err
 			}
-			// The day's first shift starts with the day (06:00:01); a later one where the one before ended.
+			// The day's first shift starts with the day (06:00:00); a later one exactly where the one before
+			// ended (a shift's end is excluded from it and is the next shift's start).
+			// A blank start follows on without a gap: the first shift at the day's start, a later one at
+			// the previous shift's end (never the clock now, which would leave time no shift covers).
+			var follows *time.Time
+			fromDay := false
 			if next == 1 && dayStart != nil {
-				startAt = *dayStart
-			} else if prevEnd != nil && startAt.Before(*prevEnd) {
-				startAt = prevEnd.Add(2 * time.Second)
+				follows, fromDay = dayStart, true
+			} else if prevEnd != nil {
+				follows = prevEnd
+			} else if dayStart != nil {
+				follows, fromDay = dayStart, true
+			}
+			if follows != nil {
+				startAt = *follows
 			}
 			if t := strings.TrimSpace(in.StartTime); t != "" {
-				from, _ := window(dayDate, t, t, hf)
-				if dayStart != nil && from.Before(*dayStart) {
-					from = from.AddDate(0, 0, 1) // after midnight on an overnight day
+				base := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), 0, 0, 0, 0, istZone)
+				if dayStart != nil {
+					base = *dayStart
 				}
-				if dayStart != nil && dayEnd != nil && (from.Before(*dayStart) || !from.Before(*dayEnd)) {
-					hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
+				if from := clockAfter(dayDate, t, base, false, hf, "startTime"); from != nil {
+					if dayStart != nil && dayEnd != nil && !from.Before(*dayEnd) {
+						hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
+					}
+					startAt = *from
 				}
-				startAt = from
-			}
-			if prevEnd != nil && startAt.Before(*prevEnd) && strings.TrimSpace(in.StartTime) != "" {
-				hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
+				where := "previous shift ended"
+				if fromDay {
+					where = "day starts"
+				}
+				switch {
+				case prevEnd != nil && startAt.Before(*prevEnd):
+					hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
+				case follows != nil && startAt.Sub(*follows) > 2*time.Second:
+					hf["startTime"] = "Start this shift at " + follows.In(istZone).Format("15:04:05") + ", where the " + where + "; a gap leaves time no shift covers."
+				}
 			}
 			if len(hf) > 0 {
 				return hf
@@ -130,7 +180,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id, n.code, m.tank_id, t.item_id,
 			       (SELECT r.closing FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
-			         WHERE r.nozzle_id = n.id AND s.status = 'closed' ORDER BY s.closed_at DESC LIMIT 1)
+			         WHERE r.nozzle_id = n.id AND s.status IN ('closed', 'correction', 'recovery') ORDER BY s.closed_at DESC LIMIT 1)
 			  FROM pump_nozzles n
 			  JOIN pump_nozzle_tanks m ON m.nozzle_id = n.id AND m.valid_to IS NULL
 			  JOIN pump_tanks t ON t.id = m.tank_id
@@ -172,7 +222,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		// last closed shift's opening cash.
 		if strings.TrimSpace(string(in.OpeningCash)) == "" {
 			var last *int64
-			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status = 'closed' ORDER BY closed_at DESC LIMIT 1`, branch).
+			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction', 'recovery') ORDER BY closed_at DESC LIMIT 1`, branch).
 				Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -229,6 +279,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 type shiftView struct {
 	ID          uuid.UUID      `json:"id"`
 	DayID       uuid.UUID      `json:"dayId"`
+	DayStatus   string         `json:"dayStatus"` // open, correction or closed: what handover actions the day allows
 	BranchID    uuid.UUID      `json:"branchId"`
 	No          int            `json:"no"`
 	Status      string         `json:"status"`
@@ -271,7 +322,21 @@ type shiftView struct {
 	Round       int               `json:"correctionRound"`
 	State       string            `json:"state"`
 	Corrections []correctionRound `json:"corrections"`
-	Declared    []declaredTotal   `json:"declared"`
+	// MetersLocked: the shift is in correction with shifts after it, so only its money is corrected;
+	// its meter readings and tank allocations stay (Rajan, 31 Dec 2026).
+	MetersLocked bool            `json:"metersLocked"`
+	Declared     []declaredTotal `json:"declared"`
+	// Recovery: the shift was reopened under an earlier version, which cancelled its postings; it
+	// reads recovery until they are put back under the approved Common contract (FPR-03).
+	Recovery *recoveryView `json:"recovery,omitempty"`
+}
+
+// recoveryView says why a shift reads recovery and since when.
+type recoveryView struct {
+	Cause   string     `json:"cause"` // legacy_reversed: the round's record shows the old cancellation; unproven: it shows nothing kept; inconsistent: kept, but the postings no longer stand as recorded
+	Since   *time.Time `json:"since,omitempty"`
+	Message string     `json:"message"`
+	Reasons []string   `json:"reasons,omitempty"` // inconsistent: each posting that does not stand as recorded
 }
 
 type shiftHeader struct {
@@ -389,7 +454,11 @@ type resolveView struct {
 	ApprovedBy *string `json:"approvedBy"`
 }
 type slipView struct {
-	SlipNo     string     `json:"slipNo"`   // the challan number, once per branch
+	SlipNo string `json:"slipNo"` // the challan number, once per branch
+	// The pump rate the slip's rate came from and what its rate type added or took off the amount at
+	// that rate (rounded rate or manual rate), shown apart from the sale at the pump rate.
+	DayRate    *string    `json:"dayRate,omitempty"`
+	Rounding   *string    `json:"rounding,omitempty"`
 	RateType   string     `json:"rateType"` // pump, customer (legacy), day, up, down or manual
 	Category   string     `json:"category"`
 	CustomerID *uuid.UUID `json:"customerId"`
@@ -454,12 +523,20 @@ type cashView struct {
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, error) {
 	var v shiftView
-	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count, correction_round FROM pump_shifts WHERE id = $1`
+	sel := `SELECT id, day_id, branch_id, shift_no, status, opening_cash::text, counted_cash::text, opened_at, closed_at, version, cash_count, correction_round, recovery_cause, recovery_since FROM pump_shifts WHERE id = $1`
 	if lock {
 		sel += ` FOR UPDATE`
 	}
-	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round); err != nil {
+	var cause *string
+	var since *time.Time
+	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round, &cause, &since); err != nil {
 		return v, Shift{}, err
+	}
+	if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1`, v.DayID).Scan(&v.DayStatus); err != nil {
+		return v, Shift{}, err
+	}
+	if v.Status == "recovery" {
+		v.Recovery, _ = recoveryOf(q, tx, id, v.Status, v.Round, cause, since) // no query for this status
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
 		rows, err := tx.Query(q.ctx, sql, id)
@@ -502,10 +579,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump END)::text,
 			       trim_scale(CASE WHEN r.closing IS NULL THEN 0 ELSE r.closing - r.opening + r.jump - r.testing END)::text,
 			       pr.rate::text,
-			       (round(CASE WHEN r.closing IS NULL THEN 0 ELSE (r.closing - r.opening + r.jump - r.testing) * COALESCE(pr.rate, 0)
-			          + COALESCE((SELECT sum(GREATEST(r.closing - GREATEST(r.opening, rr.reading), 0) * (p1.rate - (SELECT p0.rate FROM pump_rates p0 WHERE p0.branch_id = p1.branch_id
-			              AND p0.item_id = p1.item_id AND p0.effective_from < p1.effective_from ORDER BY p0.effective_from DESC LIMIT 1)))
-			             FROM pump_rate_readings rr JOIN pump_rates p1 ON p1.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id), 0) END, 2) * 100)::bigint,
+			       (`+readingAmountSQL+` * 100)::bigint,
 			       r.company_amount::text
 			  FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_nozzles n ON n.id = r.nozzle_id
 			  LEFT JOIN pump_dispensers dp ON dp.id = n.dispenser_id
@@ -685,10 +759,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if err == nil {
 		v.Declared, err = loadDeclared(q, tx, id)
 	}
-	v.State = map[string]string{"open": "Open", "closed": "Closed", "correction": "Correction", "reversed": "Reversed"}[v.Status]
-	if v.Status == "closed" && v.Round > 0 {
-		v.State = "Reclosed"
-	}
+	v.State = shiftStateName(v.Status, v.Round)
 	if err == nil {
 		err = collect(`SELECT j.kind, j.mop_id::text, m.name, j.amount::text, j.account_id, a.code || ' ' || a.name, j.note FROM pump_adjustments j JOIN accounts a ON a.id = j.account_id
 			LEFT JOIN pump_mops m ON m.id = j.mop_id WHERE j.shift_id = $1 ORDER BY j.kind, j.id`, func(rows pgx.Rows) error {
@@ -770,8 +841,20 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	for _, a := range v.Allocations {
 		s.Allocations = append(s.Allocations, Allocation{Tank: a.TankID.String(), Item: tankItem[a.TankID], Litres: p(a.Litres, 3)})
 	}
+	// Cash comes into the drawer only where it is booked into the branch's cash account: a cash MOP
+	// with an account of its own (an office cash ledger) is received there, so the drawer does not
+	// expect it, the same way the receipt and the journal book it.
+	away, err := mopsAwayFromDrawer(q, tx, v.BranchID)
+	if err != nil {
+		return v, Shift{}, err
+	}
+	elsewhere := func(mop *string) bool { return mop != nil && away[*mop] }
 	for _, t := range v.Tenders {
-		s.Tenders[t.Mode] += p(t.Amount, 2)
+		mode := t.Mode
+		if mode == "cash" && elsewhere(t.MopID) {
+			mode = "cash_elsewhere"
+		}
+		s.Tenders[mode] += p(t.Amount, 2)
 	}
 	for _, l := range v.FleetLines {
 		switch {
@@ -779,7 +862,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			s.Tenders["fleet"] += p(l.Amount, 2)
 		case l.Kind == "own": // an own card draw: its fuel is paid for by what Apna Card Reconcile says
 			s.Tenders["own"] += p(l.Amount, 2)
-		case (l.Kind == "loading" || l.Kind == "reconcile") && l.Mode != nil && *l.Mode == "cash": // paid in cash: into the drawer
+		case (l.Kind == "loading" || l.Kind == "reconcile") && l.Mode != nil && *l.Mode == "cash" && !elsewhere(l.MopID): // paid in cash: into the drawer
 			s.CashIn += p(l.Amount, 2)
 		}
 	}
@@ -791,8 +874,8 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		s.Adjust += n
 	}
 	for _, c := range v.CashLines {
-		if c.Mode != "" && c.Mode != "cash" {
-			continue // a credit receipt or party payment by UPI, card, cheque or transfer: not in the drawer
+		if c.Mode != "" && c.Mode != "cash" || elsewhere(c.MopID) {
+			continue // a credit receipt or party payment by UPI, card, cheque or transfer, or into another cash account: not in the drawer
 		}
 		if c.Kind == "collection" || c.Kind == "excess" {
 			s.CashIn += p(c.Amount, 2)
@@ -883,9 +966,22 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	// customer's card typed on the shift waits for a check in Fleet cards (listed, not blocking).
 	if v.editable() {
 		for _, l := range v.FleetLines {
-			if l.Kind == "own" && l.Remaining != nil && *l.Remaining != "0.00" {
+			if l.Kind != "own" {
+				continue
+			}
+			if l.Remaining != nil && *l.Remaining != "0.00" {
 				v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own card %s drew ₹%s; Apna Card Reconcile accounts for ₹%s, so ₹%s is still to account for (cash, PhonePe, card, a credit customer or staff).",
 					deref(l.CardNo), l.Amount, deref(l.Linked), *l.Remaining))
+				continue
+			}
+			// The money can match while litres do not (5 L reconciled at ₹200 for a 10 L draw at ₹100):
+			// the draw is reconciled only when its litres are too.
+			if l.RemainingLitres != nil {
+				left, _ := tax.ParseFixed(strings.TrimPrefix(*l.RemainingLitres, "-"), tax.ScaleQty)
+				if left > reconcileLitresTolerance {
+					v.Check.Problems = append(v.Check.Problems, fmt.Sprintf("Own card %s drew %s L; Apna Card Reconcile accounts for %s L though the money matches, so %s L is still to account for. A reconcile at another rate needs its own accounting rule, which the owner has not set; reconcile the litres at the draw's rate.",
+						deref(l.CardNo), qtyText(deref(l.Litres)), deref(l.LinkedLitres), *l.RemainingLitres))
+				}
 			}
 		}
 	}
@@ -1006,6 +1102,19 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	}
 	if v.Slips == nil {
 		v.Slips = []slipView{}
+	}
+	if v.Status == "correction" {
+		if v.MetersLocked, err = metersLocked(q, tx, id); err != nil {
+			return v, Shift{}, err
+		}
+		// FPR-04/FPR-12: a retained-posting round is shown as needing recovery, with its actual reason,
+		// while its record or its postings do not stand; its reclose and settlement are refused meanwhile.
+		if v.Recovery, err = recoveryOf(q, tx, id, v.Status, v.Round, nil, nil); err != nil {
+			return v, Shift{}, err
+		}
+	}
+	for i := range v.Slips {
+		v.Slips[i].DayRate, v.Slips[i].Rounding = slipRounding(v.rates[v.Slips[i].ItemID], v.Slips[i])
 	}
 	if v.Counter == nil {
 		v.Counter = []counterView{}
@@ -1196,11 +1305,17 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if v.Status == "recovery" {
+			return recoveryRequired(v.No)
+		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
 		}
 		if in.Version != v.Version {
 			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
+		}
+		if v.Status == "correction" {
+			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
 		}
 		shiftDay, err := time.Parse(tax.DateLayout, v.Header.Day)
 		if err != nil {
@@ -1218,6 +1333,43 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		openings := map[uuid.UUID]int64{}
 		for _, rv := range v.Readings {
 			openings[rv.NozzleID], _ = tax.ParseFixed(rv.Opening, 3)
+		}
+		// In the correction of an earlier shift only money is corrected: a meter reading, testing
+		// figure, meter change or tank allocation that differs from the one saved is refused.
+		if v.MetersLocked {
+			saved := map[string]readingView{}
+			for _, rv := range v.Readings {
+				saved[rv.NozzleID.String()] = rv
+			}
+			same := func(a, b string, scale int) bool { // an empty figure reads as zero
+				num := func(v string) (int64, error) {
+					if v = strings.TrimSpace(v); v == "" {
+						return 0, nil
+					}
+					return tax.ParseFixed(v, scale)
+				}
+				x, e1 := num(a)
+				y, e2 := num(b)
+				return e1 == nil && e2 == nil && x == y
+			}
+			for i, rd := range in.Readings {
+				rv, ok := saved[rd.NozzleID]
+				if !ok || !same(string(rd.Closing), deref(rv.Closing), 3) || !same(string(rd.Testing), rv.Testing, 3) || (rd.MeterChange != nil) != (rv.MeterChange != nil) {
+					f[fmt.Sprintf("readings.%d", i)] = "Shifts after this one follow its meters, so its meter readings, testing and meter change stay as they are; only money is corrected."
+				}
+			}
+			allocs := map[string]string{}
+			for _, a := range v.Allocations {
+				allocs[a.TankID.String()] = a.Litres
+			}
+			for i, a := range in.Allocations {
+				if l, ok := allocs[a.TankID]; !ok || !same(string(a.Litres), l, 3) || len(in.Allocations) != len(v.Allocations) {
+					f[fmt.Sprintf("allocations.%d", i)] = "Shifts after this one follow its stock, so its tank allocations stay as they are; only money is corrected."
+				}
+			}
+			if len(f) > 0 {
+				return f
+			}
 		}
 		for i, rd := range in.Readings {
 			key := fmt.Sprintf("readings.%d", i)
@@ -2102,6 +2254,16 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
+	// The close names the shift's version the screen showed, and it must be the saved version (FPR-09):
+	// a close with no version, or against totals someone has saved since, is refused.
+	var in struct {
+		Version *int `json:"version"`
+	}
+	if r.ContentLength != 0 && r.Body != nil {
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+	}
 	q := begin(r)
 	var out shiftView
 	err = h.tx(q, ResShift, authz.Approve, func(tx pgx.Tx) error {
@@ -2109,8 +2271,20 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// One rule for recovery (FPR-12): a shift in recovery, or a correction whose record or postings
+		// do not stand (FPR-04, FPR-11), neither closes nor recloses. A reclose posts nothing, so it is
+		// only for a round whose own record shows the postings kept and still standing as recorded.
+		if v.Recovery != nil {
+			return recoveryError(v.No, v.Recovery)
+		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
+		}
+		if in.Version == nil {
+			return problem(http.StatusConflict, "version_required", "Open the shift again and close it from there: the close did not say which saved version of the shift it was read at.")
+		}
+		if *in.Version != v.Version {
+			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift since you opened it. Open it again, check its totals and close it.")
 		}
 		if len(v.Check.Problems) > 0 {
 			return &httpx.Problem{Status: http.StatusConflict, Code: "shift_not_reconciled",
@@ -2133,17 +2307,25 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if len(cancelled) > 0 {
 			return problem(http.StatusConflict, "bill_cancelled", "Invoice "+strings.Join(cancelled, ", ")+" is no longer approved. Remove it from the shift's bills and resolve its litres.")
 		}
-		numbers, err := postShiftSales(q, tx, id, v.BranchID, day)
-		if err != nil {
-			return postErr(err)
+		// A reclose posts nothing: the first close's vouchers were kept, and the entries behind them could
+		// not change in correction (amendPending).
+		var numbers, receipts []string
+		if v.Status != "correction" {
+			if numbers, err = postShiftSales(q, tx, id, v.BranchID, day); err != nil {
+				return postErr(err)
+			}
+			if receipts, err = postShiftCash(q, tx, id, v.BranchID, v.No, day); err != nil {
+				return postErr(err)
+			}
 		}
-		receipts, err := postShiftCash(q, tx, id, v.BranchID, v.No, day)
-		if err != nil {
-			return postErr(err)
-		}
-		// The day's last shift ends with the day (05:59:59); another where it was set, or now.
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = now(),
-			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
+		// The day's last shift ends with the day (06:00:00 the next date, excluded); another where it was set, or now.
+		// A reclose keeps the first close's time: the rates in force while the shift sold run to it, so a
+		// rate set after the first close never reprices the corrected shift (the reclose time is kept on
+		// its correction round).
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = CASE WHEN s.status = 'correction' THEN COALESCE(s.closed_at, now()) ELSE now() END,
+			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at
+			              WHEN s.status = 'correction' THEN COALESCE(s.end_at, s.closed_at, GREATEST(now(), s.start_at + interval '1 minute'))
+			              ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
 			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}
@@ -2458,18 +2640,19 @@ type flow struct {
 func (f flow) net() int64 { return f.receipts - f.sales - f.testingOut + f.testingIn - f.transfersOut }
 
 // tankFlow is the tank's flow after from (nil: from the start) up to and including to. A shift
-// counts by when it opened; shifts that are open or were reversed count in nothing.
+// counts by when it opened; shifts that are open or were reversed count in nothing. A shift needing
+// recovery counts: its litres left the tank whatever became of its money (FPR-12).
 func tankFlow(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) (flow, error) {
 	var s, out, in, rec, tr string
 	if err := tx.QueryRow(q.ctx, `SELECT
 		COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-		  WHERE a.tank_id = $1 AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		  WHERE a.tank_id = $1 AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.tank_id = $1 AND r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id
-		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.testing_tank_id = $1 AND r.tank_id <> $1
-		    AND s.status = 'closed' AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END)
 		  FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)), 0)::text,
 		COALESCE((SELECT sum(l.qty) FROM pump_tanks t JOIN stock_docs d ON d.kind = 'transfer' AND d.status = 'posted' AND d.branch_id = t.branch_id
@@ -2507,3 +2690,63 @@ func tankBookAt(q *req, tx pgx.Tx, tank uuid.UUID, at time.Time) (*int64, error)
 
 // editable is true while the shift may be changed: open, or reopened for correction.
 func (v shiftView) editable() bool { return v.Status == "open" || v.Status == "correction" }
+
+// qtyText shows litres to three decimals.
+func qtyText(s string) string {
+	n, err := tax.ParseFixed(strings.TrimSpace(s), tax.ScaleQty)
+	if err != nil {
+		return s
+	}
+	return tax.FormatFixed(n, tax.ScaleQty)
+}
+
+// slipRounding is the pump rate a credit slip's rate came from and the amount its rate type added
+// (or took off) at that rate: litres at the slip's rate less litres at the pump rate. A slip at a
+// pump rate in force shows none.
+func slipRounding(rates []shiftRate, sl slipView) (*string, *string) {
+	if len(rates) == 0 {
+		return nil, nil
+	}
+	rate, err1 := tax.ParseFixed(sl.Rate, tax.ScaleMoney)
+	litres, err2 := tax.ParseFixed(sl.Litres, tax.ScaleQty)
+	amount, err3 := tax.ParseFixed(sl.Amount, tax.ScaleMoney)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nil, nil
+	}
+	for _, x := range rates {
+		if x.Rate == rate {
+			return nil, nil
+		}
+	}
+	base := rates[len(rates)-1].Rate
+	for i := len(rates) - 1; i >= 0; i-- {
+		r := rates[i].Rate
+		up := r
+		if r%100 != 0 {
+			up = (r/100 + 1) * 100
+		}
+		if (sl.RateType == "up" && up == rate) || (sl.RateType == "down" && r/100*100 == rate) {
+			base = r
+			break
+		}
+	}
+	atBase := tax.MulDiv(litres, base, 1, 1000)
+	d, rd := tax.Money(base), signedMoney(amount-atBase)
+	return &d, &rd
+}
+
+// mopsAwayFromDrawer is the branch's cash MOPs booked into an account other than the branch's cash
+// account (by MOP id): money in them does not come into the drawer.
+func mopsAwayFromDrawer(q *req, tx pgx.Tx, branch uuid.UUID) (map[string]bool, error) {
+	rows, err := tx.Query(q.ctx, `SELECT m.id::text FROM pump_mops m LEFT JOIN pump_branches p ON p.branch_id = m.branch_id
+		WHERE m.branch_id = $1 AND m.account_id IS NOT NULL AND m.account_id IS DISTINCT FROM p.cash_account_id`, branch)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out := map[string]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}

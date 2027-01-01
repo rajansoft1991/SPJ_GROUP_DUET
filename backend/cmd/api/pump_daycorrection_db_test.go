@@ -66,7 +66,7 @@ func TestPumpDayCorrection(t *testing.T) {
 		"tenders":     []map[string]any{{"mode": "cash", "amount": "9000", "salesman": "Synthetic salesman A"}}, "countedCash": "9000"}
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9000", "counted": "9000"})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	// The day closes on its closing dip, density, measure check and the day manager's count.
 	closeDay := func() {
 		t.Helper()
@@ -119,6 +119,20 @@ func TestPumpDayCorrection(t *testing.T) {
 	if st, b := w.call("POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "x"}); st != 422 || !strings.Contains(string(b), "3 to 250") {
 		t.Fatalf("day reopen without a reason: %d %s", st, b)
 	}
+	// A day in closed books is not reopened, and is left closed.
+	if _, err := w.pool.Exec(ctx, `INSERT INTO fiscal_closings (id, company_id, fiscal_year, start_date, end_date, profit, closed_by)
+		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, today); err != nil {
+		t.Fatal(err)
+	}
+	if st, b := w.call("POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "Day manager was named wrong"}); st != 409 || !strings.Contains(string(b), "books closed up to") {
+		t.Fatalf("reopen of a day in closed books: %d %s", st, b)
+	}
+	if n := w.count(`SELECT count(*) FROM pump_days WHERE id = '` + day + `' AND status = 'closed' AND correction_round = 0`); n != 1 {
+		t.Fatal("a refused day reopen changed the day")
+	}
+	if _, err := w.pool.Exec(ctx, `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {
+		t.Fatal(err)
+	}
 	w.must(200, "POST", base+"/days/"+day+"/reopen", map[string]any{"reason": "Day manager was named wrong"})
 	load()
 	if hist.State != "Correction" || hist.CorrectionRound != 1 || len(hist.Corrections) != 1 || hist.Corrections[0].Before["manager"] == nil || hist.Corrections[0].After != nil {
@@ -152,14 +166,12 @@ func TestPumpDayCorrection(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM audit_log WHERE entity_id = '` + day + `' AND action = 'pump.mis_saved' AND details->>'narration' = 'Corrected manager'`); n != 1 {
 		t.Fatal("MIS correction not audited")
 	}
-	// The latest shift reopens though the day manager had taken its cash; that handover is kept in the
-	// round's record and the cash is handed over again after the reclose.
+	// The latest shift reopens though the day manager had taken its cash. Its posted vouchers and the
+	// day handover stay (Rajan's rule: posted entries are corrected in place, which waits on Common's
+	// C-AMEND-1); a change to its entries is refused, and it recloses as it is.
 	w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Salesman name spelt wrong"})
-	if n := w.count(`SELECT count(*) FROM pump_cash_handovers WHERE shift_id = '` + sh + `' AND stage = 'day'`); n != 0 {
-		t.Fatal("the day handover stays on the reopened shift")
-	}
-	if n := w.count(`SELECT count(*) FROM pump_shift_corrections WHERE shift_id = '` + sh + `' AND before->>'cashAccepted' = 'true' AND jsonb_array_length(before->'dayHandover') = 1`); n != 1 {
-		t.Fatal("the shift's correction round does not keep the day handover")
+	if n := w.count(`SELECT count(*) FROM pump_cash_handovers WHERE shift_id = '` + sh + `' AND stage = 'day' AND accepted_at IS NOT NULL`); n != 1 {
+		t.Fatal("the day handover went from the reopened shift")
 	}
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "still open") {
 		t.Fatalf("day close with a shift in correction: %d %s", st, b)
@@ -169,16 +181,16 @@ func TestPumpDayCorrection(t *testing.T) {
 	}
 	body["version"] = v.Version
 	body["readings"] = []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman A"}}
-	w.must(200, "PUT", base+"/shifts/"+sh, body)
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "C-AMEND-1") {
+		t.Fatalf("entry change in correction: %d %s", st, b)
+	}
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "closing dip of tank T1") {
 		t.Fatalf("day reclose without a dip after the reclosed shift: %d %s", st, b)
 	}
+	// The day handover was kept, so the day closes on a fresh closing dip alone.
 	w.must(201, "POST", base+"/dips", map[string]any{"tankId": tank, "measuredAt": time.Now().Format(time.RFC3339Nano), "measured": "4900"})
-	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "not accepted the cash of shift 1") {
-		t.Fatalf("day reclose before the cash is counted again: %d %s", st, b)
-	}
-	closeDay()
+	w.must(204, "POST", base+"/days/"+day+"/close", nil)
 	load()
 	if hist.State != "Reclosed" || hist.Corrections[0].After == nil || hist.Corrections[0].After["manager"] != "Synthetic day manager two" || hist.Corrections[0].Before["manager"] == "Synthetic day manager two" {
 		t.Fatalf("reclosed day: %+v", hist)

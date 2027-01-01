@@ -164,7 +164,7 @@ func flow2(ctx context.Context, w *world, s, d, a *client) {
 	expect("cash ₹1,000 + ₹50,000 + ₹500 - ₹30,000 - ₹50 = ₹21,450 counted; tenders ₹69,100 = summary sales; nothing left to resolve")
 
 	step(2, 7, "close shift 1")
-	s.must(200, "POST", pump+"/shifts/"+sh+"/close", nil, nil)
+	s.must(200, "POST", pump+"/shifts/"+sh+"/close", map[string]any{"version": shiftVersion(s, pump, sh)}, nil)
 	summ := w.str(ctx, `SELECT string_agg(i.invoice_no || ' ₹' || i.total::text, ', ' ORDER BY i.invoice_no) FROM pump_resolutions r JOIN sales_invoices i ON i.id = r.invoice_id WHERE r.shift_id = $1`, sh)
 	rcpt := w.str(ctx, `SELECT string_agg(p.payment_no || ' ₹' || p.amount::text, ', ' ORDER BY p.payment_no) FROM pump_tenders t JOIN payments p ON p.id = t.payment_id WHERE t.shift_id = $1`, sh)
 	expect("summary sale invoices to the walk-in party: %s", summ)
@@ -322,7 +322,7 @@ func flow3(ctx context.Context, w *world, s, d *client) {
 		"slips":    []map[string]any{{"slipNo": "D-1", "orderId": o1, "litres": "300"}}, "allocations": []map[string]any{{"tankId": w.b1, "litres": "300"}},
 		"countedCash": "0", "trip": map[string]any{"driver": "Synthetic driver", "helper": "Synthetic helper", "kmStart": "12000", "kmEnd": "12046.5"}}, &v)
 	want(len(v.Check.Problems) == 0, "trip 1 reconciles: %v", v.Check.Problems)
-	s.must(200, "POST", pump+"/shifts/"+t1+"/close", nil, nil)
+	s.must(200, "POST", pump+"/shifts/"+t1+"/close", map[string]any{"version": shiftVersion(s, pump, t1)}, nil)
 	inv := w.str(ctx, `SELECT string_agg(i.invoice_no || ' ₹' || i.total::text, ', ') FROM sales_invoices i WHERE i.branch_id = $1`, w.foc)
 	ost := w.str(ctx, `SELECT status || ', ' || trim_scale(litres)::text || ' L booked' FROM pump_orders WHERE id = $1`, o1)
 	expect("invoice to the brick kiln: %s (300 L at ₹90 = ₹27,000 + delivery charge 300 × ₹1.18 = ₹354); order 1: %s", inv, ost)
@@ -334,7 +334,7 @@ func flow3(ctx context.Context, w *world, s, d *client) {
 	s.must(200, "GET", pump+"/shifts/"+t2, nil, &v)
 	s.must(200, "PUT", pump+"/shifts/"+t2, map[string]any{"version": v.Version, "readings": []map[string]any{{"nozzleId": w.bm, "closing": "300", "operator": "Synthetic driver"}},
 		"countedCash": "0", "trip": map[string]any{"driver": "Synthetic driver", "kmStart": "12046.5", "kmEnd": "12080"}}, nil)
-	s.must(200, "POST", pump+"/shifts/"+t2+"/close", nil, nil)
+	s.must(200, "POST", pump+"/shifts/"+t2+"/close", map[string]any{"version": shiftVersion(s, pump, t2)}, nil)
 	n := w.str(ctx, `SELECT count(*)::text FROM sales_invoices WHERE branch_id = $1`, w.foc)
 	want(n == "1", "a returned or failed delivery made no invoice: %s invoices", n)
 	type tripView struct {
@@ -422,4 +422,11 @@ func dayStart(s *client, w *world, branch, day string, shifts int) map[string]an
 	}
 	return map[string]any{"branchId": branch, "day": day, "eodNo": n.EODNo, "managerId": w.mgrEmp, "startTime": n.StartTime, "endTime": n.EndTime,
 		"shifts": shifts, "rates": rates}
+}
+
+// shiftVersion reads a shift's saved version, which a close names (FPR-09).
+func shiftVersion(s *client, pump, id string) int {
+	var v struct{ Version int }
+	s.must(200, "GET", pump+"/shifts/"+id, nil, &v)
+	return v.Version
 }

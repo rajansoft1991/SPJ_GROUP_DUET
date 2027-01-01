@@ -92,9 +92,9 @@ func (h *Handler) dsr(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT d.day, d.status, d.id::text, t.id, t.code, i.name,
 			       (SELECT COALESCE(sum(rd.closing - rd.opening + rd.jump), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
+			         WHERE s.day_id = d.id AND s.status IN ('closed', 'correction', 'recovery') AND rd.tank_id = t.id)::bigint,
 			       (SELECT COALESCE(sum(rd.testing), 0) * 1000 FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-			         WHERE s.day_id = d.id AND s.status = 'closed' AND rd.tank_id = t.id)::bigint,
+			         WHERE s.day_id = d.id AND s.status IN ('closed', 'correction', 'recovery') AND rd.tank_id = t.id)::bigint,
 			       (SELECT (l.pct * 100)::bigint FROM pump_loss_limits l WHERE l.branch_id = d.branch_id AND l.item_id = t.item_id)
 			  FROM pump_days d JOIN pump_tanks t ON t.branch_id = d.branch_id JOIN items i ON i.id = t.item_id
 			 WHERE d.branch_id = $1 AND d.day BETWEEN $2 AND $3
@@ -241,7 +241,7 @@ func (h *Handler) stockCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, ResDip, authz.View, func(tx pgx.Tx) error {
 		var open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.status IN ('open', 'correction')`, branch).Scan(&open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE d.branch_id = $1 AND s.status = 'open'`, branch).Scan(&open); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `
