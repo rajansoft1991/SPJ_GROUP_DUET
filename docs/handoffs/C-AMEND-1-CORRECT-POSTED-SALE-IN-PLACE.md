@@ -17,12 +17,61 @@ corrected shift posts on its own pump day ("Asli pump din par").
    exists; an active e-invoice or e-way bill; receipts or notes settled against it beyond the new total.
 5. Reports read the amended figures; the amend history shows behind each voucher.
 
-## How the Fixed Pump uses it
+## Status (checked 1 Jan 2027 against main 5fe469e6)
 
-Today (#126) a correction cancels the shift's vouchers on the correction date and posts new ones on
-the pump day under the next round's keys. Once C-AMEND-1 exists, the reclose amends each voucher of
-the first close in place (same numbers) and no cancel or reversal is posted. The pump already keeps
-the field-wise record of each round (`pump_shift_corrections`).
+**Blocked.** Common on main has no amend of a posted invoice, receipt or journal (no
+`AmendJournal`, `AmendSalesInvoice`, `AmendReceipt` or amendment record). The pump does not bypass
+Common and does not treat whole-shift Take back as an amendment.
+
+## How the Fixed Pump uses it today (#126, FPR-01 to FPR-04)
+
+A reopen keeps every posting of the first close and records them in the round (`before.vouchersKept`,
+ids of invoices, receipts and journals, receipt allocations). A change to a posted entry is refused
+(`409 amend_pending`) before anything changes; Shift Details, declared reasons and handovers can be
+corrected; the reclose posts nothing. The reclose and any settlement first check that the recorded
+postings still stand (FPR-04); a shift reopened by the old cancel-and-repost version reads Recovery
+required (FPR-03). Once C-AMEND-1 exists, the reclose amends each voucher of the first close in place
+(same ids and numbers) and no cancel or reversal is posted.
+
+## Smallest missing interface (what the pump needs first)
+
+1. `AmendSalesInvoice(ctx, tx, id, lines, userID, reason) (Amendment, error)`: same id, number,
+   date and party; new lines, totals and round off; the invoice's journal and stock moves replaced
+   in the same transaction at the invoice date. This alone covers the summary sale and credit slips
+   (litres and rate changes).
+2. `AmendReceipt(ctx, tx, id, amount, allocs, userID, reason) error`: same id, number and date; new
+   amount and allocations; refuses allocations above a document's open amount.
+3. `voucher_amendments` (shared migration): company, doc type, doc id, before, after, reason, by,
+   at, caller's reference (the pump passes shift id and round).
+
+`AmendJournal` for the pump's own shift journal (cash lines, expenses) can follow as a second step.
+
+### Test contract (Common side, synthetic, isolated PostgreSQL)
+
+| Case | Expectation |
+|---|---|
+| Summary invoice 10 L amended to 15 L, then to 8 L, with offsetting summary litres so the meters stay fixed | Same invoice id and number each time; lines, totals, journal and stock moves equal a fresh posting of the final figures; two amendment records |
+| Rate changed on the same litres | Amount, journal and round off follow; stock quantity unchanged |
+| Two amends on two different correction dates | Both keep the invoice date (pump day); records carry their own dates |
+| Receipt amended below what it already allocates, or an allocation above an invoice's open amount | Refused, nothing changed |
+| Invoice date in closed books (`ledger.CheckOpen`) | Refused with the lock date, nothing changed |
+| Failure part way (e.g. the stock step fails after the journal step) | Whole transaction rolls back: invoice, journal, stock and amendment record as before |
+| Cancelled or reversed voucher | Refused |
+| Active e-invoice or e-way bill, GST-filed period (once that lock exists) | Refused |
+
+### Pump tests to add once it lands (#126)
+
+10 → 15 → 8 L through two rounds on the same summary invoice, rate change, credit slip added (new
+invoice) and deleted (cancel on the pump day), over-allocation refused, locked period refused,
+failure mid-reclose rolls back the reclose, and FPR-04 evidence updated to the amended figures.
+
+## Separate Common dependencies (not part of C-AMEND-1)
+
+- C-PAY-1: payroll recovery of a salesman shortage (the pump posts the shortage to Salary advances
+  or an employee receivable; the payroll deduction itself is Common's).
+- C-HOLD-1: credit hold (stop billing) at the pump's credit slips.
+- Bill-wise payment allocation for Payment Made to a party (the pump posts the payment; picking the
+  bills it settles is Common's).
 
 ## Conflicts to settle with Rajan when it is built
 
@@ -63,7 +112,7 @@ round, before, after, reason, by, at) is Cursor's shared migration.
 
 ## What the pump does once these exist
 
-1. Reopen: no `takeBack`; the shift reads Correction, the first close's vouchers stay posted.
+1. Reopen: already as today: no `takeBack`; the shift reads Correction, the first close's vouchers stay posted.
 2. Reclose: `buildPlan`-style comparison of the first close's vouchers with the corrected shift:
    an invoice whose lines changed is amended; a line added to a customer slip with no invoice yet
    gets a new invoice (a new sale, not a replacement); a slip deleted cancels its invoice (the sale
