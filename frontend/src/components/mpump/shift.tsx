@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { MpBranchPick, MpNoAccess, useMp, useMpAllowed, useMpCall } from "./shared";
+import { MpBranchPick, MpDraftContext, MpNoAccess, useDraft, useMp, useMpAllowed, useMpCall, type MpDraft, type MpDrafts } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -105,12 +105,37 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
   const q = useMp<MpShift>(`shifts/${shiftId}`, allowed);
   const drivers = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${q.data?.branchId}&role=driver`, allowed && !!q.data);
   const { call, refresh } = useMpCall();
-  const [edits, setEdits] = useState<Record<string, { closing: string; driverId: string }>>({});
+  const [edits, setEditsRaw] = useState<Record<string, { closing: string; driverId: string }>>({});
+  // MP-01: Tanker Detail edits are bound to the version they were typed against; a save sends that
+  // version (the server refuses it if someone saved meanwhile) and adopts only the version it answers.
+  const [editBase, setEditBase] = useState<number | null>(null);
+  const setEdits = (next: Record<string, { closing: string; driverId: string }>) => {
+    if (editBase === null && q.data) setEditBase(q.data.version);
+    setEditsRaw(next);
+    if (Object.keys(next).length === 0) setEditBase(null);
+  };
+  const latestEdits = useRef(edits);
+  useEffect(() => { latestEdits.current = edits; }, [edits]);
   const [voucher, setVoucher] = useState<string | null>(null);
   const [breakdown, setBreakdown] = useState(false);
-  const save = useMutation({ mutationFn: (s: MpShift) => call(`shifts/${shiftId}/tankers`, "PUT", { version: s.version,
-    lines: s.tankers.map((t) => ({ unitId: t.unitId, closing: edits[t.unitId]?.closing ?? t.closing ?? "", driverId: edits[t.unitId]?.driverId ?? t.driverId ?? "" })) }),
-    onSuccess: () => { toast.success("Tanker Detail saved."); setEdits({}); refresh(); } });
+  // The money and tanker line forms' unsaved input (MP-01): kept across tabs and tankers, and it holds the close.
+  const [drafts, setDrafts] = useState<Record<string, MpDraft>>({});
+  const draftRef = useRef(drafts);
+  useEffect(() => { draftRef.current = drafts; }, [drafts]);
+  const draftCtx = useMemo<MpDrafts>(() => ({ get: (k) => draftRef.current[k]?.value,
+    put: (k, d) => setDrafts((cur) => { if (!d && !(k in cur)) return cur; const n = { ...cur }; if (d) n[k] = d; else delete n[k]; return n; }) }), []);
+  const save = useMutation({
+    mutationFn: (x: { s: MpShift; sent: Record<string, { closing: string; driverId: string }>; version: number }) => call<{ version: number }>(`shifts/${shiftId}/tankers`, "PUT", { version: x.version,
+      lines: x.s.tankers.map((t) => ({ unitId: t.unitId, closing: x.sent[t.unitId]?.closing ?? t.closing ?? "", driverId: x.sent[t.unitId]?.driverId ?? t.driverId ?? "" })) }),
+    // Only the edits the server confirmed are cleared; anything typed since stays, on the confirmed version.
+    onSuccess: (r, x) => {
+      toast.success("Tanker Detail saved.");
+      const left = Object.fromEntries(Object.entries(latestEdits.current).filter(([u, e]) => JSON.stringify(e) !== JSON.stringify(x.sent[u])));
+      setEditsRaw(left);
+      setEditBase(Object.keys(left).length > 0 ? r.version : null);
+      refresh();
+    },
+  });
   if (!allowed) return <MpNoAccess />;
   const fe = fieldErrors(save.error);
   return (
@@ -118,7 +143,14 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
       {(s) => {
         const edit = (s.status === "open" || s.status === "correction") && can(perms, "mpump.shift", "CREATE");
         const v = (t: Tanker) => edits[t.unitId] ?? { closing: t.closing ?? "", driverId: t.driverId ?? "" };
+        const tankerDirty = Object.keys(edits).length > 0;
+        const stale = tankerDirty && editBase !== null && s.version > editBase;
+        const unsaved = [...(tankerDirty ? ["Tanker Detail"] : []), ...Object.values(drafts).map((d) => d.label)];
+        const blocked = save.isPending ? "Wait until the Tanker Detail save finishes."
+          : stale ? "Someone saved this shift after you changed Tanker Detail. Reload it first; your values are kept here."
+          : unsaved.length > 0 ? `Save or clear your unsaved entries first: ${unsaved.join(", ")}.` : null;
         return (
+          <MpDraftContext.Provider value={draftCtx}>
           <div className="space-y-4">
             <PageHeader title={`Moving Pump shift ${s.no} · ${dmy(s.day)}`} description="Shift Details and the Tanker Detail of each tanker and metered unit. Transfer opens the tanker's Pump Test, Transfer Qty, Net Sale Qty and Shortage/Excess." />
             <Card className="grid gap-2 p-3 text-sm sm:grid-cols-3 lg:grid-cols-4" data-shift-details>
@@ -168,13 +200,15 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
                   ))}
                 </tbody>
               </Table>
-              {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate(s)}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
+              {stale && <p className="text-xs text-destructive" data-tanker-stale="">Someone saved this shift after you changed Tanker Detail here. Your values are kept; saving them is refused until you reload.</p>}
+              {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate({ s, sent: edits, version: editBase ?? s.version })}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
             </Card>
             {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
             {!voucher && <MpShiftMoney shift={s} edit={edit} />}
-            {!voucher && <MpShiftClose shift={s} />}
+            {!voucher && <MpShiftClose shift={s} blocked={blocked} />}
           </div>
+          </MpDraftContext.Provider>
         );
       }}
     </Loaded>
@@ -253,13 +287,15 @@ function TankerVoucher({ shift, unitId, edit, onClose }: { shift: MpShift; unitI
 function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift; tanker: Tanker; voucher: Voucher }) {
   const { perms } = useCompany();
   const { call, refresh } = useMpCall();
-  const [f, setF] = useState<Record<string, string>>({ opening: "", closing: "", qty: "", qtyReason: "", toUnitId: "", category: "customer", partyId: "", vehicleNo: "", rateType: "day", rate: "",
-    billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "", status: "shortage", disposal: "returned" });
+  // MP-01: the typed line is a draft of the shift, kept by tanker and tab.
+  const { f, set: setF, confirm } = useDraft(`line:${tanker.unitId}:${tab}`, `${tanker.code} ${TABS.find(([k]) => k === tab)?.[1] ?? tab}`, { opening: "", closing: "", qty: "", qtyReason: "",
+    toUnitId: "", category: "customer", partyId: "", vehicleNo: "", rateType: "day", rate: "", billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "",
+    status: "shortage", disposal: "returned" });
   const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category === "customer" ? "customer" : f.category}`, tab === "delivery");
   const setup = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`setup?branch=${shift.branchId}`, tab === "transfer" && can(perms, "mpump.setup", "VIEW"));
   const stock = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`stock?branch=${shift.branchId}`, tab === "transfer" && !can(perms, "mpump.setup", "VIEW"));
   const add = useMutation({
-    mutationFn: () => {
+    mutationFn: (f: Record<string, string>) => {
       const kind = tab === "variance" ? f.status : tab;
       const body: Record<string, unknown> = { kind, unitId: tanker.unitId, remarks: f.remarks };
       if (tab !== "variance") Object.assign(body, { opening: f.opening, closing: f.closing });
@@ -270,7 +306,7 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
         billedRateType: f.billedRateType, billedRate: f.billedRateType === "manual" ? f.billedRate : "", billedQty: f.billedQty, billedAmount: f.billedAmount, challan: f.challan });
       return call("shifts/" + shift.id + "/lines", "POST", body);
     },
-    onSuccess: () => { toast.success("Line added."); refresh(); setF({ ...f, opening: f.closing, closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" }); },
+    onSuccess: (_r, sent) => { toast.success("Line added."); refresh(); confirm(sent, { opening: sent.closing, closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" }); },
   });
   const fe = fieldErrors(add.error);
   const set = (p: Record<string, string>) => setF({ ...f, ...p });
@@ -339,7 +375,7 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
         </>)}
         <Field label="Remarks" htmlFor="lf-rem" error={fe.remarks}><Input id="lf-rem" maxLength={250} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
       </div>
-      <div className="flex gap-2"><Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add</Button>
+      <div className="flex gap-2"><Button size="sm" loading={add.isPending} onClick={() => add.mutate(f)}>Add</Button>
         <Button size="sm" variant="outline" onClick={() => setF({ ...f, opening: "", closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" })}>Clear</Button></div>
     </div>
   );

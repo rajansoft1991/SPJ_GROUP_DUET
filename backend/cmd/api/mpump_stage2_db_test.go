@@ -61,7 +61,7 @@ func TestMovingPumpStage2(t *testing.T) {
 	if st, b := w.call("PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{{"unitId": m.tankerA, "closing": "900"}}}); st != 422 || !strings.Contains(string(b), "below its opening") {
 		t.Fatalf("closing below opening: %d %s", st, b)
 	}
-	w.must(204, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{
+	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{
 		{"unitId": m.tankerA, "closing": "1500", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
 	// Pump Test: within the meter, returned to the same unit (a flush is used up).
 	if st, b := line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1000", "closing": "1005", "disposal": "spilled"}); st != 422 || !strings.Contains(string(b), "flush") {

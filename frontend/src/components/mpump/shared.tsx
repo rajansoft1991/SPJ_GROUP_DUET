@@ -1,5 +1,6 @@
 "use client";
 
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import { api } from "@/lib/api";
@@ -48,3 +49,40 @@ export function MpBranchPick({ value, onChange }: { value: string; onChange: (v:
 
 export const UNIT_KIND_LABELS: Record<string, string> = { tanker: "Tanker", storage: "Storage tank", metered: "Metered point", logical: "Logical unit" };
 export const ROLE_LABELS: Record<string, string> = { day_manager: "Day Manager", supervisor: "Supervisor", dsm: "DSM", driver: "Driver" };
+
+/**
+ * MP-01: the forms of a shift that hold unsaved input, kept by key (a money voucher's kind, or a
+ * tanker's tab). A draft survives switching tanker, tab or voucher, and the shift does not close
+ * while any draft is open. A form clears its draft only for what the server confirmed.
+ */
+export type MpDraft = { label: string; value: Record<string, string> };
+export type MpDrafts = { get: (key: string) => Record<string, string> | undefined; put: (key: string, d: MpDraft | null) => void };
+export const MpDraftContext = createContext<MpDrafts>({ get: () => undefined, put: () => {} });
+
+const same = (a: Record<string, string>, b: Record<string, string>) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * A form's values as a draft: they start from the draft kept for the key, if any. set records them
+ * as unsaved while they differ from the form's baseline; confirm, after a save the server accepted,
+ * clears only the fields still holding what was sent (newer typing stays) and makes the rest the
+ * new baseline.
+ */
+export function useDraft(key: string, label: string, initial: Record<string, string>) {
+  const ctx = useContext(MpDraftContext);
+  const [base, setBase] = useState(initial);
+  const [f, setLocal] = useState<Record<string, string>>(() => ctx.get(key) ?? initial);
+  const set = (next: Record<string, string>) => { setLocal(next); ctx.put(key, same(next, base) ? null : { label, value: next }); };
+  // The latest values, so a late answer compares with what is typed now, not what was typed then.
+  const latest = useRef(f);
+  useEffect(() => { latest.current = f; }, [f]);
+  const confirm = (sent: Record<string, string>, cleared: Record<string, string>) => {
+    const cur = latest.current;
+    const next = { ...cur };
+    for (const [k, v] of Object.entries(cleared)) if (cur[k] === sent[k]) next[k] = v;
+    const baseline = { ...sent, ...cleared };
+    setBase(baseline);
+    setLocal(next);
+    ctx.put(key, same(next, baseline) ? null : { label, value: next });
+  };
+  return { f, set, confirm, dirty: !same(f, base) };
+}

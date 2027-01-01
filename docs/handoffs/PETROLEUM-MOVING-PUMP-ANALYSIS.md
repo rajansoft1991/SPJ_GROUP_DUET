@@ -232,3 +232,25 @@ in correction, reclose posts 5 documents afresh (journal /C1), stock 5,888 and 2
 ## Owner decisions (prompt section 32)
 
 Decisions 1 to 6 were settled by Rajan's yes on 31 Dec 2026 to the six posting rules above.
+
+## Independent review corrections (review of 76849c5d, 1 Jan 2027): MP-01 to MP-05
+
+All four stages (`internal/mpump`, `components/mpump`) were checked, not only stages 1 and 2.
+The module stays independent of Fixed Pump and its bowser screens.
+
+| Item | Result | Evidence |
+|---|---|---|
+| MP-01 unsaved tanker edits | **Fixed.** Reproduced: a changed closing meter or driver left Close enabled (Final Reconciliation read the saved shift). Now the shift does not close while Tanker Detail, a tanker line (any tanker, any tab) or a money entry holds unsaved input, while a save runs, or while the edit is stale; the reason shows by the button and the click sends nothing. Typed lines and entries are drafts kept across switching tanker, tab or voucher. Tanker Detail sends the version the edit was typed against; PUT `/shifts/{id}/tankers` now answers `{"version": n}` and only that confirmed version is adopted. A late answer clears only the fields it confirmed; newer typing stays. | `mpclose.test.tsx` (4 tests: meter and driver, draft across voucher switch, typing during a slow save, another user's save) |
+| MP-02 Day Start and continuity | No defect reproduced. EOD uniqueness, manager and supervisor roles, meter reading before the shift, meter events, unit kinds and stock capability are covered. | `TestMovingPumpStage1`, `TestMovingPumpStage2` (pass) |
+| MP-03 Tanker Detail and four tabs | No defect reproduced. Owner's numbers proved: 1,000 to 1,120 = 120 L; 5 L returned test and 15 L transfer leave 100 L net; 98 L delivered + 2 L shortage = 0 difference; an unexplained 2 L excess leaves 2 L and holds the close. Transfer moves 15 L A to B at once, no sale, no branch move; stock conserved (A 2,885, B 915 after close). Overlap, self or meter transfer, beyond-meter and atomic cancel of both sides stay covered. | new `TestMovingPumpReview`; `TestMovingPumpStage2` |
+| MP-04 nine money vouchers | No defect reproduced. Net Sale is the only sale; MOP and fleet lines only show money; actual minus billed, collection and grand total from source lines. | `TestMovingPumpStage3`, `money.test.tsx` (pass) |
+| MP-05 close and correction | No defect reproduced. Missing accounts, unaccounted money, tanker difference and stale version refuse the close. A close whose posting fails part way (synthetic trigger on the stock adjustment) leaves no invoice, no stock move and the shift open; put right, it closes once. Two correction cycles each reverse and repost; after each, one live invoice, branch stock down 100 L, tankers 2,885 / 915, journals balanced, cancel reasons kept. | new `TestMovingPumpReview`; `TestMovingPumpStage4` |
+
+Open for the owner (not changed): the Moving Pump reclose cancels the round's documents and posts
+afresh (its approved stage 4 workflow, Rajan's "Yes, use them" of 31 Dec 2026). Rajan's same-voucher
+rule (correct a posted sale in place) was given for Fixed Pump; whether it also applies here is his
+decision, and in-place correction waits on Cursor's C-AMEND-1 either way. The sign convention
+Difference = Net - Delivered - Shortage + Excess is Duet's documented default, not yet confirmed.
+
+Checks: Moving Pump DB tests 5/5, pump and route inventory suites, vitest 733/733, tsc, eslint.
+Browser walkthrough: BLOCKED here (no browser can open a local address).

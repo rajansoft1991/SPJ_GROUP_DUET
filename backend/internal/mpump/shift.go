@@ -373,6 +373,7 @@ func (h *Handler) saveTankers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var saved int
 	err = h.tx(q, ResShift, authz.Create, func(tx pgx.Tx) error {
 		branch, day, status, version, err := shiftOf(q, tx, id, authz.Create, true)
 		if err != nil {
@@ -446,7 +447,7 @@ func (h *Handler) saveTankers(w http.ResponseWriter, r *http.Request) {
 		if len(f) > 0 {
 			return f
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE mpump_shifts SET version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1`, id, q.p.UserID); err != nil {
+		if err := tx.QueryRow(q.ctx, `UPDATE mpump_shifts SET version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1 RETURNING version`, id, q.p.UserID).Scan(&saved); err != nil {
 			return err
 		}
 		q.audit(tx, "tankers_saved", "mpump_shift", id.String(), map[string]any{"lines": len(in.Lines), "status": status})
@@ -456,7 +457,8 @@ func (h *Handler) saveTankers(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	// The version this save made, so Tanker Detail adopts only a version the server confirmed (MP-01).
+	httpx.JSON(w, http.StatusOK, map[string]int{"version": saved})
 }
 
 // listShifts answers GET /mpump/shifts?branch=: the Shift Sale Records register, litres per product from

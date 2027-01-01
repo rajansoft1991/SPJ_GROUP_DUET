@@ -13,7 +13,7 @@ import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RATE_TYPES } from "@/components/pump/correction";
-import { MpBranchPick, MpNoAccess, useMp, useMpAllowed, useMpCall } from "./shared";
+import { MpBranchPick, MpNoAccess, useDraft, useMp, useMpAllowed, useMpCall } from "./shared";
 import type { MpShift } from "./shift";
 
 /**
@@ -230,13 +230,16 @@ export function MpShiftMoney({ shift, edit }: { shift: MpShift; edit: boolean })
 
 function EntryForm({ kind, shift, money, masters }: { kind: string; shift: MpShift; money: ShiftMoney; masters: MoneyMasters }) {
   const { call, refresh } = useMpCall();
-  const [f, setF] = useState<Record<string, string>>({ amount: "", mopId: "", cardNo: "", cardName: "", vehicleNo: "", itemId: shift.rates[0]?.itemId ?? "", rateType: "day", rate: "", qty: "",
-    category: money.categoriesFor[kind]?.[0] ?? "", partyId: "", expenseItemId: "", sourceEntryId: "", deliveryLineId: "", challan: "", remarks: "" });
+  // MP-01: the typed entry is a draft of the shift: it survives switching tab or tanker and holds the close.
+  const { f, set: setF, confirm } = useDraft(`entry:${kind}`, ENTRY_TABS.find(([k]) => k === kind)?.[1] ?? kind, { amount: "", mopId: "", cardNo: "", cardName: "", vehicleNo: "",
+    itemId: shift.rates[0]?.itemId ?? "", rateType: "day", rate: "", qty: "", category: money.categoriesFor[kind]?.[0] ?? "", partyId: "", expenseItemId: "", sourceEntryId: "",
+    deliveryLineId: "", challan: "", remarks: "" });
   const set = (p: Record<string, string>) => setF({ ...f, ...p });
   const cats = money.categoriesFor[kind];
   const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category}`, !!cats && f.category !== "" && f.category !== "mode");
-  const add = useMutation({ mutationFn: () => call(`shifts/${shift.id}/entries`, "POST", { kind, ...f }),
-    onSuccess: () => { toast.success("Entry added."); refresh(); setF({ ...f, amount: "", qty: "", vehicleNo: "", cardNo: kind === "net_loading" ? "" : f.cardNo, challan: "", remarks: "", partyId: "" }); } });
+  const add = useMutation({ mutationFn: (sent: Record<string, string>) => call(`shifts/${shift.id}/entries`, "POST", { kind, ...sent }),
+    // Only what the server confirmed is cleared; typing since the request went stays (MP-01).
+    onSuccess: (_r, sent) => { toast.success("Entry added."); refresh(); confirm(sent, { amount: "", qty: "", vehicleNo: "", cardNo: kind === "net_loading" ? "" : sent.cardNo, challan: "", remarks: "", partyId: "" }); } });
   const fe = fieldErrors(add.error);
   const fuel = kind === "fleet_customer" || kind === "fleet_own" || kind === "apna";
   const needMop = kind === "mop" || kind === "credit_receipt" || kind === "payment" || kind === "net_loading";
@@ -282,7 +285,7 @@ function EntryForm({ kind, shift, money, masters }: { kind: string; shift: MpShi
         </>)}
         <Field label="Remarks" htmlFor="ef-rem" error={fe.remarks}><Input id="ef-rem" value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
       </div>
-      <Button size="sm" loading={add.isPending} onClick={() => add.mutate()}>Add</Button>
+      <Button size="sm" loading={add.isPending} onClick={() => add.mutate(f)}>Add</Button>
     </div>
   );
 }
@@ -344,12 +347,12 @@ type Recon = { blockers: string[]; missing: string[]; unaccounted: string; money
   postings: { round: number; kind: string; docNo: string | null; what: string; amount: string | null; reversedAt: string | null }[];
   corrections: { round: number; reason: string; by: string | null; at: string; reclosedAt: string | null }[] };
 
-export function MpShiftClose({ shift }: { shift: MpShift }) {
+export function MpShiftClose({ shift, blocked = null }: { shift: MpShift; blocked?: string | null }) {
   const { perms } = useCompany();
   const q = useMp<Recon>(`shifts/${shift.id}/reconciliation`);
   const { call, refresh } = useMpCall();
   const [reason, setReason] = useState("");
-  const close = useMutation({ mutationFn: () => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version: shift.version }),
+  const close = useMutation({ mutationFn: (version: number) => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version }),
     onSuccess: (r) => { toast.success(`Shift closed; ${r.posted.length} documents posted.`); refresh(); } });
   const reopen = useMutation({ mutationFn: () => call(`shifts/${shift.id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Shift opened for correction."); setReason(""); refresh(); } });
   const approve = can(perms, "mpump.shift", "APPROVE");
@@ -369,7 +372,10 @@ export function MpShiftClose({ shift }: { shift: MpShift }) {
               ? <Alert tone="info" title="Before the shift closes"><ul className="list-disc pl-4">{d.blockers.map((b) => <li key={b}>{b}</li>)}</ul></Alert>
               : <Alert tone="success" title="Ready to close">Every tanker is reconciled and every rupee is accounted for.</Alert>)}
             {close.error && <Alert tone="error" title="Not closed">{errorMessage(close.error)}</Alert>}
-            {open && approve && <Button disabled={d.blockers.length > 0} loading={close.isPending} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
+            {/* MP-01: no close while anything typed on this shift is unsaved, saving or stale. */}
+            {open && blocked && <p className="text-xs text-muted-foreground" data-close-blocked="">{blocked}</p>}
+            {open && approve && <Button disabled={d.blockers.length > 0 || blocked !== null} title={blocked ?? undefined} loading={close.isPending}
+              onClick={() => { if (blocked === null && d.blockers.length === 0 && !close.isPending) close.mutate(shift.version); }}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
             {shift.status === "closed" && approve && (
               <div className="space-y-2 rounded-md border p-2" data-shift-correction>
                 <p className="text-sm text-muted-foreground">Correction reverses what this shift posted, on today&apos;s date, and opens it again; the reclose posts afresh. The day must be open or in correction.</p>

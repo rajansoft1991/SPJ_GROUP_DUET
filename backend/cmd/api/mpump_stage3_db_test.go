@@ -52,7 +52,7 @@ func TestMovingPumpStage3(t *testing.T) {
 	sh := w.field(w.must(201, "POST", m.base+"/days/"+day+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")
 	var s struct{ Version int }
 	json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
-	w.must(204, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{
+	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": s.Version, "lines": []map[string]any{
 		{"unitId": m.tankerA, "closing": "1110", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
 	w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1100", "closing": "1105", "disposal": "flush", "remarks": "Flush after filter change"})
 	delivery := w.field(w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1100", "category": "customer",

@@ -40,7 +40,7 @@ func TestMovingPumpStage4(t *testing.T) {
 		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
 		return s.Version
 	}
-	w.must(204, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
+	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
 		{"unitId": m.tankerA, "closing": "1112", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
 	line := func(body map[string]any) string {
 		t.Helper()
