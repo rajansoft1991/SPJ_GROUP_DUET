@@ -66,24 +66,67 @@ func readBillReq(get func(string) string) (billReq, fieldErrors) {
 const feeEntries = `WITH e AS (
 	SELECT 'receipt' AS kind, x.id, x.receipt_date AS day, x.quantity FROM cnf_receipts x
 	 WHERE x.branch_id = $1 AND x.principal_id = $2 AND x.cancelled_at IS NULL AND x.bill_id IS NULL AND x.receipt_date <= $4 AND $3::date IS NOT NULL
+	   AND ($5::uuid[] IS NULL OR x.id = ANY($5))
 	UNION ALL
 	SELECT 'dispatch', l.id, l.lc_date, l.quantity FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
 	 WHERE l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date <= $4
+	   AND ($6::uuid[] IS NULL OR l.id = ANY($6))
 ), ea AS (
 	SELECT e.*, a.id AS agreement, a.item_id, a.valid_from, CASE e.kind WHEN 'receipt' THEN a.receipt_rate ELSE a.dispatch_rate END AS rate
 	  FROM e LEFT JOIN LATERAL (SELECT * FROM cnf_agreements WHERE branch_id = $1 AND principal_id = $2 AND valid_from <= e.day ORDER BY valid_from DESC LIMIT 1) a ON true
 )`
 
-func feeLines(q *req, tx pgx.Tx, b billReq) ([]feeLine, error) {
+// billEntries locks the unbilled, live receipts and lifting certificates a bill would take, so no
+// other session can cancel or bill them until this bill commits; entries saved after this point wait
+// for the next bill. Both lists are never nil: an empty list selects nothing.
+func billEntries(q *req, tx pgx.Tx, b billReq) (receipts, liftings []uuid.UUID, err error) {
+	receipts, liftings = []uuid.UUID{}, []uuid.UUID{}
+	rows, err := tx.Query(q.ctx, `SELECT x.id FROM cnf_receipts x
+		WHERE x.branch_id = $1 AND x.principal_id = $2 AND x.cancelled_at IS NULL AND x.bill_id IS NULL AND x.receipt_date <= $3
+		ORDER BY x.id FOR UPDATE`, b.branch, b.principal, b.to)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		receipts = append(receipts, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows, err = tx.Query(q.ctx, `SELECT l.id FROM cnf_liftings l JOIN cnf_gate_passes gp ON gp.id = l.gate_pass_id JOIN cnf_orders o ON o.id = gp.order_id
+		WHERE l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date <= $3
+		ORDER BY l.id FOR UPDATE OF l`, b.branch, b.principal, b.to)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		liftings = append(liftings, id)
+	}
+	return receipts, liftings, rows.Err()
+}
+
+// feeLines groups the entries by fee; receipts and liftings, when not nil, limit it to those entries.
+func feeLines(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]feeLine, error) {
 	var first *time.Time
-	if err := tx.QueryRow(q.ctx, feeEntries+` SELECT min(day) FROM ea WHERE agreement IS NULL`, b.branch, b.principal, b.from, b.to).Scan(&first); err != nil {
+	if err := tx.QueryRow(q.ctx, feeEntries+` SELECT min(day) FROM ea WHERE agreement IS NULL`, b.branch, b.principal, b.from, b.to, receipts, liftings).Scan(&first); err != nil {
 		return nil, err
 	}
 	if first != nil {
 		return nil, problem(http.StatusConflict, "no_agreement", "No fee agreement with this principal covers "+dmy(*first)+"; add one in Warehouse masters first.")
 	}
 	rows, err := tx.Query(q.ctx, feeEntries+` SELECT kind, agreement, item_id, to_char(valid_from, 'YYYY-MM-DD'), (sum(quantity) * 1000)::bigint, count(*)::int, count(*) FILTER (WHERE day < $3)::int, (rate * 100)::bigint
-		FROM ea GROUP BY kind, agreement, item_id, valid_from, rate ORDER BY valid_from, kind DESC`, b.branch, b.principal, b.from, b.to)
+		FROM ea GROUP BY kind, agreement, item_id, valid_from, rate ORDER BY valid_from, kind DESC`, b.branch, b.principal, b.from, b.to, receipts, liftings)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +158,7 @@ func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
 	var lines []feeLine
 	err := h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
 		var err error
-		lines, err = feeLines(q, tx, b)
+		lines, err = feeLines(q, tx, b, nil, nil)
 		return err
 	})
 	if err != nil {
@@ -166,7 +209,11 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		lines, err := feeLines(q, tx, b)
+		receipts, liftings, err := billEntries(q, tx, b)
+		if err != nil {
+			return err
+		}
+		lines, err := feeLines(q, tx, b, receipts, liftings)
 		if err != nil {
 			return err
 		}
@@ -200,14 +247,20 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET bill_id = $5 WHERE branch_id = $1 AND principal_id = $2 AND cancelled_at IS NULL AND bill_id IS NULL AND receipt_date <= $4 AND $3::date IS NOT NULL`,
-			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
+		// Exactly the entries priced on the invoice (zero-fee ones included, as before) are linked; they
+		// are locked, so every one must still be live and unbilled.
+		tag, err := tx.Exec(q.ctx, `UPDATE cnf_receipts SET bill_id = $2 WHERE id = ANY($1) AND cancelled_at IS NULL AND bill_id IS NULL`, receipts, out.ID)
+		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE cnf_liftings l SET bill_id = $5 FROM cnf_gate_passes gp JOIN cnf_orders o ON o.id = gp.order_id
-			WHERE gp.id = l.gate_pass_id AND l.branch_id = $1 AND o.principal_id = $2 AND l.cancelled_at IS NULL AND l.bill_id IS NULL AND l.lc_date <= $4 AND $3::date IS NOT NULL`,
-			b.branch, b.principal, b.from, b.to, out.ID); err != nil {
+		if int(tag.RowsAffected()) != len(receipts) {
+			return fmt.Errorf("cnf bill: linked %d of %d receipts", tag.RowsAffected(), len(receipts))
+		}
+		if tag, err = tx.Exec(q.ctx, `UPDATE cnf_liftings SET bill_id = $2 WHERE id = ANY($1) AND cancelled_at IS NULL AND bill_id IS NULL`, liftings, out.ID); err != nil {
 			return err
+		}
+		if int(tag.RowsAffected()) != len(liftings) {
+			return fmt.Errorf("cnf bill: linked %d of %d lifting certificates", tag.RowsAffected(), len(liftings))
 		}
 		q.audit(tx, "bill_created", "cnf_bill", out.ID.String(), map[string]any{"invoice": no, "total": total, "from": in.PeriodFrom, "to": in.PeriodTo})
 		return nil

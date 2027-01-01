@@ -103,3 +103,20 @@ them to the principal's dealers. The stock is never the agent's; the agent earns
   WR, GP, LC, PK or WA. Cursor to register them (or the codes Rajan picks) so the module can issue
   `<branch 4><code 2><FY 4><serial 6>` through codes.IssueNumber from the cut-over; until then the module
   keeps its demo numbers, which codes.RewriteLegacy's tagged pattern can convert.
+
+## 7. Review corrections (1 Jan 2027, CNF-01 to CNF-04, reviewed head e882c210)
+
+| Item | Result | Evidence |
+| --- | --- | --- |
+| CNF-01 fee bill and concurrent changes | **Fixed.** Reproduced with separate database sessions: while a bill was being made, a receipt saved in another session was linked to the bill without being invoiced, and a lifting certificate cancelled in another session stayed invoiced but unlinked (bill linked 5,600 of fee, invoiced 6,400). Now the bill locks the exact unbilled, live receipts and certificates first, prices only those, and links only those ids (every one must still be live and unbilled, or the whole bill rolls back). Receipt cancel reads its row under lock; LC/PS cancel locks the gate pass, then reads the voucher under its row lock, so a stale request cannot cancel a billed certificate. Zero-fee entries stay linked to the bill with no invoice line, as before (existing default, see below). | `TestCNFBillRace` (bill held by another session's table lock; late receipt saved and LC cancelled meanwhile; invoiced equals linked; late receipt goes on the next bill once, 472.00; stale cancel of a billed LC refused; failed invoice leaves no bill and no link) |
+| CNF-02 receipt, Sale Order and child forms | No defect reproduced. | Existing `TestCNFWarehouse`, `TestCNFFocused`, `TestCNFSaleOrder` pass |
+| CNF-03 book and physical stock | No defect reproduced; Rajan's example added as a test: Receipt 100 → GP 60 (no change) → LC 40 (book 60, physical 100) → PS 25 (physical 75, 15 pending) → PS 15 (both 60) → short close, order issued 40 (20 returned). Reverse order (PS 30 then LC 30) meets at 70/70. A backdated LC below zero is refused. No company journal or stock document is made. | `TestCNFBookPhysical` |
+| CNF-04 access, billing and reports | No defect reproduced. Two godowns with a clerk assigned to one: pickers, lists, vouchers and reports are limited; bills not visible to the stock clerk; dated fee agreements and missing agreement handled. | Existing `TestCNFFocused` (access part), `TestCNFWarehouse` pass |
+
+Checks run locally (PostgreSQL 16, synthetic data): `go test ./cmd/api -run 'TestCNF|TestRouteInventory|TestBusinessModules'` pass; go vet clean; CNF vitest 1 file / 9 tests pass (frontend not changed).
+
+Not run: browser walkthrough (BLOCKED: no browser here can open the local app and there is no preview URL). Screens needing visual acceptance: Receipt, Sale Order, Gate Pass, Lifting Certificate, Packing Slip, Delivery Challan, Fee Bill, Stock and Reconciliation reports.
+
+Open for Rajan (demo default, not a defect): an entry whose fee is 0 is marked billed on the next fee bill (no invoice line), so it can no longer be cancelled; confirm or ask for zero-fee entries to stay unbilled.
+
+Cursor dependencies unchanged: C-INV-1, C-NUM-3 (section 6), C-NOTE-1 (credit note correction for a billed entry).

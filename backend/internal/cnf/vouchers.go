@@ -160,7 +160,8 @@ func (h *Handler) cancelReceipt(w http.ResponseWriter, r *http.Request) {
 		var billed *uuid.UUID
 		var rday time.Time
 		var rbags *int
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id, receipt_date, bags FROM cnf_receipts WHERE id = $1`, id).
+		// Locked first, so a fee bill being made either takes the receipt before this reads it or waits.
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, godown_id, product_id, receipt_no, quantity::text, cancelled_at, bill_id, receipt_date, bags FROM cnf_receipts WHERE id = $1 FOR UPDATE`, id).
 			Scan(&branch, &godown, &product, &no, &qtyT, &cancelled, &billed, &rday, &rbags); err != nil {
 			return err
 		}
@@ -805,11 +806,16 @@ func (h *Handler) cancelOut(kind string) http.HandlerFunc {
 			if kind == "lifting" {
 				billCol = "bill_id"
 			}
-			if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id, `+col+`, cancelled_at, `+billCol+` FROM `+table+` WHERE id = $1`, id).Scan(&gp, &no, &cancelled, &billed); err != nil {
+			// The gate pass is locked first (as every voucher on it does), then the voucher itself is read
+			// under its row lock, so a fee bill made meanwhile is seen and a stale request cannot cancel it.
+			if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id FROM `+table+` WHERE id = $1`, id).Scan(&gp); err != nil {
 				return err
 			}
 			g, err := lockGatePass(q, tx, gp)
 			if err != nil {
+				return err
+			}
+			if err := tx.QueryRow(q.ctx, `SELECT `+col+`, cancelled_at, `+billCol+` FROM `+table+` WHERE id = $1 AND gate_pass_id = $2 FOR UPDATE`, id, gp).Scan(&no, &cancelled, &billed); err != nil {
 				return err
 			}
 			if !q.branchAllowed(ResStock, authz.Approve, g.branch) {
