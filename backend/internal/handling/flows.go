@@ -414,6 +414,22 @@ func (h *Handler) listClaims(w http.ResponseWriter, r *http.Request) {
 // gangSettlement lists a gang's wage bills (one a rake) dated in a period, with what is paid and
 // due on each and the payments that settled them. The week's due bills are paid together as one
 // payment in Finance, allocated to each bill (Common's own payment, no H&T copy of it).
+// payAllocation is one live allocation of a payment to a gang wage bill, with the payment's state.
+type payAllocation struct {
+	PaymentID uuid.UUID `json:"paymentId"`
+	PaymentNo *string   `json:"paymentNo"`
+	Status    string    `json:"status"` // draft (created, not approved: not paid) or posted
+	Date      string    `json:"date"`
+	Amount    string    `json:"amount"`
+}
+
+// draftPayment is a payment created for gang wage bills and not yet approved.
+type draftPayment struct {
+	PaymentID uuid.UUID   `json:"paymentId"`
+	Date      string      `json:"date"`
+	Bills     []uuid.UUID `json:"bills"` // the labour bill ids it allocates to
+}
+
 func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	f := fieldErrors{}
@@ -445,14 +461,22 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		Paid     string    `json:"paid"`
 		Due      string    `json:"due"`
 		Payments []string  `json:"payments"`
+		// HT-01: each live allocation with its payment's state, so a draft (created, not yet approved)
+		// is never shown or counted as paid, and a retry resumes it instead of making another.
+		Allocations []payAllocation `json:"allocations"`
+		Pending     string          `json:"pending"` // allocated by draft payments: not paid, not due again
+		Payable     string          `json:"payable"` // due less pending: what a new payment may take
 	}
 	var out struct {
-		Gang       string    `json:"gang"`
-		SupplierID uuid.UUID `json:"supplierId"`
-		Bills      []bill    `json:"bills"`
-		Total      string    `json:"total"`
-		Paid       string    `json:"paid"`
-		Due        string    `json:"due"`
+		Gang string `json:"gang"`
+		// Drafts: payments created for these bills and not yet approved (a lost answer, a failed
+		// approval), which the screen resumes rather than paying again (HT-01).
+		Drafts     []draftPayment `json:"drafts"`
+		SupplierID uuid.UUID      `json:"supplierId"`
+		Bills      []bill         `json:"bills"`
+		Total      string         `json:"total"`
+		Paid       string         `json:"paid"`
+		Due        string         `json:"due"`
 	}
 	q := begin(r)
 	err = h.tx(q, ResLabour, authz.View, func(tx pgx.Tx) error {
@@ -464,8 +488,12 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"gang": "Choose a gang of this branch."}
 		}
 		rows, err := tx.Query(q.ctx, `SELECT lb.id, p.id, lb.entry_no, j.job_no, j.rr_no, p.bill_no, p.bill_date::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint,
-			COALESCE((SELECT array_agg(COALESCE(pm.payment_no, 'draft') || ' ' || to_char(pm.payment_date, 'DD/MM/YYYY') || ' Rs ' || a.amount ORDER BY pm.payment_date)
-			            FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id WHERE a.doc_id = p.id AND pm.status <> 'cancelled' AND pm.deleted_at IS NULL), '{}')
+			COALESCE((SELECT array_agg(CASE WHEN pm.status = 'draft' THEN 'Draft, not approved' ELSE COALESCE(pm.payment_no, '') END || ' ' || to_char(pm.payment_date, 'DD/MM/YYYY') || ' Rs ' || a.amount ORDER BY pm.payment_date, pm.id)
+			            FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id WHERE a.doc_id = p.id AND pm.status <> 'cancelled' AND pm.deleted_at IS NULL), '{}'),
+			COALESCE((SELECT json_agg(json_build_object('paymentId', pm.id, 'paymentNo', pm.payment_no, 'status', pm.status, 'date', pm.payment_date::text, 'amount', a.amount::text) ORDER BY pm.payment_date, pm.id)
+			            FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id WHERE a.doc_id = p.id AND pm.status <> 'cancelled' AND pm.deleted_at IS NULL), '[]'),
+			COALESCE((SELECT (sum(a.amount) * 100)::bigint FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id
+			            WHERE a.doc_id = p.id AND pm.status = 'draft' AND pm.deleted_at IS NULL), 0)
 			FROM handling_labour_bills lb JOIN purchase_bills p ON p.id = lb.purchase_bill_id JOIN handling_jobs j ON j.id = lb.job_id
 			WHERE lb.branch_id = $1 AND lb.gang_id = $2 AND lb.cancelled_at IS NULL AND p.status = 'posted' AND p.bill_date BETWEEN $3 AND $4
 			ORDER BY p.bill_date, j.job_no`, branch, gang, from, to)
@@ -475,16 +503,41 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		var total, paid int64
 		out.Bills, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (bill, error) {
 			var x bill
-			var t, p int64
-			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &x.Payments); err != nil {
+			var t, p, pend int64
+			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &x.Payments, &x.Allocations, &pend); err != nil {
 				return x, err
 			}
 			total, paid = total+t, paid+p
-			x.Total, x.Paid, x.Due = tax.Money(t), tax.Money(p), tax.Money(t-p)
+			x.Total, x.Paid, x.Due, x.Pending = tax.Money(t), tax.Money(p), tax.Money(t-p), tax.Money(pend)
+			x.Payable = tax.Money(max(t-p-pend, 0))
 			return x, nil
 		})
+		if err != nil {
+			return err
+		}
 		out.Total, out.Paid, out.Due = tax.Money(total), tax.Money(paid), tax.Money(total-paid)
-		return err
+		// The draft payments of these bills, each once, with the bills it allocates to.
+		drafts := map[uuid.UUID]*draftPayment{}
+		order := []uuid.UUID{}
+		for _, b := range out.Bills {
+			for _, a := range b.Allocations {
+				if a.Status != "draft" {
+					continue
+				}
+				d := drafts[a.PaymentID]
+				if d == nil {
+					d = &draftPayment{PaymentID: a.PaymentID, Date: a.Date, Bills: []uuid.UUID{}}
+					drafts[a.PaymentID] = d
+					order = append(order, a.PaymentID)
+				}
+				d.Bills = append(d.Bills, b.ID)
+			}
+		}
+		out.Drafts = []draftPayment{}
+		for _, id := range order {
+			out.Drafts = append(out.Drafts, *drafts[id])
+		}
+		return nil
 	})
 	if err != nil {
 		reply(w, r, err)

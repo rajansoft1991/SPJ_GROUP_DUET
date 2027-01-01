@@ -206,3 +206,18 @@ H&T keeps the rake, unloading, trucks and transport to the party or to the wareh
 
 - Demurrage recovery from a vendor when the delay is the vendor's fault (Rajan: out of scope for now).
 - Recovery from a directly hired truck's owner (only a transporter's recovery is tracked) and from a godown keeper.
+
+## 15. Review corrections (1 Jan 2027, HT-01 to HT-04, reviewed head fabcac98)
+
+| Item | Result | Evidence |
+| --- | --- | --- |
+| HT-01 weekly gang settlement retry | **Fixed.** Reproduced: each Pay attempt made a new random key, so a lost create answer and a retry made a second draft payment. Now one key per unchanged settlement intent (gang, branch, week, bills, amounts), kept in the browser across reload; the intent's payment id is kept; before any retry the dues are read again, a single waiting draft is approved instead of paying again, two or more drafts stop with a message; Pay is disabled while a draft waits. `flows.go` now lists each bill's allocations with status (draft, posted), shows draft amounts as pending (not paid) and gives the payable amount (due less drafts). | `TestHandlingFlows` (600 + 400 bills, another operator pays the 400 bill first, same key retried returns the same payment, draft shown as pending, approve leaves due 0, exactly two posted payments); `gangpay.test.tsx` 4 tests (lost create retried with the same key, double click sends one request, reload reuses the stored key, a waiting draft is approved, not paid again) |
+| HT-02 Rack Receive and child screens | No defect reproduced. Every Rack Receive write locks the rake row (`lockJob`), so checks run one at a time. Excess wagon/product/distribution quantities, duplicate Add (request key), cutting a wagon or distribution under its challans, and cancel restoring the wagon quantity are refused or handled. | Existing `TestHandlingRackPopups`, `TestHandlingRackReceive`, `TestHandlingRRUpgrade` pass |
+| HT-03 Movement and signed handover | No defect reproduced. Signed receipt needs signer and bags at a godown, date from loading day to today, not above loaded MT/bags; a signed truck cannot be removed; a receipt with a claim or billed hire cannot change; no CNF stock is created. | Existing `TestHandlingTransitFlow`, `TestHandlingRackPopups`, `TestHandlingFlows` (claims) pass |
+| HT-04 Bills, costs and reports | No defect reproduced; coverage added. A second close of a closed rake (retry after a lost answer) is refused with no new invoice, bill or journal. A close that fails while making the gang/hire bills keeps nothing (rake stays open, no rate snapshot, bill or journal) and the next close makes one set. | `TestHandlingFlows` (new checks, failure forced by a test-only trigger on `purchase_bills`) |
+
+Checks run locally (PostgreSQL 16, synthetic data): `go test ./cmd/api -run 'TestHandling|TestRouteInventory|TestBusinessModules'` pass; handling vitest 2 files / 16 tests pass; tsc and eslint (handling) clean.
+
+Not run: browser walkthrough (BLOCKED: no browser here can open the local app and there is no preview URL). Screens needing visual acceptance: Rack Record, Rack Receive and its child forms, Local and Rack Movement, Receipt, Weekly Gang Settlement, Rake Profit.
+
+Open for Rajan (not defects): items in section 14 stay open.

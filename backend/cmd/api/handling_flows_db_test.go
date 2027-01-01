@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // TestHandlingFlows walks the remaining H&T flows on synthetic data, from the rake to billing,
@@ -226,38 +228,122 @@ func TestHandlingFlows(t *testing.T) {
 		"quantity": "10", "bags": 200, "toKind": "party", "party": "Synthetic mill", "transport": false, "ewayExempt": "annexure"}), "id")
 	_ = l2
 	w.must(204, "POST", jp2+"/release", map[string]any{"releasedAt": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	// HT-04: a close that fails while making the gang and hire bills leaves nothing behind: the rake
+	// stays open, no rate snapshot, bill or journal is kept, and the next close makes one set.
+	ctx2 := context.Background()
+	failDocs := `SELECT (SELECT count(*) FROM purchase_bills WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM handling_job_rates WHERE company_id = '` + w.co.String() + `')`
+	beforeFail := w.count(failDocs)
+	if _, err := w.pool.Exec(ctx2, `CREATE FUNCTION ht_fail_bill() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic posting failure'; END $$;
+		CREATE TRIGGER ht_fail_bill BEFORE INSERT ON purchase_bills FOR EACH ROW EXECUTE FUNCTION ht_fail_bill()`); err != nil {
+		t.Fatal(err)
+	}
+	st, fb := w.call("POST", jp2+"/close", nil)
+	if _, err := w.pool.Exec(ctx2, `DROP TRIGGER ht_fail_bill ON purchase_bills; DROP FUNCTION ht_fail_bill()`); err != nil {
+		t.Fatal(err)
+	}
+	if st < 400 {
+		t.Fatalf("close with a failing bill: %d %s", st, fb)
+	}
+	var stillOpen struct{ Status string }
+	decode(w.must(200, "GET", jp2, nil), &stillOpen)
+	if stillOpen.Status == "closed" || w.count(failDocs) != beforeFail {
+		t.Fatalf("failed close left status %q, documents %d to %d", stillOpen.Status, beforeFail, w.count(failDocs))
+	}
 	w.must(200, "POST", jp2+"/close", nil)
+	// HT-04: closing the rake again (a retry after a lost answer) is refused and bills nothing twice.
+	docsBefore := w.count(`SELECT (SELECT count(*) FROM sales_invoices WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM purchase_bills WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `')`)
+	if st, b := w.call("POST", jp2+"/close", nil); st != 409 {
+		t.Fatalf("second rake close: %d %s", st, b)
+	}
+	if after := w.count(`SELECT (SELECT count(*) FROM sales_invoices WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM purchase_bills WHERE company_id = '` + w.co.String() + `') + (SELECT count(*) FROM journal_entries WHERE company_id = '` + w.co.String() + `')`); after != docsBefore {
+		t.Fatalf("second rake close made documents: %d to %d", docsBefore, after)
+	}
 
-	// Weekly settlement: the gang's two rake bills (2,400 and 400) paid together in one Common payment.
+	// Weekly settlement (HT-01): the gang's two rake bills, 2,400 and 400. Another operator pays the
+	// 400 bill first; then the week's payment for the rest is created, its answer is lost and its
+	// approval times out, and the retry with the same key gets the same payment back. Until it is
+	// approved it is a draft: shown as such, not counted as paid, not payable again. Approved once,
+	// nothing is due and no second payment exists.
 	type settlement struct {
 		SupplierID, Total, Paid, Due string
 		Bills                        []struct {
-			PurchaseBillID, Due string
-			RakeNo              int
-			Payments            []string
+			PurchaseBillID, Due, Pending, Payable string
+			RakeNo                                int
+			Payments                              []string
+			Allocations                           []struct{ PaymentID, Status, Amount string }
+		}
+		Drafts []struct {
+			PaymentID string
+			Bills     []string
 		}
 	}
 	var s settlement
-	decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &s)
-	if len(s.Bills) != 2 || s.Due != "2800.00" || s.SupplierID != supGang {
+	read := func() {
+		t.Helper()
+		s = settlement{}
+		decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &s)
+	}
+	read()
+	if len(s.Bills) != 2 || s.Due != "2800.00" || s.SupplierID != supGang || len(s.Drafts) != 0 {
 		t.Fatalf("gang settlement before payment: %+v", s)
 	}
 	var cash string
 	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM accounts WHERE company_id = $1 AND code = '1100'`, w.co).Scan(&cash); err != nil {
 		t.Fatal(err)
 	}
-	var allocs []map[string]any
-	for _, x := range s.Bills {
-		allocs = append(allocs, map[string]any{"docId": x.PurchaseBillID, "amount": x.Due})
+	big, small := s.Bills[0], s.Bills[1]
+	if big.Due == "400.00" {
+		big, small = small, big
 	}
-	pay := w.field(w.must(201, "POST", w.base+"/finance/payments", map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today,
-		"amount": "2800", "mode": "cash", "reference": "Synthetic week settlement", "narration": "Gang G1 weekly settlement", "allocations": allocs}), "id")
-	var doc map[string]any
-	decode(w.must(200, "GET", w.base+"/finance/payments/"+pay, nil), &doc)
-	w.must(200, "POST", w.base+"/finance/payments/"+pay+"/approve", map[string]any{"version": doc["version"]})
-	decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &s)
-	if s.Due != "0.00" || s.Paid != "2800.00" || len(s.Bills[0].Payments) != 1 || len(s.Bills[1].Payments) != 1 || s.Bills[0].Payments[0][:8] != s.Bills[1].Payments[0][:8] {
+	approve := func(id string) {
+		t.Helper()
+		var doc map[string]any
+		decode(w.must(200, "GET", w.base+"/finance/payments/"+id, nil), &doc)
+		w.must(200, "POST", w.base+"/finance/payments/"+id+"/approve", map[string]any{"version": doc["version"]})
+	}
+	other := w.field(w.must(201, "POST", w.base+"/finance/payments", map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today,
+		"amount": small.Due, "mode": "cash", "reference": "Synthetic single bill", "narration": "Another operator", "allocations": []map[string]any{{"docId": small.PurchaseBillID, "amount": small.Due}}}), "id")
+	approve(other)
+	read()
+	for _, x := range s.Bills {
+		if x.PurchaseBillID == small.PurchaseBillID && (x.Due != "0.00" || x.Payable != "0.00") {
+			t.Fatalf("bill paid by the other operator: %+v", x)
+		}
+	}
+	week := map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today, "amount": big.Due, "mode": "cash",
+		"reference": "Synthetic week settlement", "narration": "Gang G1 weekly settlement", "allocations": []map[string]any{{"docId": big.PurchaseBillID, "amount": big.Due}}}
+	key := uuid.NewString()
+	var made, again struct{ ID string }
+	decode(w.mustH(201, "POST", w.base+"/finance/payments", week, key), &made)
+	// The answer was lost: the same intent is sent again with the same key.
+	decode(w.mustH(200, "POST", w.base+"/finance/payments", week, key), &again)
+	if again.ID != made.ID {
+		t.Fatalf("retry made a second payment: %s and %s", made.ID, again.ID)
+	}
+	read()
+	if len(s.Drafts) != 1 || s.Drafts[0].PaymentID != made.ID || s.Paid != small.Due {
+		t.Fatalf("draft payment after a lost approval: %+v", s)
+	}
+	for _, x := range s.Bills {
+		if x.PurchaseBillID != big.PurchaseBillID {
+			continue
+		}
+		if x.Pending != big.Due || x.Payable != "0.00" || len(x.Allocations) != 1 || x.Allocations[0].Status != "draft" || !strings.HasPrefix(x.Payments[0], "Draft, not approved") {
+			t.Fatalf("bill with a draft payment: %+v", x)
+		}
+	}
+	approve(made.ID)
+	read()
+	if s.Due != "0.00" || s.Paid != "2800.00" || len(s.Drafts) != 0 {
 		t.Fatalf("gang settlement after payment: %+v", s)
+	}
+	if n := w.count(`SELECT count(*) FROM payments WHERE party_id = '` + supGang + `' AND status = 'posted'`); n != 2 {
+		t.Fatalf("payments to the gang: %d, want 2 (one each operator)", n)
+	}
+	for _, x := range s.Bills {
+		if len(x.Allocations) != 1 || x.Allocations[0].Status != "posted" || x.Payable != "0.00" {
+			t.Fatalf("bill after payment: %+v", x)
+		}
 	}
 	// A paid gang bill is not cancelled.
 	var eb struct {

@@ -2719,8 +2719,21 @@ function NewClaim({ branch }: { branch: string }) {
 
 // ---------- Gang weekly settlement ----------
 
-type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string;
-  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[] }[] };
+type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: { paymentId: string; date: string; bills: string[] }[];
+  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[];
+    pending?: string; payable?: string }[] };
+
+/**
+ * HT-01: one settlement intent keeps one idempotency key and, once made, its payment id, in this
+ * browser's storage, so a retry after a lost answer, a failed read or approval, or a reload resumes
+ * the same payment instead of making another.
+ */
+type PayIntent = { sig: string; key: string; paymentId?: string };
+const intentStore = {
+  read: (k: string): PayIntent | null => { try { return JSON.parse(localStorage.getItem(k) ?? "null") as PayIntent | null; } catch { return null; } },
+  write: (k: string, v: PayIntent) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage off: the server's key check still stops a duplicate within this page */ } },
+  clear: (k: string) => { try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+};
 
 const mondayOf = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); const n = (d.getUTCDay() + 6) % 7; return addDays(iso, -n); };
 
@@ -2740,20 +2753,48 @@ export function HandlingGangSettlementView() {
   const [account, setAccount] = useState("");
   const [mode, setMode] = useState("cash");
   const [ref, setRef] = useState("");
+  const storeKey = `handling.gang-pay.${companyId}.${branch}.${gang}.${from}.${to}`;
+  // Approve a payment that is still a draft; one already approved is left as it is.
+  const approveOnce = async (paymentId: string) => {
+    const doc = await api<{ version: number; status: string }>(`/c/${companyId}/finance/payments/${paymentId}`);
+    if (doc.status === "draft") await api(`/c/${companyId}/finance/payments/${paymentId}/approve`, { method: "POST", body: { version: doc.version } });
+    else if (doc.status === "cancelled") throw new Error("That payment was cancelled in Finance. Tick the bills again to make a new one.");
+  };
   const pay = useMutation({
-    mutationFn: async (d: Settlement) => {
-      const chosen = d.bills.filter((b) => pick[b.id] && Number(b.due) > 0);
-      if (chosen.length === 0) throw new Error("Tick the bills to pay.");
-      const amount = chosen.reduce((s, b) => s + Math.round(Number(b.due) * 100), 0) / 100;
-      const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: {
-        kind: "payment", branchId: branch, partyId: d.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
-        narration: `${d.gang}: wages of ${chosen.length} rake bills, ${dmy(from)} to ${dmy(to)}`, allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.due })) } });
-      const doc = await api<{ version: number }>(`/c/${companyId}/finance/payments/${made.id}`);
-      await api(`/c/${companyId}/finance/payments/${made.id}/approve`, { method: "POST", body: { version: doc.version } });
-      return made.id;
+    mutationFn: async (shown: Settlement) => {
+      // Dues as they stand now, not as the screen last read them: another operator may have paid.
+      const fresh = (await q.refetch()).data ?? shown;
+      const kept = intentStore.read(storeKey);
+      const drafts = fresh.drafts ?? [];
+      // A payment made earlier and not approved (a lost answer or a failed approval) is resumed.
+      if (drafts.length > 1) throw new Error(`${drafts.length} draft payments wait for these bills. Approve or cancel them in Finance first.`);
+      if (drafts.length === 1) {
+        await approveOnce(drafts[0].paymentId);
+        intentStore.clear(storeKey);
+        return { resumed: true };
+      }
+      if (kept?.paymentId) {
+        // The stored payment is no longer a draft of these bills: approved meanwhile, or cancelled.
+        intentStore.clear(storeKey);
+      }
+      const chosen = fresh.bills.filter((b) => pick[b.id] && Number(b.payable ?? b.due) > 0);
+      if (chosen.length === 0) throw new Error("Tick the bills to pay. Bills already paid meanwhile are left out.");
+      const amount = chosen.reduce((s, b) => s + Math.round(Number(b.payable ?? b.due) * 100), 0) / 100;
+      const body = { kind: "payment", branchId: branch, partyId: fresh.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
+        narration: `${fresh.gang}: wages of ${chosen.length} rake bills, ${dmy(from)} to ${dmy(to)}`, allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.payable ?? b.due })) };
+      // One key for one unchanged intent: the server answers a repeat with the same payment.
+      const sig = JSON.stringify(body);
+      const intent: PayIntent = kept && kept.sig === sig && !kept.paymentId ? kept : { sig, key: crypto.randomUUID() };
+      intentStore.write(storeKey, intent);
+      const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": intent.key }, body });
+      intentStore.write(storeKey, { ...intent, paymentId: made.id });
+      await approveOnce(made.id);
+      intentStore.clear(storeKey);
+      return { resumed: false };
     },
-    onSuccess: () => { toast.success("One payment made for the ticked bills."); setPick({}); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    onSuccess: (r) => { toast.success(r.resumed ? "The waiting payment was approved." : "One payment made for the ticked bills."); setPick({}); refresh(); },
+    // A failure keeps the ticks and the stored intent: Pay again resumes the same payment.
+    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
   if (!allowed) return <NoAccess />;
   const canPay = can(perms, "finance.payment", "APPROVE");
@@ -2777,7 +2818,8 @@ export function HandlingGangSettlementView() {
                 <tbody>{d.bills.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">No wage bill in these dates.</TD></TR> : d.bills.map((b) => (
                   <TR key={b.id} data-gang-bill={b.entryNo}><TD>{Number(b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
                     <TD>{dmy(b.date)}</TD><TD>Rake {b.rakeNo} · {b.rrNo}</TD><TD><Link className="underline" href={href(`purchase/bills/${b.purchaseBillId}`)}>{b.purchaseBillNo ?? b.entryNo}</Link></TD>
-                    <TD className="tabular-nums">{b.total}</TD><TD className="tabular-nums">{b.paid}</TD><TD className="tabular-nums">{b.due}</TD><TD className="text-xs">{b.payments.join("; ") || "—"}</TD></TR>
+                    <TD className="tabular-nums">{b.total}</TD><TD className="tabular-nums">{b.paid}</TD><TD className="tabular-nums">{b.due}{Number(b.pending ?? 0) > 0 ? <span className="block text-xs text-amber-600" data-pending={b.entryNo}>₹{b.pending} in a draft payment, not yet paid</span> : null}</TD>
+                    <TD className="text-xs">{b.payments.join("; ") || "—"}</TD></TR>
                 ))}</tbody>
               </Table>
               {canPay && Number(d.due) > 0 && (
@@ -2785,7 +2827,9 @@ export function HandlingGangSettlementView() {
                   <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>
                   <Field label="Mode" htmlFor="hgs-m"><Select id="hgs-m" value={mode} onChange={(e) => setMode(e.target.value)}>{["cash", "transfer", "upi", "cheque"].map((m) => <option key={m} value={m}>{m}</option>)}</Select></Field>
                   <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
-                  <Button loading={pay.isPending} onClick={() => pay.mutate(d)}>Pay ticked bills in one payment</Button>
+                  {(d.drafts ?? []).length > 0
+                    ? <Button loading={pay.isPending} disabled={pay.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Approve the waiting payment</Button>
+                    : <Button loading={pay.isPending} disabled={pay.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Pay ticked bills in one payment</Button>}
                 </div>
               )}
             </Card>
