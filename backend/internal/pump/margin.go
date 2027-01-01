@@ -45,9 +45,14 @@ func (h *Handler) margin(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	out := []row{}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		// Shifts needing recovery are left out: their sale is not posted (FPR-12).
+		rec, err := recoveryShifts(q, tx, branch, from, to)
+		if err != nil {
+			return err
+		}
 		rows, err := tx.Query(q.ctx, `
 			WITH sh AS (SELECT s.id FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
-			             WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3),
+			             WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[])),
 			     lines AS (
 			       SELECT l.item_id, l.quantity, l.taxable FROM pump_shift_bills b JOIN sh ON sh.id = b.shift_id
 			         JOIN sales_invoice_lines l ON l.invoice_id = b.invoice_id AND l.line_no = b.line_no
@@ -74,7 +79,7 @@ func (h *Handler) margin(w http.ResponseWriter, r *http.Request) {
 			           WHERE pb.branch_id = $1 AND pb.status = 'posted' AND pb.bill_date < $2 AND l.item_id = sold.item_id ORDER BY pb.bill_date DESC LIMIT 1)) * 100)::bigint,
 			       cost.rate IS NOT NULL
 			  FROM sold JOIN items i ON i.id = sold.item_id LEFT JOIN cost ON cost.item_id = sold.item_id
-			 ORDER BY i.name`, branch, from, to)
+			 ORDER BY i.name`, branch, from, to, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -57,4 +58,20 @@ func pumpSup(t *testing.T, w *billingWorld) string {
 	w.run(`INSERT INTO employees (id, company_id, branch_id, code, name, joining_date, created_by)
 		VALUES ($1, $2, $3, 'SV01', 'Synthetic shift supervisor', '2020-04-01', (SELECT id FROM users ORDER BY created_at LIMIT 1))`, id, w.co, w.br)
 	return id
+}
+
+// shiftVersion is a shift's version as the screen reads it, for a form that names it.
+func shiftVersion(t *testing.T, w *billingWorld, base, shift string) int {
+	t.Helper()
+	var v struct{ Version int }
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v.Version
+}
+
+// closeBody is a shift close's body: the shift's saved version, which a close must name (FPR-09).
+func closeBody(t *testing.T, w *billingWorld, base, shift string) map[string]any {
+	t.Helper()
+	return map[string]any{"version": shiftVersion(t, w, base, shift)}
 }

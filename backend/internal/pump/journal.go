@@ -230,9 +230,12 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 	var total int64 // paid out less cash over: what leaves the cash account
 	for _, l := range lines {
 		d := ledger.JournalLine{Branch: b, Debit: l.amount}
+		// A cash MOP with an account of its own other than the drawer's books its money there, as the
+		// receipts and the drawer count do.
+		away := l.mopAcc != nil && (cash == nil || *l.mopAcc != *cash)
 		if l.kind == "collection" { // a staff member's Credit Receipt: off Salary advances, into the drawer or the mode's account
 			what := "Received from " + l.employee + ": " + l.note
-			if l.mode != "cash" {
+			if l.mode != "cash" || away {
 				a, err := accs.forMode(l.mode, l.mopAcc)
 				if err != nil {
 					return err
@@ -263,7 +266,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
 			default:
 				d.Key = ledger.KeySalaryAdvances
 			}
-			if l.mode != "cash" {
+			if l.mode != "cash" || away {
 				a, err := accs.forMode(l.mode, l.mopAcc)
 				if err != nil {
 					return err

@@ -555,7 +555,11 @@ func (h *Handler) shiftReconciliation(w http.ResponseWriter, r *http.Request) {
 		if v.Check.Problems == nil {
 			out["problems"] = []string{}
 		}
-		out["canClose"] = v.editable() && len(v.Check.Problems) == 0
+		// A shift needing recovery neither closes nor recloses here or on Shift Update, and both show
+		// the same reason (FPR-12); v.Recovery comes from the one rule in recovery.go.
+		out["recovery"] = v.Recovery
+		out["canClose"] = v.editable() && v.Recovery == nil && len(v.Check.Problems) == 0
+		out["version"] = v.Version
 		out["declared"], out["corrections"] = v.Declared, v.Corrections
 		snap, err := shiftSnapshot(q, tx, id)
 		if err != nil {

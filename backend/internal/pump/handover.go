@@ -41,16 +41,17 @@ type handoverRow struct {
 	Difference *string    `json:"difference"`
 	Note       *string    `json:"note"` // why the count differs
 	// A difference: who is responsible, and its approved resolution.
-	Responsible    *string    `json:"responsible"`
-	Resolution     *string    `json:"resolution"` // recover, write_off or excess_income
-	ResolutionNote *string    `json:"resolutionNote"`
-	ResolvedBy     *string    `json:"resolvedBy"`
-	ResolvedAt     *time.Time `json:"resolvedAt"`
-	EntryNo        *string    `json:"entryNo"` // the journal the resolution posted
+	Responsible           *string    `json:"responsible"`
+	ResponsibleEmployeeID *uuid.UUID `json:"responsibleEmployeeId"` // the employee a shortage is recovered from, when one was chosen
+	Resolution            *string    `json:"resolution"`            // recover, write_off or excess_income
+	ResolutionNote        *string    `json:"resolutionNote"`
+	ResolvedBy            *string    `json:"resolvedBy"`
+	ResolvedAt            *time.Time `json:"resolvedAt"`
+	EntryNo               *string    `json:"entryNo"` // the journal the resolution posted
 }
 
 const handoverSelect = `SELECT h.id, h.shift_id, s.shift_no, h.stage, h.from_name, u.full_name, h.to_user, h.amount::text, h.handed_at, h.counted::text, h.accepted_at, h.difference::text, h.note,
-	COALESCE(em.code || ' ' || em.name, h.responsible_name), h.resolution, h.resolution_note, ru.full_name, h.resolved_at, j.entry_no
+	COALESCE(em.code || ' ' || em.name, h.responsible_name), h.responsible_employee_id, h.resolution, h.resolution_note, ru.full_name, h.resolved_at, j.entry_no
 	FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN users u ON u.id = h.to_user
 	LEFT JOIN employees em ON em.id = h.responsible_employee_id LEFT JOIN users ru ON ru.id = h.resolved_by
 	LEFT JOIN journal_entries j ON j.source = 'pump.cashdiff' AND j.source_id = h.id AND j.reversal_of IS NULL`
@@ -59,7 +60,7 @@ func scanHandovers(rows pgx.Rows) ([]handoverRow, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (handoverRow, error) {
 		var x handoverRow
 		return x, r.Scan(&x.ID, &x.ShiftID, &x.ShiftNo, &x.Stage, &x.From, &x.To, &x.ToUserID, &x.Amount, &x.HandedAt, &x.Counted, &x.AcceptedAt, &x.Difference, &x.Note,
-			&x.Responsible, &x.Resolution, &x.ResolutionNote, &x.ResolvedBy, &x.ResolvedAt, &x.EntryNo)
+			&x.Responsible, &x.ResponsibleEmployeeID, &x.Resolution, &x.ResolutionNote, &x.ResolvedBy, &x.ResolvedAt, &x.EntryNo)
 	})
 }
 
@@ -163,7 +164,10 @@ func (h *Handler) dayHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
 		var branch uuid.UUID
-		var status string
+		var status, dayStatus string
+		if err := tx.QueryRow(q.ctx, `SELECT d.status FROM pump_days d JOIN pump_shifts s ON s.day_id = d.id WHERE s.id = $1 FOR SHARE OF d`, id).Scan(&dayStatus); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, status FROM pump_shifts WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &status); err != nil {
 			return err
 		}
@@ -172,6 +176,9 @@ func (h *Handler) dayHandover(w http.ResponseWriter, r *http.Request) {
 		}
 		if status != "closed" {
 			return problem(http.StatusConflict, "shift_open", "A shift's cash goes to the day manager once the shift is closed.")
+		}
+		if dayStatus != "open" && dayStatus != "correction" {
+			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; its cash handovers are not changed.")
 		}
 		var accepted bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'day' AND accepted_at IS NOT NULL)`, id).Scan(&accepted); err != nil {
@@ -250,6 +257,9 @@ func (h *Handler) acceptHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	q := begin(r)
 	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		if err := handoverGate(q, tx, id); err != nil {
+			return err
+		}
 		var to uuid.UUID
 		var branch uuid.UUID
 		var amount int64
@@ -323,19 +333,30 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 		CountedCash  *string   `json:"countedCash"`
 		HandedToDay  *string   `json:"handedToDay"`
 		AcceptedCash *string   `json:"acceptedCash"`
+		State        string    `json:"state"`
+		// Counts: posted (closed, or a retained correction whose postings stand), open (still being
+		// entered) or none (reversed, or needing recovery: shown, but in no total).
+		Counts string `json:"counts"`
+		// Recovery: why the shift needs recovery, by the one rule every screen uses (FPR-12).
+		Recovery *recoveryView `json:"recovery,omitempty"`
+		round    int
+	}
+	type totals struct {
+		Litres   string `json:"litres"`
+		Tendered string `json:"tendered"`
+		Cash     string `json:"cash"`
+		Counted  string `json:"counted"`
+		Accepted string `json:"accepted"`
 	}
 	out := struct {
 		Day       string        `json:"day"`
 		Status    string        `json:"status"`
 		Shifts    []shiftLine   `json:"shifts"`
 		Handovers []handoverRow `json:"handovers"`
-		Totals    struct {
-			Litres   string `json:"litres"`
-			Tendered string `json:"tendered"`
-			Cash     string `json:"cash"`
-			Counted  string `json:"counted"`
-			Accepted string `json:"accepted"`
-		} `json:"totals"`
+		// Totals are the posted shifts' (the register's and settlement's measures); OpenTotals the open
+		// shifts', apart. Reversed shifts and shifts needing recovery are in neither.
+		Totals     totals `json:"totals"`
+		OpenTotals totals `json:"openTotals"`
 	}{Shifts: []shiftLine{}, Handovers: []handoverRow{}}
 	q := begin(r)
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
@@ -347,7 +368,7 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 			return errNoAccess
 		}
 		rows, err := tx.Query(q.ctx, `
-			SELECT s.id, s.shift_no, s.status,
+			SELECT s.id, s.shift_no, s.status, s.correction_round,
 			       trim_scale(COALESCE((SELECT sum(r.closing - r.opening + r.jump - r.testing) FROM pump_readings r WHERE r.shift_id = s.id AND r.closing IS NOT NULL), 0))::text,
 			       COALESCE((SELECT sum(t.amount) FROM pump_tenders t WHERE t.shift_id = s.id), 0)::text,
 			       COALESCE((SELECT sum(t.amount) FROM pump_tenders t WHERE t.shift_id = s.id AND t.mode = 'cash'), 0)::text,
@@ -360,9 +381,29 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 		}
 		if out.Shifts, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (shiftLine, error) {
 			var x shiftLine
-			return x, r.Scan(&x.ID, &x.No, &x.Status, &x.Litres, &x.Tendered, &x.Cash, &x.CountedCash, &x.HandedToDay, &x.AcceptedCash)
+			return x, r.Scan(&x.ID, &x.No, &x.Status, &x.round, &x.Litres, &x.Tendered, &x.Cash, &x.CountedCash, &x.HandedToDay, &x.AcceptedCash)
 		}); err != nil {
 			return err
+		}
+		for i := range out.Shifts {
+			x := &out.Shifts[i]
+			x.State = shiftStateName(x.Status, x.round)
+			switch x.Status {
+			case "closed":
+				x.Counts = "posted"
+			case "open":
+				x.Counts = "open"
+			case "correction", "recovery":
+				if x.Recovery, err = shiftRecovery(q, tx, x.ID); err != nil {
+					return err
+				}
+				x.Counts = "posted"
+				if x.Recovery != nil {
+					x.Counts = "none"
+				}
+			default:
+				x.Counts = "none"
+			}
 		}
 		if rows, err = tx.Query(q.ctx, handoverSelect+` WHERE s.day_id = $1 ORDER BY s.shift_no, h.stage DESC, h.from_name`, id); err != nil {
 			return err
@@ -370,31 +411,37 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 		if out.Handovers, err = scanHandovers(rows); err != nil {
 			return err
 		}
-		return tx.QueryRow(q.ctx, `
-			SELECT trim_scale(COALESCE(sum(r.closing - r.opening + r.jump - r.testing), 0))::text FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
-			 WHERE s.day_id = $1 AND r.closing IS NOT NULL`, id).Scan(&out.Totals.Litres)
+		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	var tendered, cash, counted, accepted int64
-	for _, s := range out.Shifts {
-		add := func(t *int64, v string) {
-			if n, err := tax.ParseFixed(v, 2); err == nil {
+	// One eligibility for every measure: each shift counts once, in the posted or the open totals.
+	sum := func(counts string) totals {
+		var litres, tendered, cash, counted, accepted int64
+		add := func(t *int64, v string, places int) {
+			if n, err := tax.ParseFixed(v, places); err == nil {
 				*t += n
 			}
 		}
-		add(&tendered, s.Tendered)
-		add(&cash, s.Cash)
-		if s.CountedCash != nil {
-			add(&counted, *s.CountedCash)
+		for _, s := range out.Shifts {
+			if s.Counts != counts {
+				continue
+			}
+			add(&litres, s.Litres, 3)
+			add(&tendered, s.Tendered, 2)
+			add(&cash, s.Cash, 2)
+			if s.CountedCash != nil {
+				add(&counted, *s.CountedCash, 2)
+			}
+			if s.AcceptedCash != nil {
+				add(&accepted, *s.AcceptedCash, 2)
+			}
 		}
-		if s.AcceptedCash != nil {
-			add(&accepted, *s.AcceptedCash)
-		}
+		return totals{Litres: trimLitres(litres), Tendered: tax.Money(tendered), Cash: tax.Money(cash), Counted: tax.Money(counted), Accepted: tax.Money(accepted)}
 	}
-	out.Totals.Tendered, out.Totals.Cash, out.Totals.Counted, out.Totals.Accepted = tax.Money(tendered), tax.Money(cash), tax.Money(counted), tax.Money(accepted)
+	out.Totals, out.OpenTotals = sum("posted"), sum("open")
 	httpx.JSON(w, http.StatusOK, out)
 }
 
@@ -437,6 +484,9 @@ func (h *Handler) resolveDifference(w http.ResponseWriter, r *http.Request) {
 	}
 	q := begin(r)
 	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		if err := handoverGate(q, tx, id); err != nil {
+			return err
+		}
 		var x struct {
 			branch, to   uuid.UUID
 			stage        string
@@ -468,6 +518,8 @@ func (h *Handler) resolveDifference(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusForbidden, "own_count", "Another manager approves how a difference you counted is settled.")
 		case x.cash == nil:
 			return problem(http.StatusConflict, "tender_account_missing", "Choose the cash account in Fuel station setup first.")
+		case !x.dayOpen:
+			return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; its cash handovers are not changed.")
 		}
 		amount := *x.diff
 		e := ledger.Journal{Company: q.company, Branch: x.branch, Date: x.day, Source: SourcePumpCashDiff, SourceID: id}
@@ -563,4 +615,141 @@ func accountOfGroup(q *req, tx pgx.Tx, id uuid.UUID, groups ...string) (string, 
 		}
 	}
 	return "group", nil
+}
+
+// handoverGate locks a day handover's day and shift, in the order day, shift (as day close and a
+// shift reopen take them), and refuses a write while the day is closed or the shift is not a posted
+// shift: a shift open, reversed or in recovery, or a correction whose postings do not stand as
+// recorded (FPR-04). It is checked at the time of the write, under those locks.
+func handoverGate(q *req, tx pgx.Tx, handover uuid.UUID) error {
+	var shift uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT shift_id FROM pump_cash_handovers WHERE id = $1`, handover).Scan(&shift); err != nil {
+		return err
+	}
+	return shiftPostedGate(q, tx, shift)
+}
+
+// shiftPostedGate is handoverGate for a shift.
+func shiftPostedGate(q *req, tx pgx.Tx, shift uuid.UUID) error {
+	var day uuid.UUID
+	if err := tx.QueryRow(q.ctx, `SELECT day_id FROM pump_shifts WHERE id = $1`, shift).Scan(&day); err != nil {
+		return err
+	}
+	var dayStatus string
+	if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1 FOR SHARE`, day).Scan(&dayStatus); err != nil {
+		return err
+	}
+	var status string
+	var no, round int
+	if err := tx.QueryRow(q.ctx, `SELECT status, shift_no, correction_round FROM pump_shifts WHERE id = $1 FOR SHARE`, shift).Scan(&status, &no, &round); err != nil {
+		return err
+	}
+	if dayStatus != "open" && dayStatus != "correction" {
+		return problem(http.StatusConflict, "day_closed", "The day of this shift is closed; its cash handovers are not changed.")
+	}
+	switch status {
+	case "closed":
+		return nil
+	case "reversed":
+		return problem(http.StatusConflict, "shift_reversed", "This shift was taken back; its cash handover is not changed.")
+	case "recovery", "correction":
+		if v, err := shiftRecovery(q, tx, shift); err != nil {
+			return err
+		} else if v != nil {
+			return recoveryError(no, v)
+		}
+		return nil
+	default:
+		return problem(http.StatusConflict, "shift_open", "A shift's cash goes to the day manager once the shift is closed.")
+	}
+}
+
+// trimLitres writes litres held in thousandths without trailing zeros, as trim_scale does.
+func trimLitres(n int64) string {
+	t := tax.FormatFixed(n, 3)
+	if strings.Contains(t, ".") {
+		t = strings.TrimRight(strings.TrimRight(t, "0"), ".")
+	}
+	return t
+}
+
+// nameResponsible names the employee who answers for a shortage on cash already accepted without
+// one (a legacy row, or a name given instead), so it can be recovered through payroll. It is an
+// approval: another manager than the one who counted it names the employee, with a reason, on an
+// unresolved shortage of a posted shift on an open day. The name once typed is kept in the record;
+// an employee is never inferred from it.
+func (h *Handler) nameResponsible(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "handoverID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		EmployeeID string `json:"employeeId"`
+		Note       string `json:"note"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	f := fieldErrors{}
+	employee, err := uuid.Parse(in.EmployeeID)
+	if err != nil {
+		f["employeeId"] = "Choose the employee."
+	}
+	note := strings.TrimSpace(in.Note)
+	if n := len([]rune(note)); n < 3 || n > 200 {
+		f["note"] = "Say why this employee answers for it, in 3 to 200 characters."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	q := begin(r)
+	err = h.tx(q, ResDay, authz.Approve, func(tx pgx.Tx) error {
+		if err := handoverGate(q, tx, id); err != nil {
+			return err
+		}
+		var x struct {
+			branch, to uuid.UUID
+			stage      string
+			diff       *int64
+			accepted   bool
+			resolved   bool
+			current    *uuid.UUID
+			name       *string
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, h.to_user, h.stage, (h.difference * 100)::bigint, h.accepted_at IS NOT NULL, h.resolved_at IS NOT NULL,
+			h.responsible_employee_id, h.responsible_name FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id WHERE h.id = $1 FOR UPDATE OF h`, id).
+			Scan(&x.branch, &x.to, &x.stage, &x.diff, &x.accepted, &x.resolved, &x.current, &x.name); err != nil {
+			return err
+		}
+		switch {
+		case !q.branchAllowed(ResDay, authz.Approve, x.branch) || x.stage != "day":
+			return errNoAccess
+		case !x.accepted || x.diff == nil || *x.diff >= 0:
+			return problem(http.StatusConflict, "no_shortage", "Only an accepted shortage is recovered from an employee.")
+		case x.resolved:
+			return problem(http.StatusConflict, "already_resolved", "This difference is already resolved.")
+		case x.current != nil:
+			return problem(http.StatusConflict, "employee_named", "The employee who answers for it is already named.")
+		case x.to == q.p.UserID:
+			return problem(http.StatusForbidden, "own_count", "Another manager names who answers for a difference you counted.")
+		}
+		var ok bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM employees WHERE id = $1 AND company_id = $2)`, employee, q.company).Scan(&ok); err != nil {
+			return err
+		} else if !ok {
+			return fieldErrors{"employeeId": "Choose an employee of this company."}
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_cash_handovers SET responsible_employee_id = $2 WHERE id = $1`, id, employee); err != nil {
+			return err
+		}
+		q.audit(tx, "cash_difference_employee_named", "pump_cash_handover", id.String(), map[string]any{"employee": employee, "nameAtAcceptance": deref(x.name), "note": note})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

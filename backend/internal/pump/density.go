@@ -202,7 +202,7 @@ func (h *Handler) trips(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM pump_credit_slips c WHERE c.shift_id = s.id)::int,
 			       (SELECT trim_scale(COALESCE(sum(c.litres), 0))::text FROM pump_credit_slips c WHERE c.shift_id = s.id)
 			  FROM pump_trips t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			 WHERE s.branch_id = $1 AND s.status = 'closed' AND d.day BETWEEN $2 AND $3 ORDER BY d.day, s.shift_no`, branch, from, to)
+			 WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 ORDER BY d.day, s.shift_no`, branch, from, to)
 		if err != nil {
 			return err
 		}

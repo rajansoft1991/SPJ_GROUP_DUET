@@ -271,7 +271,22 @@ type fleetLineView struct {
 	// Loading records of it, the difference and whether it is settled.
 	Linked    *string `json:"linked,omitempty"`
 	Remaining *string `json:"remaining,omitempty"`
-	Settled   *bool   `json:"settled,omitempty"`
+	// An own draw's litres accounted for and still to account for (Apna Card Reconcile): a draw is
+	// reconciled only when both its amount and its litres are.
+	LinkedLitres    *string `json:"linkedLitres,omitempty"`
+	RemainingLitres *string `json:"remainingLitres,omitempty"`
+	// A fleet sale's Net Loading: confirmed is the oil company's record entered on the shift. It is an
+	// operational confirmation only, never proof that the money was settled: settlement is the fleet
+	// card settlement posted against the clearing account.
+	Confirmed *bool `json:"confirmed,omitempty"`
+	// A fleet sale's Net Loading figures: the TDS the oil company keeps back at the branch's percent,
+	// the credit expected (gross less TDS), the credit confirmed by Net Loading lines, what is still
+	// pending, and a status: pending (nothing confirmed), partial, confirmed (within ₹1), or over.
+	TDS              *string `json:"tds,omitempty"`
+	ExpectedCredit   *string `json:"expectedCredit,omitempty"`
+	ConfirmedCredit  *string `json:"confirmedCredit,omitempty"`
+	PendingCredit    *string `json:"pendingCredit,omitempty"`
+	NetLoadingStatus *string `json:"netLoadingStatus,omitempty"`
 }
 
 func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error) {
@@ -293,6 +308,11 @@ func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error)
 		out = []fleetLineView{}
 	}
 	if err != nil {
+		return out, err
+	}
+	// The branch's Net Loading TDS percent (thousandths of a percent; 0.100% unless set).
+	tdsRate := int64(100)
+	if err := tx.QueryRow(q.ctx, `SELECT (p.net_loading_tds * 1000)::bigint FROM pump_shifts s JOIN pump_branches p ON p.branch_id = s.branch_id WHERE s.id = $1`, shift).Scan(&tdsRate); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
 	// Link each line to its source by place, and add up what each source's linked lines account for.
@@ -323,9 +343,31 @@ func loadFleetLines(q *req, tx pgx.Tx, shift uuid.UUID) ([]fleetLineView, error)
 		s := linked[x.ID]
 		l, rem := tax.Money(s[1]), tax.Money(a-s[1])
 		out[i].Linked, out[i].Remaining = &l, &rem
+		if x.Kind == "own" {
+			var drawn int64
+			if x.Litres != nil {
+				drawn, _ = tax.ParseFixed(*x.Litres, tax.ScaleQty)
+			}
+			ll, rl := tax.FormatFixed(s[0], tax.ScaleQty), signedQty(drawn-s[0])
+			out[i].LinkedLitres, out[i].RemainingLitres = &ll, &rl
+		}
 		if x.Kind == "fleet" {
-			settled := s[1] > 0
-			out[i].Settled = &settled
+			confirmed := s[1] > 0
+			out[i].Confirmed = &confirmed
+			t := tdsPaise(a, tdsRate)
+			exp := a - t
+			st := "pending"
+			switch d := exp - s[1]; {
+			case s[1] == 0:
+			case d > 100:
+				st = "partial"
+			case d < -100:
+				st = "over"
+			default:
+				st = "confirmed"
+			}
+			ts, es, cs, ps := tax.Money(t), tax.Money(exp), tax.Money(s[1]), tax.Money(exp-s[1])
+			out[i].TDS, out[i].ExpectedCredit, out[i].ConfirmedCredit, out[i].PendingCredit, out[i].NetLoadingStatus = &ts, &es, &cs, &ps, &st
 		}
 	}
 	return out, nil
@@ -351,6 +393,22 @@ type fleetLineIn struct {
 	Mode       string  `json:"mode"`
 	Remarks    string  `json:"remarks"`
 	Source     *int    `json:"source"` // Apna Card Reconcile: its own draw; Net Loading: its fleet sale (place in this list)
+	// The line's id as saved, kept when the shift is saved again, and the saved id of the line it is
+	// linked to; a link by id wins over a link by place, so a link never follows a row that moved.
+	ID       string `json:"id"`
+	SourceID string `json:"sourceId"`
+}
+
+// reconcileLitresTolerance is the litres an own draw may differ from its Apna Card Reconcile lines and
+// still count as reconciled: half of the smallest litre a line shows to two decimals, for litres worked
+// out from amounts (Duet default, documented in the correction handoff).
+const reconcileLitresTolerance = 5 // thousandths of a litre
+
+func signedQty(n int64) string {
+	if n < 0 {
+		return "-" + tax.FormatFixed(-n, tax.ScaleQty)
+	}
+	return tax.FormatFixed(n, tax.ScaleQty)
 }
 
 // fleetCardFor finds or records the card a fleet line names: a master card by id, or by the number
@@ -424,6 +482,25 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 	}
 	challans := map[string]bool{}
 	ids := make([]*uuid.UUID, len(lines))
+	// Stable ids: a line saved before keeps its id; a link by the saved id of its source wins over a
+	// link by place.
+	keep := make([]*uuid.UUID, len(lines))
+	byID := map[uuid.UUID]int{}
+	for i, l := range lines {
+		if id, err := uuid.Parse(strings.TrimSpace(l.ID)); err == nil {
+			if _, dup := byID[id]; !dup {
+				byID[id] = i
+				keep[i] = &id
+			}
+		}
+	}
+	for i, l := range lines {
+		if sid, err := uuid.Parse(strings.TrimSpace(l.SourceID)); err == nil {
+			if j, ok := byID[sid]; ok {
+				lines[i].Source = &j
+			}
+		}
+	}
 	type src struct {
 		kind           string
 		card, item     *uuid.UUID
@@ -532,8 +609,14 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 				u := used[*l.Source]
 				u[0], u[1] = u[0]+litres, u[1]+amount
 				used[*l.Source] = u
-				if u[1] > linkedSrc.amount || u[0] > linkedSrc.litres {
-					f[key] = fmt.Sprintf("The own draw is %s L, ₹%s; Apna Card Reconcile cannot account for more.", tax.FormatFixed(linkedSrc.litres, tax.ScaleQty), tax.Money(linkedSrc.amount))
+				if u[1] > linkedSrc.amount || u[0] > linkedSrc.litres+reconcileLitresTolerance {
+					f[key] = fmt.Sprintf("The own draw is %s L, ₹%s; Apna Card Reconcile cannot account for more litres or more money than that.", tax.FormatFixed(linkedSrc.litres, tax.ScaleQty), tax.Money(linkedSrc.amount))
+					continue
+				}
+				// The reconcile line may name the vehicle and a challan of its own (optional; a challan
+				// here is a reference, not a sale challan, so it is not checked against the branch's).
+				if ch := strings.ToUpper(strings.TrimSpace(l.ChallanNo)); len([]rune(ch)) > 50 {
+					f[key] = "Keep the challan number to 50 characters."
 					continue
 				}
 				break
@@ -626,12 +709,15 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 		if mode != "" {
 			modeArg = &mode
 		}
-		var id uuid.UUID
-		if err := tx.QueryRow(q.ctx, `INSERT INTO pump_fleet_lines (company_id, shift_id, kind, card_id, particular, vehicle, item_id, litres, rate, amount, challan_no, mode, remarks,
+		id := uuid.New()
+		if keep[i] != nil {
+			id = *keep[i]
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO pump_fleet_lines (id, company_id, shift_id, kind, card_id, particular, vehicle, item_id, litres, rate, amount, challan_no, mode, remarks,
 			rate_type, category, customer_id, employee_id, mop_id, source_id)
-			VALUES ($1, $2, $3, $4, NULLIF(left($5, 80), ''), NULLIF($6, ''), $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100, NULLIF(upper(btrim($11)), ''), $12, NULLIF($13, ''),
+			VALUES ($20, $1, $2, $3, $4, NULLIF(left($5, 80), ''), NULLIF($6, ''), $7, $8::numeric / 1000, $9::numeric / 100, $10::numeric / 100, NULLIF(upper(btrim($11)), ''), $12, NULLIF($13, ''),
 			$14, $15, $16, $17, $18, $19) RETURNING id`,
-			q.company, shift, l.Kind, card, particular, vehicle, item, lp, rp, amount, l.ChallanNo, modeArg, remarks, rateType, category, customer, employee, mop, source).Scan(&id); err != nil {
+			q.company, shift, l.Kind, card, particular, vehicle, item, lp, rp, amount, l.ChallanNo, modeArg, remarks, rateType, category, customer, employee, mop, source, id).Scan(&id); err != nil {
 			return err
 		}
 		ids[i] = &id
@@ -640,4 +726,13 @@ func saveFleetLines(q *req, tx pgx.Tx, shift, branch uuid.UUID, rates map[uuid.U
 		}
 	}
 	return nil
+}
+
+// tdsPaise is the TDS on a gross in paise at a percent given in thousandths (100 = 0.10%), rounded to
+// the paisa, half up.
+func tdsPaise(gross, rate int64) int64 {
+	if gross <= 0 || rate <= 0 {
+		return 0
+	}
+	return (gross*rate + 50000) / 100000
 }

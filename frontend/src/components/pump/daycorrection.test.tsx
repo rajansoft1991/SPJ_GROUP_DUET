@@ -67,12 +67,19 @@ describe("Day-level Correction Mode", () => {
   it("corrects a day in correction and shows its history", async () => {
     server.on("GET", /\/pump\/days\?branch=/, { days: [day("d2", "2026-12-30", "correction", "Correction", 1)] });
     server.on("GET", /\/pump\/days\/d2\/corrections$/, { state: "Correction", corrections: [{ round: 1, reason: "Day manager was named wrong", openedBy: "Synthetic admin", openedAt: "31 Dec 2026 10:00",
-      closedBy: null, closedAt: null, before: { manager: "Synthetic day manager", eodNo: 11 }, after: null }] });
+      closedBy: null, closedAt: null, before: { manager: "Synthetic day manager", eodNo: 11, tanks: [{ tank: "T1", manualStock: "4900", atgStock: "4895", density: "830.5" }],
+        meters: [{ nozzle: "N1", opening: "1000" }], narration: "Old narration" }, after: null }] });
     show(<DayStartView />, { "pump.day": ["VIEW", "CREATE", "EDIT", "APPROVE"] });
     expect(screen.queryByRole("button", { name: "Reopen for correction" })).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: "Correct" }));
     expect(await screen.findByText("Day manager was named wrong")).toBeTruthy();
     expect(screen.getByText("In correction")).toBeTruthy();
+    // The round's details: tank, meter and MIS before; rates an older record did not keep.
+    const detail = document.querySelector('[data-day-round-detail="1"]')!;
+    expect(detail.textContent).toContain("T1: manualStock 4900, atgStock 4895, density 830.5");
+    expect(detail.textContent).toContain("N1: opening 1000");
+    expect(detail.textContent).toContain("Old narration");
+    expect(detail.textContent).toContain("not recorded");
   });
 
   it("keeps the MIS of a closed day locked and opens it in correction", async () => {
