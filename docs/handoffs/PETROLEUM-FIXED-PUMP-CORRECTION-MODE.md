@@ -84,8 +84,8 @@ adjustment and allocation modes, staff credit slips, staff receipts and payments
 | Payment Made | Journal Dr supplier payable / customer receivable / Salary advances, Cr drawer or mode account | |
 | Shift Expenses | Journal Dr the particular's expense account, Cr drawer | |
 | DSM Shortage | Journal Dr Salary advances, Cr drawer (after a second person approves) | no payroll deduction (C-PAY-1) |
-| Reopen | Every receipt and invoice cancelled on today's date (stock returns), shift journal reversed | Common cancel adapters (C-REV-1) |
-| Reclose | Posts again under keys of the new round | no duplicate voucher |
+| Reopen | Superseded by FPR-01 (section 16): a reopen cancels nothing; the posted invoices, receipts, stock and journal stay | — |
+| Reclose | Superseded by FPR-01: posts nothing; checks first that the recorded postings still stand (FPR-04) | no duplicate voucher |
 
 ## 5. Common master dependency matrix
 
@@ -152,7 +152,7 @@ Duet defaults (not Rajan's words), each easy to change:
 2. Credit to staff, and receipts from staff, go through Salary advances; payment to staff too.
 3. A declared total never posts; the close waits until the entries meet it.
 4. (Revised with the Day-level round, section 13) A shift reopens even after the day manager has taken its cash: that handover is kept in the round's record, removed from the shift, and the cash is handed over and counted again before the day closes.
-5. Reversal and repost are dated today (the cancel date), as decided for wrong entries (D1).
+5. Superseded (FPR-01, section 16): a correction neither reverses nor reposts; the posted vouchers stay until C-AMEND-1 amends them in place on the pump day.
 6. A credit slip's amount rounds to the rupee like every invoice; litres keep 3 decimals.
 7. Upward and Downward Rounding go to the next or previous whole rupee; after a rate change inside the shift, the rate in force now is rounded.
 8. Adjustment modes are not capped; only Rounding Off without a mode keeps the branch limit.
@@ -183,7 +183,7 @@ Position, Meter Reading, MIS Report) the same way. Forward only: pump migration
 | L2 Business Logic | No way back into a closed day | Reopen needs a reason (3 to 250 characters), Day Approve right, the latest day only (refused when a later day exists), an open accounting period |
 | L2 | A day in correction could take new shifts | No new shift opens on it; its shift count stays; meter openings stay on the shift once it has opened |
 | L2 | Day Start header and tank position edits kept no previous values | Their audits now hold the previous values and the day's status |
-| L3 Accounting | Day screens post nothing; an approved tank dip keeps its own stock adjustment; day close posts nothing | Unchanged; the shift's own correction round reverses and reposts its vouchers once (shown in the test) |
+| L3 Accounting | Day screens post nothing; an approved tank dip keeps its own stock adjustment; day close posts nothing | Unchanged; a shift's correction round keeps its posted vouchers (FPR-01) |
 | L4 Correction Lifecycle | A shift could not be reopened after the day closed: day close needs the day manager's count, and shift reopen refused once cash was counted | Day reopen, then shift reopen with the day handover kept in the shift round's record; reclose needs a fresh closing dip and a fresh count by the day manager |
 
 ### Lifecycle evidence (`TestPumpDayCorrection`, synthetic data)
@@ -200,3 +200,236 @@ Position, Meter Reading, MIS Report) the same way. Forward only: pump migration
 Frontend: `daycorrection.test.tsx` (state names, reopen only on the latest closed day with its reason, correct a day in correction with its history, MIS locked when closed and open in correction).
 
 Checks run locally: `go test ./cmd/api -run 'Pump|Module|Plugin'`, readiness, release, roles, regression and backup suites; route inventory and module diagram regenerated; `tsc`, `eslint`, `vitest src/components/pump`. Recovery runs in CI only.
+
+## 14. Deep correction pass (Rajan's review of 31 Dec 2026)
+
+Branch `duet-d3`, PR #126 (Draft, base `demo`). Synthetic data only; no live ERP data touched.
+Status words: **Verified** = implemented and covered by a DB integration or frontend test that
+passes; **Awaiting environment** = implemented, but the check needs a browser or device this
+environment does not have; **Blocked** = waits on an owner decision or on Common work.
+
+### 14.1 Traceability matrix
+
+| # | Requirement (review section) | Code | Test | Status |
+|---|---|---|---|---|
+| 3 | Shift Details editable in Correction (pump.tsx ShiftHeaderCard) | `pump.tsx`, `shiftrec.go` | `pump_daily_db_test` header save; vitest pump | Verified |
+| 3 | One state name: Open, Closed, Correction, Reclosed, Reversed with round | `shiftStateName`, Shift Sale Records `state (round n)` | `TestPumpCorrectionMode` (State = Reclosed, round 1) | Verified |
+| 3 | No duplicate reopen; reason; who/when; version bump | `lifecycle.go` (row lock, status check) | reopen twice → 409; reason < 3 → 422 | Verified |
+| 4.1 | Day 06:00:00 start-inclusive, next 06:00:00 exclusive; first shift at day start, next at previous end | `daystart.go`, `shifts.go` | `pump_daystart_db_test` | Verified |
+| 4.1 | Day close refuses gaps or overlaps between shifts | `dayCoverage` (`shiftrec.go`), `closeDay` | Pump DB suite | Verified |
+| 4.1 | Protected Day Start fields refused (not ignored) once shifts exist; rate snapshot kept | `lockedHeader` (`daystart.go`), form `locked` | Pump DB suite | Verified |
+| 4.2 | Checked or approved morning dip: new dip or stock refused, ATG and density still editable | `tankpos.go` | `TestPumpDailyUpdate` | Verified |
+| 4.3 | MIS follows reclosed shifts | `dayMIS` reads closed shifts live | existing MIS tests | Verified |
+| 4.4 | Day close: no shift in Correction, closing dip after the reclose | `closeDay` | `TestPumpDayCorrection` | Verified |
+| 5.1 | Register Nozzle Sale uses rate-change intervals | `readingAmountSQL` shared by shift, register | Pump DB suite | Verified |
+| 5.2 | Cash MOP with its own account is not drawer cash; staff journal books it to that account | `mopsAwayFromDrawer`, `journal.go` | Pump DB suite (no regression); dedicated case not yet written | Implemented, test pending |
+| 5.3 | Credit slip shows pump rate and rounding or manual difference apart | `slipRounding`, slip badge | `TestPumpCorrectionMode` (₹890 manual vs ₹900 → −10.00) | Verified |
+| 5.4/5.7 | Net Loading: gross, TDS at branch % (0.10 default), expected credit, confirmed, pending, status; confirmed is not settled; no bank receipt | `fleet.go`, `pump_branches.net_loading_tds` | `TestPumpFleetCards` (1800 → TDS 1.80, expected 1798.20) | Verified |
+| 5.5 | Own Party drawn vs reconciled litres and amount, both remainders | `fleetLineView.LinkedLitres/RemainingLitres` | `TestPumpFleetCards` | Verified |
+| 5.6 | Apna Card: money matching is not enough, litres must match (10 L ₹1,000 vs 5 L ₹1,000 does not pass) | close check in `shifts.go` | `TestPumpFleetCards` (30 L vs 15 L at ₹180) | Verified |
+| 5.6 | Stable fleet line ids; link by source id, not array place | `saveFleetLines` | `TestPumpFleetCards` (ids and link kept after reorder) | Verified |
+| 5.6 | Vehicle and challan on Apna Card Reconcile lines | `pump.tsx` FleetLinesCard | tsc, vitest | Verified |
+| 5.10 | DSM shortage employee-wise | `shortages` report (charged per employee) | existing | Verified for charged amounts; outstanding after recovery **Blocked** on C-PAY-1 (Common payroll recovery) |
+| 7 | Cash Handover editable in Correction | `pump.tsx` CashHandovers | vitest | Verified |
+| 8 | Superseded by FPR-01: nothing is reversed or posted again; the posted vouchers are corrected in place on the pump day once C-AMEND-1 exists (Rajan, 31 Dec: "Asli pump din par"); a pump day in closed books refuses the reopen before anything changes | `lifecycle.go`, close posts with the pump day | `TestPumpCorrectionMode` (closed books → 409; invoices dated on the pump day, which in the test is also today) | Verified |
+| 9 | A settlement that took the shift's UPI, card or fleet money blocks reopen until reversed | `settlementDependency` (`correction.go`) | `TestPumpCorrectionMode` (UPI-SET-C1) | Verified |
+| 9 | Fleet clearing outstanding counts fleet sales, own draws and Cash Loading | `modeTenderedSQL` | Pump DB suite | Verified |
+| 10 | Field-wise record per round: rows added, deleted, changed, with before and after, voucher refs | `snapshotRows`, `rowChanges` | `TestPumpCorrectionMode` (slip 10→12 L, summary 80→78 L, UPI tender deleted) | Verified |
+| 11 | Totals formulas unchanged | `shiftTotals` | `TestPumpFleetCards` reconciliation | Verified |
+| 12 | Registers show Reclosed and round | `shiftrec.go`, `daily.tsx` | Pump DB suite | Verified |
+| — | A rate cannot reach into a shift in correction; reclose keeps the first close's time | `handler.go` createRate, `shifts.go` close | `TestPumpCorrectionMode` | Verified |
+| 13 | Browser screenshots | — | no headless browser here | Awaiting environment |
+
+### 14.2 Migration
+
+Pump `00007_deep_correction.sql` (forward only, module version 1.6.0): `pump_branches.net_loading_tds numeric(5,3) NOT NULL
+DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives in the existing
+`pump_shift_corrections.before/after` JSON (`rows`, `changes`).
+
+### 14.3 Duet defaults (not Rajan's words; change on his word)
+
+- Apna Card litre tolerance 0.005 L (half of what two decimals show).
+- A reconcile at a rate other than the draw's: litres still have to match; a rule for selling own-card
+  fuel at another rate is not set, so it is refused at close.
+- Net Loading status: confirmed within ₹1 of the expected credit, partial below, over above.
+- Rows other than fleet lines are compared by line number in the correction record (their ids change
+  on save); fleet lines by id.
+
+### 14.4 Open
+
+1. C-AMEND-1 (Common, Cursor): Rajan's rule of 31 Dec is to correct the old sale in place, not
+   reverse it. #126 keeps the posted vouchers and refuses changes to them until Common can amend a
+   posted invoice, journal and stock in place; see `C-AMEND-1-CORRECT-POSTED-SALE-IN-PLACE.md`.
+2. C-PAY-1 (Common): employee-wise shortage outstanding after payroll recovery.
+3. Browser screenshots of Day Start, Shift Details, fleet sections and correction history on a
+   machine with a browser.
+
+## 15. Review round 2 (review of 3220c3a6, 31 Dec 2026)
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| R2-01 | P0 | Shift correction | Old sale cancelled and a new voucher issued, against Rajan's rule to correct the same voucher | lifecycle.go, correction.go | Interfaces and pump plan written for Cursor (`C-AMEND-1-CORRECT-POSTED-SALE-IN-PLACE.md`); since FPR-01 the posted vouchers stay and changes to them are refused until then | — | — | — | — | C-AMEND-1 (Cursor) | Blocked |
+| R2-02 | P1 | Day Correction | Day reopen did not check the pump day's books | daycorrection.go | Pump day in closed books refuses the day reopen; the day is left closed | TestPumpDayCorrection | — | No posting on refusal | Pending | — | Verified |
+| R2-03 | P1 | Correction history | Rows matched by place, so a reorder read as changes | lifecycle.go | Rows matched by section keys (slip no, nozzle, tank, mode, field, salesman, id); older records still read | TestPumpCorrectionMode (reordered slips) | — | — | Pending | Rows other than fleet lines have no row id across saves; keys stand in | Verified |
+| R2-04 | P1 | Correction history | Declared totals, salesman settlement, handovers not in the record | lifecycle.go | Added declared, settlement, handovers, rate changes | TestPumpCorrectionMode (handover 7195 → 7115, tendered 7195 → 7015) | — | — | Pending | — | Verified |
+| R2-05 | P1 | Sales by MOP | No dedicated test for a cash MOP with its own account | shifts.go, journal.go | Test: ₹500 to office cash account, ₹4,000 to drawer; drawer expects ₹9,500 | TestPumpFleetCards | — | Receipts into their own accounts | Pending | — | Verified |
+| R2-06 | P1 | Posting dates | Pump day and correction day were the same date in the test | lifecycle.go, shifts.go | Test moves the closed day back one day; (superseded by FPR-01: the vouchers stay on the pump day, nothing reversed or reposted) | TestPumpCorrectionMode | — | Trial balance balanced after reclose | Pending | — | Verified |
+| R2-07 | P1 | Concurrency | Concurrent correction not tested | lifecycle.go | Two reopens at once: one 200, one 409; a stale form during correction 409 | TestPumpCorrectionMode | — | Nothing reversed twice | Pending | — | Verified |
+| R2-08 | P1 | Concurrency | Settlement and reopen at once | correction.go, settlement.go | Both take the same per-branch, per-mode lock | Settlement block test (sequential) | — | — | Pending | A parallel test of the two is not written | Pending |
+| R2-09 | P1 | All 16 screens | Browser walkthrough | frontend | — | — | vitest 72 files | — | No browser in this environment | Browser on a machine with one | Pending |
+| R2-10 | P2 | DSM Shortage | Payroll recovery | — | — | — | — | — | — | C-PAY-1 | Blocked |
+| R2-11 | P2 | Credit Customer | Credit hold | — | — | — | — | — | — | C-HOLD-1 | Blocked |
+| R2-12 | P2 | Payment Made | Bill-wise allocation | — | — | — | — | — | — | Common bill-wise payment | Blocked |
+| R2-13 | P1 | Shift correction | Correcting an earlier shift with later shifts after it | lifecycle.go, shifts.go, pump.tsx | Rajan (31 Dec): "Haan, pehle ki bhi" and "Meter changes nhi hoti paise ka sudhar hota hai". An earlier shift reopens alone; its meter readings, testing, meter change and tank allocations are locked (server refuses, screen disables); later shifts are not touched | TestPumpCorrectionMode (shift 2 stays closed, meter and tank change refused, ₹100 → ₹50 expense, shift 2 meters unchanged, stock unchanged, ledger balanced) | tsc, eslint | Live journal shows ₹50 only | Pending | — | Verified |
+
+Migration version: pump 00007 (module 1.6.0); no new migration in this round.
+
+## 16. FPR-01 (review of d1d374eb, 31 Dec 2026)
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FPR-01.1 | P0 | Shift correction | Reopen cancelled the posted sale and reclose issued replacement vouchers, against Rajan's rule (same voucher, pump day) | lifecycle.go, shifts.go, correction.go, pump.tsx | Reopen cancels nothing: invoices, receipts, stock and journal stay posted and linked. A change to the shift's entries in correction is refused before anything changes (`amend_pending`, names C-AMEND-1). The reclose posts nothing. The screen locks the entries and says why. Shift Details, declared reasons and handovers can still be corrected | TestPumpCorrectionMode: 10 L → 15 L refused, vouchers (ids, numbers, totals, dates), receipts and journal identical before and after reopen, refusal and reclose; stock 4,900 L; ledger balanced | correction.test.tsx (entries disabled, no Save, notice shown) | No reversal entries; one live shift journal | Pending (no browser here) | C-AMEND-1 (Cursor): the 10 → 15 L amend itself | Verified (refusal); amend Blocked |
+| FPR-01.2 | P1 | Correction history | Two unchanged rows of one mode by two salesmen, swapped, showed two changes | lifecycle.go | Unchanged rows paired first by key and content, then the rest by key | TestRowChangesRepeatedKeys (swap, edit, delete, older record) | — | — | — | — | Verified |
+| FPR-01.3 | P1 | Shift actions | New shift and reopen of the shift before it at once; settlement and reopen at once | lifecycle.go, settlement.go | Reopen no longer changes meters, cash or vouchers, and an earlier shift's meters are locked, so a new shift opening meanwhile reads final figures. Both pairs run at once in the test | TestPumpCorrectionMode (new shift opens from 1100 while shift 1 reopens; settlement posts once while the shift reopens; its UPI receipt stays posted) | — | Ledger balanced after each | — | — | Verified |
+| FPR-01.4 | P1 | Evidence | — | — | Synthetic DB evidence above; the pump day is yesterday and the correction today | TestPumpCorrectionMode, TestPumpDayCorrection | vitest | Balanced; stock 4,900 L | Pending: no headless browser in this environment | Browser on a machine with one | Pending |
+
+The whole take-back of a shift (Take back) still cancels on its own rules; its journal is found
+under whichever round posted it.
+
+## 17. FPR-02 (review of 274f3779, 1 Jan 2027)
+
+Current mode, in one place: a reopen keeps every posted voucher; a shift in Correction is still a
+posted shift; changes to its posted entries are refused until C-AMEND-1; the reclose posts nothing;
+Take back (whole) still cancels on its own rules.
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FPR-02.1 | P1 | Posted status | Code read status = 'closed' as posted, so a shift in Correction dropped out of settlement, tank book, next-shift meters and cash, orders and reports | settlement.go, shifts.go, tankpos.go, dsr.go, report.go, margin.go, bills.go, density.go, statement.go, orders.go, posting.go, correction.go, shiftrec.go | Posted means closed or in Correction in every such query. Operational gates stay as they were: one active shift a day, day close, module off, day handover | TestPumpCorrectionMode: posted reports, stock check, DSR, margin, statement, salesmen, shortages and the day's voucher list identical before reopen, during Correction and after reclose | — | Stock 4,900 L, ledger balanced throughout | Not run | — | Verified |
+| FPR-02.2 | P1 | Settlement | Correction shift's money left the outstanding | settlement.go | Counted as posted | UPI outstanding ₹100 during Correction; one settlement posts, a second is refused | — | Settlement journal once | Not run | — | Verified |
+| FPR-02.3 | P1 | Voucher provenance | Snapshot and day voucher list looked only at the current round's journal key | lifecycle.go, vouchers.go | Both look under every round's key, live entries only | Two rounds: the second round's record names the same journal as the first; the voucher list keeps it | — | Same journal id throughout | Not run | — | Verified |
+| FPR-02.4 | P1 | Next shift | Later shifts must never take older meter openings | shifts.go, tankpos.go | Last closing reading includes the shift in Correction | New shift opens from 1100 whether it opens before or after the reopen; its meters never change | — | — | Not run | — | Verified |
+| FPR-02.5 | — | Evidence | — | — | Browser proof and pending evidence kept apart: no browser walkthrough has been run in this environment; every "Verified" above rests on DB and component tests only | — | — | — | **Pending** | Browser on a machine with one | Pending |
+
+## 18. FPR-03 (review of 17e1142b, 1 Jan 2027): upgrade guard for legacy reopened shifts
+
+Up to schema 7 (d1d374e and before) a reopen cancelled the shift's receipts and invoices, reversed
+its journal, cleared the links and kept them in the round's record under `before.cancelled`; the
+reclose posted again. From FPR-01 a reopen keeps every posting (`before.vouchersKept`), the reclose
+posts nothing, and a shift in Correction counts as posted. A shift still in Correction from the old
+reopen, carried across the upgrade, would therefore count as posted with nothing posted, and could
+reclose without postings.
+
+Migration 00008 (pump module 1.7.0, schema 8) tells the two apart by the round's own audited record:
+only a round whose record says `vouchersKept` is a retained-posting correction. Any other shift in
+Correction reads **Recovery required** (`status = 'recovery'`, `recovery_cause` = `legacy_reversed`
+when the record shows the old cancellation, `unproven` when it shows neither, `recovery_since`). A
+trigger applies the same rule to a reopen made later by an older build against schema 8 (rolling
+deploy or binary rollback). The step back to schema 7 is refused while such a shift stands.
+
+A shift in recovery is kept out of every posted total (settlement outstanding, tank book, reports,
+next-shift meters and cash, voucher counts), and is refused with `409 recovery_required` for:
+reclose, save, reopen, take back, a settlement of a mode it holds up to its day, a new shift at the
+branch, the day's close, and switching the module off at the branch or company. Nothing is changed:
+the shift, its day, rows, round history, voucher numbers, cancelled documents and reversed journals
+stay as they are. Putting its postings back is a financial change and waits on the approved Common
+contract (C-AMEND-1); nothing is cancelled, reissued, renumbered or posted meanwhile.
+
+Operational effect to know: like any shift in Correction before, a shift in recovery keeps its day
+open, so the branch opens no new shift or day until it is recovered.
+
+| Gap ID | Priority | Screen or module | Original problem | Source file | Correction implemented | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FPR-03.1 | P0 | Upgrade | A shift reopened under schema 7 (postings cancelled) counted as posted under FPR-02 | migrations/00008_posting_recovery.sql | Recovery required status, from the round's own record; trigger for older builds; step back refused | TestPumpLegacyReopenUpgrade: old reopen's effects (takeBack, unlink, before.cancelled), on schema 8 (trigger) and on schema 7 then upgrade (migration); cause legacy_reversed; unproven case | correction.test.tsx: Recovery required notice, no reclose, reopen or save | Invoices, receipts, journals (reversals included), stock and round history identical across the upgrade and every refused step; ledger balanced; stock 5,000 L | Not run | C-AMEND-1 for the recovery itself | Verified |
+| FPR-03.2 | P0 | Reclose | Reclose of such a shift would post nothing | shifts.go | Refused for recovery; a correction whose round lacks vouchersKept is refused too | Same test: 409 recovery_required | Same | Nothing posted | Not run | — | Verified |
+| FPR-03.3 | P0 | Settlement | Its tenders could be settled though their receipts were cancelled | settlement.go | Out of outstanding; a settlement of a mode it holds up to its day refused | Same test: UPI outstanding 0, settlement 409, no settlement row | — | No settlement journal | Not run | — | Verified |
+| FPR-03.4 | P1 | Reports, tank, next shift | Totals implying postings | queries counting closed and correction | Recovery is neither, so it is out of them; new shift and day close refused | Same test: report has no row or tender for it; new shift and day close 409 | — | — | Not run | — | Verified |
+| FPR-03.5 | P1 | Retained flow | Must still work | — | Unchanged | TestPumpCorrectionMode on schema 8 with the trigger: reopen stays Correction, settles once, same journal across two rounds | correction.test.tsx | Same as FPR-02 | Not run | — | Verified |
+| FPR-03.6 | — | Evidence | — | — | No browser walkthrough has been run in this environment | — | — | — | **Pending** | Browser on a machine with one | Pending |
+
+## 19. Correction follow-up (review of f405393a, 1 Jan 2027): FPR-04 to FPR-08
+
+Commits, each testable alone: FPR-04 posting evidence (dc9c9e91), C-AMEND-1 handoff (205301a6),
+FPR-05 cash handover (70f038af), FPR-06 overnight times (a2c41fa2), FPR-07 history (edc2bab0),
+FPR-08 stale saves (108c6e4d).
+
+| Gap ID | Priority | Screen | Original problem | Source file | Correction | Backend test | Frontend test | Accounting verification | Browser verification | Remaining dependency | Status |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| FPR-04.1 | P0 | Reclose, settlement, shift screen | vouchersKept alone trusted; a cancelled, missing, foreign or reversed posting still recloses and settles | evidence.go, lifecycle.go, shifts.go, settlement.go | Round record keeps invoice, receipt, journal ids and allocations; before reclose and settlement the links must be live, have their journal and stock, belong to this shift only and match the record (ids; numbers for older rounds); shift journals under every round's key must match; otherwise 409 recovery_required with the reasons, nothing changed; zero-document rounds valid | TestPumpPostingEvidence: missing reference, cancelled receipt, stock mismatch, link not recorded, reversed journal, missing round, record without vouchersKept; zero-document round; two recloses close once; other branch's settlement not held | correction.test.tsx (recovery notice) | Records identical across every refused step; reclose posts nothing | Not run | — | Verified |
+| FPR-04.2 | P0 | In-place amendment | 10 L to 15 L only refused | C-AMEND-1 handoff | Checked main 5fe469e6: no amendment engine. Smallest interface and test contract for Cursor; the pump keeps refusing | — | — | — | — | C-AMEND-1 (Cursor) | Blocked |
+| FPR-05.1 | P0 | Day Summary | One day total summed every shift | handover.go, pump.tsx | Every shift listed with its state; posted total (closed, retained correction with standing postings, once), open shifts apart, reversed and recovery in neither; same rule for litres, tender, cash, counted, accepted | TestPumpHandoverEligibility: reversed original plus replacement, open shift, retained correction, legacy recovery; totals equal the register's litres and tenders and the UPI waiting for settlement | — | Reconciled to report and settlement | Not run | — | Verified |
+| FPR-05.2 | P0 | Accept, resolve | Parent shift and day not enforced at write time | handover.go | Day then shift locked; closed day, reversed shift, recovery or inconsistent correction refused; resolve enforces the open day before posting | Same test: closed day, reversed shift, recovery shift refused with no journal; accept racing a reopen and a day close: no partial write, accepted once | — | One cash-difference journal | Not run | — | Verified |
+| FPR-05.3 | P0 | Handover actions | Actions offered on !open | pump.tsx | Take cash, Hand over, Accept, Resolve and Name employee only for the stage, user, shift and day | — | correction.test.tsx: none in Recovery required; Accept for the receiver, Resolve and Name employee for another manager | — | Not run | — | Verified |
+| FPR-05.4 | P0 | Recovery from employee | UI sent a name; recovery needs an employee id | pump.tsx, handover.go | Acceptance picks the employee (name-only kept, no payroll recovery); Name employee: another manager, reason, audited, never inferred from a name; counts in paise | Same test: name-only recover refused; receiver refused; named once, audited; one journal under Salary advances; retry refused, no duplicate | correction.test.tsx: 8800.00 = 8800 asks nothing; a difference shows the picker | One journal | Not run | C-PAY-1 (payroll deduction) | Verified |
+| FPR-06.1 | P1 | Shift Details | 06:00 end of a reopened final shift read on the start date and refused | daystart.go, shiftrec.go | End resolves to the first instant after the start | TestPumpShiftTimes; TestClockAfter (single shift, midnight, equal clock, legacy 06:00:01 to 05:59:59, bad clock) | — | — | Not run | — | Verified |
+| FPR-06.2 | P1 | Open shift | Blank start defaulted to now, leaving a gap | shifts.go | Follows the day's start or the previous end; a start leaving a gap is refused | Same test (gap refused; blank start at 14:00) | — | — | Not run | — | Verified |
+| FPR-06.3 | P1 | Reclose | Cleared end replaced by now | shiftrec.go, shifts.go | A correction never clears an end; reclose keeps the end it closed with | Same test (earlier shift keeps 14:00; next shift unchanged) | — | — | Not run | — | Verified |
+| FPR-07 | P1 | Correction history | Before and after labelled cancelled and posted regardless | correction.tsx, lifecycle.go comments, handoff | Kept, legacy-cancelled and unproven rounds apart; changes by section and row with old and new values, additions, deletions, declared, settlement, handovers; day details (hours, MIS, tanks, meters, rates); older and open rounds said so | — | correction.test.tsx (no kept voucher shown as cancelled), daycorrection.test.tsx | — | Not run | — | Verified |
+| FPR-08 | P1 | Shift screen | Remount lost unsaved edits; header, declared and close unversioned | shiftrec.go, declared.go, shifts.go, pump.tsx, correction.tsx | Header and declared require the version (409 changed_meanwhile or version_required); close refuses another version; editor keeps unsaved edits, adopts its own section saves, warns when saved elsewhere, keeps Close off while unsaved | TestPumpStaleWrites | pump.test.tsx (nozzle edit kept across a header save and a save elsewhere; Save sends the adopted version); correction.test.tsx (close sends its version) | Nothing changed by a stale write | Not run | — | Verified |
+| FPR-08.1 | — | Evidence | Browser walkthrough | — | No browser in this environment (no Chromium; the cloud browser cannot open a local address) | — | — | — | **Pending** | A machine with a browser | Pending |
+
+Separate Common dependencies remain: C-AMEND-1 (in-place amendment), C-PAY-1 (payroll recovery of a
+shortage), C-HOLD-1 (credit hold at credit slips), bill-wise Payment Made allocation.
+
+## 20. Second independent review (review of 25340e19, 1 Jan 2027): FPR-09 to FPR-15
+
+Owner decision applied: Rajan, 1 Jan 2027 ("Nahi, khulne dein"): a shift that needs recovery does
+**not** stop the branch opening a new shift or a new day. It stays out of every posted money total,
+is never reclosed, settled against or handed over, and waits for recovery under C-AMEND-1.
+
+### What changed
+
+| Item | Code | Result |
+|---|---|---|
+| FPR-09 one close | `pump.tsx` `closeBlock`, `CloseButton`, `closeAction`; `shifts.go` `closeShift` | The header's and the Final Reconciliation's Close/Reclose are one action: one permission (shift APPROVE), one list of checks (recovery, running saves, unsaved main form, unsaved Shift Details or Shift totals, stale or loading version, server problems, reconciliation not loaded, of another version or not allowing the close). Disabled with the reason shown; the request is sent only when nothing blocks it, with the form's saved version. The server refuses a close with no version (`version_required`) or a stale one (`changed_meanwhile`). Callers checked: app (both buttons), `cmd/petrodemo play` (now sends the version), tests (`closeBody` helper). |
+| FPR-10 versions | `pump.tsx` `ShiftEditor`, `ShiftHeaderCard`, `PumpShiftView`; `correction.tsx` `DeclaredTotalsCard`; `shiftrec.go` | No predicted `version + 1`. Each form keeps the version it was read at and follows the newest shift only while it holds no unsaved change. A section save adopts only the version the server answered for it (Shift Details now answers `{"version": n}`; Shift totals answer the shift), and the main form adopts it only if the save started from its own version. A refused save adopts nothing and keeps every value. Main Save waits until Shift Details and Shift totals are saved or cancelled, so a remount never drops them; after its own save the editor starts from the saved shift the server answered. |
+| FPR-11 product-wise evidence | `evidence.go` `productEvidence`, `shiftStockMoves`, `moveNames`; `lifecycle.go` snapshot `stockMoves`, `postingsKept` | Each summary sale, credit slip and counter sale against its invoice (linked, same company and branch, its product at its quantity), goods lines no row accounts for, and each invoice's stock moves against its goods lines by product, branch, godown and direction. A reopen now records the moves product by product, and a later check compares them. Equal totals with the wrong product or split (Petrol 95 + Diesel 205 for 100 + 200) fail. A record that is not a JSON object no longer errors (500) and reads as not kept. |
+| FPR-12 recovery | new `recovery.go` (`shiftRecovery`, `recoveryOf`, `recoveryShifts`, `closableCorrections`); `shifts.go`, `mop.go`, `handover.go`, `handler.go`, `report.go`, `margin.go`, `bills.go`, `statement.go`, `settlement.go`, `tankpos.go`, `dsr.go`, `shiftrec.go`; UI | One rule: status recovery (legacy_reversed, unproven), or a correction whose record does not show postings kept (unproven) or whose postings do not stand (inconsistent, with each reason). Used by Shift Update, Final Reconciliation (`recovery`, `canClose`, `version`), Day Summary (per shift), days list (no Close/Reclose link), handover gate and close. Money registers and reports (MIS rows, tanks and tenders, margin, salesman register, shortages, customer statement, settlement outstanding) leave these shifts out and say which (`recovery`, `recoveryNote`, shown on screen). Meter, time and tank continuity keep them (their litres left the tank), so the next shift opens from their readings. New shift and day close are not refused by them. |
+
+### Tests (synthetic data only)
+
+- Backend DB (PostgreSQL 16 here; CI runs 17): new `TestPumpCloseVersion`, `TestPumpProductEvidence` (95/205 split, wrong product, other branch, inward move, row without invoice, line of another quantity, recorded move no longer standing, malformed record, genuine zero-document shift), `TestPumpRecoveryProgression` (legacy and inconsistent separately; next shift opens with meters 100/200 from the recovery shift; reconciliation, days list, Day Summary, MIS, salesman register, outstanding; day close not held). Updated: `TestPumpPostingEvidence` (emptied links under sale rows now need recovery), `TestPumpLegacyReopenUpgrade` (new shift and day close no longer refused), all close calls send the version. `go test ./...`: all packages pass locally; route inventory regenerated.
+- Frontend: new `closing.test.tsx`: zero close requests from either button with an unsaved nozzle, Shift Details or Shift totals edit, or while a save runs; after a valid save and fresh reconciliation exactly one close with version 3; two tabs at v2, B saves v3, A's stale header save refused, A keeps its values and its main Save still names v2. Vitest 723/723, `next typegen` + `tsc`, eslint, `next build`.
+- API walkthrough (local, `cmd/petrodemo`): reset, release, stage, flow 1 through the admin API (install, release, types, company, both branches), masters, `play`: all expected results matched with the required close version. Web on 127.0.0.1:3091 served all 19 Petroleum pages (HTTP 200) after sign-in.
+
+### FPR-13 browser acceptance: BLOCKED
+
+No browser can open the local app here: the cloud browser refuses local addresses and no browser
+is installed in this environment, and there is no reachable preview URL. What ran instead is listed
+above (DB/API tests, component tests, API walkthrough, page HTTP checks). Screen-wise visual
+acceptance is still needed on an owner PC: `.\scripts\petro-demo.ps1` then the screens below.
+
+The 12 Shift Update functions and where they are (Pump days and shifts > a shift):
+
+| # | Function | Screen label / entry point |
+|---|---|---|
+| 1 | Nozzle Sale | card "Nozzle Sale" |
+| 2 | Sales By MOP | card "Sales MOP"; tenders list "Tenders for summary and counter sales (Sales MOP)"; masters "Transaction modes (Sales By MOP)" |
+| 3 | Credit Customer | list "Credit slips" ("Deliveries" on a delivery branch) |
+| 4 | Fleet Sale Customer | fleet card section "Fleet Sale Customer" |
+| 5 | Fleet Sale Own Party | fleet card section "Fleet Sale Own Party" |
+| 6 | Apna Card Reconcile | fleet card section "Apna Card Reconcile" |
+| 7 | DSM Shortage | list "Credit Receipt, Shift Expenses, Payment Made, DSM Shortage and other cash", kind DSM Shortage |
+| 8 | Shift Expenses | same list, kind Shift Expenses (head and particular from Expense items) |
+| 9 | Credit Receipt | same list, kind Credit Receipt |
+| 10 | Payment Made | same list, kind Payment Made |
+| 11 | Net Loading | fleet card section "Net Loading" (Cash Loading beside it) |
+| 12 | Shift Final Reconciliation | card "Shift Final Reconciliation" (same Close/Reclose as the header) |
+
+Four of the twelve (7 to 10) share one list by kind, and 4 to 6 and 11 share the fleet card, so the
+screen shows fewer cards than functions; each function has its own kind, fields and checks.
+
+### FPR-14 Common dependencies
+
+- **C-AMEND-1 (Cursor): Blocked.** main 5fe469e6 (29 Dec 2026) still has no posted-voucher
+  amendment. Posted sale, money and meters stay protected in correction ("amend_pending"); the 10 to
+  15 to 8 L same-voucher proof waits on it. No cancel-and-repost is used instead.
+- C-PAY-1 (Cursor, payroll reads Salary advances), C-HOLD-1 (Cursor, party credit hold), bill-wise
+  Payment Made (Cursor, Common allocation): unchanged, still open.
+
+### FPR-15 CI
+
+At 25340e19: 10 passed, 1 failed, 1 skipped. Failed: INFRA-01 "Shell and compose checks", at
+`deploy/production/tests/offsite-tests.sh` "a locally rotated file keeps its remote confirmation
+while the remote copy is still present". `deploy/` on this branch is identical to main; main last
+passed it on 29 Dec 2026 and the test uses fixed December 2026 dates. Owner: Cursor (infrastructure);
+not changed here. Skipped: "Deploy, failure and rollback scenarios" (runs only on main).

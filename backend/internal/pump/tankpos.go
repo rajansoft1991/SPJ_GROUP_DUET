@@ -206,9 +206,9 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 			}
 			var old *uuid.UUID
 			var oldStatus *string
-			var oldStock *string
-			if err := tx.QueryRow(q.ctx, `SELECT p.dip_id, d.status, p.manual_stock::text FROM pump_day_tanks p LEFT JOIN pump_dips d ON d.id = p.dip_id
-				WHERE p.day_id = $1 AND p.tank_id = $2`, day, tank).Scan(&old, &oldStatus, &oldStock); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			var oldStock, oldDipCM *string
+			if err := tx.QueryRow(q.ctx, `SELECT p.dip_id, d.status, p.manual_stock::text, p.dip_cm::text FROM pump_day_tanks p LEFT JOIN pump_dips d ON d.id = p.dip_id
+				WHERE p.day_id = $1 AND p.tank_id = $2`, day, tank).Scan(&old, &oldStatus, &oldStock, &oldDipCM); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			waterMM := tax.Dec("")
@@ -239,7 +239,14 @@ func (h *Handler) saveDayTanks(w http.ResponseWriter, r *http.Request) {
 				}
 				dip, litres = &res, res.Measured
 			} else if oldStock != nil {
-				litres = *oldStock // the checked dip stays; only the ATG readings and density change
+				// A checked, matched-and-approved or adjusted dip stays as it is: only the ATG readings and
+				// the density change here. A new dip or stock for the tank is refused, not kept beside the
+				// old stock; the dip is corrected on Tank dips, where a new dip is checked again.
+				if changedDec(dipCM, oldDipCM, 2) || (strings.TrimSpace(string(l.ManualStock)) != "" && changedDec(optStr(strings.TrimSpace(string(l.ManualStock))), oldStock, tax.ScaleQty)) {
+					f[key("dipCm")] = "This tank's dip of the morning is checked; its dip (" + deref(oldDipCM) + " cm) and stock (" + *oldStock + " L) stay. Correct it with a new dip on Tank dips."
+					continue
+				}
+				litres, dipCM = *oldStock, oldDipCM
 			}
 			var dipID *uuid.UUID
 			if dip != nil {
@@ -295,7 +302,7 @@ func (h *Handler) dayMeters(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id::text, n.code, dp.code, i.name,
 			       (SELECT rd.closing::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id JOIN pump_days d ON d.id = s.day_id
-			         WHERE rd.nozzle_id = n.id AND s.status = 'closed' AND d.id <> $2 ORDER BY s.closed_at DESC LIMIT 1),
+			         WHERE rd.nozzle_id = n.id AND s.status IN ('closed', 'correction', 'recovery') AND d.id <> $2 ORDER BY s.closed_at DESC LIMIT 1),
 			       m.opening::text
 			  FROM pump_nozzles n
 			  LEFT JOIN pump_dispensers dp ON dp.id = n.dispenser_id
@@ -376,7 +383,7 @@ func (h *Handler) saveDayMeters(w http.ResponseWriter, r *http.Request) {
 			}
 			var last *string
 			if err := tx.QueryRow(q.ctx, `SELECT rd.closing::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-				WHERE rd.nozzle_id = $1 AND s.status = 'closed' ORDER BY s.closed_at DESC LIMIT 1`, nozzle).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				WHERE rd.nozzle_id = $1 AND s.status IN ('closed', 'correction', 'recovery') ORDER BY s.closed_at DESC LIMIT 1`, nozzle).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			if last != nil {
@@ -433,7 +440,7 @@ func (h *Handler) dayMIS(w http.ResponseWriter, r *http.Request) {
 			sold AS (SELECT DISTINCT t.item_id FROM pump_tanks t WHERE t.branch_id = $1 AND t.is_active)
 			SELECT i.name,
 			  COALESCE((SELECT sum(rd.closing - rd.opening + rd.jump - rd.testing)::text FROM pump_readings rd JOIN pump_shifts s ON s.id = rd.shift_id
-			             WHERE s.day_id = (SELECT id FROM prev) AND s.status = 'closed' AND rd.item_id = it.item_id), '0'),
+			             WHERE s.day_id = (SELECT id FROM prev) AND s.status IN ('closed', 'correction', 'recovery') AND rd.item_id = it.item_id), '0'),
 			  (SELECT sum(p.manual_stock)::text FROM pump_day_tanks p JOIN pump_tanks t ON t.id = p.tank_id WHERE p.day_id = $2 AND t.item_id = it.item_id),
 			  (SELECT r.rate::text FROM pump_day_rates r WHERE r.day_id = $2 AND r.item_id = it.item_id)
 			  FROM sold it JOIN items i ON i.id = it.item_id ORDER BY i.name`, branch, day, date)
@@ -493,3 +500,21 @@ func (h *Handler) saveDayMIS(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// changedDec reports whether a given decimal differs from a stored one (an empty given value keeps it).
+func changedDec(given, stored *string, scale int) bool {
+	if given == nil {
+		return false
+	}
+	g, err := tax.ParseFixed(strings.TrimSpace(*given), scale)
+	if err != nil {
+		return true
+	}
+	if stored == nil {
+		return true
+	}
+	st, err := tax.ParseFixed(strings.TrimSpace(*stored), scale)
+	return err != nil || g != st
+}
+
+func optStr(s string) *string { return &s }

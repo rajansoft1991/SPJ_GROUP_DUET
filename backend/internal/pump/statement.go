@@ -57,20 +57,27 @@ func (h *Handler) statement(w http.ResponseWriter, r *http.Request) {
 		Products []product `json:"products"`
 		Total    string    `json:"total"`
 		Due      string    `json:"due"`
+		// Slips of shifts needing recovery are left out: their invoices are not posted (FPR-12).
+		RecoveryNote string `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Products: []product{}}
 	q := begin(r)
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(q.ctx, `SELECT name, gstin FROM customers WHERE id = $1 AND company_id = $2`, cust, q.company).Scan(&out.Customer, &out.GSTIN); err != nil {
 			return err
 		}
+		rec, err := recoveryShifts(q, tx, uuid.Nil, from, to)
+		if err != nil {
+			return err
+		}
+		out.RecoveryNote = recoveryNote(rec)
 		rows, err := tx.Query(q.ctx, `
 			SELECT d.day::text, b.name, s.slip_no, s.vehicle, it.name, trim_scale(s.litres)::text, s.rate::text, s.charge::text, (s.amount * 100)::bigint,
 			       i.invoice_no, (COALESCE(i.total - i.amount_paid - i.amount_credited, s.amount) * 100)::bigint, (s.litres * 1000)::bigint
 			  FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id JOIN pump_days d ON d.id = sh.day_id
 			  JOIN branches b ON b.id = s.branch_id JOIN items it ON it.id = s.item_id
 			  LEFT JOIN sales_invoices i ON i.id = s.invoice_id AND i.status = 'posted'
-			 WHERE s.customer_id = $1 AND sh.status = 'closed' AND d.day BETWEEN $2 AND $3
-			 ORDER BY d.day, sh.shift_no, s.slip_no`, cust, from, to)
+			 WHERE s.customer_id = $1 AND sh.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND sh.id <> ALL ($4::uuid[])
+			 ORDER BY d.day, sh.shift_no, s.slip_no`, cust, from, to, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}

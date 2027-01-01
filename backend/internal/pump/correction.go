@@ -74,6 +74,8 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case s.status == "reversed":
 			return problem(http.StatusConflict, "already_reversed", "This shift is already taken back.")
+		case s.status == "recovery":
+			return recoveryRequired(s.no)
 		case s.status != "closed":
 			return problem(http.StatusConflict, "shift_open", "Only a closed shift is taken back; correct an open shift and save it.")
 		case !s.dayOpen:
@@ -101,7 +103,7 @@ func (h *Handler) reverseShift(w http.ResponseWriter, r *http.Request) {
 		}
 		// Delivery orders count what the shifts still standing delivered.
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_orders o SET status = CASE WHEN d.litres = 0 THEN 'booked' WHEN d.litres + o.cancelled_litres >= o.litres THEN 'delivered' ELSE 'part_delivered' END
-			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status = 'closed'), 0) AS litres
+			FROM (SELECT x.id, COALESCE((SELECT sum(c.litres) FROM pump_credit_slips c JOIN pump_shifts sh ON sh.id = c.shift_id WHERE c.order_id = x.id AND sh.status IN ('closed', 'correction')), 0) AS litres
 			        FROM pump_orders x WHERE x.id IN (SELECT order_id FROM pump_credit_slips WHERE shift_id = $1 AND order_id IS NOT NULL)) d
 			WHERE o.id = d.id AND o.status IN ('part_delivered', 'delivered')`, id); err != nil {
 			return err
@@ -133,6 +135,9 @@ func takeBack(q *req, tx pgx.Tx, id uuid.UUID, why, reason string, today time.Ti
 	err := func() error {
 		round, err := shiftRound(q, tx, id)
 		if err != nil {
+			return err
+		}
+		if err := settlementDependency(q, tx, id); err != nil {
 			return err
 		}
 		rows, err := tx.Query(q.ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL
@@ -169,13 +174,24 @@ func takeBack(q *req, tx pgx.Tx, id uuid.UUID, why, reason string, today time.Ti
 			}
 			out.Invoices = append(out.Invoices, no)
 		}
-		for _, src := range []struct {
+		// The shift's journal may stand under any round's key (a reopen keeps the posted vouchers, so
+		// the live journal is the one of the round that posted it).
+		srcs := []struct {
 			source string
 			id     uuid.UUID
-		}{{SourcePumpShift, shiftJournalID(id, round)}} {
-			if posted, err := ledger.Posted(q.ctx, tx, src.source, src.id); err != nil {
+		}{}
+		for r := 0; r <= round; r++ {
+			srcs = append(srcs, struct {
+				source string
+				id     uuid.UUID
+			}{SourcePumpShift, shiftJournalID(id, r)})
+		}
+		for _, src := range srcs {
+			var live bool
+			if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries o WHERE o.source = $1 AND o.source_id = $2 AND o.reversal_of IS NULL
+				AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = o.id))`, src.source, src.id).Scan(&live); err != nil {
 				return err
-			} else if posted {
+			} else if live {
 				if err := ledger.ReverseOn(q.ctx, tx, src.source, src.id, q.p.UserID, reason, &today); err != nil {
 					return err
 				}
@@ -331,4 +347,43 @@ func trimTo(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// settlementDependency refuses to take back a shift whose card, UPI or fleet card money a settlement
+// has already taken out of the clearing account: without the shift, the branch's settlements of that
+// mode would add up to more than its shifts left there. The settlement is reversed first (or the
+// shift corrected in a way that keeps the money), so a reopen never leaves a clearing account paid
+// out for money that no longer stands.
+func settlementDependency(q *req, tx pgx.Tx, id uuid.UUID) error {
+	var branch uuid.UUID
+	var day time.Time
+	if err := tx.QueryRow(q.ctx, `SELECT d.branch_id, d.day FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, id).Scan(&branch, &day); err != nil {
+		return err
+	}
+	for _, mode := range []string{"upi", "card", "fleet"} {
+		// One settlement or take-back of this clearing account at a time.
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement.mode:' || $1::text || ':' || $2::text, 0))`, branch.String(), mode); err != nil {
+			return err
+		}
+		var mine, all, settled int64
+		if err := tx.QueryRow(q.ctx, `SELECT (`+modeTenderedSQL("$1", "$2", "s.id = $3")+` * 100)::bigint, (`+modeTenderedSQL("$1", "$2", "true")+` * 100)::bigint,
+			(COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = $2 AND x.reversed_at IS NULL), 0) * 100)::bigint`,
+			branch, mode, id).Scan(&mine, &all, &settled); err != nil {
+			return err
+		}
+		if mine <= 0 || all-mine >= settled {
+			continue
+		}
+		rows, err := tx.Query(q.ctx, `SELECT reference FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND reversed_at IS NULL AND day >= $3 ORDER BY day DESC, created_at DESC LIMIT 5`, branch, mode, day)
+		if err != nil {
+			return err
+		}
+		refs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		return problem(http.StatusConflict, "settled", fmt.Sprintf("Settlements of %s money at this branch (%s) already took out ₹%s, and without this shift's ₹%s its shifts left only ₹%s; reverse the settlement first, then reopen the shift.",
+			strings.ToUpper(mode), strings.Join(refs, ", "), tax.Money(settled), tax.Money(mine), tax.Money(all-mine)))
+	}
+	return nil
 }

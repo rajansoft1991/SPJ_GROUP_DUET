@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-776 routes are registered under /api/v1; 21 are in the contract. 79 frontend call sites name a path whose module could not be worked out and are not checked.
+777 routes are registered under /api/v1; 21 are in the contract. 78 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -32,7 +32,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 104 | 0 | 53 |
+| c/pump | 105 | 0 | 53 |
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -475,6 +475,7 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/pump/branches/{branchID}/loss-limits` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/cash-handovers/{handoverID}/accept` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/cash-handovers/{handoverID}/resolve` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/pump/cash-handovers/{handoverID}/responsible` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/claims` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/shared.tsx |
 | POST | `/c/{companyID}/pump/claims` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/pump/shared.tsx |
 | POST | `/c/{companyID}/pump/claims/{claimID}/drop` | mfa-ready | company | yes | not yet | none found |

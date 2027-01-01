@@ -75,8 +75,12 @@ func TestPumpFleetCards(t *testing.T) {
 	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"}), "id")
 	var v struct {
 		Version    int
-		FleetLines []struct{ Kind, Amount string }
-		Check      struct{ Problems []string }
+		FleetLines []struct {
+			ID, Kind, Amount                                     string
+			Remaining, RemainingLitres                           *string
+			TDS, ExpectedCredit, PendingCredit, NetLoadingStatus *string
+		}
+		Check struct{ Problems []string }
 	}
 	load := func() {
 		t.Helper()
@@ -86,12 +90,19 @@ func TestPumpFleetCards(t *testing.T) {
 	}
 	load()
 	// Transaction modes for Apna Card Reconcile and Net Loading.
-	w.must(204, "PUT", base+"/mops?branch="+br, map[string]any{"mops": []map[string]any{{"name": "Cash", "kind": "cash"}, {"name": "Reliance fleet", "kind": "fleet"}}})
+	// A cash MOP booked into an office cash account of its own (not the drawer's cash account).
+	officeAcc := w.field(w.must(201, "POST", w.base+"/finance/accounts", map[string]any{"code": "CRO1", "name": "Synthetic office cash", "group": "cash_bank"}), "id")
+	w.must(204, "PUT", base+"/mops?branch="+br, map[string]any{"mops": []map[string]any{{"name": "Cash", "kind": "cash"}, {"name": "Reliance fleet", "kind": "fleet"},
+		{"name": "Cash office", "kind": "cash", "accountId": officeAcc}}})
 	var mops struct{ Mops []struct{ ID, Name string } }
-	if err := json.Unmarshal(w.must(200, "GET", base+"/mops?branch="+br, nil), &mops); err != nil || len(mops.Mops) != 2 {
+	if err := json.Unmarshal(w.must(200, "GET", base+"/mops?branch="+br, nil), &mops); err != nil || len(mops.Mops) != 3 {
 		t.Fatalf("mops: %v %+v", err, mops)
 	}
-	cashMop, fleetMop := mops.Mops[0].ID, mops.Mops[1].ID
+	mopID := map[string]string{}
+	for _, m := range mops.Mops {
+		mopID[m.Name] = m.ID
+	}
+	cashMop, fleetMop, officeMop := mopID["Cash"], mopID["Reliance fleet"], mopID["Cash office"]
 	// 100 L at ₹90 = ₹9,000: 20 L (₹1,800) a fleet customer's card; 30 L (₹2,700) drawn on an own card and
 	// given out for ₹1,000 cash and ₹1,700 credit (Apna Card Reconcile); the rest ₹4,500 by cash. A customer
 	// brings ₹5,000 cash to top up their card (Cash Loading). The oil company records the fleet sale less
@@ -103,9 +114,11 @@ func TestPumpFleetCards(t *testing.T) {
 		"readings":    []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman A"}},
 		"allocations": []map[string]any{{"tankId": tank, "litres": "100"}},
 		"resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in and fleet sales"}},
-		"tenders":     []map[string]any{{"mode": "cash", "amount": "4500"}},
+		// ₹4,000 cash into the drawer and ₹500 cash into the office cash account: the drawer expects
+		// only the ₹4,000.
+		"tenders":     []map[string]any{{"mode": "cash", "amount": "4000"}, {"mopId": officeMop, "mode": "cash", "amount": "500"}},
 		"fleetLines":  []map[string]any{{"kind": "fleet", "cardId": own, "vehicle": "X1", "itemId": hsd, "litres": "20"}},
-		"countedCash": "10000",
+		"countedCash": "9500",
 	}
 	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 422 || !strings.Contains(string(b), "own card") {
 		t.Fatalf("own card as a fleet customer's: %d %s", st, b)
@@ -140,6 +153,39 @@ func TestPumpFleetCards(t *testing.T) {
 	if len(v.FleetLines) != 4 || !strings.Contains(strings.Join(v.Check.Problems, " "), "Apna Card Reconcile accounts for ₹1000.00, so ₹1700.00 is still to account for") {
 		t.Fatalf("own card not reconciled: %+v", v)
 	}
+	// The money can match while the litres do not: a 30 L (₹2,700) draw reconciled by 15 L at a manual
+	// ₹180 (₹2,700) is not reconciled, and the shift cannot close on it.
+	body["version"] = v.Version
+	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "reconcile", "source": 1, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "manual", "rate": "180", "litres": "15"}}
+	w.must(200, "PUT", base+"/shifts/"+sh, body)
+	load()
+	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "drew 30.000 L; Apna Card Reconcile accounts for 15.000 L though the money matches, so 15.000 L is still to account for") {
+		t.Fatalf("litres not reconciled though money matches: %v", v.Check.Problems)
+	}
+	for _, l := range v.FleetLines {
+		if l.Kind == "own" && (l.RemainingLitres == nil || *l.RemainingLitres != "15.000" || l.Remaining == nil || *l.Remaining != "0.00") {
+			t.Fatalf("own draw remainders: %+v", l)
+		}
+	}
+	// Stable ids: saving the lines again with their ids keeps them, and a link by the source's id wins
+	// over a stale place in the list.
+	ownID, recID := "", ""
+	for _, l := range v.FleetLines {
+		switch l.Kind {
+		case "own":
+			ownID = l.ID
+		case "reconcile":
+			recID = l.ID
+		}
+	}
+	body["version"] = v.Version
+	body["fleetLines"] = []map[string]any{{"kind": "reconcile", "id": recID, "sourceId": ownID, "source": 0, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "manual", "rate": "180", "litres": "15"},
+		fleet, map[string]any{"kind": "own", "id": ownID, "cardId": own, "itemId": hsd, "litres": "30", "challanNo": "OC-1"}}
+	w.must(200, "PUT", base+"/shifts/"+sh, body)
+	load()
+	if n := w.count(`SELECT count(*) FROM pump_fleet_lines WHERE shift_id = '` + sh + `' AND ((id = '` + ownID + `' AND kind = 'own') OR (id = '` + recID + `' AND source_id = '` + ownID + `'))`); n != 2 {
+		t.Fatalf("fleet line ids or link not kept: %d", n)
+	}
 	body["version"] = v.Version
 	body["fleetLines"] = []map[string]any{fleet, ownLine, {"kind": "loading", "cardId": cust, "amount": "5000", "mode": "cash"}, recCash,
 		{"kind": "reconcile", "source": 1, "category": "customer", "partyId": w.cust, "itemId": hsd, "rateType": "day", "amount": "1700"},
@@ -158,6 +204,13 @@ func TestPumpFleetCards(t *testing.T) {
 	if p := strings.Join(v.Check.Problems, " "); strings.Contains(p, "Apna Card") || strings.Contains(p, "Tenders total") {
 		t.Fatalf("problems after reconcile: %v", v.Check.Problems)
 	}
+	// Net Loading: ₹1,800 gross less 0.10% TDS (₹1.80) is ₹1,798.20 expected, all confirmed; confirmed
+	// is not settled, and nothing is pending.
+	for _, l := range v.FleetLines {
+		if l.Kind == "fleet" && (l.TDS == nil || *l.TDS != "1.80" || *l.ExpectedCredit != "1798.20" || *l.PendingCredit != "0.00" || *l.NetLoadingStatus != "confirmed") {
+			t.Fatalf("net loading figures: %+v", l)
+		}
+	}
 	var rc struct {
 		NozzleSale, CashLoading, DuesReceipt, CollectionTotal, PaymentMade, GrandTotal string
 		Overview                                                                       []struct {
@@ -170,14 +223,21 @@ func TestPumpFleetCards(t *testing.T) {
 		rc.Overview[2].Title != "Fleet Sale Customer" || rc.Overview[2].Total != "1800.00" || rc.Overview[4].Total != "2700.00" || rc.Overview[9].Total != "1798.20" {
 		t.Fatalf("shift reconciliation: %v %+v", err, rc)
 	}
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "10000", "counted": "10000"})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9500", "counted": "9500"})
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_fleet_lines l ON l.payment_id = p.id WHERE p.account_id = '` + clearing + `' AND p.amount = 1800`); n != 1 {
 		t.Fatal("the fleet customer's fuel did not post into fleet card clearing")
 	}
 	jl := func(acc string, dr, cr string) int {
 		return w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.source = 'pump.shift' AND j.source_id = '` + sh + `'
 			AND l.account_id = '` + acc + `' AND l.debit = ` + dr + ` AND l.credit = ` + cr)
+	}
+	// The office cash MOP's ₹500 is received into its own account, not the drawer's cash account.
+	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id WHERE t.shift_id = '` + sh + `' AND p.account_id = '` + officeAcc + `' AND p.amount = 500`); n != 1 {
+		t.Fatal("office cash tender not received into its own account")
+	}
+	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_tenders t ON t.payment_id = p.id WHERE t.shift_id = '` + sh + `' AND p.account_id = '` + cashAcc + `' AND p.amount = 4000`); n != 1 {
+		t.Fatal("drawer cash tender not received into the cash account")
 	}
 	if jl(clearing, "2700", "0") != 1 || jl(ownAcc, "0", "2700") != 1 || jl(cashAcc, "5000", "0") != 1 || jl(clearing, "0", "5000") != 1 {
 		t.Fatal("own card draw and Cash Loading journal lines")

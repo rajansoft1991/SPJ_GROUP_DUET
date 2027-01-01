@@ -130,7 +130,7 @@ func (h *Handler) listOrders(w http.ResponseWriter, r *http.Request) {
 			       (SELECT count(*) FROM pump_delivery_attempts a WHERE a.order_id = o.id)::int, d.invoices
 			  FROM pump_orders o JOIN customers c ON c.id = o.customer_id JOIN items i ON i.id = o.item_id
 			  CROSS JOIN LATERAL (
-			    SELECT COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'closed'), 0) AS closed, COALESCE(sum(s.litres) FILTER (WHERE sh.status IN ('open', 'correction')), 0) AS open,
+			    SELECT COALESCE(sum(s.litres) FILTER (WHERE sh.status IN ('closed', 'correction')), 0) AS closed, COALESCE(sum(s.litres) FILTER (WHERE sh.status = 'open'), 0) AS open,
 			           COALESCE(array_agg(si.invoice_no ORDER BY si.invoice_no) FILTER (WHERE si.invoice_no IS NOT NULL AND sh.status <> 'reversed'), '{}') AS invoices
 			      FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id LEFT JOIN sales_invoices si ON si.id = s.invoice_id
 			     WHERE s.order_id = o.id) d
@@ -490,7 +490,7 @@ func lockOrder(q *req, tx pgx.Tx, id uuid.UUID) (orderState, error) {
 	err := tx.QueryRow(q.ctx, `
 		SELECT o.branch_id, o.status, (o.litres * 1000)::bigint, (o.cancelled_litres * 1000)::bigint,
 		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status <> 'reversed'), 0),
-		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status IN ('open', 'correction')), 0)
+		       COALESCE((SELECT (sum(s.litres) * 1000)::bigint FROM pump_credit_slips s JOIN pump_shifts sh ON sh.id = s.shift_id WHERE s.order_id = o.id AND sh.status = 'open'), 0)
 		  FROM pump_orders o WHERE o.id = $1 FOR UPDATE`, id).Scan(&o.branch, &o.status, &o.litres, &o.given, &o.onSlips, &o.onOpen)
 	return o, err
 }

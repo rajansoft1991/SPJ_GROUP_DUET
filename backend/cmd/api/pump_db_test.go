@@ -231,7 +231,7 @@ func TestFixedPumpShift(t *testing.T) {
 		!strings.Contains(p, "Nozzle N3: name the salesman") {
 		t.Fatalf("problems: %v", v.Check.Problems)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 || !strings.Contains(string(b), "not resolved") {
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/close", closeBody(t, w, base, shift)); st != 409 || !strings.Contains(string(b), "not resolved") {
 		t.Fatalf("unresolved close: %d %s", st, b)
 	}
 	body["readings"].([]map[string]any)[2]["operator"] = "Synthetic salesman A"
@@ -301,14 +301,14 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("should reconcile: %v", v.Check.Problems)
 	}
 	// The UPI tender needs the bank account it is received in: nothing posts until it is set.
-	if st, b := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 || !strings.Contains(string(b), "bank account for UPI and card") {
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/close", closeBody(t, w, base, shift)); st != 409 || !strings.Contains(string(b), "bank account for UPI and card") {
 		t.Fatalf("no bank account: %d %s", st, b)
 	}
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices WHERE customer_id = '%s'`, cash)); n != 0 {
 		t.Fatalf("refused close left %d invoices", n)
 	}
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc, "bankAccountId": bankAcc})
-	if err := json.Unmarshal(w.must(200, "POST", base+"/shifts/"+shift+"/close", nil), &v); err != nil {
+	if err := json.Unmarshal(w.must(200, "POST", base+"/shifts/"+shift+"/close", closeBody(t, w, base, shift)), &v); err != nil {
 		t.Fatal(err)
 	}
 	// Each summary sale is now an approved sales invoice to the cash party, posted to stock and books.
@@ -368,7 +368,7 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatalf("cash paid out entry: %d lines, %d entries", n, cashOut())
 	}
 	// A retry makes no second voucher.
-	if st, _ := w.call("POST", base+"/shifts/"+shift+"/close", nil); st != 409 {
+	if st, _ := w.call("POST", base+"/shifts/"+shift+"/close", closeBody(t, w, base, shift)); st != 409 {
 		t.Fatalf("closed again: %d", st)
 	}
 	// The day lists each voucher the close posted once, with the shift and what posted it, so a
@@ -678,7 +678,7 @@ func TestFixedPumpShift(t *testing.T) {
 	if p := strings.Join(v.Check.Problems, " "); len(v.Check.Problems) != 1 || !strings.Contains(p, "1 tank dip(s)") {
 		t.Fatalf("dip should hold the close: %v", v.Check.Problems)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+shift2+"/close", nil); st != 409 || !strings.Contains(string(b), "tank dip") {
+	if st, b := w.call("POST", base+"/shifts/"+shift2+"/close", closeBody(t, w, base, shift2)); st != 409 || !strings.Contains(string(b), "tank dip") {
 		t.Fatalf("close over a pending dip: %d %s", st, b)
 	}
 	// A second person approves the dip: the 10 L shortage posts once as a stock adjustment.
@@ -706,11 +706,11 @@ func TestFixedPumpShift(t *testing.T) {
 	if h := onHand(hsd); h != "19000" {
 		t.Fatalf("stock after dip: %s", h)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+shift2+"/close", nil); st != 409 || !strings.Contains(string(b), "fleet card clearing account") {
+	if st, b := w.call("POST", base+"/shifts/"+shift2+"/close", closeBody(t, w, base, shift2)); st != 409 || !strings.Contains(string(b), "fleet card clearing account") {
 		t.Fatalf("fleet tender without its account: %d %s", st, b)
 	}
 	w.must(204, "PUT", base+"/branches/"+br, map[string]any{"customerId": cash, "cashAccountId": cashAcc, "bankAccountId": bankAcc, "fleetAccountId": bankAcc})
-	w.must(200, "POST", base+"/shifts/"+shift2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+shift2+"/close", closeBody(t, w, base, shift2))
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM payments WHERE party_id = '%s' AND account_id = '%s' AND amount = 1000 AND mode = 'card' AND instrument_no = 'FC-77'`, cash, bankAcc)); n != 1 {
 		t.Fatalf("fleet card receipt: %d", n)
 	}
@@ -1473,11 +1473,11 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip, nil), &v); err != nil || len(v.Check.Problems) != 1 || !strings.Contains(v.Check.Problems[0], "Billing is turned off at Fuel on call") {
 		t.Fatalf("billing hold in the close check: %v %+v", err, v.Check.Problems)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+trip+"/close", nil); st != 409 || !strings.Contains(string(b), "Billing is turned off") {
+	if st, b := w.call("POST", base+"/shifts/"+trip+"/close", closeBody(t, w, base, trip)); st != 409 || !strings.Contains(string(b), "Billing is turned off") {
 		t.Fatalf("close while billing is held: %d %s", st, b)
 	}
 	w.run(`UPDATE branches SET billing_enabled = true WHERE id = $1`, focd)
-	w.must(200, "POST", base+"/shifts/"+trip+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+trip+"/close", closeBody(t, w, base, trip))
 	if n := w.count(fmt.Sprintf(`SELECT count(*) FROM sales_invoices i JOIN pump_credit_slips s ON s.invoice_id = i.id
 		WHERE i.branch_id = '%s' AND i.customer_id = '%s' AND i.status = 'posted' AND i.total = 27354 AND i.notes = 'Vehicle DG SET 1; delivered at Synthetic brick kiln, Hariharganj road'`, fb, w.cust)); n != 1 {
 		t.Fatalf("delivery invoice: %d", n)
@@ -1597,7 +1597,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip2, nil), &v); err != nil || len(v.Check.Problems) != 0 {
 		t.Fatalf("trip across a meter change: %v %+v", err, v.Check.Problems)
 	}
-	w.must(200, "POST", base+"/shifts/"+trip2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+trip2+"/close", closeBody(t, w, base, trip2))
 	if b := onHand(focd); b != "1550" {
 		t.Fatalf("delivery stock after the second trip: %s", b)
 	}
@@ -1613,7 +1613,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 	failed := w.field(w.must(201, "POST", base+"/orders/"+o3+"/attempts", map[string]any{"shiftId": returnTrip, "outcome": "failed", "reason": "Second try, gate locked"}), "id")
 	w.must(200, "PUT", base+"/shifts/"+returnTrip, map[string]any{"version": v.Version, "readings": []map[string]any{{"nozzleId": meter, "closing": "100", "operator": "Synthetic driver"}},
 		"countedCash": "0", "trip": map[string]any{"driver": "Synthetic driver", "kmStart": "12080", "kmEnd": "12110"}})
-	w.must(200, "POST", base+"/shifts/"+returnTrip+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+returnTrip+"/close", closeBody(t, w, base, returnTrip))
 	type tripView struct {
 		Slips, Invoices, FailedAttempts int
 		Tanks                           []struct {

@@ -145,6 +145,49 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement:' || $1::text || ':' || $2::text, 0))`, from.String(), branch.String()); err != nil {
 			return err
 		}
+		// and never while a shift whose money it would take is being taken back (settlementDependency).
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('pump.settlement.mode:' || $1::text || ':' || $2::text, 0))`, branch.String(), in.Mode); err != nil {
+			return err
+		}
+		// A shift in recovery up to that day had its tenders' postings cancelled by an earlier version's
+		// reopen: what it holds of this mode is neither counted nor taken until it is recovered (FPR-03).
+		var recovery int
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT s.shift_no FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE d.branch_id = $1 AND s.status = 'recovery' AND d.day <= $3 AND (EXISTS (SELECT 1 FROM pump_tenders t WHERE t.shift_id = s.id AND t.mode = $2)
+			   OR $2 = 'fleet' AND EXISTS (SELECT 1 FROM pump_fleet_lines l WHERE l.shift_id = s.id AND l.kind IN ('fleet', 'own', 'loading')))
+			ORDER BY s.opened_at LIMIT 1), 0)`, branch, in.Mode, day).Scan(&recovery); err != nil {
+			return err
+		}
+		if recovery != 0 {
+			return recoveryRequired(recovery)
+		}
+		// and a shift in correction whose retained postings no longer stand as recorded (FPR-04).
+		rows, err := tx.Query(q.ctx, `SELECT s.id, s.shift_no, s.correction_round FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE d.branch_id = $1 AND s.status = 'correction' AND d.day <= $3 AND (EXISTS (SELECT 1 FROM pump_tenders t WHERE t.shift_id = s.id AND t.mode = $2)
+			   OR $2 = 'fleet' AND EXISTS (SELECT 1 FROM pump_fleet_lines l WHERE l.shift_id = s.id AND l.kind IN ('fleet', 'own', 'loading')))
+			ORDER BY s.opened_at`, branch, in.Mode, day)
+		if err != nil {
+			return err
+		}
+		type corr struct {
+			id        uuid.UUID
+			no, round int
+		}
+		cs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (corr, error) {
+			var c corr
+			err := r.Scan(&c.id, &c.no, &c.round)
+			return c, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, c := range cs {
+			if reasons, err := postingEvidence(q, tx, c.id, c.round); err != nil {
+				return err
+			} else if len(reasons) > 0 {
+				return inconsistentRecovery(c.no, reasons)
+			}
+		}
 		var dup bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND lower(reference) = lower($3) AND reversed_at IS NULL)`,
 			branch, in.Mode, ref).Scan(&dup); err != nil {
@@ -178,8 +221,7 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		// because a bank account shared by modes, or by other money, holds more than these tenders.
 		var tendered, settled int64
 		if err := tx.QueryRow(q.ctx, `SELECT
-			(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = $2 AND d.day <= $3), 0) * 100)::bigint,
+			(`+modeTenderedSQL("$1", "$2", "d.day <= $3")+` * 100)::bigint,
 			(COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = $2 AND x.reversed_at IS NULL), 0) * 100)::bigint`,
 			branch, in.Mode, day).Scan(&tendered, &settled); err != nil {
 			return err
@@ -307,6 +349,10 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Rows    []row     `json:"rows"`
 		Pending []pending `json:"pending"`
+		// Shifts needing recovery at the branch: their money is in no tendered or outstanding figure
+		// and no settlement takes it until they are recovered (FPR-12).
+		Recovery     []recoveryRow `json:"recovery"`
+		RecoveryNote string        `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Pending: []pending{}}
 	q := begin(r)
 	err = h.tx(q, ResDay, authz.View, func(tx pgx.Tx) error {
@@ -325,6 +371,11 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		rec, err := recoveryShifts(q, tx, branch, time.Time{}, time.Time{})
+		if err != nil {
+			return err
+		}
+		out.Recovery, out.RecoveryNote = rec, recoveryNote(rec)
 		// Each mode's clearing account: what its tenders brought in, what settlements took out, and
 		// what the account still holds at the branch. A mode that shares the bank account shows the
 		// bank's balance, which other money moves too.
@@ -334,16 +385,14 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 			  UNION ALL SELECT 'card', COALESCE(card_account_id, bank_account_id) FROM pump_branches WHERE branch_id = $1
 			  UNION ALL SELECT 'fleet', fleet_account_id FROM pump_branches WHERE branch_id = $1)
 			SELECT m.mode, a.code || ' ' || a.name,
-			       COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)::text,
+			       `+modeTenderedSQL("$1", "m.mode", "s.id <> ALL ($2::uuid[])")+`::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0)::text,
-			       (COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			                  WHERE d.branch_id = $1 AND s.status = 'closed' AND t.mode = m.mode), 0)
+			       (`+modeTenderedSQL("$1", "m.mode", "s.id <> ALL ($2::uuid[])")+`
 			        - COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0))::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NOT NULL), 0)::text,
 			       COALESCE((SELECT sum(l.debit - l.credit) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
 			                  WHERE l.account_id = a.id AND l.branch_id = $1 AND j.status = 'posted'), 0)::text
-			  FROM m JOIN accounts a ON a.id = m.account_id ORDER BY m.mode`, branch)
+			  FROM m JOIN accounts a ON a.id = m.account_id ORDER BY m.mode`, branch, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}
@@ -358,6 +407,17 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// modeTenderedSQL is the money a mode's closed shifts left in its clearing account at a branch, in
+// rupees: the mode's tenders and, for fleet cards, the fleet customers' fuel and the own-card draws
+// the oil company credits, less the Cash Loading it debits. dayCond limits the shifts' days (d.day).
+func modeTenderedSQL(branch, mode, dayCond string) string {
+	return `(COALESCE((SELECT sum(t.amount) FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
+		WHERE d.branch_id = ` + branch + ` AND s.status IN ('closed', 'correction') AND t.mode = ` + mode + ` AND ` + dayCond + `), 0)
+	+ CASE WHEN ` + mode + ` = 'fleet' THEN COALESCE((SELECT sum(CASE WHEN l.kind = 'loading' THEN -l.amount ELSE l.amount END) FROM pump_fleet_lines l
+		JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id
+		WHERE d.branch_id = ` + branch + ` AND s.status IN ('closed', 'correction') AND l.kind IN ('fleet', 'own', 'loading') AND ` + dayCond + `), 0) ELSE 0 END)`
 }
 
 func nullUUID(id uuid.UUID) *uuid.UUID {
