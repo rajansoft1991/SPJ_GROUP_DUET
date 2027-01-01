@@ -260,6 +260,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 type shiftView struct {
 	ID          uuid.UUID      `json:"id"`
 	DayID       uuid.UUID      `json:"dayId"`
+	DayStatus   string         `json:"dayStatus"` // open, correction or closed: what handover actions the day allows
 	BranchID    uuid.UUID      `json:"branchId"`
 	No          int            `json:"no"`
 	Status      string         `json:"status"`
@@ -509,6 +510,9 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	var cause *string
 	var since *time.Time
 	if err := tx.QueryRow(q.ctx, sel, id).Scan(&v.ID, &v.DayID, &v.BranchID, &v.No, &v.Status, &v.OpeningCash, &v.CountedCash, &v.OpenedAt, &v.ClosedAt, &v.Version, &v.CashCount, &v.Round, &cause, &since); err != nil {
+		return v, Shift{}, err
+	}
+	if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1`, v.DayID).Scan(&v.DayStatus); err != nil {
 		return v, Shift{}, err
 	}
 	if v.Status == "recovery" && cause != nil && since != nil {

@@ -98,8 +98,8 @@ func TestPumpPostingEvidence(t *testing.T) {
 	var inv, upi, cashR, jnl string
 	if err := w.pool.QueryRow(ctx, `SELECT (SELECT invoice_id::text FROM pump_resolutions WHERE shift_id = $1 AND invoice_id IS NOT NULL),
 		(SELECT payment_id::text FROM pump_tenders WHERE shift_id = $1 AND mode = 'upi'), (SELECT payment_id::text FROM pump_tenders WHERE shift_id = $1 AND mode = 'cash'),
-		(SELECT id::text FROM journal_entries WHERE source = 'pump.shift' AND source_id IS NOT NULL AND company_id = $2 AND reversal_of IS NULL
-		   AND id IN (SELECT entry_id FROM journal_lines WHERE account_id = $3) LIMIT 1)`, sh, w.co, officeExp).Scan(&inv, &upi, &cashR, &jnl); err != nil {
+		(SELECT id::text FROM journal_entries WHERE source = 'pump.shift' AND source_id IS NOT NULL AND company_id = $2 AND reversal_of IS NULL AND branch_id = $4
+		   AND id IN (SELECT entry_id FROM journal_lines WHERE account_id = $3) LIMIT 1)`, sh, w.co, officeExp, w.br).Scan(&inv, &upi, &cashR, &jnl); err != nil {
 		t.Fatal(err)
 	}
 	if inv == "" || upi == "" || cashR == "" || jnl == "" {

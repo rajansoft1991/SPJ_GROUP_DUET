@@ -13,6 +13,7 @@ import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
 import { PageHeader } from "@/components/shell/page-header";
 import { useCompany } from "@/components/shell/context";
+import { useMe } from "@/lib/session";
 import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
 import { can } from "@/lib/permissions";
@@ -45,7 +46,7 @@ type Setup = {
 };
 type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
   counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null;
-  responsible?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
+  responsible?: string | null; responsibleEmployeeId?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
 type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[];
   state?: string; correctionRound?: number };
 type Shift = {
@@ -76,7 +77,8 @@ type Shift = {
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
   correctionRound?: number; state?: string; metersLocked?: boolean;
   // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
-  recovery?: { cause: "legacy_reversed" | "unproven"; since: string; message: string };
+  recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string };
+  dayStatus?: string;
   corrections?: { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null }[];
   declared?: { field: string; label: string; amount: string; calculated: string; difference: string; reason: string; setBy: string; setAt: string }[];
   check: { products: { itemId: string; meter: string; testing: string; sold: string; billed: string; left: string; resolved: string; open: string; tanks: string }[];
@@ -812,51 +814,86 @@ function Settlements({ branch }: { branch: string }) {
 
 // Cash handed over and taken: each salesman's cash to the shift manager while the shift is open,
 // counted on the spot; then the closed shift's cash to the day manager, who accepts it with a count.
+// Only the actions the stage, the user, the shift and the day allow are offered (handover.go checks
+// them again at the time of the write).
+export const toPaise = (v: string | null | undefined): number | null => {
+  const m = /^\s*(-)?(\d+)(?:\.(\d{1,2}))?\s*$/.exec(v ?? "");
+  if (!m) return null;
+  const n = Number(m[2]) * 100 + Number((m[3] ?? "").padEnd(2, "0"));
+  return m[1] ? -n : n;
+};
+
 function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }) {
   const { call, refresh } = usePumpCall();
+  const { perms } = useCompany();
+  const me = useMe();
+  // A posted shift: closed, or in correction with its postings standing (no recovery reason).
+  const posted = (shift.status === "closed" || shift.status === "correction") && !shift.recovery;
+  const dayOpen = shift.dayStatus === undefined || shift.dayStatus === "open" || shift.dayStatus === "correction";
   const setup = usePump<Setup>(`setup?branch=${shift.branchId}`, shift.status === "closed");
-  // A salesman's cash is handed over while the shift is Open or in Correction (handover.go); the
-  // day manager accepts it only once the shift is closed.
-  const open = shift.status === "open" || shift.status === "correction";
+  // A salesman's cash is handed over while the shift is Open or in Correction (handover.go).
+  const takes = (shift.status === "open" || (shift.status === "correction" && !shift.recovery)) && can(perms, "pump.shift", "EDIT");
   const [f, setF] = useState({ salesman: "", amount: "", counted: "", note: "", toUserId: "" });
+  const [acc, setAcc] = useState<{ counted: string; note: string; employeeId: string; responsible: string } | null>(null);
   const run = useMutation({
     mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
-    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); refresh(); },
+    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); setAcc(null); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const fe = fieldErrors(run.error);
   const rows = shift.handovers ?? [];
   const toDay = rows.find((h) => h.stage === "day");
+  const myId = me.data?.user?.id;
+  const approver = can(perms, "pump.day", "APPROVE");
+  const handsOver = shift.status === "closed" && dayOpen && !toDay?.acceptedAt && can(perms, "pump.shift", "EDIT");
+  const accepts = posted && dayOpen && approver && !!toDay && !toDay.acceptedAt && !!myId && toDay.toUserId === myId;
+  const employees = usePump<CashOptions>(`shifts/${shift.id}/cash-options`, accepts);
+  const accDiffers = acc !== null && toDay !== undefined && toPaise(acc.counted) !== null && toPaise(acc.counted) !== toPaise(toDay.amount);
   return (
     <Card className="p-3">
       <h2 className="mb-1 font-medium">Cash handover</h2>
       <div className="space-y-1 text-sm">
-        {rows.map((h) => (
-          <div key={h.id} data-handover={h.stage}>
-            {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
-            {h.counted !== null ? ` · counted ₹${h.counted}${h.difference && h.difference !== "0.00" ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
-            {h.note ? ` · ${h.note}` : ""}
-            {h.responsible ? ` · answers for it: ${h.responsible}` : ""}
-            {h.resolution ? ` · resolved: ${resolutionNames[h.resolution] ?? h.resolution}${h.resolvedBy ? ` by ${h.resolvedBy}` : ""}${h.entryNo ? ` (${h.entryNo})` : ""}` : ""}
-            {h.stage === "day" && h.acceptedAt && h.difference && h.difference !== "0.00" && !h.resolution && (
-              <Button size="sm" variant="ghost" className="ml-2" data-resolve={h.id} onClick={() => {
-                const short = h.difference!.startsWith("-");
-                const kind = short ? window.prompt("Settle the shortage: type recover (from the employee) or write_off", "recover") : "excess_income";
-                if (!kind) return;
-                const accounts = kind === "write_off" ? setup.data?.expenseAccounts ?? [] : kind === "excess_income" ? setup.data?.incomeAccounts ?? [] : [];
-                let accountId = "";
-                if (accounts.length) {
-                  const pick = window.prompt(`Account: ${accounts.map((a, i) => `${i + 1}. ${a.name}`).join("  ")}`, "1");
-                  accountId = accounts[Number(pick) - 1]?.id ?? "";
-                }
-                const note = window.prompt("What was decided") ?? "";
-                run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
-              }}>Resolve difference</Button>
-            )}
-          </div>
-        ))}
+        {rows.map((h) => {
+          const diff = toPaise(h.difference) ?? 0;
+          const resolves = h.stage === "day" && !!h.acceptedAt && diff !== 0 && !h.resolution && posted && dayOpen && approver && !!myId && h.toUserId !== myId;
+          return (
+            <div key={h.id} data-handover={h.stage}>
+              {h.stage === "salesman" ? "Salesman" : "To the day manager"}: {h.from} → {h.to}, ₹{h.amount} at {new Date(h.handedAt).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false })}
+              {h.counted !== null ? ` · counted ₹${h.counted}${diff !== 0 ? ` (difference ₹${h.difference})` : ""}` : " · waits for acceptance"}
+              {h.note ? ` · ${h.note}` : ""}
+              {h.responsible ? ` · answers for it: ${h.responsible}` : ""}
+              {h.resolution ? ` · resolved: ${resolutionNames[h.resolution] ?? h.resolution}${h.resolvedBy ? ` by ${h.resolvedBy}` : ""}${h.entryNo ? ` (${h.entryNo})` : ""}` : ""}
+              {h.stage === "day" && !!h.acceptedAt && diff < 0 && !h.resolution && !h.responsibleEmployeeId && (
+                <div className="text-muted-foreground" data-no-recovery="">No employee was chosen when this cash was accepted, so the shortage cannot be recovered through payroll until another manager names the employee (Name employee).</div>
+              )}
+              {resolves && !!h.acceptedAt && diff < 0 && !h.responsibleEmployeeId && (
+                <Button size="sm" variant="ghost" className="ml-2" data-name-employee={h.id} onClick={() => {
+                  const list = employees.data?.employees ?? [];
+                  const pick = window.prompt(`Employee who answers for the shortage: ${list.map((e, i) => `${i + 1}. ${e.name}`).join("  ")}`);
+                  const employeeId = list[Number(pick) - 1]?.id; if (!employeeId) return;
+                  const note = window.prompt("Why this employee") ?? "";
+                  run.mutate({ path: `cash-handovers/${h.id}/responsible`, body: { employeeId, note } });
+                }}>Name employee</Button>
+              )}
+              {resolves && (
+                <Button size="sm" variant="ghost" className="ml-2" data-resolve={h.id} onClick={() => {
+                  const kind = diff < 0 ? window.prompt("Settle the shortage: type recover (from the employee) or write_off", h.responsibleEmployeeId ? "recover" : "write_off") : "excess_income";
+                  if (!kind) return;
+                  const accounts = kind === "write_off" ? setup.data?.expenseAccounts ?? [] : kind === "excess_income" ? setup.data?.incomeAccounts ?? [] : [];
+                  let accountId = "";
+                  if (accounts.length) {
+                    const pick = window.prompt(`Account: ${accounts.map((a, i) => `${i + 1}. ${a.name}`).join("  ")}`, "1");
+                    accountId = accounts[Number(pick) - 1]?.id ?? "";
+                  }
+                  const note = window.prompt("What was decided") ?? "";
+                  run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
+                }}>Resolve difference</Button>
+              )}
+            </div>
+          );
+        })}
       </div>
-      {open && (
+      {takes && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <Field label="Salesman" htmlFor="ho-sm" error={fe.salesman}>
             <Select id="ho-sm" value={f.salesman} onChange={(e) => setF({ ...f, salesman: e.target.value })}><option value="">Choose</option>{salesmen.map((n) => <option key={n} value={n}>{n}</option>)}</Select>
@@ -868,7 +905,7 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
             onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers`, body: { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note } })}>Take cash</Button>
         </div>
       )}
-      {!open && !toDay?.acceptedAt && (
+      {handsOver && (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <Field label="Hand to day manager" htmlFor="ho-to" error={fe.toUserId}>
             <Select id="ho-to" value={f.toUserId} onChange={(e) => setF({ ...f, toUserId: e.target.value })}><option value="">Choose</option>{(setup.data?.dayManagers ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select>
@@ -876,27 +913,44 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
           <Field label="Amount (₹)" htmlFor="ho-damt" error={fe.amount}><Input id="ho-damt" inputMode="decimal" value={f.amount} placeholder={shift.countedCash ?? ""} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
           <Button size="sm" loading={run.isPending} disabled={!f.toUserId}
             onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers/day`, body: { toUserId: f.toUserId, amount: f.amount || (shift.countedCash ?? "0") } })}>Hand over</Button>
-          {toDay && (
-            <Button size="sm" variant="ghost" onClick={() => {
-              const counted = window.prompt("The amount you counted"); if (!counted) return;
-              const differs = counted !== toDay.amount;
-              const note = differs ? window.prompt("Why your count differs") ?? "" : "";
-              const responsible = differs ? window.prompt("Who answers for the difference (name)") ?? "" : "";
-              run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: { counted, note, responsible } });
-            }}>Accept as day manager</Button>
-          )}
         </div>
       )}
+      {accepts && toDay && (acc === null ? (
+        <Button size="sm" variant="ghost" className="mt-2" onClick={() => setAcc({ counted: "", note: "", employeeId: "", responsible: "" })}>Accept as day manager</Button>
+      ) : (
+        <div className="mt-2 flex flex-wrap items-end gap-2" data-accept-form="">
+          <Field label="You counted (₹)" htmlFor="ho-acnt" error={fe.counted}><Input id="ho-acnt" inputMode="decimal" value={acc.counted} onChange={(e) => setAcc({ ...acc, counted: e.target.value })} /></Field>
+          {accDiffers && <>
+            <Field label="Why your count differs" htmlFor="ho-anote" error={fe.note}><Input id="ho-anote" value={acc.note} onChange={(e) => setAcc({ ...acc, note: e.target.value })} /></Field>
+            <Field label="Employee who answers for it" htmlFor="ho-aemp" error={fe.employeeId ?? fe.responsible}>
+              <Select id="ho-aemp" value={acc.employeeId} onChange={(e) => setAcc({ ...acc, employeeId: e.target.value })}>
+                <option value="">Not an employee (name below)</option>{(employees.data?.employees ?? []).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </Select>
+            </Field>
+            {!acc.employeeId && <Field label="Or the person's name (no payroll recovery)" htmlFor="ho-aresp"><Input id="ho-aresp" value={acc.responsible} onChange={(e) => setAcc({ ...acc, responsible: e.target.value })} /></Field>}
+          </>}
+          <Button size="sm" loading={run.isPending} disabled={toPaise(acc.counted) === null}
+            onClick={() => run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: accDiffers
+              ? { counted: acc.counted, note: acc.note, employeeId: acc.employeeId, responsible: acc.employeeId ? "" : acc.responsible }
+              : { counted: acc.counted, note: "", employeeId: "", responsible: "" } })}>Accept</Button>
+          <Button size="sm" variant="ghost" onClick={() => setAcc(null)}>Cancel</Button>
+        </div>
+      ))}
     </Card>
   );
 }
 
-type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; litres: string; tendered: string; cash: string; countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
-  handovers: Handover[]; totals: { litres: string; tendered: string; cash: string; counted: string; accepted: string } };
+type DayTotals = { litres: string; tendered: string; cash: string; counted: string; accepted: string };
+type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; state?: string; counts?: "posted" | "open" | "none"; litres: string; tendered: string; cash: string;
+  countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
+  handovers: Handover[]; totals: DayTotals; openTotals?: DayTotals };
 
-// The day manager's view of a day: every shift's sale, tenders and cash, and the day's totals.
+// The day manager's view of a day: every shift's sale, tenders and cash with its state, then the
+// posted shifts' totals (closed shifts and corrections whose postings stand, each once) and the open
+// shifts' apart. A reversed shift or one needing recovery is listed but counts in neither.
 function DaySummaryCard({ dayId }: { dayId: string }) {
   const q = usePump<DaySummary>(`days/${dayId}/summary`, true);
+  const note = { posted: "", open: " · open, not posted", none: " · not in the totals" } as const;
   return (
     <Loaded query={q}>
       {(d) => (
@@ -904,10 +958,13 @@ function DaySummaryCard({ dayId }: { dayId: string }) {
           <THead><tr><TH>Shift</TH><TH>Litres</TH><TH>Tendered</TH><TH>Cash tenders</TH><TH>Counted</TH><TH>To day manager</TH><TH>Accepted</TH></tr></THead>
           <tbody>
             {d.shifts.map((s) => (
-              <TR key={s.id} data-summary-shift={s.no}><TD>Shift {s.no} ({s.status})</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
+              <TR key={s.id} data-summary-shift={s.no} data-counts={s.counts ?? ""}><TD>Shift {s.no} ({s.state ?? s.status}){s.counts ? note[s.counts] : ""}</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
                 <TD>{s.handedToDay ? `₹${s.handedToDay}` : ""}</TD><TD>{s.acceptedCash ? `₹${s.acceptedCash}` : ""}</TD></TR>
             ))}
-            <TR className="font-medium"><TD>Day</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
+            <TR className="font-medium" data-summary-total="posted"><TD>Posted total</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
+            {d.openTotals && d.shifts.some((s) => s.counts === "open") && (
+              <TR data-summary-total="open"><TD>Open shifts (not posted)</TD><TD>{d.openTotals.litres}</TD><TD>₹{d.openTotals.tendered}</TD><TD>₹{d.openTotals.cash}</TD><TD>₹{d.openTotals.counted}</TD><TD /><TD>₹{d.openTotals.accepted}</TD></TR>
+            )}
           </tbody>
         </Table>
       )}

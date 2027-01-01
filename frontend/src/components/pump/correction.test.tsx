@@ -43,6 +43,13 @@ const base = {
   declared: [{ field: "nozzle_sale", label: "Nozzle Sale", amount: "9100.00", calculated: "9000.00", difference: "100.00", reason: "Paper sheet", setBy: "Synthetic admin", setAt: "2026-12-31T04:30:00Z" }],
 };
 
+// A pending handover to this user (u1), and an accepted ₹100 shortage counted by another manager.
+const handovers = [
+  { id: "h1", shiftId: "s1", shiftNo: 1, stage: "day", from: "Shift manager", to: "You", toUserId: "u1", amount: "8800", handedAt: "2027-01-01T04:00:00Z", counted: null, acceptedAt: null, difference: null, note: null },
+  { id: "h2", shiftId: "s1", shiftNo: 1, stage: "day", from: "Shift manager", to: "Other manager", toUserId: "u2", amount: "3500", handedAt: "2027-01-01T04:00:00Z", counted: "3400", acceptedAt: "2027-01-01T05:00:00Z",
+    difference: "-100.00", note: "Short", responsible: "Synthetic salesman", responsibleEmployeeId: null },
+];
+
 let server: ReturnType<typeof installServer>;
 beforeEach(() => {
   server = installServer();
@@ -96,7 +103,8 @@ describe("Correction Mode", () => {
   });
 
   it("shows a shift reopened under an earlier version as recovery required, with no reclose or reopen", async () => {
-    server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "recovery", state: "Recovery required", correctionRound: 1,
+    server.on("GET", /\/me$/, me([world().sdfa]));
+    server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "recovery", state: "Recovery required", correctionRound: 1, dayStatus: "open", handovers,
       recovery: { cause: "legacy_reversed", since: "2027-01-01T04:00:00Z", message: "It was reopened under an earlier version, which cancelled its posted invoices and receipts." } });
     server.replace("GET", /\/pump\/shifts\/s1\/reconciliation$/, { nozzleSale: "9000.00", cashLoading: "0.00", duesReceipt: "0.00", collectionTotal: "9000.00", paymentMade: "0.00", grandTotal: "9000.00",
       overview: [], problems: [], canClose: false, state: "Recovery required", correctionRound: 1 });
@@ -108,6 +116,27 @@ describe("Correction Mode", () => {
     expect(screen.queryByRole("button", { name: "Close shift" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reopen for correction" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    // No cash handover action on a shift needing recovery.
+    for (const name of ["Hand over", "Accept as day manager", "Resolve difference", "Name employee", "Take cash"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("offers the day manager Accept and another manager Resolve only, on a closed shift of an open day", async () => {
+    server.on("GET", /\/me$/, me([world().sdfa]));
+    server.on("GET", /\/pump\/shifts\/s1$/, { ...base, status: "closed", state: "Closed", dayStatus: "open", handovers });
+    show({ "pump.shift": ["VIEW", "EDIT", "APPROVE"], "pump.day": ["VIEW", "APPROVE"] });
+    // The pending handover is to this user (u1): Accept. The accepted shortage was counted by u2 and
+    // has no employee: this user may name the employee and resolve it.
+    expect(await screen.findByRole("button", { name: "Accept as day manager" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Resolve difference" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Name employee" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Take cash" })).toBeNull();
+    // The acceptance form: a count equal in paise (8800.00 against 8800) asks for no reason or employee.
+    await userEvent.click(screen.getByRole("button", { name: "Accept as day manager" }));
+    await userEvent.type(screen.getByLabelText("You counted (₹)", { selector: "#ho-acnt" }), "8800.00");
+    expect(screen.queryByLabelText("Employee who answers for it")).toBeNull();
+    await userEvent.clear(screen.getByLabelText("You counted (₹)", { selector: "#ho-acnt" }));
+    await userEvent.type(screen.getByLabelText("You counted (₹)", { selector: "#ho-acnt" }), "8700");
+    expect(screen.getByLabelText("Employee who answers for it")).toBeTruthy();
   });
 
   it("keeps a credit slip's Particular off until its category is chosen", async () => {

@@ -117,6 +117,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/shifts/{shiftID}/cash-handovers/day", h.dayHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/accept", h.acceptHandover)
 		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/resolve", h.resolveDifference)
+		r.With(authz.Require(ResDay, authz.Approve)).Post("/cash-handovers/{handoverID}/responsible", h.nameResponsible)
 		r.With(authz.Require(ResShift, authz.View)).Get("/days/{dayID}/summary", h.daySummary)
 		r.With(authz.Require(ResDay, authz.View)).Get("/days/{dayID}/vouchers", h.dayVouchers)
 		r.With(authz.Require(ResSetup, authz.View)).Get("/compliance", h.listCompliance)
