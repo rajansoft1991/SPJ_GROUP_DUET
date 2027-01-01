@@ -161,6 +161,33 @@ func (h *Handler) createSettlement(w http.ResponseWriter, r *http.Request) {
 		if recovery != 0 {
 			return recoveryRequired(recovery)
 		}
+		// and a shift in correction whose retained postings no longer stand as recorded (FPR-04).
+		rows, err := tx.Query(q.ctx, `SELECT s.id, s.shift_no, s.correction_round FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE d.branch_id = $1 AND s.status = 'correction' AND d.day <= $3 AND (EXISTS (SELECT 1 FROM pump_tenders t WHERE t.shift_id = s.id AND t.mode = $2)
+			   OR $2 = 'fleet' AND EXISTS (SELECT 1 FROM pump_fleet_lines l WHERE l.shift_id = s.id AND l.kind IN ('fleet', 'own', 'loading')))
+			ORDER BY s.opened_at`, branch, in.Mode, day)
+		if err != nil {
+			return err
+		}
+		type corr struct {
+			id        uuid.UUID
+			no, round int
+		}
+		cs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (corr, error) {
+			var c corr
+			err := r.Scan(&c.id, &c.no, &c.round)
+			return c, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, c := range cs {
+			if reasons, err := postingEvidence(q, tx, c.id, c.round); err != nil {
+				return err
+			} else if len(reasons) > 0 {
+				return inconsistentRecovery(c.no, reasons)
+			}
+		}
 		var dup bool
 		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_settlements WHERE branch_id = $1 AND mode = $2 AND lower(reference) = lower($3) AND reversed_at IS NULL)`,
 			branch, in.Mode, ref).Scan(&dup); err != nil {

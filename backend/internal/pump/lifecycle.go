@@ -68,6 +68,27 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 		return nil, err
 	}
 	out["receipts"], out["invoices"], out["journals"] = vouchers["receipt"], vouchers["invoice"], vouchers["journal"]
+	// FPR-04: the same documents by id, the shift's live journals by id, and the receipts'
+	// allocations, so a later check compares what the shift posted by stable identifiers.
+	invs, recs, err := shiftDocuments(q, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	invIDs, recIDs := []string{}, []string{}
+	for _, d := range invs {
+		invIDs = append(invIDs, d.ID.String())
+	}
+	for _, d := range recs {
+		recIDs = append(recIDs, d.ID.String())
+	}
+	jIDs, _, err := shiftJournals(q, tx, id, v.Round)
+	if err != nil {
+		return nil, err
+	}
+	if jIDs == nil {
+		jIDs = []string{}
+	}
+	out["invoiceIds"], out["receiptIds"], out["journalIds"], out["allocations"] = invIDs, recIDs, jIDs, allocationsOf(recs)
 	out["lines"] = map[string]int{"tenders": len(v.Tenders), "slips": len(v.Slips), "fleetLines": len(v.FleetLines), "cashLines": len(v.CashLines), "adjustments": len(v.Adjustments)}
 	// Every row of every section, field by field, so a round's record shows what was added, deleted
 	// and changed, not totals alone.

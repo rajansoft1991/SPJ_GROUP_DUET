@@ -313,9 +313,9 @@ type shiftView struct {
 
 // recoveryView says why a shift reads recovery and since when.
 type recoveryView struct {
-	Cause   string    `json:"cause"` // legacy_reversed: the round's record shows the old cancellation; unproven: it shows nothing kept
-	Since   time.Time `json:"since"`
-	Message string    `json:"message"`
+	Cause   string     `json:"cause"` // legacy_reversed: the round's record shows the old cancellation; unproven: it shows nothing kept; inconsistent: kept, but the postings no longer stand as recorded
+	Since   *time.Time `json:"since,omitempty"`
+	Message string     `json:"message"`
 }
 
 type shiftHeader struct {
@@ -512,7 +512,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		return v, Shift{}, err
 	}
 	if v.Status == "recovery" && cause != nil && since != nil {
-		v.Recovery = &recoveryView{Cause: *cause, Since: *since, Message: recoveryMessage(*cause)}
+		v.Recovery = &recoveryView{Cause: *cause, Since: since, Message: recoveryMessage(*cause)}
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
 		rows, err := tx.Query(q.ctx, sql, id)
@@ -1082,6 +1082,16 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if v.Status == "correction" {
 		if v.MetersLocked, err = metersLocked(q, tx, id); err != nil {
 			return v, Shift{}, err
+		}
+		// FPR-04: a retained-posting round is shown as needing recovery while its postings do not
+		// stand as recorded; its reclose and settlement are refused meanwhile.
+		reasons, err := postingEvidence(q, tx, id, v.Round)
+		if err != nil {
+			return v, Shift{}, err
+		}
+		if len(reasons) > 0 {
+			v.Recovery = &recoveryView{Cause: "inconsistent", Message: "Its postings do not stand as recorded when it was reopened: " + strings.Join(reasons, " ") +
+				" It does not reclose and is not settled against until they are put right under the approved Common contract (C-AMEND-1); nothing of it was changed."}
 		}
 	}
 	for i := range v.Slips {
@@ -2238,12 +2248,18 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
 		}
-		// A reclose posts nothing, so it is only for a round whose own record shows the postings kept.
+		// A reclose posts nothing, so it is only for a round whose own record shows the postings kept,
+		// and whose postings still stand as recorded (FPR-04).
 		if v.Status == "correction" {
 			if kept, err := postingsKept(q, tx, id, v.Round); err != nil {
 				return err
 			} else if !kept {
 				return recoveryRequired(v.No)
+			}
+			if reasons, err := postingEvidence(q, tx, id, v.Round); err != nil {
+				return err
+			} else if len(reasons) > 0 {
+				return inconsistentRecovery(v.No, reasons)
 			}
 		}
 		if len(v.Check.Problems) > 0 {
