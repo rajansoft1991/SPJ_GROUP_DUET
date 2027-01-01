@@ -82,16 +82,17 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		if status != "open" {
 			return problem(http.StatusConflict, "day_closed", "This day is closed.")
 		}
-		// A shift in recovery has no postings, so the next shift's meters and cash would follow the one
-		// before it: the branch opens no shift until it is recovered.
-		if no, err := branchRecovery(q, tx, branch); err != nil {
-			return err
-		} else if no != 0 {
-			return recoveryRequired(no)
-		}
+		// A shift needing recovery does not stop the next one (Rajan, 1 Jan 2027, FPR-12): its meters are
+		// physical, so the next shift's opening meters follow its readings, and its money waits for
+		// recovery. Only a shift that can still close (open, or a correction that can reclose) is open.
 		var open, next int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status IN ('open', 'correction', 'recovery')), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*) FILTER (WHERE status = 'open'), COALESCE(max(shift_no), 0) + 1 FROM pump_shifts WHERE day_id = $1`, day).Scan(&open, &next); err != nil {
 			return err
+		}
+		if n, err := closableCorrections(q, tx, day); err != nil {
+			return err
+		} else {
+			open += n
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", "Close the open shift of this day first.")
@@ -129,7 +130,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 				sup = &s
 			}
 			var prevEnd *time.Time
-			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction')`, day).Scan(&prevEnd); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction', 'recovery')`, day).Scan(&prevEnd); err != nil {
 				return err
 			}
 			// The day's first shift starts with the day (06:00:00); a later one exactly where the one before
@@ -179,7 +180,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, `
 			SELECT n.id, n.code, m.tank_id, t.item_id,
 			       (SELECT r.closing FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
-			         WHERE r.nozzle_id = n.id AND s.status IN ('closed', 'correction') ORDER BY s.closed_at DESC LIMIT 1)
+			         WHERE r.nozzle_id = n.id AND s.status IN ('closed', 'correction', 'recovery') ORDER BY s.closed_at DESC LIMIT 1)
 			  FROM pump_nozzles n
 			  JOIN pump_nozzle_tanks m ON m.nozzle_id = n.id AND m.valid_to IS NULL
 			  JOIN pump_tanks t ON t.id = m.tank_id
@@ -221,7 +222,7 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 		// last closed shift's opening cash.
 		if strings.TrimSpace(string(in.OpeningCash)) == "" {
 			var last *int64
-			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction') ORDER BY closed_at DESC LIMIT 1`, branch).
+			if err := tx.QueryRow(q.ctx, `SELECT (opening_cash * 100)::bigint FROM pump_shifts WHERE branch_id = $1 AND status IN ('closed', 'correction', 'recovery') ORDER BY closed_at DESC LIMIT 1`, branch).
 				Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -335,6 +336,7 @@ type recoveryView struct {
 	Cause   string     `json:"cause"` // legacy_reversed: the round's record shows the old cancellation; unproven: it shows nothing kept; inconsistent: kept, but the postings no longer stand as recorded
 	Since   *time.Time `json:"since,omitempty"`
 	Message string     `json:"message"`
+	Reasons []string   `json:"reasons,omitempty"` // inconsistent: each posting that does not stand as recorded
 }
 
 type shiftHeader struct {
@@ -533,8 +535,8 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 	if err := tx.QueryRow(q.ctx, `SELECT status FROM pump_days WHERE id = $1`, v.DayID).Scan(&v.DayStatus); err != nil {
 		return v, Shift{}, err
 	}
-	if v.Status == "recovery" && cause != nil && since != nil {
-		v.Recovery = &recoveryView{Cause: *cause, Since: since, Message: recoveryMessage(*cause)}
+	if v.Status == "recovery" {
+		v.Recovery, _ = recoveryOf(q, tx, id, v.Status, v.Round, cause, since) // no query for this status
 	}
 	collect := func(sql string, scan func(pgx.Rows) error) error {
 		rows, err := tx.Query(q.ctx, sql, id)
@@ -1105,15 +1107,10 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		if v.MetersLocked, err = metersLocked(q, tx, id); err != nil {
 			return v, Shift{}, err
 		}
-		// FPR-04: a retained-posting round is shown as needing recovery while its postings do not
-		// stand as recorded; its reclose and settlement are refused meanwhile.
-		reasons, err := postingEvidence(q, tx, id, v.Round)
-		if err != nil {
+		// FPR-04/FPR-12: a retained-posting round is shown as needing recovery, with its actual reason,
+		// while its record or its postings do not stand; its reclose and settlement are refused meanwhile.
+		if v.Recovery, err = recoveryOf(q, tx, id, v.Status, v.Round, nil, nil); err != nil {
 			return v, Shift{}, err
-		}
-		if len(reasons) > 0 {
-			v.Recovery = &recoveryView{Cause: "inconsistent", Message: "Its postings do not stand as recorded when it was reopened: " + strings.Join(reasons, " ") +
-				" It does not reclose and is not settled against until they are put right under the approved Common contract (C-AMEND-1); nothing of it was changed."}
 		}
 	}
 	for i := range v.Slips {
@@ -2257,8 +2254,8 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
-	// The close may name the shift's version the screen showed (the app always does): a close against
-	// totals someone has saved since is refused. A close with no body keeps the older call working.
+	// The close names the shift's version the screen showed, and it must be the saved version (FPR-09):
+	// a close with no version, or against totals someone has saved since, is refused.
 	var in struct {
 		Version *int `json:"version"`
 	}
@@ -2274,28 +2271,20 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if v.Status == "recovery" {
-			return recoveryRequired(v.No)
+		// One rule for recovery (FPR-12): a shift in recovery, or a correction whose record or postings
+		// do not stand (FPR-04, FPR-11), neither closes nor recloses. A reclose posts nothing, so it is
+		// only for a round whose own record shows the postings kept and still standing as recorded.
+		if v.Recovery != nil {
+			return recoveryError(v.No, v.Recovery)
 		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
 		}
-		if in.Version != nil && *in.Version != v.Version {
-			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift since you opened it. Open it again, check its totals and close it.")
+		if in.Version == nil {
+			return problem(http.StatusConflict, "version_required", "Open the shift again and close it from there: the close did not say which saved version of the shift it was read at.")
 		}
-		// A reclose posts nothing, so it is only for a round whose own record shows the postings kept,
-		// and whose postings still stand as recorded (FPR-04).
-		if v.Status == "correction" {
-			if kept, err := postingsKept(q, tx, id, v.Round); err != nil {
-				return err
-			} else if !kept {
-				return recoveryRequired(v.No)
-			}
-			if reasons, err := postingEvidence(q, tx, id, v.Round); err != nil {
-				return err
-			} else if len(reasons) > 0 {
-				return inconsistentRecovery(v.No, reasons)
-			}
+		if *in.Version != v.Version {
+			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift since you opened it. Open it again, check its totals and close it.")
 		}
 		if len(v.Check.Problems) > 0 {
 			return &httpx.Problem{Status: http.StatusConflict, Code: "shift_not_reconciled",
@@ -2651,18 +2640,19 @@ type flow struct {
 func (f flow) net() int64 { return f.receipts - f.sales - f.testingOut + f.testingIn - f.transfersOut }
 
 // tankFlow is the tank's flow after from (nil: from the start) up to and including to. A shift
-// counts by when it opened; shifts that are open or were reversed count in nothing.
+// counts by when it opened; shifts that are open or were reversed count in nothing. A shift needing
+// recovery counts: its litres left the tank whatever became of its money (FPR-12).
 func tankFlow(q *req, tx pgx.Tx, tank uuid.UUID, from *time.Time, to time.Time) (flow, error) {
 	var s, out, in, rec, tr string
 	if err := tx.QueryRow(q.ctx, `SELECT
 		COALESCE((SELECT sum(a.litres) FROM pump_tank_allocations a JOIN pump_shifts s ON s.id = a.shift_id
-		  WHERE a.tank_id = $1 AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		  WHERE a.tank_id = $1 AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.tank_id = $1 AND r.testing_tank_id IS NOT NULL AND r.testing_tank_id <> r.tank_id
-		    AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(r.testing) FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id
 		  WHERE r.testing_tank_id = $1 AND r.tank_id <> $1
-		    AND s.status IN ('closed', 'correction') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
+		    AND s.status IN ('closed', 'correction', 'recovery') AND s.opened_at <= $2 AND ($3::timestamptz IS NULL OR s.opened_at > $3)), 0)::text,
 		COALESCE((SELECT sum(CASE WHEN status = 'rejected' THEN billed ELSE dip_after - dip_before END)
 		  FROM pump_receipts WHERE tank_id = $1 AND received_at <= $2 AND ($3::timestamptz IS NULL OR received_at > $3)), 0)::text,
 		COALESCE((SELECT sum(l.qty) FROM pump_tanks t JOIN stock_docs d ON d.kind = 'transfer' AND d.status = 'posted' AND d.branch_id = t.branch_id

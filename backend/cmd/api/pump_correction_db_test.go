@@ -208,7 +208,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100", "reason": "Paper sheet shows 9100"}}})
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7195", "counted": "7195"})
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/close", nil); st != 409 || !strings.Contains(string(b), "Nozzle Sale is declared ₹9100.00") {
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh)); st != 409 || !strings.Contains(string(b), "Nozzle Sale is declared ₹9100.00") {
 		t.Fatalf("close over a declared total: %d %s", st, b)
 	}
 	load()
@@ -216,7 +216,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("declared total: %+v", v.Declared)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Rechecked the sheet"}}})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 
 	// ---- Level 3: accounting of the first close ----
 	posted := func(sql string) int { return w.count(sql) }
@@ -402,7 +402,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 	}
 	// What touches no posting is corrected: the declared total's reason.
 	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Sheet rechecked by the manager"}}})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	load()
 	if v.Status != "closed" || v.State != "Reclosed" || v.CorrectionRound != 1 || v.Corrections[0].After == nil {
 		t.Fatalf("reclosed shift: %+v", v)
@@ -464,7 +464,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		len(v.Corrections[1].Before["journals"].([]any)) != 1 {
 		t.Fatalf("original journal across rounds: %v / %v", v.Corrections[0].Before["journals"], v.Corrections[1].Before["journals"])
 	}
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if got := reports(); !strings.Contains(got, "Shift cash lines") {
 		t.Fatal("the voucher list lost the shift's journal after two rounds")
 	}
@@ -491,7 +491,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 	// Whichever came first, one shift is active at a time: if the reopen won, the new shift opens after
 	// the reclose, from the same closing meters.
 	if !opened {
-		w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+		w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 		w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"supervisorId": pumpSup(t, w), "openingCash": "0"})
 		w.must(200, "POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Third look at the tea expense"})
 	}
@@ -509,13 +509,13 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 {
 		t.Fatalf("change to the earlier shift in correction: %d %s", st, b)
 	}
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	var v2 struct{ Version int }
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh2, nil), &v2); err != nil {
 		t.Fatal(err)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh2, map[string]any{"version": v2.Version, "readings": []map[string]any{{"nozzleId": nozzle, "closing": "1100", "operator": "Synthetic salesman B"}}, "countedCash": "0"})
-	w.must(200, "POST", base+"/shifts/"+sh2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh2+"/close", closeBody(t, w, base, sh2))
 	if vouchers() != first {
 		t.Fatal("the earlier shift's correction changed its posted vouchers")
 	}

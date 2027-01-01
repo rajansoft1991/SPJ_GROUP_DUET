@@ -58,11 +58,21 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		Rows    []row       `json:"rows"`
 		Tanks   []tankRow   `json:"tanks"`
 		Tenders []tenderRow `json:"tenders"`
+		// Recovery: shifts needing recovery in the dates, left out of the sale rows, tank litres and
+		// tenders alike, so the register agrees with the Day Summary's posted totals (FPR-12).
+		Recovery     []recoveryRow `json:"recovery"`
+		RecoveryNote string        `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Tanks: []tankRow{}, Tenders: []tenderRow{}}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		rec, err := recoveryShifts(q, tx, branch, from, to)
+		if err != nil {
+			return err
+		}
+		out.Recovery, out.RecoveryNote = rec, recoveryNote(rec)
+		skip := recoveryIDs(rec)
 		rows, err := tx.Query(q.ctx, `
 			WITH sh AS (SELECT s.id, d.id AS day_id, d.day, s.shift_no, u.full_name AS closer FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id LEFT JOIN users u ON u.id = s.closed_by
-			             WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3),
+			             WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[])),
 			     sold AS (SELECT r.shift_id, r.item_id, sum(r.closing - r.opening + r.jump - r.testing) AS l FROM pump_readings r JOIN sh ON sh.id = r.shift_id GROUP BY 1, 2),
 			     bill AS (SELECT b.shift_id, b.item_id, sum(b.litres) AS l FROM pump_shift_bills b JOIN sh ON sh.id = b.shift_id GROUP BY 1, 2),
 			     res  AS (SELECT x.shift_id, x.item_id, sum(x.litres) FILTER (WHERE x.kind = 'summary_sale') AS s, sum(x.litres) FILTER (WHERE x.kind = 'variance') AS v,
@@ -72,7 +82,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 			  FROM sh JOIN sold ON sold.shift_id = sh.id JOIN items i ON i.id = sold.item_id
 			  LEFT JOIN bill ON bill.shift_id = sh.id AND bill.item_id = sold.item_id
 			  LEFT JOIN res ON res.shift_id = sh.id AND res.item_id = sold.item_id
-			 ORDER BY sh.day, sh.shift_no, i.name`, branch, from, to)
+			 ORDER BY sh.day, sh.shift_no, i.name`, branch, from, to, skip)
 		if err != nil {
 			return err
 		}
@@ -86,7 +96,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		out.Rows = append(out.Rows, list...)
 		rows, err = tx.Query(q.ctx, `SELECT t.code, i.name, trim_scale(sum(a.litres))::text FROM pump_tank_allocations a
 			JOIN pump_shifts s ON s.id = a.shift_id JOIN pump_days d ON d.id = s.day_id JOIN pump_tanks t ON t.id = a.tank_id JOIN items i ON i.id = t.item_id
-			WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 GROUP BY t.code, i.name ORDER BY t.code`, branch, from, to)
+			WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[]) GROUP BY t.code, i.name ORDER BY t.code`, branch, from, to, skip)
 		if err != nil {
 			return err
 		}
@@ -99,7 +109,7 @@ func (h *Handler) report(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Tanks = append(out.Tanks, tanks...)
 		rows, err = tx.Query(q.ctx, `SELECT t.mode, sum(t.amount)::text FROM pump_tenders t JOIN pump_shifts s ON s.id = t.shift_id JOIN pump_days d ON d.id = s.day_id
-			WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 GROUP BY t.mode ORDER BY t.mode`, branch, from, to)
+			WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[]) GROUP BY t.mode ORDER BY t.mode`, branch, from, to, skip)
 		if err != nil {
 			return err
 		}

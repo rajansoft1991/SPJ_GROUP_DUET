@@ -98,7 +98,7 @@ func TestPumpShiftTimes(t *testing.T) {
 		t.Fatalf("shift 1 header: %d %s", st, b)
 	}
 	run(s1, "0", "10", "10")
-	w.must(200, "POST", base+"/shifts/"+s1+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s1+"/close", closeBody(t, w, base, s1))
 	// Shift 2: a start leaving a gap after 14:00 is refused; blank, it starts at 14:00, not now.
 	if st, b := w.call("POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "supervisorId": sup, "startTime": "15:00"}); st != 422 || !strings.Contains(string(b), "a gap leaves time") {
 		t.Fatalf("shift 2 with a gap: %d %s", st, b)
@@ -109,7 +109,7 @@ func TestPumpShiftTimes(t *testing.T) {
 	}
 	header(s2, sup, "14:00", "22:00")
 	run(s2, "10", "30", "20")
-	w.must(200, "POST", base+"/shifts/"+s2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s2+"/close", closeBody(t, w, base, s2))
 	// Shift 3 runs over midnight to 06:00, the day's end on the next date; an end before its start is refused.
 	s3 := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "supervisorId": sup}), "id")
 	if st, b := header(s3, sup, "22:00", "21:00"); st != 422 {
@@ -122,13 +122,13 @@ func TestPumpShiftTimes(t *testing.T) {
 		t.Fatalf("shift 3 times: %s %s", st, en)
 	}
 	run(s3, "30", "60", "30")
-	w.must(200, "POST", base+"/shifts/"+s3+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s3+"/close", closeBody(t, w, base, s3))
 	// The closed final shift reopened: only its supervisor changes, its 06:00 end is kept.
 	w.must(200, "POST", base+"/shifts/"+s3+"/reopen", map[string]any{"reason": "Supervisor name was wrong"})
 	if st, b := header(s3, sup2, "22:00", "06:00"); st != 204 && st != 200 {
 		t.Fatalf("final shift, supervisor only, 06:00 kept: %d %s", st, b)
 	}
-	w.must(200, "POST", base+"/shifts/"+s3+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s3+"/close", closeBody(t, w, base, s3))
 	if st, en := times(s3); st != d(0, "22:00") || en != d(1, "06:00") {
 		t.Fatalf("final shift after reclose: %s %s", st, en)
 	}
@@ -138,7 +138,7 @@ func TestPumpShiftTimes(t *testing.T) {
 	if st, b := header(s1, sup2, "06:00", ""); st != 204 && st != 200 {
 		t.Fatalf("earlier shift, end blank: %d %s", st, b)
 	}
-	w.must(200, "POST", base+"/shifts/"+s1+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s1+"/close", closeBody(t, w, base, s1))
 	if st, en := times(s1); st != d(0, "06:00") || en != d(0, "14:00") {
 		t.Fatalf("earlier shift after reclose: %s %s", st, en)
 	}

@@ -80,7 +80,7 @@ func TestPumpShiftReversal(t *testing.T) {
 		if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+id, nil), &v); err != nil || len(v.Check.Problems) != 0 {
 			t.Fatalf("shift before close: %v %+v", err, v.Check.Problems)
 		}
-		w.must(200, "POST", base+"/shifts/"+id+"/close", nil)
+		w.must(200, "POST", base+"/shifts/"+id+"/close", closeBody(t, w, base, id))
 		return id
 	}
 	// Shift 1 sells 100 L at ₹90 (₹9,000 cash); shift 2 sells 50 L.
@@ -147,7 +147,7 @@ func TestPumpShiftReversal(t *testing.T) {
 		"allocations": []map[string]any{{"tankId": tank, "litres": "40"}}, "tenders": []map[string]any{{"mode": "cash", "amount": "3600", "salesman": "Synthetic salesman"}},
 		"countedCash": "3600", "resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "40", "rate": "90", "reason": "Walk-in cash sales"}}})
 	w.must(204, "POST", base+"/shifts/"+s3+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "3600", "counted": "3600"})
-	w.must(200, "POST", base+"/shifts/"+s3+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s3+"/close", closeBody(t, w, base, s3))
 	if h := onHand(); h != "4860" {
 		t.Fatalf("stock after the correction: %s", h)
 	}

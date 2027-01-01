@@ -35,6 +35,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := begin(r)
+	var saved int
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
 		var branch, day uuid.UUID
 		var status string
@@ -119,7 +120,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 			f["endTime"] = "The shift ends after it starts."
 		}
 		var prevEnd *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND shift_no < $2 AND status IN ('closed', 'correction')`, day, no).Scan(&prevEnd); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT max(COALESCE(end_at, closed_at)) FROM pump_shifts WHERE day_id = $1 AND shift_no < $2 AND status IN ('closed', 'correction', 'recovery')`, day, no).Scan(&prevEnd); err != nil {
 			return err
 		}
 		if start != nil && prevEnd != nil && start.Before(*prevEnd) {
@@ -138,7 +139,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		if len(f) > 0 {
 			return f
 		}
-		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET supervisor_id = $2, start_at = $3, end_at = $4, updated_by = $5, updated_at = now(), version = version + 1 WHERE id = $1`, id, sup, start, end, q.p.UserID); err != nil {
+		if err := tx.QueryRow(q.ctx, `UPDATE pump_shifts SET supervisor_id = $2, start_at = $3, end_at = $4, updated_by = $5, updated_at = now(), version = version + 1 WHERE id = $1 RETURNING version`, id, sup, start, end, q.p.UserID).Scan(&saved); err != nil {
 			return err
 		}
 		q.audit(tx, "shift_header_saved", "pump_shift", id.String(), map[string]any{"supervisor": sup, "start": start, "end": end, "status": status, "round": round,
@@ -149,7 +150,8 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	// The version this save made, so the form adopts only a version the server confirmed (FPR-10).
+	httpx.JSON(w, http.StatusOK, map[string]int{"version": saved})
 }
 
 // shiftRecords answers GET /pump/shift-records?branch=&from=&to=: the Shift Sale Records register,
@@ -246,7 +248,7 @@ func dayCoverage(q *req, tx pgx.Tx, day uuid.UUID) (string, error) {
 	if start == nil || end == nil {
 		return "", nil // a day without Day Start keeps no hours
 	}
-	rows, err := tx.Query(q.ctx, `SELECT shift_no, start_at, end_at FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction') ORDER BY start_at, shift_no`, day)
+	rows, err := tx.Query(q.ctx, `SELECT shift_no, start_at, end_at FROM pump_shifts WHERE day_id = $1 AND status IN ('closed', 'correction', 'recovery') ORDER BY start_at, shift_no`, day)
 	if err != nil {
 		return "", err
 	}

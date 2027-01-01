@@ -224,7 +224,7 @@ func TestPumpFleetCards(t *testing.T) {
 		t.Fatalf("shift reconciliation: %v %+v", err, rc)
 	}
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9500", "counted": "9500"})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if n := w.count(`SELECT count(*) FROM payments p JOIN pump_fleet_lines l ON l.payment_id = p.id WHERE p.account_id = '` + clearing + `' AND p.amount = 1800`); n != 1 {
 		t.Fatal("the fleet customer's fuel did not post into fleet card clearing")
 	}

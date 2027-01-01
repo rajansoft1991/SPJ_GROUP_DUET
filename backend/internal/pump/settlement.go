@@ -349,6 +349,10 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Rows    []row     `json:"rows"`
 		Pending []pending `json:"pending"`
+		// Shifts needing recovery at the branch: their money is in no tendered or outstanding figure
+		// and no settlement takes it until they are recovered (FPR-12).
+		Recovery     []recoveryRow `json:"recovery"`
+		RecoveryNote string        `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Pending: []pending{}}
 	q := begin(r)
 	err = h.tx(q, ResDay, authz.View, func(tx pgx.Tx) error {
@@ -367,6 +371,11 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		rec, err := recoveryShifts(q, tx, branch, time.Time{}, time.Time{})
+		if err != nil {
+			return err
+		}
+		out.Recovery, out.RecoveryNote = rec, recoveryNote(rec)
 		// Each mode's clearing account: what its tenders brought in, what settlements took out, and
 		// what the account still holds at the branch. A mode that shares the bank account shows the
 		// bank's balance, which other money moves too.
@@ -376,14 +385,14 @@ func (h *Handler) listSettlements(w http.ResponseWriter, r *http.Request) {
 			  UNION ALL SELECT 'card', COALESCE(card_account_id, bank_account_id) FROM pump_branches WHERE branch_id = $1
 			  UNION ALL SELECT 'fleet', fleet_account_id FROM pump_branches WHERE branch_id = $1)
 			SELECT m.mode, a.code || ' ' || a.name,
-			       `+modeTenderedSQL("$1", "m.mode", "true")+`::text,
+			       `+modeTenderedSQL("$1", "m.mode", "s.id <> ALL ($2::uuid[])")+`::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0)::text,
-			       (`+modeTenderedSQL("$1", "m.mode", "true")+`
+			       (`+modeTenderedSQL("$1", "m.mode", "s.id <> ALL ($2::uuid[])")+`
 			        - COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NULL), 0))::text,
 			       COALESCE((SELECT sum(x.gross) FROM pump_settlements x WHERE x.branch_id = $1 AND x.mode = m.mode AND x.reversed_at IS NOT NULL), 0)::text,
 			       COALESCE((SELECT sum(l.debit - l.credit) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
 			                  WHERE l.account_id = a.id AND l.branch_id = $1 AND j.status = 'posted'), 0)::text
-			  FROM m JOIN accounts a ON a.id = m.account_id ORDER BY m.mode`, branch)
+			  FROM m JOIN accounts a ON a.id = m.account_id ORDER BY m.mode`, branch, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}

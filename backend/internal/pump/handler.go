@@ -774,6 +774,8 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 		ID     uuid.UUID `json:"id"`
 		No     int       `json:"no"`
 		Status string    `json:"status"`
+		// Recovery: why the shift needs recovery (FPR-12), so no list offers to close or reclose it.
+		Recovery *recoveryView `json:"recovery,omitempty"`
 	}
 	type dayRow struct {
 		ID        uuid.UUID  `json:"id"`
@@ -817,7 +819,25 @@ func (h *Handler) listDays(w http.ResponseWriter, r *http.Request) {
 			x.State = dayState(x.Status, x.Round)
 			return x, err
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		rec, err := recoveryShifts(q, tx, branch, time.Time{}, time.Time{})
+		if err != nil {
+			return err
+		}
+		why := map[uuid.UUID]recoveryView{}
+		for _, r := range rec {
+			why[r.ShiftID] = r.View
+		}
+		for i := range out {
+			for j := range out[i].Shifts {
+				if v, ok := why[out[i].Shifts[j].ID]; ok {
+					out[i].Shifts[j].Recovery = &v
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
@@ -922,18 +942,18 @@ func (h *Handler) closeDay(w http.ResponseWriter, r *http.Request) {
 			return problem(http.StatusConflict, "already_closed", "This day is already closed.")
 		}
 		var shifts, open int
-		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status IN ('open', 'correction', 'recovery')) FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT count(*), count(*) FILTER (WHERE status = 'open') FROM pump_shifts WHERE day_id = $1`, id).Scan(&shifts, &open); err != nil {
 			return err
 		}
 		if shifts == 0 {
 			return problem(http.StatusConflict, "no_shift", "A day closes after at least one shift.")
 		}
-		var recovery int
-		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT shift_no FROM pump_shifts WHERE day_id = $1 AND status = 'recovery' ORDER BY shift_no LIMIT 1), 0)`, id).Scan(&recovery); err != nil {
+		// A shift needing recovery does not keep the day open (Rajan, 1 Jan 2027, FPR-12): it stays out
+		// of every posted total and shows on the Day Summary until it is recovered.
+		if n, err := closableCorrections(q, tx, id); err != nil {
 			return err
-		}
-		if recovery != 0 {
-			return recoveryRequired(recovery)
+		} else {
+			open += n
 		}
 		if open > 0 {
 			return problem(http.StatusConflict, "shift_open", fmt.Sprintf("%d shift(s) of this day are still open.", open))

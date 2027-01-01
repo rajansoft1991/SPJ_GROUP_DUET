@@ -91,14 +91,14 @@ func TestPumpHandoverEligibility(t *testing.T) {
 	}
 	s1 := open(map[string]string{noz: "0"})
 	save(s1, "100", "100", nil)
-	w.must(200, "POST", base+"/shifts/"+s1+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s1+"/close", closeBody(t, w, base, s1))
 	s2 := open(nil)
 	save(s2, "150", "50", nil)
-	w.must(200, "POST", base+"/shifts/"+s2+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s2+"/close", closeBody(t, w, base, s2))
 	w.must(200, "POST", base+"/shifts/"+s2+"/reverse", map[string]any{"reason": "Closing meter typed as 150, it read 140"})
 	s3 := open(nil) // the replacement, from shift 1's 100
 	save(s3, "140", "40", nil)
-	w.must(200, "POST", base+"/shifts/"+s3+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s3+"/close", closeBody(t, w, base, s3))
 	s4 := open(nil)
 	save(s4, "160", "20", nil) // open: saved, not closed
 
@@ -175,7 +175,7 @@ func TestPumpHandoverEligibility(t *testing.T) {
 
 	// Shift 4 closes, its cash goes to the day manager, and it is reopened: a retained correction,
 	// counted once.
-	w.must(200, "POST", base+"/shifts/"+s4+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+s4+"/close", closeBody(t, w, base, s4))
 	h4 := w.field(w.must(201, "POST", base+"/shifts/"+s4+"/cash-handovers/day", map[string]any{"amount": "1700", "toUserId": mgr}), "id")
 	// The day manager accepts (1700.00 agrees with 1700) while the shift is reopened: both go through,
 	// in either order, and the cash is accepted once.

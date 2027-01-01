@@ -129,8 +129,8 @@ export const STATE_TONE: Record<string, "success" | "warning" | "neutral" | "dan
  * or the oil company says otherwise. A declared figure needs a reason, is audited with the value it
  * replaced, and holds the close until the entries meet it. Collection and Grand Total are calculated.
  */
-export function DeclaredTotalsCard({ shift, recon, onBeforeSave, onDirty }: { shift: { id: string; status: string; version?: number; declared?: Declared[] }; recon?: Recon;
-  onBeforeSave?: () => void; onDirty?: (dirty: boolean) => void }) {
+export function DeclaredTotalsCard({ shift, recon, onSaved, onSaving, onDirty }: { shift: { id: string; status: string; version?: number; declared?: Declared[] }; recon?: Recon;
+  onSaved?: (from: number, to: number) => void; onSaving?: (saving: boolean) => void; onDirty?: (dirty: boolean) => void }) {
   const { perms } = useCompany();
   const { call, refresh } = usePumpCall();
   const editable = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "APPROVE");
@@ -141,21 +141,27 @@ export function DeclaredTotalsCard({ shift, recon, onBeforeSave, onDirty }: { sh
   const [form, setForm] = useState<Record<string, { amount: string; reason: string }>>(start);
   // The saved figures, as the newest shift holds them: the form follows them while it holds no
   // unsaved change of its own, and keeps its own edits when another section is saved.
+  // The form holds the figures and the version it was read at (FPR-10): it follows the newest shift
+  // only while it holds no unsaved change, and adopts only the version the server answers for its save.
   const savedText = JSON.stringify(start());
-  const [loaded, setLoaded] = useState(savedText);
-  const declaredDirty = JSON.stringify(form) !== loaded;
-  if (savedText !== loaded && !declaredDirty) { setForm(JSON.parse(savedText)); setLoaded(savedText); }
-  useEffect(() => { onDirty?.(declaredDirty); }, [declaredDirty, onDirty]);
+  const [loaded, setLoaded] = useState({ text: savedText, version: shift.version ?? 0 });
+  const declaredDirty = JSON.stringify(form) !== loaded.text;
   const save = useMutation({
-    mutationFn: (totals: { field: string; amount: string; reason: string }[]) => { onBeforeSave?.(); return call(`shifts/${shift.id}/declared`, "PUT", { totals, version: shift.version }); },
-    onSuccess: (_d, totals) => {
+    mutationFn: (x: { totals: { field: string; amount: string; reason: string }[]; version: number }) =>
+      call<{ version: number }>(`shifts/${shift.id}/declared`, "PUT", { totals: x.totals, version: x.version }),
+    onSuccess: (r, x) => {
       toast.success("Shift Details totals updated.");
-      const next = JSON.stringify(Object.fromEntries(totals.map((t) => [t.field, { amount: t.amount, reason: t.reason }])));
-      setLoaded(next);
+      const next = JSON.stringify(Object.fromEntries(x.totals.map((t) => [t.field, { amount: t.amount, reason: t.reason }])));
+      setLoaded({ text: next, version: r.version });
+      onSaved?.(x.version, r.version);
       refresh();
     },
     onError: () => refresh(),
   });
+  if (!declaredDirty && !save.isPending && (savedText !== loaded.text || (shift.version ?? 0) !== loaded.version)) { setForm(JSON.parse(savedText)); setLoaded({ text: savedText, version: shift.version ?? 0 }); }
+  const declaredStale = declaredDirty && (shift.version ?? 0) !== loaded.version;
+  useEffect(() => { onDirty?.(declaredDirty); }, [declaredDirty, onDirty]);
+  useEffect(() => { onSaving?.(save.isPending); }, [save.isPending, onSaving]);
   const fe = fieldErrors(save.error);
   return (
     <Card className="space-y-2 p-3" data-declared>
@@ -182,9 +188,10 @@ export function DeclaredTotalsCard({ shift, recon, onBeforeSave, onDirty }: { sh
         </tbody>
       </Table>
       {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not updated">{errorMessage(save.error)}</Alert>}
+      {declaredStale && <p className="text-xs text-destructive" data-declared-stale="">Someone saved this shift after you changed these totals. Your figures are kept; updating them is refused until you open the shift again.</p>}
       {editable && <div className="flex gap-2 print:hidden">
-        <Button size="sm" loading={save.isPending} onClick={() => save.mutate(FIELDS.map(([f]) => ({ field: f, amount: form[f].amount, reason: form[f].reason })))}>Update</Button>
-        <Button size="sm" variant="ghost" onClick={() => setForm(start())}>Cancel</Button>
+        <Button size="sm" loading={save.isPending} onClick={() => save.mutate({ totals: FIELDS.map(([f]) => ({ field: f, amount: form[f].amount, reason: form[f].reason })), version: loaded.version })}>Update</Button>
+        <Button size="sm" variant="ghost" onClick={() => setForm(JSON.parse(loaded.text))}>Cancel</Button>
         <Button size="sm" variant="ghost" onClick={() => setForm(Object.fromEntries(FIELDS.map(([f]) => [f, { amount: "", reason: "" }])))}>Clear</Button>
       </div>}
     </Card>

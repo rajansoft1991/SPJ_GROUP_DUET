@@ -66,7 +66,7 @@ func TestPumpDayCorrection(t *testing.T) {
 		"tenders":     []map[string]any{{"mode": "cash", "amount": "9000", "salesman": "Synthetic salesman A"}}, "countedCash": "9000"}
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9000", "counted": "9000"})
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	// The day closes on its closing dip, density, measure check and the day manager's count.
 	closeDay := func() {
 		t.Helper()
@@ -184,7 +184,7 @@ func TestPumpDayCorrection(t *testing.T) {
 	if st, b := w.call("PUT", base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "C-AMEND-1") {
 		t.Fatalf("entry change in correction: %d %s", st, b)
 	}
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if st, b := w.call("POST", base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "closing dip of tank T1") {
 		t.Fatalf("day reclose without a dip after the reclosed shift: %d %s", st, b)
 	}

@@ -15,6 +15,8 @@ export function usePumpCall() {
   return {
     call: <T,>(path: string, method: "POST" | "PUT", body?: unknown) => api<T>(`/c/${companyId}/pump/${path}`, { method, body }),
     refresh: () => qc.invalidateQueries({ queryKey: ["pump", companyId] }),
+    /** Puts what a save answered into the cache, so a form remounts from the version the server confirmed. */
+    put: <T,>(path: string, data: T) => qc.setQueryData(["pump", companyId, path], data),
   };
 }
 

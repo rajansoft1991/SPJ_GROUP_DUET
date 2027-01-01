@@ -162,8 +162,6 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 				out = append(out, fmt.Sprintf("%s %s is %s.", kind.name, orNo(d), d.Status))
 			case !d.Journal:
 				out = append(out, fmt.Sprintf("%s %s has no live journal.", kind.name, orNo(d)))
-			case !d.StockOK:
-				out = append(out, fmt.Sprintf("%s %s's stock does not match its lines.", kind.name, orNo(d)))
 			}
 			if d.SharedBy > 0 {
 				out = append(out, fmt.Sprintf("%s %s is linked by another shift too.", kind.name, orNo(d)))
@@ -234,6 +232,154 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 		if missing, extra := diff(rec, allocationsOf(receipts)); len(missing)+len(extra) > 0 {
 			out = append(out, "The receipts' allocations to invoices differ from those recorded when the shift was reopened.")
 		}
+	}
+	// FPR-11: product by product, the rows against their invoices and the invoices against their
+	// stock, and the stock against what the round recorded.
+	prod, err := productEvidence(q, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, prod...)
+	if rec, ok := list("stockMoves"); ok {
+		cur, err := shiftStockMoves(q, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if missing, extra := diff(rec, cur); len(missing)+len(extra) > 0 {
+			if len(missing) > 0 {
+				names, err := moveNames(q, tx, missing)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, fmt.Sprintf("Stock moves recorded when the shift was reopened no longer stand: %s.", strings.Join(names, "; ")))
+			}
+			if len(extra) > 0 {
+				names, err := moveNames(q, tx, extra)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, fmt.Sprintf("Stock moves stand now that were not recorded when the shift was reopened: %s.", strings.Join(names, "; ")))
+			}
+		}
+	}
+	return out, nil
+}
+
+// FPR-11: product-wise stock and document links.
+//
+// A closed shift posts one invoice for each summary sale, credit slip and counter sale, with one
+// goods line of the row's product and quantity, and that invoice moves the same product out of the
+// shift's branch by the same quantity. An equal total is not enough: a move of the right quantity
+// but the wrong product, branch, godown or direction is an inconsistency. So is a row without its
+// invoice, an invoice of another company or branch, or a line or move no row accounts for. A shift
+// with no such rows (a genuine zero-document shift) has nothing to check and passes.
+
+// shiftSaleRows are the rows of a shift that post an invoice, with the product and quantity each
+// posts. The kind names the row in a reason.
+const shiftSaleRows = `
+	SELECT 'Summary sale' AS what, r.id, r.item_id, r.litres AS qty, r.invoice_id FROM pump_resolutions r WHERE r.shift_id = $1 AND r.kind = 'summary_sale'
+	UNION ALL SELECT 'Credit slip ' || c.slip_no, c.id, c.item_id, c.litres, c.invoice_id FROM pump_credit_slips c WHERE c.shift_id = $1
+	UNION ALL SELECT 'Counter sale', x.id, x.item_id, x.qty, x.invoice_id FROM pump_counter_sales x WHERE x.shift_id = $1`
+
+// productEvidence answers the product-wise reasons a shift's documents do not stand, none when they do.
+func productEvidence(q *req, tx pgx.Tx, id uuid.UUID) ([]string, error) {
+	var out []string
+	add := func(rows pgx.Rows, err error) error {
+		if err != nil {
+			return err
+		}
+		list, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		out = append(out, list...)
+		return nil
+	}
+	// Each row against its invoice: linked, of the shift's company and branch, and carrying the row's
+	// product at the row's quantity.
+	if err := add(tx.Query(q.ctx, `
+		WITH sh AS (SELECT company_id, branch_id FROM pump_shifts WHERE id = $1), rw AS (`+shiftSaleRows+`)
+		SELECT CASE
+		         WHEN rw.invoice_id IS NULL THEN rw.what || ' of ' || trim_scale(rw.qty)::text || ' ' || it.name || ' has no invoice linked.'
+		         WHEN i.company_id <> sh.company_id OR i.branch_id <> sh.branch_id THEN rw.what || ' links invoice ' || COALESCE(i.invoice_no, '(unnumbered)') || ' of another branch or company.'
+		         ELSE rw.what || ' of ' || trim_scale(rw.qty)::text || ' ' || it.name || ' is on invoice ' || COALESCE(i.invoice_no, '(unnumbered)') || ' as '
+		              || COALESCE(trim_scale(l.q)::text, '0') || ' ' || it.name || '.'
+		       END
+		  FROM rw CROSS JOIN sh JOIN items it ON it.id = rw.item_id
+		  LEFT JOIN sales_invoices i ON i.id = rw.invoice_id
+		  LEFT JOIN LATERAL (SELECT sum(x.quantity) AS q FROM sales_invoice_lines x WHERE x.invoice_id = rw.invoice_id AND x.item_id = rw.item_id) l ON true
+		 WHERE rw.invoice_id IS NULL OR i.company_id <> sh.company_id OR i.branch_id <> sh.branch_id OR l.q IS DISTINCT FROM rw.qty
+		 ORDER BY 1`, id)); err != nil {
+		return nil, err
+	}
+	// Goods lines on the shift's invoices that no row of the shift accounts for (another product).
+	if err := add(tx.Query(q.ctx, `
+		WITH rw AS (`+shiftSaleRows+`)
+		SELECT 'Invoice ' || COALESCE(i.invoice_no, '(unnumbered)') || ' carries ' || trim_scale(l.quantity)::text || ' ' || it.name || ', which its shift row does not.'
+		  FROM rw JOIN sales_invoices i ON i.id = rw.invoice_id JOIN sales_invoice_lines l ON l.invoice_id = i.id JOIN items it ON it.id = l.item_id AND it.kind = 'goods'
+		 WHERE l.item_id <> rw.item_id
+		 ORDER BY 1`, id)); err != nil {
+		return nil, err
+	}
+	// Each invoice's stock moves against its goods lines, product by product: the same product, out
+	// of the invoice's branch and the line's godown, by the line's quantity. A posted invoice linked to
+	// a delivery challan moved its stock with the challan and moves none itself.
+	if err := add(tx.Query(q.ctx, `
+		WITH rw AS (`+shiftSaleRows+`),
+		     inv AS (SELECT DISTINCT i.id, i.branch_id, COALESCE(i.invoice_no, '(unnumbered)') AS no FROM rw JOIN sales_invoices i ON i.id = rw.invoice_id
+		              WHERE i.status = 'posted' AND i.challan_id IS NULL),
+		     want AS (SELECT inv.id, inv.no, l.item_id, inv.branch_id, l.godown_id, -sum(l.quantity) AS q
+		                FROM inv JOIN sales_invoice_lines l ON l.invoice_id = inv.id JOIN items it ON it.id = l.item_id AND it.kind = 'goods'
+		               GROUP BY 1, 2, 3, 4, 5),
+		     got AS (SELECT inv.id, inv.no, m.item_id, m.branch_id, m.godown_id, sum(m.qty) AS q, bool_or(m.qty > 0 AND NOT m.reversal) AS inward
+		                FROM inv JOIN stock_moves m ON m.doc_type = 'sales.invoice' AND m.doc_id = inv.id
+		               GROUP BY 1, 2, 3, 4, 5)
+		SELECT 'Invoice ' || COALESCE(w.no, g.no) || ': ' || it.name || ' should move ' || trim_scale(COALESCE(-w.q, 0))::text || ' out of its branch, but its stock moves '
+		       || CASE WHEN COALESCE(g.q, 0) > 0 THEN trim_scale(g.q)::text || ' in' ELSE trim_scale(COALESCE(-g.q, 0))::text || ' out' END
+		       || CASE WHEN g.id IS NOT NULL AND g.branch_id <> (SELECT inv.branch_id FROM inv WHERE inv.id = g.id) THEN ' at another branch' ELSE '' END
+		       || CASE WHEN g.id IS NOT NULL AND w.id IS NULL AND EXISTS (SELECT 1 FROM want x WHERE x.id = g.id AND x.item_id = g.item_id) THEN ' from another godown' ELSE '' END
+		       || CASE WHEN g.inward THEN ' (an inward move)' ELSE '' END || '.'
+		  FROM want w FULL JOIN got g ON g.id = w.id AND g.item_id = w.item_id AND g.branch_id = w.branch_id AND g.godown_id IS NOT DISTINCT FROM w.godown_id
+		  JOIN items it ON it.id = COALESCE(w.item_id, g.item_id)
+		 WHERE w.id IS NULL OR g.id IS NULL OR w.q <> g.q OR g.inward
+		 ORDER BY 1`, id)); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// shiftStockMoves lists the stock moves of a shift's invoices, product by product, as
+// "invoiceId|itemId|branchId|godownId|qty" with the quantity signed (out is negative).
+func shiftStockMoves(q *req, tx pgx.Tx, id uuid.UUID) ([]string, error) {
+	rows, err := tx.Query(q.ctx, `
+		SELECT m.doc_id::text || '|' || m.item_id::text || '|' || m.branch_id::text || '|' || COALESCE(m.godown_id::text, '') || '|' || trim_scale(sum(m.qty))::text
+		  FROM stock_moves m WHERE m.doc_type = 'sales.invoice' AND m.doc_id IN (`+shiftInvoiceLinks+`)
+		 GROUP BY m.doc_id, m.item_id, m.branch_id, m.godown_id HAVING sum(m.qty) <> 0 ORDER BY 1`, id)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if list == nil {
+		list = []string{}
+	}
+	return list, err
+}
+
+// moveNames shows stock moves as "invoice, product, litres", by what Common holds now.
+func moveNames(q *req, tx pgx.Tx, keys []string) ([]string, error) {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		p := strings.Split(k, "|")
+		if len(p) != 5 {
+			out = append(out, k)
+			continue
+		}
+		var inv, item string
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT COALESCE(invoice_no, '(unnumbered)') FROM sales_invoices WHERE id::text = $1), 'a document no longer in Common'),
+			COALESCE((SELECT name FROM items WHERE id::text = $2), 'an unknown product')`, p[0], p[1]).Scan(&inv, &item); err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("invoice %s, %s %s", inv, item, p[4]))
 	}
 	return out, nil
 }

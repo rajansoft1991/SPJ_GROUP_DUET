@@ -89,6 +89,13 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 		jIDs = []string{}
 	}
 	out["invoiceIds"], out["receiptIds"], out["journalIds"], out["allocations"] = invIDs, recIDs, jIDs, allocationsOf(recs)
+	// FPR-11: the invoices' stock moves product by product (item, branch, godown, direction and
+	// quantity), so a later check compares the original postings, not only their total.
+	moves, err := shiftStockMoves(q, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	out["stockMoves"] = moves
 	out["lines"] = map[string]int{"tenders": len(v.Tenders), "slips": len(v.Slips), "fleetLines": len(v.FleetLines), "cashLines": len(v.CashLines), "adjustments": len(v.Adjustments)}
 	// Every row of every section, field by field, so a round's record shows what was added, deleted
 	// and changed, not totals alone.
@@ -399,27 +406,45 @@ func recoveryMessage(cause string) string {
 	if cause == "legacy_reversed" {
 		why = "It was reopened under an earlier version, which cancelled its posted invoices and receipts and reversed its journal"
 	}
-	return why + ", so nothing of it is posted now. It counts in no posted total, does not reclose and is not settled against, and the branch opens no shift and closes no day until it is recovered. Its vouchers, cancelled documents, reversed journals and history are kept as they are. Putting its postings back waits on the approved Common contract (C-AMEND-1)."
+	return why + ", so nothing of it is posted now. It counts in no posted total, does not reclose and is not settled against or handed over. Its meters and tank litres stay as read, and the branch carries on with new shifts and days (Rajan, 1 Jan 2027). Its vouchers, cancelled documents, reversed journals and history are kept as they are. Putting its postings back waits on the approved Common contract (C-AMEND-1)."
 }
 
-// recoveryRequired refuses a step on, or behind, a shift in recovery.
+// recoveryRequired refuses a step on a shift in recovery.
 func recoveryRequired(no int) error {
-	return problem(http.StatusConflict, "recovery_required", fmt.Sprintf("Shift %d needs recovery: it was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1); until then it is not reclosed, settled against or followed by a new shift.", no))
+	return problem(http.StatusConflict, "recovery_required", fmt.Sprintf("Shift %d needs recovery: it was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1); until then it is not reclosed, settled against or handed over.", no))
 }
 
 // postingsKept reports whether a shift's correction round is a retained-posting round, by its own
-// audited record (vouchersKept, written by every reopen since FPR-01).
+// audited record (vouchersKept, written by every reopen since FPR-01). A record that is not an object
+// (malformed evidence, FPR-11) is not one.
 func postingsKept(q *req, tx pgx.Tx, id uuid.UUID, round int) (bool, error) {
 	var kept bool
-	err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT before -> 'vouchersKept' = 'true'::jsonb FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2), false)`, id, round).Scan(&kept)
+	err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT CASE WHEN jsonb_typeof(before) = 'object' THEN before -> 'vouchersKept' = 'true'::jsonb ELSE false END FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2), false)`, id, round).Scan(&kept)
 	return kept, err
 }
 
-// branchRecovery is the number of a shift in recovery at the branch, or 0.
-func branchRecovery(q *req, tx pgx.Tx, branch uuid.UUID) (int, error) {
-	var no int
-	err := tx.QueryRow(q.ctx, `SELECT COALESCE((SELECT shift_no FROM pump_shifts WHERE branch_id = $1 AND status = 'recovery' ORDER BY opened_at LIMIT 1), 0)`, branch).Scan(&no)
-	return no, err
+// closableCorrections counts a day's shifts in correction that can still reclose: a correction
+// that needs recovery cannot, so it keeps neither the next shift nor the day waiting (FPR-12).
+func closableCorrections(q *req, tx pgx.Tx, day uuid.UUID) (int, error) {
+	rows, err := tx.Query(q.ctx, `SELECT id FROM pump_shifts WHERE day_id = $1 AND status = 'correction'`, day)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		v, err := shiftRecovery(q, tx, id)
+		if err != nil {
+			return 0, err
+		}
+		if v == nil {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // amendPending is the refusal of a change to a posted shift's entries while Common cannot amend a
@@ -490,7 +515,7 @@ type correctionRound struct {
 
 func loadCorrections(q *req, tx pgx.Tx, id uuid.UUID) ([]correctionRound, error) {
 	rows, err := tx.Query(q.ctx, `SELECT c.round, c.reason, ou.full_name, to_char(c.opened_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), cu.full_name,
-		to_char(c.closed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), c.before - 'rows', c.after - 'rows'
+		to_char(c.closed_at AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY HH24:MI'), CASE WHEN jsonb_typeof(c.before) = 'object' THEN c.before - 'rows' END, CASE WHEN jsonb_typeof(c.after) = 'object' THEN c.after - 'rows' END
 		FROM pump_shift_corrections c JOIN users ou ON ou.id = c.opened_by LEFT JOIN users cu ON cu.id = c.closed_by WHERE c.shift_id = $1 ORDER BY c.round`, id)
 	if err != nil {
 		return nil, err

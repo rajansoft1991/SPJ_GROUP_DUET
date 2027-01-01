@@ -87,7 +87,7 @@ func TestPumpLegacyReopenUpgrade(t *testing.T) {
 	if len(v.Check.Problems) != 0 {
 		t.Fatalf("shift before close: %+v", v.Check.Problems)
 	}
-	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	if n := w.count(`SELECT count(*) FROM sales_invoices i JOIN pump_resolutions r ON r.invoice_id = i.id WHERE r.shift_id = '` + sh + `' AND i.status = 'posted'`); n != 1 {
 		t.Fatalf("first close: %d summary invoices posted", n)
 	}
@@ -159,8 +159,7 @@ func TestPumpLegacyReopenUpgrade(t *testing.T) {
 			{"reopen", "POST", "/shifts/" + sh + "/reopen", map[string]any{"reason": "Correct it again"}},
 			{"take back", "POST", "/shifts/" + sh + "/reverse", map[string]any{"reason": "Take it back"}},
 			{"UPI settlement", "POST", "/settlements", map[string]any{"branchId": br, "day": today, "mode": "upi", "toAccountId": cashAcc, "gross": "100", "reference": "UPI-SET-R1"}},
-			{"new shift", "POST", "/days/" + day + "/shifts", map[string]any{"openingCash": "0", "supervisorId": pumpSup(t, w)}},
-			{"day close", "POST", "/days/" + day + "/close", nil},
+			// A new shift and the day close are not refused (Rajan, 1 Jan 2027): TestPumpRecoveryProgression.
 		} {
 			if st, b := w.call(c.method, base+c.path, c.body); st != 409 || !strings.Contains(string(b), "recovery_required") {
 				t.Fatalf("%s: %s not refused as recovery required: %d %s", what, c.name, st, b)

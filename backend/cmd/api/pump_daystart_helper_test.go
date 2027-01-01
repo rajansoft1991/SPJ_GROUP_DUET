@@ -69,3 +69,9 @@ func shiftVersion(t *testing.T, w *billingWorld, base, shift string) int {
 	}
 	return v.Version
 }
+
+// closeBody is a shift close's body: the shift's saved version, which a close must name (FPR-09).
+func closeBody(t *testing.T, w *billingWorld, base, shift string) map[string]any {
+	t.Helper()
+	return map[string]any{"version": shiftVersion(t, w, base, shift)}
+}

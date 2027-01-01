@@ -88,7 +88,7 @@ func TestPumpPostingEvidence(t *testing.T) {
 		if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh, nil), &v); err != nil || len(v.Check.Problems) != 0 {
 			t.Fatalf("shift before close: %v %+v", err, v.Check.Problems)
 		}
-		w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
+		w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 		return sh, day
 	}
 	br := w.br.String()
@@ -137,7 +137,7 @@ func TestPumpPostingEvidence(t *testing.T) {
 			[]string{`UPDATE pump_tenders SET payment_id = '` + upi + `' WHERE shift_id = '` + sh + `' AND mode = 'upi'`}, true},
 		{"cancelled receipt", "is cancelled", []string{`UPDATE payments SET status = 'cancelled' WHERE id = '` + upi + `'`},
 			[]string{`UPDATE payments SET status = 'posted' WHERE id = '` + upi + `'`}, true},
-		{"inconsistent stock", "stock does not match", []string{`UPDATE stock_moves SET qty = qty + 1 WHERE doc_id = '` + inv + `'`},
+		{"inconsistent stock", "should move", []string{`UPDATE stock_moves SET qty = qty + 1 WHERE doc_id = '` + inv + `'`},
 			[]string{`UPDATE stock_moves SET qty = qty - 1 WHERE doc_id = '` + inv + `'`}, true},
 		{"reference not recorded", "not recorded when the shift was reopened",
 			[]string{`UPDATE pump_shift_corrections SET before = jsonb_set(before, '{receiptIds}', (before -> 'receiptIds') - '` + cashR + `') WHERE shift_id = '` + sh + `'`},
@@ -161,7 +161,7 @@ func TestPumpPostingEvidence(t *testing.T) {
 		if c.name != "missing round" && c.name != "flag true, record says nothing kept" && (v.Status != "correction" || v.Recovery == nil || v.Recovery.Cause != "inconsistent" || !strings.Contains(v.Recovery.Message, c.want)) {
 			t.Fatalf("%s: shift shows %+v", c.name, v)
 		}
-		if st, b := w.call("POST", base+"/shifts/"+sh+"/close", nil); st != 409 || !strings.Contains(string(b), "recovery_required") || !strings.Contains(string(b), c.want) {
+		if st, b := w.call("POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh)); st != 409 || !strings.Contains(string(b), "recovery_required") || !strings.Contains(string(b), c.want) {
 			t.Fatalf("%s: reclose %d %s", c.name, st, b)
 		}
 		if c.name != "missing round" && c.name != "flag true, record says nothing kept" {
@@ -190,11 +190,12 @@ func TestPumpPostingEvidence(t *testing.T) {
 	pre := records()
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
+	ver := shiftVersion(t, w, base, sh)
 	for i := range codes {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], _ = w.call("POST", base+"/shifts/"+sh+"/close", nil)
+			codes[i], _ = w.call("POST", base+"/shifts/"+sh+"/close", map[string]any{"version": ver})
 		}(i)
 	}
 	wg.Wait()
@@ -212,8 +213,10 @@ func TestPumpPostingEvidence(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM pump_shift_corrections WHERE shift_id = '` + sh + `' AND after IS NOT NULL`); n != 1 {
 		t.Fatal("the round did not close once")
 	}
-	// A legitimate zero-document round: nothing recorded and nothing linked reads consistent (the
-	// second branch's shift, reopened, with its links, record and journal emptied, synthetic only).
+	// Links emptied under rows that post documents (the second branch's shift, reopened, with its
+	// links, record and journal emptied, synthetic only) is not a zero-document round: its summary
+	// sale has no invoice, so it needs recovery (FPR-11). A genuine zero-document shift is in
+	// TestPumpProductEvidence.
 	w.must(200, "POST", base+"/shifts/"+sh2+"/reopen", map[string]any{"reason": "Zero-document check"})
 	for _, q := range []string{
 		`UPDATE pump_tenders SET payment_id = NULL WHERE shift_id = '` + sh2 + `'`, `UPDATE pump_cash_lines SET payment_id = NULL WHERE shift_id = '` + sh2 + `'`,
@@ -223,7 +226,8 @@ func TestPumpPostingEvidence(t *testing.T) {
 	} {
 		w.run(q)
 	}
-	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh2, nil), &v); err != nil || v.Status != "correction" || v.Recovery != nil {
-		t.Fatalf("zero-document round: %v %+v", err, v)
+	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh2, nil), &v); err != nil || v.Status != "correction" || v.Recovery == nil ||
+		v.Recovery.Cause != "inconsistent" || !strings.Contains(v.Recovery.Message, "has no invoice linked") {
+		t.Fatalf("links emptied under sale rows: %v %+v", err, v)
 	}
 }

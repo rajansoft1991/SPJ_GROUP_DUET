@@ -47,7 +47,7 @@ type Setup = {
 type Handover = { id: string; shiftId: string; shiftNo: number; stage: string; from: string; to: string; toUserId: string; amount: string; handedAt: string;
   counted: string | null; acceptedAt: string | null; difference: string | null; note: string | null;
   responsible?: string | null; responsibleEmployeeId?: string | null; resolution?: string | null; resolutionNote?: string | null; resolvedBy?: string | null; resolvedAt?: string | null; entryNo?: string | null };
-type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string }[];
+type Day = { id: string; day: string; status: string; openedBy: string | null; closedBy: string | null; closedAt: string | null; shifts: { id: string; no: number; status: string; recovery?: { cause: string; message: string } | null }[];
   state?: string; correctionRound?: number };
 type Shift = {
   id: string; dayId: string; branchId: string; no: number; status: string; openingCash: string; countedCash: string | null; version: number;
@@ -77,7 +77,7 @@ type Shift = {
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
   correctionRound?: number; state?: string; metersLocked?: boolean;
   // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
-  recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string };
+  recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string; reasons?: string[] } | null;
   dayStatus?: string;
   corrections?: { round: number; reason: string; openedBy: string; openedAt: string; closedBy: string | null; closedAt: string | null; before: Record<string, unknown> | null; after: Record<string, unknown> | null }[];
   declared?: { field: string; label: string; amount: string; calculated: string; difference: string; reason: string; setBy: string; setAt: string }[];
@@ -642,7 +642,8 @@ export function PumpDaysView({ mode = "entry" }: { mode?: "entry" | "closing" })
                     <TD><Badge tone={day.status === "open" ? "warning" : STATE_TONE[day.state ?? "Closed"] ?? "success"}>{day.state ?? (day.status === "open" ? "Open" : "Closed")}</Badge></TD>
                     <TD>
                       <div className="flex flex-wrap gap-2">
-                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)}>{closing && (s.status === "open" || s.status === "correction") ? `${s.status === "correction" ? "Reclose" : "Close"} shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
+                        {day.shifts.map((s) => <Link key={s.id} className="underline" href={href(`pump/shifts/${s.id}`)} title={s.recovery?.message} data-shift-recovery={s.recovery ? "" : undefined}>
+                          {s.recovery ? `Shift ${s.no} (recovery required)` : closing && (s.status === "open" || s.status === "correction") ? `${s.status === "correction" ? "Reclose" : "Close"} shift ${s.no}` : `Shift ${s.no} (${s.status})`}</Link>)}
                       </div>
                     </TD>
                     <TD>{day.openedBy}</TD>
@@ -780,6 +781,7 @@ function Settlements({ branch }: { branch: string }) {
       <Loaded query={q}>
         {(d) => (
           <div className="space-y-1 text-sm">
+            <RecoveryNotice data={[d]} />
             {d.pending.map((p) => <div key={p.mode} data-pending-mode={p.mode}>{modeNames[p.mode]} ({p.account}): tendered ₹{p.tendered}, settled ₹{p.settled}, outstanding ₹{p.outstanding ?? "—"}, reversed ₹{p.reversed ?? "0.00"}; the account holds ₹{p.balance} (a settlement takes no more than the outstanding)</div>)}
             {d.rows.map((r) => (
               <div key={r.id} data-settlement-row={r.id} className={r.reversed ? "text-muted-foreground line-through" : undefined}>
@@ -941,7 +943,7 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
 }
 
 type DayTotals = { litres: string; tendered: string; cash: string; counted: string; accepted: string };
-type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; state?: string; counts?: "posted" | "open" | "none"; litres: string; tendered: string; cash: string;
+type DaySummary = { day: string; status: string; shifts: { id: string; no: number; status: string; state?: string; counts?: "posted" | "open" | "none"; recovery?: { cause: string; message: string } | null; litres: string; tendered: string; cash: string;
   countedCash: string | null; handedToDay: string | null; acceptedCash: string | null }[];
   handovers: Handover[]; totals: DayTotals; openTotals?: DayTotals };
 
@@ -958,7 +960,8 @@ function DaySummaryCard({ dayId }: { dayId: string }) {
           <THead><tr><TH>Shift</TH><TH>Litres</TH><TH>Tendered</TH><TH>Cash tenders</TH><TH>Counted</TH><TH>To day manager</TH><TH>Accepted</TH></tr></THead>
           <tbody>
             {d.shifts.map((s) => (
-              <TR key={s.id} data-summary-shift={s.no} data-counts={s.counts ?? ""}><TD>Shift {s.no} ({s.state ?? s.status}){s.counts ? note[s.counts] : ""}</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
+              <TR key={s.id} data-summary-shift={s.no} data-counts={s.counts ?? ""}><TD>Shift {s.no} ({s.recovery ? "Recovery required" : s.state ?? s.status}){s.counts ? note[s.counts] : ""}
+                {s.recovery && <div className="text-xs text-destructive" data-summary-recovery="">{s.recovery.message}</div>}</TD><TD>{s.litres}</TD><TD>₹{s.tendered}</TD><TD>₹{s.cash}</TD><TD>{s.countedCash ? `₹${s.countedCash}` : ""}</TD>
                 <TD>{s.handedToDay ? `₹${s.handedToDay}` : ""}</TD><TD>{s.acceptedCash ? `₹${s.acceptedCash}` : ""}</TD></TR>
             ))}
             <TR className="font-medium" data-summary-total="posted"><TD>Posted total</TD><TD>{d.totals.litres}</TD><TD>₹{d.totals.tendered}</TD><TD>₹{d.totals.cash}</TD><TD>₹{d.totals.counted}</TD><TD /><TD>₹{d.totals.accepted}</TD></TR>
@@ -1010,8 +1013,10 @@ export function PumpShiftRoute() {
 export function PumpShiftView({ shiftId }: { shiftId: string }) {
   const allowed = useAllowed("pump.shift");
   const q = usePump<Shift>(`shifts/${shiftId}`, allowed);
+  const { put } = usePumpCall();
   // The editor starts afresh from a newer version only while it holds no unsaved change; with unsaved
-  // changes it keeps them and says the shift was saved meanwhile (no silent loss).
+  // changes it keeps them and says the shift was saved meanwhile (no silent loss). After its own save
+  // it starts from the version the server answered, never from a version it predicted (FPR-10).
   const dirty = useRef(false);
   const [mounted, setMounted] = useState<number | null>(null);
   const version = q.data?.version;
@@ -1021,12 +1026,50 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
   if (!allowed) return <NoAccess />;
   return (
     <Loaded query={q}>
-      {(s) => <ShiftEditor key={`${s.id}:${mounted ?? s.version}`} shift={s} onDirty={(d) => { dirty.current = d; if (!d && s.version !== mounted) setMounted(s.version); }} />}
+      {(s) => <ShiftEditor key={`${s.id}:${mounted ?? s.version}`} shift={s} onDirty={(d) => { dirty.current = d; }}
+        onSaved={(saved) => { dirty.current = false; put(`shifts/${shiftId}`, saved); setMounted(saved.version); }} />}
     </Loaded>
   );
 }
 
-function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boolean) => void }) {
+/**
+ * Why a shift cannot be closed or reclosed now, or null when it can (FPR-09). The header's and the
+ * Final Reconciliation's buttons both read this one answer, and the close request is sent only
+ * when it is null, so a form with unsaved, stale, saving or inconsistent values sends no close.
+ */
+export function closeBlock(x: { status: string; canApprove: boolean; recovery?: { message: string } | null; problems: string[]; mainDirty: boolean; childDirty: string[];
+  saving: boolean; stale: boolean; behind: boolean; reconReady: boolean; reconCanClose?: boolean; reconVersion?: number; base: number }): string | null {
+  if (x.status !== "open" && x.status !== "correction") return "The shift is not open or in correction.";
+  if (!x.canApprove) return "Closing a shift needs the approve right on shifts.";
+  if (x.recovery) return `Recovery required: ${x.recovery.message}`;
+  if (x.saving) return "Wait until the save finishes.";
+  if (x.mainDirty) return "Save your changes first.";
+  if (x.childDirty.length > 0) return `Save or cancel your changes in ${x.childDirty.join(" and ")} first.`;
+  if (x.stale) return "Someone saved this shift after you opened it. Open it again first.";
+  if (x.behind) return "Loading the saved shift…";
+  if (x.problems.length > 0) return "The shift is not ready to close: settle what is listed first.";
+  if (!x.reconReady) return "Loading the Final Reconciliation…";
+  if (x.reconVersion !== undefined && x.reconVersion !== x.base) return "The Final Reconciliation is of another version. Open the shift again first.";
+  if (x.reconCanClose === false) return "The Final Reconciliation does not allow the close yet.";
+  return null;
+}
+
+/** The note a register or report gives when its totals leave shifts needing recovery out (FPR-12). */
+function RecoveryNotice({ data }: { data: unknown[] }) {
+  const notes = [...new Set(data.map((d) => (d && typeof d === "object" ? (d as { recoveryNote?: string }).recoveryNote : undefined)).filter((n): n is string => !!n))];
+  if (notes.length === 0) return null;
+  return <Alert tone="info" title="Shifts needing recovery are not in these totals" data-recovery-note="">{notes.map((n) => <div key={n}>{n}</div>)}</Alert>;
+}
+
+type CloseAction = { label: string; blocked: string | null; pending: boolean; run: () => void; shown: boolean };
+
+/** The Close or Reclose button, the same everywhere it shows: disabled with its reason while blocked. */
+function CloseButton({ action, className }: { action: CloseAction; className?: string }) {
+  if (!action.shown) return null;
+  return <Button className={className} data-close-shift="" loading={action.pending} disabled={action.blocked !== null} title={action.blocked ?? undefined} onClick={action.run}>{action.label}</Button>;
+}
+
+function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dirty: boolean) => void; onSaved?: (saved: Shift) => void }) {
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
   // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
@@ -1082,10 +1125,11 @@ function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boole
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
   // What Save sends, against the version the form was read at. The form is dirty while it differs
-  // from what it was opened with; a section saved here (Shift Details, declared totals) moves the
-  // version on without touching these entries, so the form adopts that version and keeps its edits.
+  // from what it was opened with. A section saved here (Shift Details, declared totals) moves the
+  // version on without touching these entries: the form adopts the version the server answered for
+  // that save, and only when the save started from this form's own version (FPR-10). No version is
+  // predicted or taken over from a failed save or from another person's save.
   const [base, setBase] = useState(shift.version);
-  const [ownNext, setOwnNext] = useState<number | null>(null);
   const body = () => ({ version: base, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, category: x.category ?? "customer", customerId: x.category === "customer" || !x.category ? x.customerId ?? "" : "", employeeId: x.category && x.category !== "customer" ? x.employeeId ?? "" : "",
         vehicle: x.vehicle, itemId: x.itemId, site: x.site ?? "", salesman: x.salesman ?? "",
@@ -1113,21 +1157,30 @@ function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boole
   const snapshot = JSON.stringify({ ...body(), version: 0 });
   const [initial] = useState(snapshot);
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
+  const [childSaving, setChildSaving] = useState<Record<string, boolean>>({});
   const mainDirty = snapshot !== initial;
-  const dirty = mainDirty || Object.values(childDirty).some(Boolean);
+  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals" };
+  const dirtySections = Object.entries(childDirty).filter(([, d]) => d).map(([k]) => SECTION[k] ?? k);
+  const dirty = mainDirty || dirtySections.length > 0;
   const markChild = (name: string) => (d: boolean) => setChildDirty((c) => (c[name] === d ? c : { ...c, [name]: d }));
-  const beforeSection = () => setOwnNext(shift.version + 1);
+  const markSaving = (name: string) => (b: boolean) => setChildSaving((c) => (c[name] === b ? c : { ...c, [name]: b }));
+  // A section's save answered the version it made from the version it sent: adopt it only if that
+  // was this form's version, so a save by someone else in between is never taken over.
+  const sectionSaved = (from: number, to: number) => setBase((b) => (b === from ? to : b));
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
-  if (shift.version !== base && ownNext === shift.version) { setBase(shift.version); setOwnNext(null); }
   // Saved elsewhere (another tab or person) since this form was read: Save is refused by the server
-  // and the entries here are kept; closing waits until the newest shift is opened.
-  const stale = shift.version !== base && ownNext !== shift.version;
+  // and the entries here are kept; closing waits until the newest shift is opened. Behind: this form
+  // already holds a version its own section save confirmed and the newest shift is still loading.
+  const stale = shift.version > base;
+  const behind = shift.version < base;
   const save = useMutation({
     // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
     mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", body()),
-    onSuccess: () => { toast.success("Shift saved."); onDirty?.(false); refresh(); },
+    onSuccess: (saved) => { toast.success("Shift saved."); onSaved?.(saved); refresh(); },
+    // A refused save keeps every value typed here and adopts no version (FPR-10).
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const saving = save.isPending || Object.values(childSaving).some(Boolean);
   const approve = useMutation({
     mutationFn: () => call<Shift>(`shifts/${shift.id}/approve`, "POST"),
     onSuccess: () => { toast.success("Approved."); refresh(); },
@@ -1140,10 +1193,17 @@ function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boole
     onError: (e) => toast.error(errorMessage(e)),
   });
   const close = useMutation({
-    mutationFn: () => call(`shifts/${shift.id}/close`, "POST", { version: base }),
+    mutationFn: (version: number) => call(`shifts/${shift.id}/close`, "POST", { version }),
     onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`); refresh(); },
     onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
+  // One close for both buttons (FPR-09): the same permission and checks, sent with the saved version
+  // this form holds, and not sent at all while anything blocks it.
+  const blocked = closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
+    childDirty: dirtySections, saving: saving || close.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
+  const requestClose = () => { if (blocked === null && !close.isPending) close.mutate(base); };
+  const closeAction = { label: shift.status === "correction" ? "Reclose shift" : "Close shift", blocked, pending: close.isPending, run: requestClose,
+    shown: shift.status === "open" || shift.status === "correction" };
   const reopen = useMutation({
     mutationFn: (reason: string) => call<Shift>(`shifts/${shift.id}/reopen`, "POST", { reason }),
     onSuccess: () => { toast.success("Shift reopened for correction: its posted vouchers stay as they are."); refresh(); },
@@ -1164,19 +1224,22 @@ function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boole
           {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
-          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>}
-            <Button loading={close.isPending} disabled={c.problems.length > 0 || dirty || stale} title={dirty ? "Save your changes first" : stale ? "Open the shift again first" : undefined} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
+          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving}
+              title={dirtySections.length > 0 ? `Save or cancel ${dirtySections.join(" and ")} first` : undefined} onClick={() => save.mutate()}>Save</Button>}
+            <CloseButton action={closeAction} /></>} />
+      {closeAction.shown && blocked && <p className="text-xs text-muted-foreground print:hidden" data-close-blocked="">{blocked}</p>}
       {stale && <Alert tone="error" title="Saved elsewhere since you opened it" data-stale="">Someone saved this shift after you opened it. Your unsaved entries are kept here; Save checks them against the newest version and is refused if they clash. Open the shift again before closing it.</Alert>}
       {dirty && !stale && <p className="text-xs text-muted-foreground print:hidden" data-unsaved="">Unsaved changes: save them before closing the shift.</p>}
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
-      {shift.status === "recovery" && <Alert tone="error" title="Recovery required" data-recovery-required="">
-        {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}</Alert>}
+      {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
+        {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}
+        {(shift.recovery?.reasons ?? []).length > 0 && <ul className="mt-1 list-disc pl-5">{shift.recovery?.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>}</Alert>}
       {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
         The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
         Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
-      {shift.header && <ShiftHeaderCard shift={shift} onBeforeSave={beforeSection} onDirty={markChild("header")} />}
-      <DeclaredTotalsCard shift={shift} recon={recon.data} onBeforeSave={beforeSection} onDirty={markChild("declared")} />
+      {shift.header && <ShiftHeaderCard shift={shift} onSaved={sectionSaved} onSaving={markSaving("header")} onDirty={markChild("header")} />}
+      <DeclaredTotalsCard shift={shift} recon={recon.data} onSaved={sectionSaved} onSaving={markSaving("declared")} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Nozzle Sale</h2>
@@ -1342,7 +1405,7 @@ function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boole
       {Object.entries(fe).filter(([k]) => k.startsWith("counterSales") || k.startsWith("tenders") || k.startsWith("adjustments")).map(([k, v]) => <p key={k} className="text-sm text-destructive">{v}</p>)}
       <FleetLinesCard shift={shift} open={open} items={items} rows={fleetLines} onChange={setFleetLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("fleetLines")).map(([, v]) => v)} />
       <SalesMopCard shift={shift} />
-      <ShiftReconciliationCard shift={shift} />
+      <ShiftReconciliationCard shift={shift} close={closeAction} />
       {(shift.settlement ?? []).length > 0 && (
         <Card className="overflow-x-auto p-3">
           <h2 className="mb-2 font-medium">Salesman settlement</h2>
@@ -1743,6 +1806,7 @@ export function PumpReportView({ part = "mis" }: { part?: "mis" | "dsr" }) {
         <Field label="From" htmlFor="pr-from"><Input id="pr-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="To" htmlFor="pr-to"><Input id="pr-to" type="date" value={to} min={from} max={today} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
+      {!dsrOnly && <RecoveryNotice data={[q.data, sm.data, sh.data]} />}
       {!dsrOnly && <>
       <Loaded query={q}>
         {(d) => (
@@ -2413,6 +2477,7 @@ function CreditStatement({ from, to }: { from: string; to: string }) {
         </Select>
         {customerId && <Button size="sm" variant="outline" className="print:hidden" loading={excel.isPending} onClick={() => excel.mutate()}>Excel</Button>}
         {customerId && <Button size="sm" variant="outline" className="print:hidden" onClick={() => window.print()}>Print</Button>}
+        <div className="w-full"><RecoveryNotice data={[q.data]} /></div>
       </div>
       {customerId && (
         <Loaded query={q}>
@@ -2498,7 +2563,7 @@ function Complaints({ branch }: { branch: string }) {
 }
 
 /** Shift header (Shift Update): the day's header, read-only, and the shift's supervisor and times. */
-function ShiftHeaderCard({ shift, onBeforeSave, onDirty }: { shift: Shift; onBeforeSave?: () => void; onDirty?: (dirty: boolean) => void }) {
+function ShiftHeaderCard({ shift, onSaved, onSaving, onDirty }: { shift: Shift; onSaved?: (from: number, to: number) => void; onSaving?: (saving: boolean) => void; onDirty?: (dirty: boolean) => void }) {
   const h = shift.header!;
   const { perms } = useCompany();
   const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${shift.branchId}&day=${h.day}`, true);
@@ -2506,14 +2571,23 @@ function ShiftHeaderCard({ shift, onBeforeSave, onDirty }: { shift: Shift; onBef
   const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
   const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
   const saved = { supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) };
+  const savedText = JSON.stringify(saved);
+  // The values and the version this form was read at (FPR-10): it follows the newest saved shift
+  // only while it holds no unsaved change; with one, it keeps its values and its version, and the
+  // server refuses the save if someone saved meanwhile.
+  const [loaded, setLoaded] = useState({ text: savedText, version: shift.version });
   const [f, setF] = useState(saved);
-  const headerDirty = JSON.stringify(f) !== JSON.stringify(saved);
-  useEffect(() => { onDirty?.(headerDirty); }, [headerDirty, onDirty]);
+  const headerDirty = JSON.stringify(f) !== loaded.text;
   const save = useMutation({
-    mutationFn: () => { onBeforeSave?.(); return call(`shifts/${shift.id}/header`, "PUT", { ...f, version: shift.version }); },
-    onSuccess: () => { toast.success("Shift header saved."); refresh(); },
+    mutationFn: (x: { values: typeof f; version: number }) => call<{ version: number }>(`shifts/${shift.id}/header`, "PUT", { ...x.values, version: x.version }),
+    // Only the version the server answered for this save is adopted.
+    onSuccess: (r, x) => { toast.success("Shift header saved."); setLoaded({ text: JSON.stringify(x.values), version: r.version }); onSaved?.(x.version, r.version); refresh(); },
     onError: () => refresh(),
   });
+  if (!headerDirty && !save.isPending && (savedText !== loaded.text || shift.version !== loaded.version)) { setF(saved); setLoaded({ text: savedText, version: shift.version }); }
+  const headerStale = headerDirty && shift.version !== loaded.version;
+  useEffect(() => { onDirty?.(headerDirty); }, [headerDirty, onDirty]);
+  useEffect(() => { onSaving?.(save.isPending); }, [save.isPending, onSaving]);
   const fe = fieldErrors(save.error);
   // Server-authoritative: Shift Details edit while the shift is Open or in Correction (shiftrec.go).
   const edit = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "EDIT");
@@ -2538,7 +2612,9 @@ function ShiftHeaderCard({ shift, onBeforeSave, onDirty }: { shift: Shift; onBef
         <Field label="Shift End Time" htmlFor="sh-end" error={fe.endTime}><Input id="sh-end" type="time" step={1} value={f.endTime} disabled={!edit} onChange={(e) => setF({ ...f, endTime: e.target.value })} /></Field>
       </div>
       {save.error && !Object.keys(fe).length && <Alert tone="error" title="Not saved">{errorMessage(save.error)}</Alert>}
-      {edit && <Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate()}>Save shift details</Button>}
+      {headerStale && <p className="text-xs text-destructive" data-header-stale="">Someone saved this shift after you changed Shift Details here. Your values are kept; saving them is refused until you open the shift again.</p>}
+      {edit && <div className="flex gap-2"><Button size="sm" variant="outline" loading={save.isPending} onClick={() => save.mutate({ values: f, version: loaded.version })}>Save shift details</Button>
+        {headerDirty && <Button size="sm" variant="ghost" onClick={() => setF(JSON.parse(loaded.text))}>Cancel</Button>}</div>}
     </Card>
   );
 }
@@ -2807,7 +2883,7 @@ export function MopsView() {
 
 type Recon = { nozzleSale: string; cashLoading: string; duesReceipt: string; collectionTotal: string; paymentMade: string; grandTotal: string;
   overview: { title: string; total: string; rows: { particular: string; detail: string; amount: string }[] }[] };
-type ReconFull = Recon & { state?: string; correctionRound?: number; status?: string;
+type ReconFull = Recon & { state?: string; correctionRound?: number; status?: string; version?: number; recovery?: { cause: string; message: string; reasons?: string[] } | null;
   products?: { Item: string; Litres: string; Amount: string; CompanyAmount: string; Difference: string }[];
   nozzles?: { Nozzle: string; Item: string; Dispensed: string; Testing: string; NetSale: string; Amount: string; CompanyAmount: string | null; Difference: string | null }[];
   companyAmount?: string; companyDifference?: string; cashCollected?: string; nonCash?: string; expectedCash?: string; countedCash?: string | null;
@@ -2818,11 +2894,8 @@ type ReconFull = Recon & { state?: string; correctionRound?: number; status?: st
  * product and nozzle totals, cash against non-cash, the oil company's figure against the calculated
  * one, what still stops the close, the vouchers posted, and the close itself when nothing stops it.
  */
-function ShiftReconciliationCard({ shift }: { shift: Shift }) {
+function ShiftReconciliationCard({ shift, close }: { shift: Shift; close: CloseAction }) {
   const q = usePump<ReconFull>(`shifts/${shift.id}/reconciliation`, true);
-  const { call, refresh } = usePumpCall();
-  const { perms } = useCompany();
-  const close = useMutation({ mutationFn: () => call(`shifts/${shift.id}/close`, "POST", { version: shift.version }), onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); }, onError: (e) => { toast.error(errorMessage(e)); refresh(); } });
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const d = q.data;
   if (!d) return null;
@@ -2873,9 +2946,10 @@ function ShiftReconciliationCard({ shift }: { shift: Shift }) {
           {[...d.vouchers.invoices.map((v) => `Invoice ${v}`), ...d.vouchers.receipts.map((v) => `Receipt ${v}`), ...d.vouchers.journals.map((v) => `Journal ${v}`)].join(", ")}</div>
       )}
       {(d.problems ?? []).length > 0 && <Alert tone="info" title="Still to settle before the shift closes">{(d.problems ?? []).map((p) => <div key={p}>{p}</div>)}</Alert>}
-      {(shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "APPROVE") && (
-        <Button className="print:hidden" disabled={!d.canClose} loading={close.isPending} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>
-      )}
+      {d.recovery && <Alert tone="error" title="Recovery required" data-recon-recovery="">{d.recovery.message}</Alert>}
+      {/* The same close as the header's (FPR-09): one permission, one set of checks, one request. */}
+      <CloseButton className="print:hidden" action={close} />
+      {close.shown && close.blocked && <span className="ml-2 text-xs text-muted-foreground print:hidden">{close.blocked}</span>}
       <Button variant="outline" className="print:hidden ml-2" onClick={() => window.print()}>Print or save as PDF</Button>
     </Card>
   );

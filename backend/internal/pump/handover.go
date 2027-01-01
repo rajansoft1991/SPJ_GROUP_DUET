@@ -337,7 +337,9 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 		// Counts: posted (closed, or a retained correction whose postings stand), open (still being
 		// entered) or none (reversed, or needing recovery: shown, but in no total).
 		Counts string `json:"counts"`
-		round  int
+		// Recovery: why the shift needs recovery, by the one rule every screen uses (FPR-12).
+		Recovery *recoveryView `json:"recovery,omitempty"`
+		round    int
 	}
 	type totals struct {
 		Litres   string `json:"litres"`
@@ -391,16 +393,13 @@ func (h *Handler) daySummary(w http.ResponseWriter, r *http.Request) {
 				x.Counts = "posted"
 			case "open":
 				x.Counts = "open"
-			case "correction":
-				x.Counts = "none"
-				if kept, err := postingsKept(q, tx, x.ID, x.round); err != nil {
+			case "correction", "recovery":
+				if x.Recovery, err = shiftRecovery(q, tx, x.ID); err != nil {
 					return err
-				} else if kept {
-					if reasons, err := postingEvidence(q, tx, x.ID, x.round); err != nil {
-						return err
-					} else if len(reasons) == 0 {
-						x.Counts = "posted"
-					}
+				}
+				x.Counts = "posted"
+				if x.Recovery != nil {
+					x.Counts = "none"
 				}
 			default:
 				x.Counts = "none"
@@ -653,18 +652,11 @@ func shiftPostedGate(q *req, tx pgx.Tx, shift uuid.UUID) error {
 		return nil
 	case "reversed":
 		return problem(http.StatusConflict, "shift_reversed", "This shift was taken back; its cash handover is not changed.")
-	case "recovery":
-		return recoveryRequired(no)
-	case "correction":
-		if kept, err := postingsKept(q, tx, shift, round); err != nil {
+	case "recovery", "correction":
+		if v, err := shiftRecovery(q, tx, shift); err != nil {
 			return err
-		} else if !kept {
-			return recoveryRequired(no)
-		}
-		if reasons, err := postingEvidence(q, tx, shift, round); err != nil {
-			return err
-		} else if len(reasons) > 0 {
-			return inconsistentRecovery(no, reasons)
+		} else if v != nil {
+			return recoveryError(no, v)
 		}
 		return nil
 	default:

@@ -225,8 +225,16 @@ func (h *Handler) salesmen(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Rows   []row   `json:"rows"`
 		Totals []total `json:"totals"`
+		// Shifts needing recovery in the dates, left out of the rows and totals (FPR-12).
+		Recovery     []recoveryRow `json:"recovery"`
+		RecoveryNote string        `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Totals: []total{}}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		rec, err := recoveryShifts(q, tx, branch, from, to)
+		if err != nil {
+			return err
+		}
+		out.Recovery, out.RecoveryNote = rec, recoveryNote(rec)
 		rows, err := tx.Query(q.ctx, `
 			WITH sold AS (
 			  SELECT d.day, s.shift_no, COALESCE(r.operator, '') AS salesman, i.name AS product, n.code AS nozzle,
@@ -239,10 +247,10 @@ func (h *Handler) salesmen(w http.ResponseWriter, r *http.Request) {
 			            FROM pump_rate_readings rr JOIN pump_rates pr ON pr.id = rr.rate_id WHERE rr.shift_id = r.shift_id AND rr.nozzle_id = r.nozzle_id) AS extra
 			    FROM pump_readings r JOIN pump_shifts s ON s.id = r.shift_id JOIN pump_days d ON d.id = s.day_id
 			    JOIN pump_nozzles n ON n.id = r.nozzle_id JOIN items i ON i.id = r.item_id
-			   WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3)
+			   WHERE s.branch_id = $1 AND s.status IN ('closed', 'correction') AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[]))
 			SELECT day::text, shift_no, salesman, product, string_agg(nozzle, ', ' ORDER BY nozzle), trim_scale(sum(litres))::text,
 			       (round(sum(litres * COALESCE(rate, 0) + extra), 2) * 100)::bigint
-			  FROM sold GROUP BY day, shift_no, salesman, product ORDER BY day, shift_no, salesman, product`, branch, from, to)
+			  FROM sold GROUP BY day, shift_no, salesman, product ORDER BY day, shift_no, salesman, product`, branch, from, to, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}
@@ -449,19 +457,27 @@ func (h *Handler) shortages(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Rows   []row   `json:"rows"`
 		Totals []total `json:"totals"`
+		// Shifts needing recovery in the dates, left out of the rows and totals (FPR-12).
+		Recovery     []recoveryRow `json:"recovery"`
+		RecoveryNote string        `json:"recoveryNote,omitempty"`
 	}{Rows: []row{}, Totals: []total{}}
 	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		rec, err := recoveryShifts(q, tx, branch, from, to)
+		if err != nil {
+			return err
+		}
+		out.Recovery, out.RecoveryNote = rec, recoveryNote(rec)
 		rows, err := tx.Query(q.ctx, `
 			SELECT * FROM (
 			SELECT d.day::text AS day, s.shift_no, e.code || ' ' || e.name AS employee, (l.amount * 100)::bigint, l.note
 			  FROM pump_cash_lines l JOIN pump_shifts s ON s.id = l.shift_id JOIN pump_days d ON d.id = s.day_id JOIN employees e ON e.id = l.employee_id
-			 WHERE l.kind = 'shortage' AND s.status IN ('closed', 'correction') AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3
+			 WHERE l.kind = 'shortage' AND s.status IN ('closed', 'correction') AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[])
 			UNION ALL
 			-- a handover shortage another manager resolved as recovered from the employee (schema 2)
 			SELECT d.day::text, s.shift_no, e.code || ' ' || e.name, (-h.difference * 100)::bigint, 'Handover: ' || h.resolution_note
 			  FROM pump_cash_handovers h JOIN pump_shifts s ON s.id = h.shift_id JOIN pump_days d ON d.id = s.day_id JOIN employees e ON e.id = h.responsible_employee_id
-			 WHERE h.resolution = 'recover' AND s.status IN ('closed', 'correction') AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3) x
-			 ORDER BY 1, 2, 3`, branch, from, to)
+			 WHERE h.resolution = 'recover' AND s.status IN ('closed', 'correction') AND s.branch_id = $1 AND d.day BETWEEN $2 AND $3 AND s.id <> ALL ($4::uuid[])) x
+			 ORDER BY 1, 2, 3`, branch, from, to, recoveryIDs(rec))
 		if err != nil {
 			return err
 		}

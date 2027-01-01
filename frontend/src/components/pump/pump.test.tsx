@@ -83,7 +83,7 @@ describe("Fixed Pump shift", () => {
       sequence: 1, shiftsPlanned: 1, supervisorId: "e1", supervisor: "Synthetic supervisor", startAt: "2027-01-01T00:30:00Z", endAt: null, rates: [] };
     let version = 2;
     server.on("GET", /\/pump\/shifts\/s1$/, () => ({ ...shift, header, version, check: { ...shift.check, problems: [] } }));
-    server.on("PUT", /\/pump\/shifts\/s1\/header$/, () => { version += 1; return null; }, 204);
+    server.on("PUT", /\/pump\/shifts\/s1\/header$/, () => { version += 1; return { version }; });
     server.on("GET", /\/pump\/staff/, { staff: [{ id: "e1", code: "SV01", name: "Synthetic supervisor" }, { id: "e2", code: "SV02", name: "Supervisor two" }] });
     server.on("POST", /\/pump\/shifts\/s1\/close$/, { ...shift, status: "closed" });
     server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
