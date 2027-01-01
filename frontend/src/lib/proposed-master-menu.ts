@@ -137,8 +137,8 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Petroleum Masters", [
     group("Fixed Pump Setup", [
       leaf("Pump Setup"),
-      leaf("Tanks"),
-      leaf("Tank Calibration Chart"),
+      leaf("Ust Tank"),
+      leaf("Calibration"),
       leaf("Dispensers"),
       leaf("Nozzles"),
       leaf("Pump Godown Mapping"),
