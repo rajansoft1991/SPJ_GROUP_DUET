@@ -29,6 +29,7 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		SupervisorID string `json:"supervisorId"`
 		StartTime    string `json:"startTime"`
 		EndTime      string `json:"endTime"`
+		Version      *int   `json:"version"` // the shift's version the form was read at: a stale form is refused
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -40,12 +41,16 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		var no int
 		var dayDate time.Time
 		var dayStart, dayEnd *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.day_id, s.status, s.shift_no, d.day, d.start_at, d.end_at FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
-			WHERE s.id = $1 FOR UPDATE OF s`, id).Scan(&branch, &day, &status, &no, &dayDate, &dayStart, &dayEnd); err != nil {
+		var version int
+		if err := tx.QueryRow(q.ctx, `SELECT s.branch_id, s.day_id, s.status, s.shift_no, d.day, d.start_at, d.end_at, s.version FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id
+			WHERE s.id = $1 FOR UPDATE OF s`, id).Scan(&branch, &day, &status, &no, &dayDate, &dayStart, &dayEnd, &version); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResShift, authz.Edit, branch) {
 			return pgx.ErrNoRows
+		}
+		if err := versionCheck(in.Version, version); err != nil {
+			return err
 		}
 		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed; open a correction instead.")

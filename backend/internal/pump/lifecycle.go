@@ -504,3 +504,16 @@ func loadCorrections(q *req, tx pgx.Tx, id uuid.UUID) ([]correctionRound, error)
 	}
 	return out, err
 }
+
+// versionCheck refuses a write from a form read at another version of the shift (a second tab, or a
+// section saved meanwhile): the person opens the shift again and repeats the change. A form that
+// sends no version is refused too, so a stale write is never taken silently.
+func versionCheck(sent *int, current int) error {
+	if sent == nil {
+		return problem(http.StatusConflict, "version_required", "Open the shift again and repeat your change: the form did not say which version of the shift it was read at.")
+	}
+	if *sent != current {
+		return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
+	}
+	return nil
+}

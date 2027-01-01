@@ -203,10 +203,10 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("problems: %v", v.Check.Problems)
 	}
 	// Declared totals hold the close until they meet the entries.
-	if st, b := w.call("PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100"}}}); st != 422 || !strings.Contains(string(b), "Say why") {
+	if st, b := w.call("PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100"}}}); st != 422 || !strings.Contains(string(b), "Say why") {
 		t.Fatalf("declared total without a reason: %d %s", st, b)
 	}
-	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100", "reason": "Paper sheet shows 9100"}}})
+	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100", "reason": "Paper sheet shows 9100"}}})
 	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7195", "counted": "7195"})
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/close", nil); st != 409 || !strings.Contains(string(b), "Nozzle Sale is declared ₹9100.00") {
 		t.Fatalf("close over a declared total: %d %s", st, b)
@@ -215,7 +215,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 	if len(v.Declared) != 1 || v.Declared[0].Difference != "100.00" || v.Declared[0].Calculated != "9000.00" {
 		t.Fatalf("declared total: %+v", v.Declared)
 	}
-	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Rechecked the sheet"}}})
+	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Rechecked the sheet"}}})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 
 	// ---- Level 3: accounting of the first close ----
@@ -401,7 +401,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("stale form during correction: %d %s", st, b)
 	}
 	// What touches no posting is corrected: the declared total's reason.
-	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Sheet rechecked by the manager"}}})
+	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9000", "reason": "Sheet rechecked by the manager"}}})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", nil)
 	load()
 	if v.Status != "closed" || v.State != "Reclosed" || v.CorrectionRound != 1 || v.Corrections[0].After == nil {

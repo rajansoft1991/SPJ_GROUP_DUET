@@ -87,7 +87,8 @@ func (h *Handler) saveDeclared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Totals []struct {
+		Version *int `json:"version"` // the shift's version the form was read at: a stale form is refused
+		Totals  []struct {
 			Field  string  `json:"field"`
 			Amount tax.Dec `json:"amount"`
 			Reason string  `json:"reason"`
@@ -105,6 +106,9 @@ func (h *Handler) saveDeclared(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.branchAllowed(ResShift, authz.Approve, v.BranchID) {
 			return errNoAccess
+		}
+		if err := versionCheck(in.Version, v.Version); err != nil {
+			return err
 		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed; reopen it for correction first.")

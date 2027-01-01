@@ -2257,6 +2257,16 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
+	// The close may name the shift's version the screen showed (the app always does): a close against
+	// totals someone has saved since is refused. A close with no body keeps the older call working.
+	var in struct {
+		Version *int `json:"version"`
+	}
+	if r.ContentLength != 0 && r.Body != nil {
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+	}
 	q := begin(r)
 	var out shiftView
 	err = h.tx(q, ResShift, authz.Approve, func(tx pgx.Tx) error {
@@ -2269,6 +2279,9 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		}
 		if !v.editable() {
 			return problem(http.StatusConflict, "shift_closed", "This shift is already closed.")
+		}
+		if in.Version != nil && *in.Version != v.Version {
+			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift since you opened it. Open it again, check its totals and close it.")
 		}
 		// A reclose posts nothing, so it is only for a round whose own record shows the postings kept,
 		// and whose postings still stand as recorded (FPR-04).

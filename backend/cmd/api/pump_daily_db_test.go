@@ -97,7 +97,7 @@ func TestPumpDailyUpdate(t *testing.T) {
 		!strings.HasPrefix(*hdr.Header.Ref, *hdr.Header.DayRef+"/S1") || hdr.Header.Supervisor == nil || hdr.Header.Sequence != 1 {
 		t.Fatalf("shift header: %v %+v", err, hdr.Header)
 	}
-	if st, b := w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"supervisorId": pumpSup(t, w), "startTime": ""}); st != 422 || !strings.Contains(string(b), "start time") {
+	if st, b := w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"version": shiftVersion(t, w, base, sh), "supervisorId": pumpSup(t, w), "startTime": ""}); st != 422 || !strings.Contains(string(b), "start time") {
 		t.Fatalf("header without start: %d %s", st, b)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh, map[string]any{"version": hdr.Version, "readings": []map[string]any{{"nozzleId": nozzle, "closing": "12445.5", "testing": "5", "companyAmount": "8500"}}})

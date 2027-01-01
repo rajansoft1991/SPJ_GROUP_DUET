@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
@@ -129,7 +129,8 @@ export const STATE_TONE: Record<string, "success" | "warning" | "neutral" | "dan
  * or the oil company says otherwise. A declared figure needs a reason, is audited with the value it
  * replaced, and holds the close until the entries meet it. Collection and Grand Total are calculated.
  */
-export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; status: string; declared?: Declared[] }; recon?: Recon }) {
+export function DeclaredTotalsCard({ shift, recon, onBeforeSave, onDirty }: { shift: { id: string; status: string; version?: number; declared?: Declared[] }; recon?: Recon;
+  onBeforeSave?: () => void; onDirty?: (dirty: boolean) => void }) {
   const { perms } = useCompany();
   const { call, refresh } = usePumpCall();
   const editable = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "APPROVE");
@@ -138,9 +139,22 @@ export function DeclaredTotalsCard({ shift, recon }: { shift: { id: string; stat
     return [f, { amount: d?.amount ?? "", reason: d?.reason ?? "" }];
   }));
   const [form, setForm] = useState<Record<string, { amount: string; reason: string }>>(start);
+  // The saved figures, as the newest shift holds them: the form follows them while it holds no
+  // unsaved change of its own, and keeps its own edits when another section is saved.
+  const savedText = JSON.stringify(start());
+  const [loaded, setLoaded] = useState(savedText);
+  const declaredDirty = JSON.stringify(form) !== loaded;
+  if (savedText !== loaded && !declaredDirty) { setForm(JSON.parse(savedText)); setLoaded(savedText); }
+  useEffect(() => { onDirty?.(declaredDirty); }, [declaredDirty, onDirty]);
   const save = useMutation({
-    mutationFn: (totals: { field: string; amount: string; reason: string }[]) => call(`shifts/${shift.id}/declared`, "PUT", { totals }),
-    onSuccess: () => { toast.success("Shift Details totals updated."); refresh(); },
+    mutationFn: (totals: { field: string; amount: string; reason: string }[]) => { onBeforeSave?.(); return call(`shifts/${shift.id}/declared`, "PUT", { totals, version: shift.version }); },
+    onSuccess: (_d, totals) => {
+      toast.success("Shift Details totals updated.");
+      const next = JSON.stringify(Object.fromEntries(totals.map((t) => [t.field, { amount: t.amount, reason: t.reason }])));
+      setLoaded(next);
+      refresh();
+    },
+    onError: () => refresh(),
   });
   const fe = fieldErrors(save.error);
   return (

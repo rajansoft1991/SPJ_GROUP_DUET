@@ -86,7 +86,7 @@ func TestPumpShiftTimes(t *testing.T) {
 		w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": amt, "counted": amt})
 	}
 	header := func(sh, supervisor, start, end string) (int, []byte) {
-		return w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"supervisorId": supervisor, "startTime": start, "endTime": end})
+		return w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"version": shiftVersion(t, w, base, sh), "supervisorId": supervisor, "startTime": start, "endTime": end})
 	}
 
 	// Shift 1 starts with the day and ends at 14:00.
@@ -148,4 +148,57 @@ func TestPumpShiftTimes(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM pump_shifts WHERE day_id = '` + day + `' AND status = 'closed'`); n != 3 {
 		t.Fatalf("closed shifts: %d", n)
 	}
+}
+
+// TestPumpStaleWrites is the correction follow-up's stale-save proof on synthetic data: the shift
+// header, the declared totals and the close name the version the form was read at. A second tab's
+// save makes the first tab's header, declared totals and close refused, with nothing changed; a form
+// with no version is refused.
+func TestPumpStaleWrites(t *testing.T) {
+	w := newBillingWorld(t, "pump")
+	base := w.base + "/pump"
+	br := w.br.String()
+	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
+	hsd := w.field(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "HSD", "name": "High speed diesel", "kind": "goods", "hsn": "2710",
+		"unit": "LTR", "salePrice": "90", "purchasePrice": "85", "gstRate": "0", "reorderLevel": "0"}), "id")
+	tank := w.field(w.must(201, "POST", base+"/tanks", map[string]any{"branchId": br, "code": "T1", "name": "HSD tank", "itemId": hsd, "capacity": "15000"}), "id")
+	noz := w.field(w.must(201, "POST", base+"/nozzles", map[string]any{"branchId": br, "code": "N1", "tankId": tank}), "id")
+	w.must(201, "POST", base+"/rates", map[string]any{"branchId": br, "itemId": hsd, "rate": "90", "from": time.Now().Add(-24 * time.Hour).Format(time.RFC3339)})
+	day := w.field(w.must(201, "POST", base+"/days", pumpDayBody(t, w, br, today, 3)), "id")
+	sup := pumpSup(t, w)
+	sh := w.field(w.must(201, "POST", base+"/days/"+day+"/shifts", map[string]any{"openingCash": "0", "supervisorId": sup, "openings": map[string]string{noz: "0"}}), "id")
+	state := func() string {
+		var s string
+		if err := w.pool.QueryRow(context.Background(), `SELECT s.version || ':' || COALESCE(s.supervisor_id::text, '') || ':' || s.status || ':' ||
+			COALESCE((SELECT string_agg(field || '=' || amount::text, ',') FROM pump_shift_declared WHERE shift_id = s.id), '') FROM pump_shifts s WHERE s.id = $1`, sh).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	tab1 := shiftVersion(t, w, base, sh)
+	// Tab 2 saves the header: tab 1's header, declared totals and close are now stale.
+	if st, b := w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"version": tab1, "supervisorId": sup, "startTime": "06:00", "endTime": ""}); st >= 300 {
+		t.Fatalf("tab 2 header: %d %s", st, b)
+	}
+	before := state()
+	for _, c := range []struct {
+		name, method, path string
+		body               map[string]any
+		want               string
+	}{
+		{"header", "PUT", "/header", map[string]any{"version": tab1, "supervisorId": sup}, "changed_meanwhile"},
+		{"declared", "PUT", "/declared", map[string]any{"version": tab1, "totals": []map[string]any{{"field": "nozzle_sale", "amount": "100", "reason": "Paper sheet"}}}, "changed_meanwhile"},
+		{"close", "POST", "/close", map[string]any{"version": tab1}, "changed_meanwhile"},
+		{"header with no version", "PUT", "/header", map[string]any{"supervisorId": sup}, "version_required"},
+		{"declared with no version", "PUT", "/declared", map[string]any{"totals": []map[string]any{}}, "version_required"},
+	} {
+		if st, b := w.call(c.method, base+"/shifts/"+sh+c.path, c.body); st != 409 || !strings.Contains(string(b), c.want) {
+			t.Fatalf("stale %s: %d %s", c.name, st, b)
+		}
+		if after := state(); after != before {
+			t.Fatalf("stale %s changed the shift: %s -> %s", c.name, before, after)
+		}
+	}
+	// With the version the screen has now, the declared totals save.
+	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "100", "reason": "Paper sheet"}}})
 }

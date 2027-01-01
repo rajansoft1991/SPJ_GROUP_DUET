@@ -100,6 +100,8 @@ describe("Correction Mode", () => {
     expect(screen.getByText("In correction")).toBeTruthy();
     await userEvent.click(reclose[0]);
     await waitFor(() => expect(server.mutations().some((c) => c.path.endsWith("/close"))).toBe(true));
+    // The close names the version the screen read, so a close against totals saved since is refused.
+    expect(server.mutations().find((c) => c.path.endsWith("/close"))?.body).toEqual({ version: 7 });
   });
 
   it("shows a shift reopened under an earlier version as recovery required, with no reclose or reopen", async () => {

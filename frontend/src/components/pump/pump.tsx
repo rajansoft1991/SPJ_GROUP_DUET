@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fuel, Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -1010,15 +1010,23 @@ export function PumpShiftRoute() {
 export function PumpShiftView({ shiftId }: { shiftId: string }) {
   const allowed = useAllowed("pump.shift");
   const q = usePump<Shift>(`shifts/${shiftId}`, allowed);
+  // The editor starts afresh from a newer version only while it holds no unsaved change; with unsaved
+  // changes it keeps them and says the shift was saved meanwhile (no silent loss).
+  const dirty = useRef(false);
+  const [mounted, setMounted] = useState<number | null>(null);
+  const version = q.data?.version;
+  useEffect(() => {
+    if (version !== undefined && (mounted === null || (version !== mounted && !dirty.current))) setMounted(version);
+  }, [version, mounted]);
   if (!allowed) return <NoAccess />;
   return (
     <Loaded query={q}>
-      {(s) => <ShiftEditor key={s.version} shift={s} />}
+      {(s) => <ShiftEditor key={`${s.id}:${mounted ?? s.version}`} shift={s} onDirty={(d) => { dirty.current = d; if (!d && s.version !== mounted) setMounted(s.version); }} />}
     </Loaded>
   );
 }
 
-function ShiftEditor({ shift }: { shift: Shift }) {
+function ShiftEditor({ shift, onDirty }: { shift: Shift; onDirty?: (dirty: boolean) => void }) {
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
   // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
@@ -1073,9 +1081,12 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     Object.fromEntries((shift.rateReadings ?? []).map((x) => [`${x.nozzleId}:${x.rateId}`, x.reading])));
   const items = [...new Map(shift.readings.map((r) => [r.itemId, r.item])).entries()];
   const tanks = [...new Set(shift.readings.map((r) => r.tankId))];
-  const save = useMutation({
-    // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
-    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", { version: shift.version, readings, bills,
+  // What Save sends, against the version the form was read at. The form is dirty while it differs
+  // from what it was opened with; a section saved here (Shift Details, declared totals) moves the
+  // version on without touching these entries, so the form adopts that version and keeps its edits.
+  const [base, setBase] = useState(shift.version);
+  const [ownNext, setOwnNext] = useState<number | null>(null);
+  const body = () => ({ version: base, readings, bills,
       slips: slips.map((x) => ({ slipNo: x.slipNo, category: x.category ?? "customer", customerId: x.category === "customer" || !x.category ? x.customerId ?? "" : "", employeeId: x.category && x.category !== "customer" ? x.employeeId ?? "" : "",
         vehicle: x.vehicle, itemId: x.itemId, site: x.site ?? "", salesman: x.salesman ?? "",
         ...(x.rateType === "pump" || x.rateType === "customer" ? { litres: x.litres, rate: x.rate } : rateBody({ rateType: x.rateType ?? "day", rate: x.rate, litres: x.litres, amount: x.amount, basis: x.basis })),
@@ -1098,8 +1109,23 @@ function ShiftEditor({ shift }: { shift: Shift }) {
         ...(c.category && (c.kind === "collection" || c.kind === "party_payment" || c.kind === "shortage") ? { category: c.category, partyId: c.ref }
           : c.kind === "expense" && c.expenseId ? { expenseId: c.expenseId }
           : c.kind === "collection" ? { customerId: c.ref } : c.kind === "party_payment" ? { supplierId: c.ref } : c.kind === "shortage" || c.kind === "employee_payment" ? { employeeId: c.ref } : { accountId: c.ref }) })),
-      countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) }),
-    onSuccess: () => { toast.success("Shift saved."); refresh(); },
+      countedCash: counted, ...(Object.keys(noteCount).length > 0 ? { cashCount: noteCount } : {}) });
+  const snapshot = JSON.stringify({ ...body(), version: 0 });
+  const [initial] = useState(snapshot);
+  const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
+  const mainDirty = snapshot !== initial;
+  const dirty = mainDirty || Object.values(childDirty).some(Boolean);
+  const markChild = (name: string) => (d: boolean) => setChildDirty((c) => (c[name] === d ? c : { ...c, [name]: d }));
+  const beforeSection = () => setOwnNext(shift.version + 1);
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+  if (shift.version !== base && ownNext === shift.version) { setBase(shift.version); setOwnNext(null); }
+  // Saved elsewhere (another tab or person) since this form was read: Save is refused by the server
+  // and the entries here are kept; closing waits until the newest shift is opened.
+  const stale = shift.version !== base && ownNext !== shift.version;
+  const save = useMutation({
+    // Only what the server takes: the amount, invoice and receipt numbers it shows back are its own.
+    mutationFn: () => call<Shift>(`shifts/${shift.id}`, "PUT", body()),
+    onSuccess: () => { toast.success("Shift saved."); onDirty?.(false); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const approve = useMutation({
@@ -1114,9 +1140,9 @@ function ShiftEditor({ shift }: { shift: Shift }) {
     onError: (e) => toast.error(errorMessage(e)),
   });
   const close = useMutation({
-    mutationFn: () => call(`shifts/${shift.id}/close`, "POST"),
+    mutationFn: () => call(`shifts/${shift.id}/close`, "POST", { version: base }),
     onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
   const reopen = useMutation({
     mutationFn: (reason: string) => call<Shift>(`shifts/${shift.id}/reopen`, "POST", { reason }),
@@ -1139,7 +1165,9 @@ function ShiftEditor({ shift }: { shift: Shift }) {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
           }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>}
-            <Button loading={close.isPending} disabled={c.problems.length > 0} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
+            <Button loading={close.isPending} disabled={c.problems.length > 0 || dirty || stale} title={dirty ? "Save your changes first" : stale ? "Open the shift again first" : undefined} onClick={() => close.mutate()}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button></>} />
+      {stale && <Alert tone="error" title="Saved elsewhere since you opened it" data-stale="">Someone saved this shift after you opened it. Your unsaved entries are kept here; Save checks them against the newest version and is refused if they clash. Open the shift again before closing it.</Alert>}
+      {dirty && !stale && <p className="text-xs text-muted-foreground print:hidden" data-unsaved="">Unsaved changes: save them before closing the shift.</p>}
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
         {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
       {shift.status === "recovery" && <Alert tone="error" title="Recovery required" data-recovery-required="">
@@ -1147,8 +1175,8 @@ function ShiftEditor({ shift }: { shift: Shift }) {
       {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
         The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
         Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
-      {shift.header && <ShiftHeaderCard shift={shift} />}
-      <DeclaredTotalsCard key={`${shift.version}`} shift={shift} recon={recon.data} />
+      {shift.header && <ShiftHeaderCard shift={shift} onBeforeSave={beforeSection} onDirty={markChild("header")} />}
+      <DeclaredTotalsCard shift={shift} recon={recon.data} onBeforeSave={beforeSection} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
       <Card className="overflow-x-auto p-3">
         <h2 className="mb-2 font-medium">Nozzle Sale</h2>
@@ -2470,15 +2498,22 @@ function Complaints({ branch }: { branch: string }) {
 }
 
 /** Shift header (Shift Update): the day's header, read-only, and the shift's supervisor and times. */
-function ShiftHeaderCard({ shift }: { shift: Shift }) {
+function ShiftHeaderCard({ shift, onBeforeSave, onDirty }: { shift: Shift; onBeforeSave?: () => void; onDirty?: (dirty: boolean) => void }) {
   const h = shift.header!;
   const { perms } = useCompany();
   const staff = usePump<{ staff: { id: string; code: string; name: string }[] }>(`staff?branch=${shift.branchId}&day=${h.day}`, true);
   const { call, refresh } = usePumpCall();
   const clock = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
   const stamp = (v: string | null) => (v ? new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(v)) : "");
-  const [f, setF] = useState({ supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) });
-  const save = useMutation({ mutationFn: () => call(`shifts/${shift.id}/header`, "PUT", f), onSuccess: () => { toast.success("Shift header saved."); refresh(); } });
+  const saved = { supervisorId: h.supervisorId ?? "", startTime: clock(h.startAt), endTime: clock(h.endAt) };
+  const [f, setF] = useState(saved);
+  const headerDirty = JSON.stringify(f) !== JSON.stringify(saved);
+  useEffect(() => { onDirty?.(headerDirty); }, [headerDirty, onDirty]);
+  const save = useMutation({
+    mutationFn: () => { onBeforeSave?.(); return call(`shifts/${shift.id}/header`, "PUT", { ...f, version: shift.version }); },
+    onSuccess: () => { toast.success("Shift header saved."); refresh(); },
+    onError: () => refresh(),
+  });
   const fe = fieldErrors(save.error);
   // Server-authoritative: Shift Details edit while the shift is Open or in Correction (shiftrec.go).
   const edit = (shift.status === "open" || shift.status === "correction") && can(perms, "pump.shift", "EDIT");
@@ -2787,7 +2822,7 @@ function ShiftReconciliationCard({ shift }: { shift: Shift }) {
   const q = usePump<ReconFull>(`shifts/${shift.id}/reconciliation`, true);
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
-  const close = useMutation({ mutationFn: () => call(`shifts/${shift.id}/close`, "POST"), onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
+  const close = useMutation({ mutationFn: () => call(`shifts/${shift.id}/close`, "POST", { version: shift.version }), onSuccess: () => { toast.success(`Shift ${shift.no} closed.`); refresh(); }, onError: (e) => { toast.error(errorMessage(e)); refresh(); } });
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const d = q.data;
   if (!d) return null;

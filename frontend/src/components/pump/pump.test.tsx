@@ -77,6 +77,46 @@ describe("Fixed Pump shift", () => {
     expect((server.mutations()[0].body as { cashLines: object[] }).cashLines).toEqual([{ kind: "shortage", amount: "50.00", note: "Short", employeeId: "e1" }]);
   });
 
+  it("keeps unsaved nozzle edits when Shift Details is saved, warns when saved elsewhere, and closes only with the version read", async () => {
+    const { sdfa } = world();
+    const header = { ref: "R1/S1", dayRef: "R1", eodNo: 1, day: "2027-01-01", manager: "Synthetic day manager", dayStart: "2027-01-01T00:30:00Z", dayEnd: "2027-01-02T00:30:00Z",
+      sequence: 1, shiftsPlanned: 1, supervisorId: "e1", supervisor: "Synthetic supervisor", startAt: "2027-01-01T00:30:00Z", endAt: null, rates: [] };
+    let version = 2;
+    server.on("GET", /\/pump\/shifts\/s1$/, () => ({ ...shift, header, version, check: { ...shift.check, problems: [] } }));
+    server.on("PUT", /\/pump\/shifts\/s1\/header$/, () => { version += 1; return null; }, 204);
+    server.on("GET", /\/pump\/staff/, { staff: [{ id: "e1", code: "SV01", name: "Synthetic supervisor" }, { id: "e2", code: "SV02", name: "Supervisor two" }] });
+    server.on("POST", /\/pump\/shifts\/s1\/close$/, { ...shift, status: "closed" });
+    server.on("GET", /\/pump\/shifts\/s1\/cash-options$/, { employees: [], customers: [], accounts: [] });
+    server.on("GET", /\/pump\/shifts\/s1\/bill-lines$/, []);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Harness m={me([sdfa])} companyId={sdfa.id} initial={{ view: "company", companyId: sdfa.id, branchId: null, typeId: null }}
+          extra={{ perms: perms(sdfa, { modules: ["pump"], permissions: { "pump.shift": ["VIEW", "EDIT", "APPROVE"] } }) }}>
+          <PumpShiftView shiftId="s1" />
+        </Harness>
+      </QueryClientProvider>,
+    );
+    const row = (await screen.findByText("N1")).closest("[data-nozzle]") as HTMLElement;
+    await userEvent.type(within(row).getByLabelText("Closing N1"), "10600");
+    // Unsaved: the shift does not close against its saved totals.
+    expect((screen.getByRole("button", { name: "Close shift" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelector("[data-unsaved]")).not.toBeNull();
+    // Shift Details saved here: the version moves on, the nozzle edit stays, and Save sends the new version.
+    await userEvent.selectOptions(await screen.findByLabelText("Shift Supervisor Incharge"), "e2");
+    await userEvent.click(screen.getByRole("button", { name: "Save shift details" }));
+    await waitFor(() => expect(server.mutations().find((m) => m.path.endsWith("/header"))?.body).toMatchObject({ supervisorId: "e2", version: 2 }));
+    await waitFor(() => expect(document.querySelector("[data-stale]")).toBeNull());
+    expect((within(row).getByLabelText("Closing N1") as HTMLInputElement).value).toBe("10600");
+    // Someone else saves meanwhile (another tab): the edit stays and the screen says so.
+    version = 7;
+    await client.refetchQueries();
+    expect(await screen.findByText("Saved elsewhere since you opened it")).toBeTruthy();
+    expect((within(row).getByLabelText("Closing N1") as HTMLInputElement).value).toBe("10600");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(server.mutations().find((m) => m.method === "PUT" && m.path.endsWith("/shifts/s1"))?.body).toMatchObject({ version: 3 }));
+  });
+
   it("counts the cash note by note and sends the count with its total", async () => {
     const { sdfa } = world();
     server.on("GET", /\/pump\/shifts\/s1$/, shift);
