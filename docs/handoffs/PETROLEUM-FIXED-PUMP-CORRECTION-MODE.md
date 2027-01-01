@@ -85,7 +85,7 @@ adjustment and allocation modes, staff credit slips, staff receipts and payments
 | Shift Expenses | Journal Dr the particular's expense account, Cr drawer | |
 | DSM Shortage | Journal Dr Salary advances, Cr drawer (after a second person approves) | no payroll deduction (C-PAY-1) |
 | Reopen | Superseded by FPR-01 (section 16): a reopen cancels nothing; the posted invoices, receipts, stock and journal stay | — |
-| Reclose | Posts again under keys of the new round | no duplicate voucher |
+| Reclose | Superseded by FPR-01: posts nothing; checks first that the recorded postings still stand (FPR-04) | no duplicate voucher |
 
 ## 5. Common master dependency matrix
 
@@ -231,7 +231,7 @@ environment does not have; **Blocked** = waits on an owner decision or on Common
 | 5.6 | Vehicle and challan on Apna Card Reconcile lines | `pump.tsx` FleetLinesCard | tsc, vitest | Verified |
 | 5.10 | DSM shortage employee-wise | `shortages` report (charged per employee) | existing | Verified for charged amounts; outstanding after recovery **Blocked** on C-PAY-1 (Common payroll recovery) |
 | 7 | Cash Handover editable in Correction | `pump.tsx` CashHandovers | vitest | Verified |
-| 8 | Reversal on the correction date (D1); corrected shift posts again on its own pump day (Rajan, 31 Dec: "Asli pump din par"); a pump day in closed books refuses the reopen before anything is reversed | `lifecycle.go`, close posts with the pump day | `TestPumpCorrectionMode` (closed books → 409; invoices dated on the pump day, which in the test is also today) | Verified |
+| 8 | Superseded by FPR-01: nothing is reversed or posted again; the posted vouchers are corrected in place on the pump day once C-AMEND-1 exists (Rajan, 31 Dec: "Asli pump din par"); a pump day in closed books refuses the reopen before anything changes | `lifecycle.go`, close posts with the pump day | `TestPumpCorrectionMode` (closed books → 409; invoices dated on the pump day, which in the test is also today) | Verified |
 | 9 | A settlement that took the shift's UPI, card or fleet money blocks reopen until reversed | `settlementDependency` (`correction.go`) | `TestPumpCorrectionMode` (UPI-SET-C1) | Verified |
 | 9 | Fleet clearing outstanding counts fleet sales, own draws and Cash Loading | `modeTenderedSQL` | Pump DB suite | Verified |
 | 10 | Field-wise record per round: rows added, deleted, changed, with before and after, voucher refs | `snapshotRows`, `rowChanges` | `TestPumpCorrectionMode` (slip 10→12 L, summary 80→78 L, UPI tender deleted) | Verified |
@@ -273,7 +273,7 @@ DEFAULT 0.100` (0 to 10%). No other schema change; the field-wise record lives i
 | R2-03 | P1 | Correction history | Rows matched by place, so a reorder read as changes | lifecycle.go | Rows matched by section keys (slip no, nozzle, tank, mode, field, salesman, id); older records still read | TestPumpCorrectionMode (reordered slips) | — | — | Pending | Rows other than fleet lines have no row id across saves; keys stand in | Verified |
 | R2-04 | P1 | Correction history | Declared totals, salesman settlement, handovers not in the record | lifecycle.go | Added declared, settlement, handovers, rate changes | TestPumpCorrectionMode (handover 7195 → 7115, tendered 7195 → 7015) | — | — | Pending | — | Verified |
 | R2-05 | P1 | Sales by MOP | No dedicated test for a cash MOP with its own account | shifts.go, journal.go | Test: ₹500 to office cash account, ₹4,000 to drawer; drawer expects ₹9,500 | TestPumpFleetCards | — | Receipts into their own accounts | Pending | — | Verified |
-| R2-06 | P1 | Posting dates | Pump day and correction day were the same date in the test | lifecycle.go, shifts.go | Test moves the closed day back one day: reversal on today, reposted invoices and journal on the pump day | TestPumpCorrectionMode | — | Trial balance balanced after reclose | Pending | — | Verified |
+| R2-06 | P1 | Posting dates | Pump day and correction day were the same date in the test | lifecycle.go, shifts.go | Test moves the closed day back one day; (superseded by FPR-01: the vouchers stay on the pump day, nothing reversed or reposted) | TestPumpCorrectionMode | — | Trial balance balanced after reclose | Pending | — | Verified |
 | R2-07 | P1 | Concurrency | Concurrent correction not tested | lifecycle.go | Two reopens at once: one 200, one 409; a stale form during correction 409 | TestPumpCorrectionMode | — | Nothing reversed twice | Pending | — | Verified |
 | R2-08 | P1 | Concurrency | Settlement and reopen at once | correction.go, settlement.go | Both take the same per-branch, per-mode lock | Settlement block test (sequential) | — | — | Pending | A parallel test of the two is not written | Pending |
 | R2-09 | P1 | All 16 screens | Browser walkthrough | frontend | — | — | vitest 72 files | — | No browser in this environment | Browser on a machine with one | Pending |

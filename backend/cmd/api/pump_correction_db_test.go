@@ -315,7 +315,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		VALUES (gen_random_uuid(), $1, 'TEST', $2::date - 1, $2::date, 0, (SELECT id FROM users LIMIT 1))`, w.co, yesterday); err != nil {
 		t.Fatal(err)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 15 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "posts again on its pump day") {
+	if st, b := w.call("POST", base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Customer slip c-2 was 15 L, not 10 L"}); st != 409 || !strings.Contains(string(b), "corrected on its pump day") {
 		t.Fatalf("reopen with the pump day in closed books: %d %s", st, b)
 	}
 	if _, err := w.pool.Exec(context.Background(), `DELETE FROM fiscal_closings WHERE company_id = $1 AND fiscal_year = 'TEST'`, w.co); err != nil {

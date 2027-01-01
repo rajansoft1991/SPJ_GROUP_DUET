@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
 import { installServer } from "@/test/server";
 import type { Action } from "@/lib/types";
-import { amountOf, litresOf, rateFor } from "./correction";
+import { CorrectionHistory, amountOf, litresOf, rateFor } from "./correction";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: { href: string; children: ReactNode }) => <a href={href} {...p}>{children}</a> }));
@@ -151,5 +151,35 @@ describe("Correction Mode", () => {
     await userEvent.selectOptions(cat, "driver");
     expect((screen.getByLabelText("Credit particular") as HTMLSelectElement).disabled).toBe(false);
     expect(await screen.findByRole("option", { name: "DRV01 Synthetic driver" })).toBeTruthy();
+  });
+});
+
+describe("Correction history", () => {
+  it("shows kept vouchers as kept, legacy cancellations and unproven rounds apart, and each round's changes row by row", async () => {
+    const rounds = [
+      { round: 1, reason: "Old cancel-and-repost round", openedBy: "A", openedAt: "30 Dec 2026 10:00", closedBy: "A", closedAt: "30 Dec 2026 11:00",
+        before: { grandTotal: "9000.00", cancelled: { invoices: ["INV-1"], receipts: ["RC-1"], journals: 1 } }, after: { grandTotal: "9100.00", invoices: ["INV-2"], receipts: ["RC-2"] } },
+      { round: 2, reason: "Supervisor name", openedBy: "B", openedAt: "31 Dec 2026 10:00", closedBy: "B", closedAt: "31 Dec 2026 10:30",
+        before: { grandTotal: "9100.00", vouchersKept: true, invoices: ["INV-2"], receipts: ["RC-2"], journals: ["JV-9"] },
+        after: { grandTotal: "9100.00", invoices: ["INV-2"], receipts: ["RC-2"], changes: [
+          { section: "header", line: 1, action: "changed", fields: { supervisor: ["Old sup", "New sup"] } },
+          { section: "declared", line: 1, action: "added", row: { field: "nozzle_sale", amount: "9100.00", reason: "Paper sheet" } },
+          { section: "handovers", line: 2, action: "deleted", row: { stage: "day", amount: "8800.00" } },
+        ] } },
+      { round: 3, reason: "No record", openedBy: "C", openedAt: "1 Jan 2027 09:00", closedBy: null, closedAt: null, before: { grandTotal: "9100.00" }, after: null },
+    ];
+    render(<CorrectionHistory rounds={rounds} />);
+    const kept = document.querySelector('[data-round="2"] [data-vouchers="kept"]')!;
+    expect(kept.textContent).toContain("Kept as posted: invoices INV-2; receipts RC-2; journals JV-9");
+    expect(kept.textContent).not.toMatch(/cancel/i);
+    expect(document.querySelector('[data-round="1"] [data-vouchers="legacy"]')!.textContent).toContain("Cancelled by the earlier version: invoices INV-1");
+    expect(document.querySelector('[data-round="3"] [data-vouchers="unproven"]')).not.toBeNull();
+    const changes = document.querySelector("[data-changes]")!;
+    expect(changes.querySelector('[data-section="header"]')!.textContent).toContain("supervisor Old sup → New sup");
+    expect(changes.querySelector('[data-section="declared"]')!.textContent).toContain("Line 1 added: field nozzle_sale; amount 9100.00; reason Paper sheet");
+    expect(changes.querySelector('[data-section="handovers"]')!.textContent).toContain("Line 2 deleted");
+    // A round recorded by an earlier version, and an open round, say so instead of failing.
+    expect(screen.getByText("This round was recorded by an earlier version, without row-by-row changes.")).toBeTruthy();
+    expect(screen.getByText("In correction: the changes show once the shift closes again.")).toBeTruthy();
   });
 });

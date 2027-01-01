@@ -325,10 +325,10 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		// hota hai"): an earlier shift may be corrected too, alone. Only its money is corrected: its meter
 		// readings and tank allocations stay (metersLocked), so the shifts after it, whose openings
 		// follow its closings, are not touched.
-		// Rajan's rule (31 Dec 2026, "Asli pump din par"): the old postings are reversed on the
-		// correction date (D1), and the corrected shift posts again on its own pump day. A pump day in
-		// closed books is refused before anything is reversed, so a correction never stops half way
-		// and nothing is moved to another date.
+		// Rajan's rules (31 Dec 2026, "Asli pump din par" and "puarane sale ko hi sudhar kar entry
+		// krenge"): the posted vouchers stay and are corrected in place on the shift's own pump day once
+		// Common can amend them (C-AMEND-1); nothing is reversed or posted again. A pump day in closed
+		// books is refused before anything changes, so nothing is ever moved to another date.
 		var pumpDay time.Time
 		if err := tx.QueryRow(q.ctx, `SELECT d.day FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = $1`, id).Scan(&pumpDay); err != nil {
 			return err
@@ -336,7 +336,7 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, pumpDay); err != nil {
 			var locked *ledger.LockedError
 			if errors.As(err, &locked) {
-				return problem(http.StatusConflict, "pump_day_closed", fmt.Sprintf("The corrected shift posts again on its pump day, %s, and the books are closed up to %s; reopen that year first, then correct the shift.",
+				return problem(http.StatusConflict, "pump_day_closed", fmt.Sprintf("The shift's postings are corrected on its pump day, %s, and the books are closed up to %s; reopen that year first, then correct the shift.",
 					pumpDay.Format("02 Jan 2006"), locked.Through.Format("02 Jan 2006")))
 			}
 			return err
@@ -358,10 +358,10 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, out)
 }
 
-// reopenOne reopens one closed shift for correction: its totals and rows are kept as the round's
-// before, everything its close posted is cancelled on the correction date, its day handover goes
-// (kept in the record), and it reads Correction with the next round. cause names the earlier shift
-// whose correction pulled this one in, if any.
+// reopenOne reopens one closed shift for correction: its totals, rows and posted vouchers (by id)
+// are kept as the round's before, with vouchersKept; nothing it posted is cancelled and its day
+// handover stays; it reads Correction with the next round. cause names the earlier shift whose
+// correction pulled this one in, if any.
 func reopenOne(q *req, tx pgx.Tx, id uuid.UUID, no int, reason string, today time.Time, cause uuid.UUID) (takenBack, error) {
 	// Rajan's rule (31 Dec 2026): a posted sale is corrected in place, on its pump day, keeping its
 	// voucher. So a reopen cancels nothing: the first close's invoices, receipts, stock and journal
