@@ -71,6 +71,31 @@ func window(day time.Time, start, end string, f fieldErrors) (time.Time, time.Ti
 	return from, to
 }
 
+// clockAfter resolves a clock time of an operating day to the first instant at or after from (after
+// from when strict): on the EOD date, or on the next date for a time past midnight on an overnight
+// day. So an end of 06:00 after a 22:00 start is 06:00 the next date, as the day's own end is.
+func clockAfter(day time.Time, clock string, from time.Time, strict bool, f fieldErrors, field string) *time.Time {
+	t, ok := parseClock(clock)
+	if !ok {
+		f[field] = "Give the time as HH:MM or HH:MM:SS (24-hour)."
+		return nil
+	}
+	x := time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), t.Second(), 0, istZone)
+	for i := 0; i < 2 && (x.Before(from) || strict && x.Equal(from)); i++ {
+		x = x.AddDate(0, 0, 1)
+	}
+	return &x
+}
+
+func parseClock(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	t, err := time.Parse("15:04:05", s)
+	if err != nil {
+		t, err = time.Parse("15:04", s)
+	}
+	return t, err == nil
+}
+
 // ratesAt reads each product sold from the branch's active tanks with its rate in force at t.
 func ratesAt(q *req, tx pgx.Tx, branch uuid.UUID, at time.Time) ([]dayRate, error) {
 	rows, err := tx.Query(q.ctx, `

@@ -134,23 +134,41 @@ func (h *Handler) openShift(w http.ResponseWriter, r *http.Request) {
 			}
 			// The day's first shift starts with the day (06:00:00); a later one exactly where the one before
 			// ended (a shift's end is excluded from it and is the next shift's start).
+			// A blank start follows on without a gap: the first shift at the day's start, a later one at
+			// the previous shift's end (never the clock now, which would leave time no shift covers).
+			var follows *time.Time
+			fromDay := false
 			if next == 1 && dayStart != nil {
-				startAt = *dayStart
-			} else if prevEnd != nil && startAt.Before(*prevEnd) {
-				startAt = *prevEnd
+				follows, fromDay = dayStart, true
+			} else if prevEnd != nil {
+				follows = prevEnd
+			} else if dayStart != nil {
+				follows, fromDay = dayStart, true
+			}
+			if follows != nil {
+				startAt = *follows
 			}
 			if t := strings.TrimSpace(in.StartTime); t != "" {
-				from, _ := window(dayDate, t, t, hf)
-				if dayStart != nil && from.Before(*dayStart) {
-					from = from.AddDate(0, 0, 1) // after midnight on an overnight day
+				base := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), 0, 0, 0, 0, istZone)
+				if dayStart != nil {
+					base = *dayStart
 				}
-				if dayStart != nil && dayEnd != nil && (from.Before(*dayStart) || !from.Before(*dayEnd)) {
-					hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
+				if from := clockAfter(dayDate, t, base, false, hf, "startTime"); from != nil {
+					if dayStart != nil && dayEnd != nil && !from.Before(*dayEnd) {
+						hf["startTime"] = "The shift starts inside the day's hours (" + dayStart.In(istZone).Format("15:04:05") + " to " + dayEnd.In(istZone).Format("15:04:05") + ")."
+					}
+					startAt = *from
 				}
-				startAt = from
-			}
-			if prevEnd != nil && startAt.Before(*prevEnd) && strings.TrimSpace(in.StartTime) != "" {
-				hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
+				where := "previous shift ended"
+				if fromDay {
+					where = "day starts"
+				}
+				switch {
+				case prevEnd != nil && startAt.Before(*prevEnd):
+					hf["startTime"] = "The previous shift ended at " + prevEnd.In(istZone).Format("15:04:05") + "; shifts do not overlap."
+				case follows != nil && startAt.Sub(*follows) > 2*time.Second:
+					hf["startTime"] = "Start this shift at " + follows.In(istZone).Format("15:04:05") + ", where the " + where + "; a gap leaves time no shift covers."
+				}
 			}
 			if len(hf) > 0 {
 				return hf
@@ -2303,7 +2321,9 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		// rate set after the first close never reprices the corrected shift (the reclose time is kept on
 		// its correction round).
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts s SET status = 'closed', closed_by = $2, closed_at = CASE WHEN s.status = 'correction' THEN COALESCE(s.closed_at, now()) ELSE now() END,
-			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
+			end_at = CASE WHEN s.shift_no = d.shifts_planned AND d.end_at > s.start_at THEN d.end_at
+			              WHEN s.status = 'correction' THEN COALESCE(s.end_at, s.closed_at, GREATEST(now(), s.start_at + interval '1 minute'))
+			              ELSE COALESCE(s.end_at, GREATEST(now(), s.start_at + interval '1 minute')) END,
 			version = s.version + 1 FROM pump_days d WHERE d.id = s.day_id AND s.id = $1`, id, q.p.UserID); err != nil {
 			return err
 		}

@@ -64,17 +64,32 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 				f["supervisorId"] = "Choose an employee of this company working on the EOD date."
 			}
 		}
-		at := func(t string) *time.Time {
-			if strings.TrimSpace(t) == "" {
-				return nil
-			}
-			x, _ := window(dayDate, t, t, f)
-			if dayStart != nil && x.Before(*dayStart) {
-				x = x.AddDate(0, 0, 1)
-			}
-			return &x
+		// Times come as clocks of the operating day: the start resolves to the first such instant from
+		// the day's start, the end to the first after the shift's start (so 06:00 ending an overnight
+		// day is the next date's 06:00, the day's own end).
+		var oldSup *uuid.UUID
+		var oldStart, oldEnd *time.Time
+		var round int
+		if err := tx.QueryRow(q.ctx, `SELECT supervisor_id, start_at, end_at, correction_round FROM pump_shifts WHERE id = $1`, id).Scan(&oldSup, &oldStart, &oldEnd, &round); err != nil {
+			return err
 		}
-		start, end := at(in.StartTime), at(in.EndTime)
+		base := time.Date(dayDate.Year(), dayDate.Month(), dayDate.Day(), 0, 0, 0, 0, istZone)
+		if dayStart != nil {
+			base = *dayStart
+		}
+		var start, end *time.Time
+		if strings.TrimSpace(in.StartTime) != "" {
+			start = clockAfter(dayDate, in.StartTime, base, false, f, "startTime")
+		}
+		if strings.TrimSpace(in.EndTime) != "" {
+			from := base
+			if start != nil {
+				from = *start
+			}
+			end = clockAfter(dayDate, in.EndTime, from, start != nil, f, "endTime")
+		} else if status == "correction" && oldEnd != nil {
+			end = oldEnd // a correction never clears the end the shift closed with
+		}
 		var planned *int
 		if err := tx.QueryRow(q.ctx, `SELECT shifts_planned FROM pump_days WHERE id = $1`, day).Scan(&planned); err != nil {
 			return err
@@ -117,12 +132,6 @@ func (h *Handler) saveShiftHeader(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(f) > 0 {
 			return f
-		}
-		var oldSup *uuid.UUID
-		var oldStart, oldEnd *time.Time
-		var round int
-		if err := tx.QueryRow(q.ctx, `SELECT supervisor_id, start_at, end_at, correction_round FROM pump_shifts WHERE id = $1`, id).Scan(&oldSup, &oldStart, &oldEnd, &round); err != nil {
-			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET supervisor_id = $2, start_at = $3, end_at = $4, updated_by = $5, updated_at = now(), version = version + 1 WHERE id = $1`, id, sup, start, end, q.p.UserID); err != nil {
 			return err
