@@ -369,3 +369,67 @@ FPR-08 stale saves (108c6e4d).
 
 Separate Common dependencies remain: C-AMEND-1 (in-place amendment), C-PAY-1 (payroll recovery of a
 shortage), C-HOLD-1 (credit hold at credit slips), bill-wise Payment Made allocation.
+
+## 20. Second independent review (review of 25340e19, 1 Jan 2027): FPR-09 to FPR-15
+
+Owner decision applied: Rajan, 1 Jan 2027 ("Nahi, khulne dein"): a shift that needs recovery does
+**not** stop the branch opening a new shift or a new day. It stays out of every posted money total,
+is never reclosed, settled against or handed over, and waits for recovery under C-AMEND-1.
+
+### What changed
+
+| Item | Code | Result |
+|---|---|---|
+| FPR-09 one close | `pump.tsx` `closeBlock`, `CloseButton`, `closeAction`; `shifts.go` `closeShift` | The header's and the Final Reconciliation's Close/Reclose are one action: one permission (shift APPROVE), one list of checks (recovery, running saves, unsaved main form, unsaved Shift Details or Shift totals, stale or loading version, server problems, reconciliation not loaded, of another version or not allowing the close). Disabled with the reason shown; the request is sent only when nothing blocks it, with the form's saved version. The server refuses a close with no version (`version_required`) or a stale one (`changed_meanwhile`). Callers checked: app (both buttons), `cmd/petrodemo play` (now sends the version), tests (`closeBody` helper). |
+| FPR-10 versions | `pump.tsx` `ShiftEditor`, `ShiftHeaderCard`, `PumpShiftView`; `correction.tsx` `DeclaredTotalsCard`; `shiftrec.go` | No predicted `version + 1`. Each form keeps the version it was read at and follows the newest shift only while it holds no unsaved change. A section save adopts only the version the server answered for it (Shift Details now answers `{"version": n}`; Shift totals answer the shift), and the main form adopts it only if the save started from its own version. A refused save adopts nothing and keeps every value. Main Save waits until Shift Details and Shift totals are saved or cancelled, so a remount never drops them; after its own save the editor starts from the saved shift the server answered. |
+| FPR-11 product-wise evidence | `evidence.go` `productEvidence`, `shiftStockMoves`, `moveNames`; `lifecycle.go` snapshot `stockMoves`, `postingsKept` | Each summary sale, credit slip and counter sale against its invoice (linked, same company and branch, its product at its quantity), goods lines no row accounts for, and each invoice's stock moves against its goods lines by product, branch, godown and direction. A reopen now records the moves product by product, and a later check compares them. Equal totals with the wrong product or split (Petrol 95 + Diesel 205 for 100 + 200) fail. A record that is not a JSON object no longer errors (500) and reads as not kept. |
+| FPR-12 recovery | new `recovery.go` (`shiftRecovery`, `recoveryOf`, `recoveryShifts`, `closableCorrections`); `shifts.go`, `mop.go`, `handover.go`, `handler.go`, `report.go`, `margin.go`, `bills.go`, `statement.go`, `settlement.go`, `tankpos.go`, `dsr.go`, `shiftrec.go`; UI | One rule: status recovery (legacy_reversed, unproven), or a correction whose record does not show postings kept (unproven) or whose postings do not stand (inconsistent, with each reason). Used by Shift Update, Final Reconciliation (`recovery`, `canClose`, `version`), Day Summary (per shift), days list (no Close/Reclose link), handover gate and close. Money registers and reports (MIS rows, tanks and tenders, margin, salesman register, shortages, customer statement, settlement outstanding) leave these shifts out and say which (`recovery`, `recoveryNote`, shown on screen). Meter, time and tank continuity keep them (their litres left the tank), so the next shift opens from their readings. New shift and day close are not refused by them. |
+
+### Tests (synthetic data only)
+
+- Backend DB (PostgreSQL 16 here; CI runs 17): new `TestPumpCloseVersion`, `TestPumpProductEvidence` (95/205 split, wrong product, other branch, inward move, row without invoice, line of another quantity, recorded move no longer standing, malformed record, genuine zero-document shift), `TestPumpRecoveryProgression` (legacy and inconsistent separately; next shift opens with meters 100/200 from the recovery shift; reconciliation, days list, Day Summary, MIS, salesman register, outstanding; day close not held). Updated: `TestPumpPostingEvidence` (emptied links under sale rows now need recovery), `TestPumpLegacyReopenUpgrade` (new shift and day close no longer refused), all close calls send the version. `go test ./...`: all packages pass locally; route inventory regenerated.
+- Frontend: new `closing.test.tsx`: zero close requests from either button with an unsaved nozzle, Shift Details or Shift totals edit, or while a save runs; after a valid save and fresh reconciliation exactly one close with version 3; two tabs at v2, B saves v3, A's stale header save refused, A keeps its values and its main Save still names v2. Vitest 723/723, `next typegen` + `tsc`, eslint, `next build`.
+- API walkthrough (local, `cmd/petrodemo`): reset, release, stage, flow 1 through the admin API (install, release, types, company, both branches), masters, `play`: all expected results matched with the required close version. Web on 127.0.0.1:3091 served all 19 Petroleum pages (HTTP 200) after sign-in.
+
+### FPR-13 browser acceptance: BLOCKED
+
+No browser can open the local app here: the cloud browser refuses local addresses and no browser
+is installed in this environment, and there is no reachable preview URL. What ran instead is listed
+above (DB/API tests, component tests, API walkthrough, page HTTP checks). Screen-wise visual
+acceptance is still needed on an owner PC: `.\scripts\petro-demo.ps1` then the screens below.
+
+The 12 Shift Update functions and where they are (Pump days and shifts > a shift):
+
+| # | Function | Screen label / entry point |
+|---|---|---|
+| 1 | Nozzle Sale | card "Nozzle Sale" |
+| 2 | Sales By MOP | card "Sales MOP"; tenders list "Tenders for summary and counter sales (Sales MOP)"; masters "Transaction modes (Sales By MOP)" |
+| 3 | Credit Customer | list "Credit slips" ("Deliveries" on a delivery branch) |
+| 4 | Fleet Sale Customer | fleet card section "Fleet Sale Customer" |
+| 5 | Fleet Sale Own Party | fleet card section "Fleet Sale Own Party" |
+| 6 | Apna Card Reconcile | fleet card section "Apna Card Reconcile" |
+| 7 | DSM Shortage | list "Credit Receipt, Shift Expenses, Payment Made, DSM Shortage and other cash", kind DSM Shortage |
+| 8 | Shift Expenses | same list, kind Shift Expenses (head and particular from Expense items) |
+| 9 | Credit Receipt | same list, kind Credit Receipt |
+| 10 | Payment Made | same list, kind Payment Made |
+| 11 | Net Loading | fleet card section "Net Loading" (Cash Loading beside it) |
+| 12 | Shift Final Reconciliation | card "Shift Final Reconciliation" (same Close/Reclose as the header) |
+
+Four of the twelve (7 to 10) share one list by kind, and 4 to 6 and 11 share the fleet card, so the
+screen shows fewer cards than functions; each function has its own kind, fields and checks.
+
+### FPR-14 Common dependencies
+
+- **C-AMEND-1 (Cursor): Blocked.** main 5fe469e6 (29 Dec 2026) still has no posted-voucher
+  amendment. Posted sale, money and meters stay protected in correction ("amend_pending"); the 10 to
+  15 to 8 L same-voucher proof waits on it. No cancel-and-repost is used instead.
+- C-PAY-1 (Cursor, payroll reads Salary advances), C-HOLD-1 (Cursor, party credit hold), bill-wise
+  Payment Made (Cursor, Common allocation): unchanged, still open.
+
+### FPR-15 CI
+
+At 25340e19: 10 passed, 1 failed, 1 skipped. Failed: INFRA-01 "Shell and compose checks", at
+`deploy/production/tests/offsite-tests.sh` "a locally rotated file keeps its remote confirmation
+while the remote copy is still present". `deploy/` on this branch is identical to main; main last
+passed it on 29 Dec 2026 and the test uses fixed December 2026 dates. Owner: Cursor (infrastructure);
+not changed here. Skipped: "Deploy, failure and rollback scenarios" (runs only on main).
