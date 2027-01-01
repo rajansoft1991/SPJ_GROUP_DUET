@@ -141,7 +141,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Calibration"),
       leaf("Dispensers"),
       leaf("Nozzles"),
-      leaf("Pump Godown Mapping"),
+      leaf("Pump Godown"),
     ]),
     group("Moving Pump Setup", [
       leaf("Mobile Fuel Unit"),
