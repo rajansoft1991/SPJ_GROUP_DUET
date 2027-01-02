@@ -89,7 +89,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       link("Suppliers", "purchase/suppliers", "purchase.suppliers"),
       link("Parties", "masters/parties", "masters.parties"),
       link("Group ledgers", "masters/ledgers", "masters.ledgers"),
-      leaf("Transporter"),
     ]),
   ]),
   group("Opening & Verification", [
