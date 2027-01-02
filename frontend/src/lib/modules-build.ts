@@ -5,10 +5,10 @@
  * page.mod-<code>.tsx name, which only its build reads), no menu entries and no code in the bundle.
  * Common modules are always built.
  */
-export const PLUGIN_MODULES = ["pump", "yard"] as const;
+export const PLUGIN_MODULES = ["pump", "yard", "cnf"] as const;
 
 export function builtModules(raw = process.env.NEXT_PUBLIC_SPJ_MODULES): string[] {
-  return (raw ?? "pump").split(",").map((s) => s.trim()).filter(Boolean);
+  return (raw ?? "pump,cnf").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
 /** Whether a menu module is in this build: every Common module is; a plug-in only when built. */

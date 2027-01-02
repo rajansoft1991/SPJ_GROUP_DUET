@@ -296,9 +296,9 @@ flowchart TD
 
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
 
-- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_adjustments`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_day_corrections`, `pump_day_meters`, `pump_day_rates`, `pump_day_tanks`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_dispensers`, `pump_expense_items`, `pump_fleet_cards`, `pump_fleet_lines`, `pump_handover_requests`, `pump_loss_limits`, `pump_measure_checks`, `pump_mops`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_bills`, `pump_shift_corrections`, `pump_shift_declared`, `pump_shifts`, `pump_staff_roles`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
+- Go packages: `internal/cnf`, `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
+- Tables: `bom_lines`, `boms`, `cnf_adjustments`, `cnf_agreements`, `cnf_bills`, `cnf_challans`, `cnf_gate_passes`, `cnf_godown_staff`, `cnf_godowns`, `cnf_gp_rates`, `cnf_liftings`, `cnf_order_lines`, `cnf_orders`, `cnf_packing_slips`, `cnf_parties`, `cnf_principals`, `cnf_products`, `cnf_receipts`, `cnf_transporters`, `cnf_trucks`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_adjustments`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_day_corrections`, `pump_day_meters`, `pump_day_rates`, `pump_day_tanks`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_dispensers`, `pump_expense_items`, `pump_fleet_cards`, `pump_fleet_lines`, `pump_handover_requests`, `pump_loss_limits`, `pump_measure_checks`, `pump_mops`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_bills`, `pump_shift_corrections`, `pump_shift_declared`, `pump_shifts`, `pump_staff_roles`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
+- Frontend: `app/c/[companyId]/cnf`, `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/cnf`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-cnf.test.ts`, `lib/menu-cnf.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
@@ -479,7 +479,6 @@ flowchart TD
 | masters | purchase | suppliers | PARTY-02/03: a company's suppliers offered for and linked to a group party, and their balances |
 | masters | sales | customers | PARTY-02/03: a company's customers offered for and linked to a group party, and their balances |
 | operations | identity | actions, resource_actions, resources, roles, users | user names on documents and audit views |
-| operations | inventory | boms, items, stock_docs, pump_days, pump_nozzles, pump_orders, pump_resolutions, pump_tanks, pump_tenders | release backfill and demo seed checks |
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
 | operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches, plugin_installs | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
@@ -538,6 +537,7 @@ flowchart TD
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | shared-libraries | identity | actions, resources | Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it) |
+| operations | inventory | boms, cnf_receipts, items, pump_days, pump_nozzles, pump_orders, pump_resolutions, pump_tanks, pump_tenders, stock_docs | release backfill and demo seed checks |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -635,6 +635,9 @@ flowchart TD
 | internal/plugin | company_modules | organisation | Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off |
 | internal/plugin | modules | organisation | Common #131: Install puts the business module's row in the module list |
 | internal/plugin | plugin_installs | organisation | Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema |
+| internal/cnf | sales_invoices | sales | Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing. |
+| internal/cnf | sales_invoice_lines | sales | Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing. |
+| internal/cnf | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet Warehouse (CNF): the fee bill's sales invoice number. |
 
 ### Writes whose table is chosen at run time
 
@@ -667,4 +670,10 @@ flowchart TD
 | internal/recyclebin | accounts | ledger-engine | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
 | internal/recyclebin | boms | inventory | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
 | internal/recyclebin | roles | identity | Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12. |
+| internal/cnf | cnf_liftings | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
+| internal/cnf | cnf_packing_slips | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
+| internal/cnf | cnf_principals | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
+| internal/cnf | cnf_godowns | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
+| internal/cnf | cnf_products | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
+| internal/cnf | cnf_parties | inventory | Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module. |
 <!-- archcheck:diagram:end -->

@@ -79,7 +79,7 @@ func main() {
 	apiURL := flag.String("api", "", "the demo API's address (default http://localhost and HTTP_ADDR's port)")
 	yes := flag.Bool("yes", false, "reset: do not ask")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: petrodemo [-env file] [-api url] preflight|reset|stage|masters|play|check")
+		fmt.Fprintln(os.Stderr, "usage: petrodemo [-env file] [-api url] preflight|reset|stage|masters|play|check|cnfstage|cnfplay")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -101,6 +101,10 @@ func main() {
 			err = play(ctx, e)
 		case "check":
 			err = check(ctx, e)
+		case "cnfstage":
+			err = cnfStage(ctx, e)
+		case "cnfplay":
+			err = cnfPlay(ctx, e)
 		case "preflight":
 			fmt.Printf("Demo settings checked: database %s on this computer, API %s, no environment override.\n", demoDB, e.api)
 		default:

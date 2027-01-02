@@ -171,7 +171,8 @@
   "internal/tax": "shared-libraries",
   "internal/testdb": "platform",
   "internal/xlsx": "reports",
-  "cmd/petrodemo": "operations"
+  "cmd/petrodemo": "operations",
+  "internal/cnf": "inventory"
  },
  "tables": {
   "accounts": "ledger-engine",
@@ -372,7 +373,25 @@
   "pump_shift_corrections": "inventory",
   "pump_shift_declared": "inventory",
   "pump_staff_roles": "inventory",
-  "pump_expense_items": "inventory"
+  "pump_expense_items": "inventory",
+  "cnf_principals": "inventory",
+  "cnf_godowns": "inventory",
+  "cnf_products": "inventory",
+  "cnf_parties": "inventory",
+  "cnf_agreements": "inventory",
+  "cnf_bills": "inventory",
+  "cnf_receipts": "inventory",
+  "cnf_orders": "inventory",
+  "cnf_gate_passes": "inventory",
+  "cnf_liftings": "inventory",
+  "cnf_packing_slips": "inventory",
+  "cnf_adjustments": "inventory",
+  "cnf_godown_staff": "inventory",
+  "cnf_order_lines": "inventory",
+  "cnf_challans": "inventory",
+  "cnf_gp_rates": "inventory",
+  "cnf_transporters": "inventory",
+  "cnf_trucks": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -522,7 +541,11 @@
   "test": "client-shell",
   "lib/menu-pump.ts": "inventory",
   "lib/modules-build.ts": "client-shell",
-  "lib/modules-build.test.ts": "client-shell"
+  "lib/modules-build.test.ts": "client-shell",
+  "app/c/[companyId]/cnf": "inventory",
+  "components/cnf": "inventory",
+  "lib/menu-cnf.ts": "inventory",
+  "lib/menu-cnf.test.ts": "inventory"
  },
  "calls": [
   {
@@ -1391,22 +1414,6 @@
   },
   {
    "from": "operations",
-   "to": "inventory",
-   "via": "release backfill and demo seed checks",
-   "tables": [
-    "boms",
-    "items",
-    "stock_docs",
-    "pump_days",
-    "pump_nozzles",
-    "pump_orders",
-    "pump_resolutions",
-    "pump_tanks",
-    "pump_tenders"
-   ]
-  },
-  {
-   "from": "operations",
    "to": "ledger-engine",
    "via": "release backfill and demo seed checks",
    "tables": [
@@ -1958,6 +1965,23 @@
     "actions",
     "resources"
    ]
+  },
+  {
+   "from": "operations",
+   "to": "inventory",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "boms",
+    "cnf_receipts",
+    "items",
+    "pump_days",
+    "pump_nozzles",
+    "pump_orders",
+    "pump_resolutions",
+    "pump_tanks",
+    "pump_tenders",
+    "stock_docs"
+   ]
   }
  ],
  "write_exceptions": [
@@ -2420,6 +2444,21 @@
    "package": "internal/plugin",
    "table": "plugin_installs",
    "reason": "Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema"
+  },
+  {
+   "package": "internal/cnf",
+   "table": "sales_invoices",
+   "reason": "Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "sales_invoice_lines",
+   "reason": "Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet Warehouse (CNF): the fee bill's sales invoice number."
   }
  ],
  "dynamic_writers": [
@@ -2557,6 +2596,36 @@
    "package": "internal/recyclebin",
    "table": "roles",
    "reason": "Restore and purge of deleted records; the table comes from the fixed kinds list in recyclebin.go. Existing cross-module write, reviewed at F12."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_liftings",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_packing_slips",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_principals",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_godowns",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_products",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
+  },
+  {
+   "package": "internal/cnf",
+   "table": "cnf_parties",
+   "reason": "Warehouse (CNF): one cancel handler serves lifting certificates and packing slips, and one switch serves the masters; the table comes from a fixed list in vouchers.go and masters.go. Same module."
   }
  ]
 }

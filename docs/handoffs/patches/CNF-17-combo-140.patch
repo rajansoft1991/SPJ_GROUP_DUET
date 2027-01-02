@@ -1,0 +1,736 @@
+diff --git a/backend/cmd/api/cnf_common_consumer_db_test.go b/backend/cmd/api/cnf_common_consumer_db_test.go
+new file mode 100644
+index 00000000..e2f049e9
+--- /dev/null
++++ b/backend/cmd/api/cnf_common_consumer_db_test.go
+@@ -0,0 +1,195 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++
++	"spjerp/internal/codes"
++	"spjerp/internal/sales"
++	"spjerp/internal/tax"
++)
++
++// TestCNFCommonConsumer (CNF-11, disposable combination of #126, #136 and Cursor's #140 only): the
++// CNF fee bill read through Common's contracts, on synthetic data. It records where CNF and #140
++// agree and which caller is still missing.
++func TestCNFCommonConsumer(t *testing.T) {
++	w := newBillingWorld(t, "cnf")
++	base := w.base + "/cnf"
++	br := w.br.String()
++	ist := time.FixedZone("IST", 5*3600+1800)
++	day := func(n int) string { return time.Now().In(ist).AddDate(0, 0, n).Format("2006-01-02") }
++	id := func(b []byte) string { t.Helper(); return w.field(b, "id") }
++	ctx := context.Background()
++	fee := id(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "CFFEE", "name": "C&F handling service", "kind": "service", "hsn": "996729",
++		"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"}))
++	pr := id(w.must(201, "POST", base+"/principals", map[string]any{"code": "SYNF", "name": "Synthetic Fertilisers Ltd", "customerId": w.cust}))
++	g := id(w.must(201, "POST", base+"/godowns", map[string]any{"branchId": br, "code": "G1", "name": "Synthetic godown 1"}))
++	urea := id(w.must(201, "POST", base+"/products", map[string]any{"principalId": pr, "code": "UREA50", "name": "Synthetic urea 50 kg", "bagKg": "50"}))
++	party := id(w.must(201, "POST", base+"/parties", map[string]any{"principalId": pr, "code": "D1", "name": "Synthetic dealer"}))
++	w.must(201, "POST", base+"/agreements", map[string]any{"branchId": br, "principalId": pr, "validFrom": day(-30), "receiptRate": "10", "dispatchRate": "5", "itemId": fee})
++	ctx = context.Background()
++	w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": g, "productId": urea, "receiptDate": day(-2),
++		"quantity": "100", "source": "Synthetic challan CH-S", "sourceDoc": "CH-S", "receivedBy": "Synthetic in-charge"})
++	_ = party
++	w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": g, "productId": urea, "receiptDate": day(-3),
++		"quantity": "33.333", "source": "Synthetic challan CH-T", "sourceDoc": "CH-T", "receivedBy": "Synthetic in-charge"})
++	period := "branchId=" + br + "&principalId=" + pr + "&periodFrom=" + day(-10) + "&periodTo=" + day(0)
++	var pv struct{ Token, Taxable string }
++	json.Unmarshal(w.must(200, "GET", base+"/bills/preview?"+period, nil), &pv)
++	// CNF-14: a fee bill on credit asks Common's party credit decision; a held customer posts nothing.
++	w.run(`UPDATE customers SET credit_days = 15, credit_blocked = true, credit_block_reason = 'Synthetic block' WHERE id = $1`, w.cust)
++	before := w.count(`SELECT count(*) FROM sales_invoices`)
++	if st, b := w.call("POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-10), "periodTo": day(0), "previewToken": pv.Token, "requestKey": uuid.NewString()}); st != 409 || !strings.Contains(string(b), "party_credit_hold") {
++		t.Fatalf("fee bill for a held customer: %d %s", st, b)
++	}
++	if n := w.count(`SELECT count(*) FROM sales_invoices`); n != before || w.count(`SELECT count(*) FROM cnf_bills`) != 0 {
++		t.Fatalf("a refused fee bill left something: %d invoices, was %d", n, before)
++	}
++	w.run(`UPDATE customers SET credit_blocked = false WHERE id = $1`, w.cust)
++	var made struct{ ID, InvoiceID, InvoiceNo, Total string }
++	json.Unmarshal(w.must(201, "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-10), "periodTo": day(0),
++		"previewToken": pv.Token, "requestKey": uuid.NewString()}), &made)
++	// GST and rounding reconcile: subtotal plus GST plus round off is the total, a whole rupee.
++	var sub, cgst, sgst, igst, ro, tot string
++	if err := w.pool.QueryRow(ctx, `SELECT subtotal::text, cgst::text, sgst::text, igst::text, round_off::text, total::text FROM sales_invoices WHERE id = $1`, made.InvoiceID).
++		Scan(&sub, &cgst, &sgst, &igst, &ro, &tot); err != nil {
++		t.Fatal(err)
++	}
++	p := func(s string) int64 {
++		if strings.HasPrefix(s, "-") {
++			v, _ := tax.ParseFixed(s[1:], 2)
++			return -v
++		}
++		v, _ := tax.ParseFixed(s, 2)
++		return v
++	}
++	if p(sub)+p(cgst)+p(sgst)+p(igst)+p(ro) != p(tot) || p(tot)%100 != 0 {
++		t.Fatalf("fee invoice figures: subtotal %s cgst %s sgst %s igst %s round off %s total %s", sub, cgst, sgst, igst, ro, tot)
++	}
++	// No goods GL: the fee is a service; no stock move, no inventory account line.
++	if n := w.count(`SELECT count(*) FROM stock_moves WHERE doc_id = '` + made.InvoiceID + `'`); n != 0 {
++		t.Fatalf("stock moves for the fee invoice: %d", n)
++	}
++	if n := w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
++		WHERE e.source_id = '` + made.InvoiceID + `' AND a.system_key IN ('inventory', 'cogs', 'stock_in_hand')`); n != 0 {
++		t.Fatalf("goods lines on the fee invoice: %d", n)
++	}
++	if n := w.count(`SELECT count(*) FROM (SELECT entry_id FROM journal_lines GROUP BY entry_id HAVING sum(debit) <> sum(credit)) x`); n != 0 {
++		t.Fatalf("unbalanced journals: %d", n)
++	}
++	// Rows linked once: the receipt is on this bill, and the next preview has nothing.
++	if n := w.count(`SELECT count(*) FROM cnf_receipts WHERE bill_id = '` + made.ID + `'`); n != 2 { // the 100 MT and 33.333 MT receipts
++		t.Fatalf("linked receipts: %d", n)
++	}
++	var next struct{ Taxable string }
++	json.Unmarshal(w.must(200, "GET", base+"/bills/preview?"+period, nil), &next)
++	if next.Taxable != "0.00" {
++		t.Fatalf("billed again: %s", next.Taxable)
++	}
++	// The same lines through Common's sales.PostPluginInvoice give the same figures.
++	var user, bt, item uuid.UUID
++	w.pool.QueryRow(ctx, `SELECT created_by, business_type_id FROM sales_invoices WHERE id = $1`, made.InvoiceID).Scan(&user, &bt)
++	var qtyText, rateText string
++	w.pool.QueryRow(ctx, `SELECT item_id, quantity::text, rate::text FROM sales_invoice_lines WHERE invoice_id = $1`, made.InvoiceID).Scan(&item, &qtyText, &rateText)
++	qty, _ := tax.ParseFixed(qtyText, 3)
++	rate, _ := tax.ParseFixed(rateText, 2)
++	t.Logf("CNF fee invoice %s: %s MT at ₹%s, subtotal %s, CGST %s, SGST %s, round off %s, total %s", made.InvoiceNo, qtyText, rateText, sub, cgst, sgst, ro, tot)
++	var cust uuid.UUID
++	w.pool.QueryRow(ctx, `SELECT customer_id FROM sales_invoices WHERE id = $1`, made.InvoiceID).Scan(&cust)
++	tx, err := w.pool.Begin(ctx)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer tx.Rollback(ctx)
++	tx.Exec(ctx, `SELECT set_config('app.company_id', $1, true)`, w.co.String())
++	d0, _ := time.Parse("2006-01-02", day(0))
++	common, err := sales.PostPluginInvoice(ctx, tx, sales.PluginInvoice{Company: w.co, Branch: w.br, BusinessType: bt, Customer: cust, User: user, Date: d0,
++		Notes: "Synthetic comparison", IdempotencyKey: uuid.New(), Lines: []sales.PluginLine{{ItemID: item, Description: "Receipt handling", Qty: qty, Rate: rate}}})
++	if err != nil {
++		t.Fatalf("PostPluginInvoice: %v", err)
++	}
++	if common.Total != p(tot) {
++		t.Fatalf("Common's total %d, CNF's %s", common.Total, tot)
++	}
++	// Guarded cancel: Common's plug-in cancel refuses the CNF fee invoice (the module's cancel guard).
++	err = sales.CancelPluginInvoice(ctx, tx, w.co, uuid.MustParse(made.InvoiceID), user, "Wrong period", d0, false)
++	if err == nil || !strings.Contains(err.Error(), "Warehouse (CNF) fee bill") {
++		t.Fatalf("Common cancel of a CNF fee invoice: %v", err)
++	}
++	// CNF-14: the five approved series are in Common's registry and the module issues them through
++	// codes.IssueNumber: 16 characters, per branch and financial year, serials that run on.
++	for _, c := range []string{"WR", "GP", "LC", "PK", "WA"} {
++		if codes.VoucherTypes[c] == "" {
++			t.Fatalf("CNF series %s is not in the voucher registry", c)
++		}
++	}
++	for _, c := range []string{"WO", "WD"} {
++		if codes.VoucherTypes[c] != "" {
++			t.Fatalf("%s is in the voucher registry; it should keep the module's own numbers", c)
++		}
++	}
++	tx.Rollback(ctx)
++	rows, err := w.pool.Query(ctx, `SELECT receipt_no FROM cnf_receipts WHERE branch_id = $1 ORDER BY receipt_no`, w.br)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var nos []string
++	for rows.Next() {
++		var n string
++		rows.Scan(&n)
++		nos = append(nos, n)
++	}
++	rows.Close()
++	var code string
++	w.pool.QueryRow(ctx, `SELECT code FROM branches WHERE id = $1`, w.br).Scan(&code)
++	fy := tax.FiscalYear(time.Now().In(ist), 4)
++	if len(nos) != 2 || nos[0] != code+"WR"+fy+"000001" || nos[1] != code+"WR"+fy+"000002" {
++		t.Fatalf("receipt numbers: %v", nos)
++	}
++	// Eight receipts at once: eight distinct numbers, continuing the series with no gap.
++	errs := make(chan error, 8)
++	for i := 0; i < 8; i++ {
++		go func(i int) {
++			st, b := w.call("POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": g, "productId": urea, "receiptDate": day(-1),
++				"quantity": "1", "source": "Synthetic challan", "sourceDoc": "CH-P" + string(rune('A'+i)), "receivedBy": "Synthetic in-charge"})
++			if st != 201 {
++				errs <- &numberErr{st, string(b)}
++				return
++			}
++			errs <- nil
++		}(i)
++	}
++	for i := 0; i < 8; i++ {
++		if e := <-errs; e != nil {
++			t.Fatal(e)
++		}
++	}
++	if n := w.count(`SELECT count(DISTINCT receipt_no) FROM cnf_receipts WHERE branch_id = '` + br + `'`); n != 10 {
++		t.Fatalf("distinct receipt numbers: %d", n)
++	}
++	var last string
++	w.pool.QueryRow(ctx, `SELECT max(receipt_no) FROM cnf_receipts WHERE branch_id = $1`, w.br).Scan(&last)
++	if last != code+"WR"+fy+"000010" {
++		t.Fatalf("last receipt number: %s", last)
++	}
++	// Numbers once issued are not changed by later ones.
++	var first string
++	w.pool.QueryRow(ctx, `SELECT receipt_no FROM cnf_receipts WHERE source_doc = 'CH-S'`).Scan(&first)
++	if first != nos[0] && first != nos[1] {
++		t.Fatalf("an issued number changed: %s", first)
++	}
++}
++
++type numberErr struct {
++	st   int
++	body string
++}
++
++func (e *numberErr) Error() string { return e.body }
+diff --git a/backend/cmd/api/cnf_db_test.go b/backend/cmd/api/cnf_db_test.go
+index cadb9f18..d93f60eb 100644
+--- a/backend/cmd/api/cnf_db_test.go
++++ b/backend/cmd/api/cnf_db_test.go
+@@ -75,7 +75,8 @@ func TestCNFWarehouse(t *testing.T) {
+ 	// Stock in: 100 MT the H&T truck brought (named as text: the two modules share no table).
+ 	rcpt := w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": urea, "receiptDate": day(-5),
+ 		"quantity": "100", "bags": 2222, "source": "H&T rake 1, challan CH-SYN-1", "sourceDoc": "CH-SYN-1", "truckNo": "jh01aa0001", "receivedBy": "Synthetic in-charge"})
+-	if no := w.field(rcpt, "receiptNo"); !strings.HasPrefix(no, "DIBR/WR/") || !strings.HasSuffix(no, "/1") {
++	// CNF-14 (integration): the registered WR series, 16 characters, serial 1.
++	if no := w.field(rcpt, "receiptNo"); !strings.HasPrefix(no, "DIBRWR") || !strings.HasSuffix(no, "000001") || len(no) != 16 {
+ 		t.Fatalf("receipt number %s", no)
+ 	}
+ 	refuse(422, "already saved", "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": urea, "receiptDate": day(-5),
+diff --git a/backend/cmd/api/cnf_fee_common_db_test.go b/backend/cmd/api/cnf_fee_common_db_test.go
+new file mode 100644
+index 00000000..ff8f0ddb
+--- /dev/null
++++ b/backend/cmd/api/cnf_fee_common_db_test.go
+@@ -0,0 +1,154 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++)
++
++// TestCNFFeeThroughCommon is CNF-16 and CNF-17 in the disposable combination with Cursor's #140,
++// synthetic data only. The fee bill posts through Common's sales.PostPluginInvoice: one service
++// invoice with GST, no stock move; the same request again answers the same bill; a late entry waits
++// for the next bill; the invoice cannot be cancelled from Sales (the module's policy is a credit
++// note), takes a partial credit note, and a receipt with TDS settles what is left once. Numbers:
++// a higher number in the module's old form and a higher reserved next number in Common's series are
++// both kept; another financial year's numbers do not move this year's series.
++func TestCNFFeeThroughCommon(t *testing.T) {
++	w := newBillingWorld(t, "cnf")
++	base := w.base + "/cnf"
++	br := w.br.String()
++	ist := time.FixedZone("IST", 5*3600+1800)
++	day := func(n int) string { return time.Now().In(ist).AddDate(0, 0, n).Format("2006-01-02") }
++	id := func(b []byte) string { t.Helper(); return w.field(b, "id") }
++	ctx := context.Background()
++	text := func(q string, args ...any) string {
++		t.Helper()
++		var s string
++		if err := w.pool.QueryRow(ctx, q, args...).Scan(&s); err != nil {
++			t.Fatalf("%v\n%s", err, q)
++		}
++		return s
++	}
++	approve := func(path, id string) {
++		t.Helper()
++		var doc struct{ Version int }
++		json.Unmarshal(w.must(http.StatusOK, "GET", w.base+path+"/"+id, nil), &doc)
++		w.must(http.StatusOK, "POST", w.base+path+"/"+id+"/approve", map[string]any{"version": doc.Version})
++	}
++	fee := id(w.must(201, "POST", w.base+"/inventory/items", map[string]any{"code": "CFFEE", "name": "C&F handling service", "kind": "service", "hsn": "996729",
++		"unit": "NOS", "salePrice": "0", "purchasePrice": "0", "gstRate": "18", "reorderLevel": "0"}))
++	pr := id(w.must(201, "POST", base+"/principals", map[string]any{"code": "SYNF", "name": "Synthetic Fertilisers Ltd", "customerId": w.cust}))
++	g := id(w.must(201, "POST", base+"/godowns", map[string]any{"branchId": br, "code": "G1", "name": "Synthetic godown 1"}))
++	urea := id(w.must(201, "POST", base+"/products", map[string]any{"principalId": pr, "code": "UREA50", "name": "Synthetic urea 50 kg", "bagKg": "50"}))
++	w.must(201, "POST", base+"/agreements", map[string]any{"branchId": br, "principalId": pr, "validFrom": day(-30), "receiptRate": "10", "dispatchRate": "5", "itemId": fee})
++	n := 0
++	receipt := func(d, qty string) []byte {
++		n++
++		doc := "CH-F" + string(rune('A'+n))
++		return w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": g, "productId": urea, "receiptDate": d,
++			"quantity": qty, "source": "Synthetic challan " + doc, "sourceDoc": doc, "receivedBy": "Synthetic in-charge"})
++	}
++	// Numbers: a receipt with a higher number in the module's old form (made by hand, synthetic) and
++	// one from the previous financial year.
++	first := w.field(receipt(day(-3), "100"), "receiptNo")
++	if len(first) != 16 {
++		t.Fatalf("first receipt number %q is not the 16-character form", first)
++	}
++	code, tag, fy := first[:4], first[4:6], first[6:10]
++	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, code+"/"+tag+"/"+fy+"/12", first)
++	second := w.field(receipt(day(-2), "50"), "receiptNo")
++	if second != code+tag+fy+"000013" {
++		t.Fatalf("after DIBR/WR/FY/12 in the old form: %s", second)
++	}
++	// A higher next number Common's series already holds is kept.
++	w.run(`UPDATE number_series SET next_no = 30 WHERE company_id = $1 AND branch_id = $2 AND doc_type = 'cnf.WR' AND fiscal_year = $3`, w.co, w.br, fy)
++	third := w.field(receipt(day(-2), "10"), "receiptNo")
++	if third != code+tag+fy+"000030" {
++		t.Fatalf("with next number 30 reserved: %s", third)
++	}
++	// Another financial year's higher number is another series.
++	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, code+tag+"2526"+"000099", third)
++	if got := w.field(receipt(day(-1), "1"), "receiptNo"); got != code+tag+fy+"000031" {
++		t.Fatalf("after a number of another year: %s", got)
++	}
++
++	// The fee bill through Common: 161 MT x 10 = 1610 taxable, GST 18% intra-state.
++	period := "branchId=" + br + "&principalId=" + pr + "&periodFrom=" + day(-10) + "&periodTo=" + day(0)
++	var pv struct{ Token, Taxable string }
++	json.Unmarshal(w.must(200, "GET", base+"/bills/preview?"+period, nil), &pv)
++	if pv.Taxable != "1610.00" {
++		t.Fatalf("preview taxable %s", pv.Taxable)
++	}
++	invoices := w.count(`SELECT count(*) FROM sales_invoices`)
++	key := uuid.NewString()
++	body := map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-10), "periodTo": day(0), "previewToken": pv.Token, "requestKey": key}
++	var made struct{ ID, InvoiceID, InvoiceNo, Total string }
++	json.Unmarshal(w.must(201, "POST", base+"/bills", body), &made)
++	// The same request again answers the same bill and posts nothing more.
++	var again struct{ ID, InvoiceID string }
++	st, b := w.call("POST", base+"/bills", body)
++	json.Unmarshal(b, &again)
++	if st >= 300 || again.InvoiceID != made.InvoiceID {
++		t.Fatalf("same request again: %d %s", st, b)
++	}
++	if got := w.count(`SELECT count(*) FROM sales_invoices`); got != invoices+1 {
++		t.Fatalf("%d invoices posted, want one", got-invoices)
++	}
++	inv := made.InvoiceID
++	if got := text(`SELECT subtotal::text || ' ' || cgst::text || ' ' || sgst::text || ' ' || igst::text || ' ' || total::text || ' ' || tax_treatment || ' ' || status FROM sales_invoices WHERE id = $1`, inv); got != "1610.00 144.90 144.90 0.00 1900.00 taxable posted" {
++		t.Fatalf("invoice figures: %s", got)
++	}
++	if got := text(`SELECT count(*)::text FROM sales_invoice_lines l JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1 AND i.kind <> 'service'`, inv); got != "0" {
++		t.Fatalf("%s goods lines on the fee invoice", got)
++	}
++	if got := text(`SELECT count(*)::text FROM stock_moves WHERE doc_id = $1`, inv); got != "0" {
++		t.Fatalf("%s stock moves for the fee invoice", got)
++	}
++	if got := text(`SELECT count(*)::text FROM operation_keys WHERE target_id = $1 AND operation = 'sales.plugin_invoice'`, inv); got != "1" {
++		t.Fatalf("Common recorded the request %s times", got)
++	}
++	if !strings.HasPrefix(made.InvoiceNo, code+"SI"+fy) {
++		t.Fatalf("invoice number %s is not Common's SI series", made.InvoiceNo)
++	}
++	// A late entry (dated inside the billed period, made after the bill) waits for the next bill.
++	receipt(day(-4), "7")
++	var next struct{ Taxable string }
++	json.Unmarshal(w.must(200, "GET", base+"/bills/preview?"+period, nil), &next)
++	if next.Taxable != "70.00" {
++		t.Fatalf("the late entry's preview: %s", next.Taxable)
++	}
++	// Linked cancellation guard: Sales cannot cancel the fee invoice.
++	if st, b := w.call("POST", w.base+"/sales/invoices/"+inv+"/cancel", map[string]any{"reason": "Wrong period"}); st < 400 || !strings.Contains(string(b), "credit note") {
++		t.Fatalf("Sales cancel of the fee invoice: %d %s", st, b)
++	}
++	// A partial credit note reduces it.
++	cn := id(w.must(201, "POST", w.base+"/sales/credit-notes", map[string]any{"docId": inv, "noteDate": day(0), "reason": "other", "notes": "Synthetic partial rate correction",
++		"lines": []map[string]any{{"docLineNo": 1, "quantity": "1", "rate": "100"}}}))
++	approve("/sales/credit-notes", cn)
++	credited := text(`SELECT amount_credited::text FROM sales_invoices WHERE id = $1`, inv)
++	if credited == "0.00" {
++		t.Fatal("the partial credit note did not reduce the fee invoice")
++	}
++	// A receipt with TDS (194C, synthetic certificate) settles what is left, once.
++	open := text(`SELECT (total - amount_paid - amount_credited)::text FROM sales_invoices WHERE id = $1`, inv)
++	bank := text(`SELECT id::text FROM accounts WHERE company_id = $1 AND code = '1110'`, w.co)
++	rc := id(w.must(201, "POST", w.base+"/finance/payments", map[string]any{"kind": "receipt", "branchId": br, "partyId": w.cust, "accountId": bank,
++		"date": day(0), "amount": open, "mode": "transfer", "reference": "CNF-RCPT",
++		"tdsSection": "194C", "tdsRate": "2", "tdsBase": "1500", "tdsAmount": "30", "tdsCertificate": "SYN-194C",
++		"allocations": []map[string]any{{"docId": inv, "amount": open}}}))
++	approve("/finance/payments", rc)
++	if got := text(`SELECT (total - amount_paid - amount_credited)::text FROM sales_invoices WHERE id = $1`, inv); got != "0.00" {
++		t.Fatalf("after the receipt the fee invoice still has %s open", got)
++	}
++	if got := text(`SELECT COALESCE(sum(l.debit),0)::text FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
++		WHERE e.source = 'finance.payment' AND e.source_id = $1 AND a.system_key = 'tds_receivable'`, rc); got != "30.00" {
++		t.Fatalf("TDS receivable %s", got)
++	}
++}
+diff --git a/backend/internal/archcheck/ownership.json b/backend/internal/archcheck/ownership.json
+index b4a74ef9..999eef53 100644
+--- a/backend/internal/archcheck/ownership.json
++++ b/backend/internal/archcheck/ownership.json
+@@ -1247,7 +1247,8 @@
+    "tables": [
+     "branches",
+     "companies",
+-    "voucher_number_rewrites"
++    "voucher_number_rewrites",
++    "number_series"
+    ]
+   },
+   {
+@@ -2578,20 +2579,10 @@
+    "table": "users",
+    "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+   },
+-  {
+-   "package": "internal/cnf",
+-   "table": "sales_invoices",
+-   "reason": "Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing."
+-  },
+-  {
+-   "package": "internal/cnf",
+-   "table": "sales_invoice_lines",
+-   "reason": "Duet Warehouse (CNF), local draft (Rajan, 29 Dec): a fee bill to a principal posts one approved sales invoice in the shared sales invoice series in the same transaction; the stock and ledger engines keep every posting rule. The principals' goods themselves post nothing."
+-  },
+   {
+    "package": "internal/cnf",
+    "table": "number_series",
+-   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet Warehouse (CNF): the fee bill's sales invoice number."
++   "reason": "Shared numbering table owned by organisation. Duet Warehouse (CNF-14, CNF-16): the approved WR, GP, LC, PK and WA series (doc type cnf.<tag>) issued through codes.IssueNumber in the voucher's transaction, never below the highest number already issued. The fee invoice itself is numbered by Common's PostPluginInvoice."
+   }
+  ],
+  "dynamic_writers": [
+diff --git a/backend/internal/cnf/bills.go b/backend/internal/cnf/bills.go
+index 22aa5b20..0f15a7aa 100644
+--- a/backend/internal/cnf/bills.go
++++ b/backend/internal/cnf/bills.go
+@@ -3,11 +3,11 @@ package cnf
+ import (
+ 	"crypto/sha256"
+ 	"encoding/hex"
+-	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+ 	"sort"
++	"spjerp/internal/sales"
+ 	"strings"
+ 	"time"
+ 
+@@ -16,7 +16,6 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"spjerp/internal/authz"
+-	"spjerp/internal/codes"
+ 	"spjerp/internal/httpx"
+ 	"spjerp/internal/ledger"
+ 	"spjerp/internal/opscope"
+@@ -541,146 +540,73 @@ func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
+ // postFee makes and posts the fee invoice, the way every plug-in bill is made: the branch's sales
+ // series, the customer's snapshot, GST from the service item, then the stock and ledger engines.
+ func postFee(q *req, tx pgx.Tx, bill uuid.UUID, b billReq, customer uuid.UUID, fee []feeLine) (uuid.UUID, string, string, error) {
++	// CNF-17 (integration with Cursor's #140): the fee invoice is posted through Common's
++	// sales.PostPluginInvoice in the bill's own transaction, not by the module's own inserts: Common
++	// numbers it (SI), applies GST, round off, the billing hold and the party credit decision, posts the
++	// ledger and records the request, so a repeated bill key answers the same invoice. The fee lines are
++	// service items: no stock moves. The module keeps only what Common does not know (the period's
++	// wording, the SAC check on the agreement's item and the business type the operator may approve).
+ 	key := uuid.NewSHA1(uuid.NameSpaceOID, []byte("spjerp.cnf.bill:"+bill.String()))
+ 	day := today()
+-	var code, name, st, gstin, companyGSTIN string
+-	var startMonth int
+-	if err := tx.QueryRow(q.ctx, `SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start
+-		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, b.branch).Scan(&code, &name, &st, &gstin, &companyGSTIN, &startMonth); err != nil {
++	var name, st, gstin, companyGSTIN string
++	if err := tx.QueryRow(q.ctx, `SELECT b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, '')
++		FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, b.branch).Scan(&name, &st, &gstin, &companyGSTIN); err != nil {
+ 		return uuid.Nil, "", "", err
+ 	}
+-	state := tax.BranchTaxState(st, gstin, companyGSTIN)
+-	if state == "" {
++	if tax.BranchTaxState(st, gstin, companyGSTIN) == "" {
+ 		return uuid.Nil, "", "", problem(http.StatusConflict, "branch_state_missing", "Set the state of "+name+" in Administration › Branches first; its invoices need it.")
+ 	}
+ 	typ, err := opscope.ResolveType(q.ctx, tx, q.perms, ResBill, authz.Approve, b.branch, name, nil, nil, false)
+ 	if err != nil {
+ 		return uuid.Nil, "", "", err
+ 	}
+-	if err := ledger.CheckOpen(q.ctx, tx, q.company, day); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	fy := tax.FiscalYear(day, startMonth)
+-	var c struct {
+-		code, name, gstin, stateCode, email, phone string
+-		address                                    json.RawMessage
+-		active                                     bool
+-		creditDays                                 int
+-	}
+-	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''),
+-		COALESCE(address, '{}'), is_active, credit_days FROM customers WHERE id = $1`, customer).
+-		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active, &c.creditDays); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if !c.active {
+-		return uuid.Nil, "", "", problem(http.StatusConflict, "party_inactive", c.name+" is marked inactive; the fee cannot be billed to it.")
+-	}
+-	snapshot, _ := json.Marshal(map[string]any{"id": customer, "code": c.code, "name": c.name, "gstin": c.gstin,
+-		"stateCode": c.stateCode, "state": tax.StateName(c.stateCode), "address": c.address, "email": c.email, "phone": c.phone})
+-	pos := c.stateCode // a service is supplied where the client is
+-	if pos == "" {
+-		pos = state
+-	}
+-	supply := "intra"
+-	if pos != state {
+-		supply = "inter"
+-	}
+ 	period := dmy(b.from) + " to " + dmy(b.to)
+-	type line struct {
+-		item            uuid.UUID
+-		desc, hsn, unit string
+-		qty, rate, gst  int64
+-		l               tax.Line
+-	}
+-	var lines []line
+-	var items []uuid.UUID
+-	var tl []tax.Line
++	var lines []sales.PluginLine
+ 	for _, f := range fee {
+-		var x line
+-		if err := tx.QueryRow(q.ctx, `SELECT id, COALESCE(hsn_code, ''), unit, (gst_rate * 100)::bigint FROM items WHERE id = $1`, f.item).Scan(&x.item, &x.hsn, &x.unit, &x.gst); err != nil {
++		var hsn, kind string
++		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(hsn_code, ''), kind FROM items WHERE id = $1`, f.item).Scan(&hsn, &kind); err != nil {
+ 			return uuid.Nil, "", "", err
+ 		}
++		if hsn == "" {
++			return uuid.Nil, "", "", problem(http.StatusConflict, "sac_missing", "Give the fee's service item its SAC code first.")
++		}
++		if kind != "service" {
++			return uuid.Nil, "", "", problem(http.StatusConflict, "fee_item_not_service", "The fee agreement's item must be a service item; a goods item would move stock.")
++		}
+ 		what := "Receipt handling"
+ 		if f.Kind == "dispatch" {
+ 			what = "Dispatch handling (lifting certificates)"
+ 		}
+-		x.desc = fmt.Sprintf("%s, %d entries, %s", what, f.Entries, period)
++		desc := fmt.Sprintf("%s, %d entries, %s", what, f.Entries, period)
+ 		if f.Earlier > 0 {
+-			x.desc += fmt.Sprintf(" (%d dated earlier, not billed before)", f.Earlier)
+-		}
+-		if x.hsn == "" {
+-			return uuid.Nil, "", "", problem(http.StatusConflict, "sac_missing", "Give the fee's service item its SAC code first.")
++			desc += fmt.Sprintf(" (%d dated earlier, not billed before)", f.Earlier)
+ 		}
+-		x.qty, x.rate = f.qty, f.rate
+-		x.l = tax.ComputeLineOn(day, x.qty, x.rate, 0, x.gst, supply == "intra")
+-		tl = append(tl, x.l)
+-		items = append(items, x.item)
+-		lines = append(lines, x)
+-	}
+-	var hold *string
+-	if err := tx.QueryRow(q.ctx, `SELECT billing_hold($1, $2, $3)`, q.company, b.branch, items).Scan(&hold); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if hold != nil {
+-		return uuid.Nil, "", "", problem(http.StatusConflict, "billing_held", *hold)
+-	}
+-	t := tax.ComputeTotals(tl)
+-	id := uuid.Must(uuid.NewV7())
+-	due := day.AddDate(0, 0, c.creditDays)
+-	notes := "Warehouse (C&F) handling fee for " + period + "."
+-	if _, err := tx.Exec(q.ctx, `
+-		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+-		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::numeric, $14::numeric, $15::numeric, $16::numeric,
+-		        $17::numeric, $18::numeric, $19, $20)`,
+-		id, q.company, b.branch, typ, day, due, customer, snapshot, pos, supply, "C&F fee "+period, notes,
+-		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID); err != nil {
+-		return uuid.Nil, "", "", err
++		lines = append(lines, sales.PluginLine{ItemID: f.item, Description: desc, Qty: f.qty, Rate: f.rate})
+ 	}
+-	for n, x := range lines {
+-		if _, err := tx.Exec(q.ctx, `
+-			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
+-			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, 0, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15::numeric)`,
+-			id, n+1, q.company, x.item, x.desc, x.hsn, q3(x.qty), x.unit, tax.Money(x.rate),
+-			tax.Money(x.l.Taxable), tax.FormatFixed(x.gst, tax.ScalePct), tax.Money(x.l.CGST), tax.Money(x.l.SGST), tax.Money(x.l.IGST), tax.Money(x.l.Total)); err != nil {
+-			return uuid.Nil, "", "", err
++	inv, err := sales.PostPluginInvoice(q.ctx, tx, sales.PluginInvoice{Company: q.company, Branch: b.branch, BusinessType: typ, Customer: customer,
++		User: q.p.UserID, Date: day, Notes: "Warehouse (C&F) handling fee for " + period + ".", Reference: "C&F fee " + period,
++		IdempotencyKey: key, Lines: lines, TaxTreatment: "taxable"})
++	var refused *sales.InvoiceError
++	if errors.As(err, &refused) {
++		code, status, msg := refused.Code, http.StatusConflict, refused.Msg
++		switch code {
++		case "party_held":
++			code, msg = "party_credit_hold", msg+" Nothing was posted."
++		case "validation":
++			status = http.StatusUnprocessableEntity
+ 		}
++		return uuid.Nil, "", "", problem(status, code, msg)
+ 	}
+-	need, err := stock.InvoiceNeed(q.ctx, tx, id)
+-	if err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if _, err := stock.CheckIssue(q.ctx, tx, stock.Issue{Company: q.company, Branch: b.branch, BranchName: name, TypeID: &typ, On: day}, need); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+-		q.company, b.branch, ledger.SourceSales, fy); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	var n int
+-	if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = next_no + 1 WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
+-		q.company, b.branch, ledger.SourceSales, fy).Scan(&n); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	number, err := codes.IssueNumber(code, "SI", fy, n, day, fmt.Sprintf("%s/%s/%04d", code, fy, n))
+ 	if err != nil {
+-		return uuid.Nil, "", "", problem(http.StatusConflict, "number_refused", err.Error())
+-	}
+-	if _, err := tx.Exec(q.ctx, `UPDATE sales_invoices SET status = 'posted', invoice_no = $2, posted_by = $3, posted_at = now() WHERE id = $1`, id, number, q.p.UserID); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if err := stock.SalesInvoice(q.ctx, tx, id, q.p.UserID, false); err != nil {
+-		return uuid.Nil, "", "", err
+-	}
+-	if err := stock.PlaceInvoiceMoves(q.ctx, tx, id); err != nil {
+ 		return uuid.Nil, "", "", err
+ 	}
+-	if err := ledger.SalesInvoice(q.ctx, tx, id, q.p.UserID); err != nil {
+-		return uuid.Nil, "", "", err
++	if inv.Replay || inv.Status != "posted" {
++		// A new cnf_bills row never carries a key Common has already used; if it ever does, nothing is
++		// linked to an invoice this bill did not post.
++		return uuid.Nil, "", "", problem(http.StatusConflict, "request_conflict", "This fee bill's invoice was already posted by another request. Nothing more was posted.")
+ 	}
+-	q.audit(tx, "invoice_posted", "sales_invoice", id.String(), map[string]any{"number": number, "total": tax.Money(t.Total), "customer": c.name})
+-	return id, number, tax.Money(t.Total), nil
++	q.audit(tx, "invoice_posted", "sales_invoice", inv.ID.String(), map[string]any{"number": inv.Number, "total": tax.Money(inv.Total), "customer": customer})
++	return inv.ID, inv.Number, tax.Money(inv.Total), nil
+ }
+ 
+ // postErr turns a refusal from the shared engines into the module's answer.
+diff --git a/backend/internal/cnf/plugin.go b/backend/internal/cnf/plugin.go
+index 73b1dc4d..06c67b36 100644
+--- a/backend/internal/cnf/plugin.go
++++ b/backend/internal/cnf/plugin.go
+@@ -16,6 +16,7 @@ import (
+ 	"io/fs"
+ 	"net/http"
+ 	"regexp"
++	"spjerp/internal/codes"
+ 	"strings"
+ 	"time"
+ 
+@@ -360,26 +361,68 @@ func q3(v int64) string { return tax.FormatFixed(v, tax.ScaleQty) }
+ 
+ func dmy(t time.Time) string { return t.Format("02/01/2006") }
+ 
+-// nextNo gives the next voucher number of a kind at a branch in the voucher's financial year,
+-// <branch code>/<tag>/<FY>/<n>, one at a time. The tags (WR receipt, GP gate pass, LC lifting
+-// certificate, PK packing slip, WA adjustment) avoid Common's voucher types (PS is a POS sale, SA a
+-// stock adjustment of the company's own goods); the 16-character form waits for Common's registry
+-// to list them (Cursor handoff C-NUM-3).
++// nextNo gives the next voucher number of a kind at a branch in the voucher's financial year.
++// CNF-14 (integration with Cursor's #140): Common's registry lists WR receipt, GP gate pass, LC
++// lifting certificate, PK packing slip and WA adjustment (approved series), so those are issued
++// through codes.IssueNumber from Common's number_series, per branch and financial year: serials run
++// on, one at a time under the series row's lock, and a number once issued is never changed. The
++// series starts after any number the branch already issued in that year, in either form, so nothing
++// is issued twice. WO (sale order) and WD (challan) are not in the registry and keep their own
++// <branch code>/<tag>/<FY>/<n> numbers as before.
+ func nextNo(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day time.Time) (string, error) {
+ 	if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-no:' || $1::text || ':' || $2, 0))`, branch, tag); err != nil {
+ 		return "", err
+ 	}
++	return seriesNext(q, tx, branch, tag, table, column, day, true)
++}
++
++// seriesNext is CNF-16 for both issuing (issue true, under nextNo's lock) and the preview. The next
++// serial is the highest valid serial the branch already issued in the series (branch, type,
++// financial year; the branch belongs to one company) plus one, reading both forms for a registered
++// series. A registered series keeps any higher next number Common's number_series already holds
++// (reserved), and moves number_series on in the same transaction, so a failed save issues nothing.
++func seriesNext(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day time.Time, issue bool) (string, error) {
+ 	var code string
+ 	var start int
+ 	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&code, &start); err != nil {
+ 		return "", err
+ 	}
+-	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, tax.FiscalYear(day, start))
+-	n, err := highestIssued(q, tx, branch, table, column, prefix, "")
++	fy := tax.FiscalYear(day, start)
++	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, fy)
++	registered := codes.VoucherTypes[tag] != ""
++	compact := ""
++	if registered {
++		compact = strings.ToUpper(code) + tag + fy
++	}
++	high, err := highestIssued(q, tx, branch, table, column, prefix, compact)
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	return fmt.Sprintf("%s%d", prefix, n+1), nil
++	if !registered {
++		return fmt.Sprintf("%s%d", prefix, high+1), nil
++	}
++	docType := "cnf." + tag
++	n := high + 1
++	if issue {
++		if _, err := tx.Exec(q.ctx, `INSERT INTO number_series (company_id, branch_id, doc_type, fiscal_year, next_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
++			q.company, branch, docType, fy, n); err != nil {
++			return "", err
++		}
++		if err := tx.QueryRow(q.ctx, `UPDATE number_series SET next_no = GREATEST(next_no, $5) + 1 WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4 RETURNING next_no - 1`,
++			q.company, branch, docType, fy, n).Scan(&n); err != nil {
++			return "", err
++		}
++	} else {
++		var reserved int
++		if err := tx.QueryRow(q.ctx, `SELECT next_no FROM number_series WHERE company_id = $1 AND branch_id = $2 AND doc_type = $3 AND fiscal_year = $4`, q.company, branch, docType, fy).Scan(&reserved); err == nil && reserved > n {
++			n = reserved
++		}
++	}
++	no, err := codes.IssueNumber(code, tag, fy, n, day, fmt.Sprintf("%s%d", prefix, n))
++	if err != nil {
++		return "", problem(http.StatusConflict, "number_refused", err.Error())
++	}
++	return no, nil
+ }
+ 
+ // highestIssued is CNF-16: the highest serial already issued at a branch in a series, read from
+diff --git a/backend/internal/cnf/saleorder.go b/backend/internal/cnf/saleorder.go
+index 5db15187..abaeeddc 100644
+--- a/backend/internal/cnf/saleorder.go
++++ b/backend/internal/cnf/saleorder.go
+@@ -436,18 +436,7 @@ func (h *Handler) nextReceiptNo(w http.ResponseWriter, r *http.Request) {
+ 
+ // peekNo is nextNo without the lock: a preview that saving may move on.
+ func peekNo(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day time.Time) (string, error) {
+-	var code string
+-	var start int
+-	if err := tx.QueryRow(q.ctx, `SELECT b.code, c.fiscal_year_start FROM branches b JOIN companies c ON c.id = b.company_id WHERE b.id = $1`, branch).Scan(&code, &start); err != nil {
+-		return "", err
+-	}
+-	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, tax.FiscalYear(day, start))
+-	// CNF-16: the preview reads the series the way issuing does (highest issued serial, not a count).
+-	n, err := highestIssued(q, tx, branch, table, column, prefix, "")
+-	if err != nil {
+-		return "", err
+-	}
+-	return fmt.Sprintf("%s%d", prefix, n+1), nil
++	return seriesNext(q, tx, branch, tag, table, column, day, false)
+ }
+ 
+ // sameStamp: the order was not saved again since the client read it (microseconds, as stored).

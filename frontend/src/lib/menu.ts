@@ -8,6 +8,7 @@
  *
  * The menu only shows what the user may open; the server stays authoritative for every action.
  */
+import { CNF_DESTINATIONS, CNF_MASTERS, CNF_WORK_GROUPS } from "./menu-cnf";
 import { PUMP_DESTINATIONS, PUMP_MASTERS, PUMP_WORK_GROUPS } from "./menu-pump";
 import { moduleBuilt } from "./modules-build";
 import {
@@ -204,6 +205,10 @@ const ALL_DESTINATIONS: Destination[] = [
   ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [
     ...PUMP_DESTINATIONS.map(([business, work, x]) => ({ ...d("pump", business, "branch", { ...x, area: business === "masters" ? "masters" as const : "operations" as const }), ...(work ? { work } : {}) })),
   ]),
+  // Warehouse (CNF) (local draft, plug-in module), the same way.
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_CNF !== "1" ? [] : [
+    ...CNF_DESTINATIONS.map(([business, work, x]) => ({ ...d("cnf", business, "branch", { ...x, area: business === "masters" ? "masters" as const : "operations" as const }), ...(work ? { work } : {}) })),
+  ]),
   // Finance
   d("finance", "registers", "branch", { key: "finance.journals", title: "Journal entries", path: "finance/journals", resource: "finance.journal", icon: BookOpen, description: "Manual and system postings to the ledger." }),
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
@@ -343,6 +348,10 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection; w
   ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [
     ...PUMP_WORK_GROUPS.map(({ work, key, title, icon, sectionId, note }) => ({ key, title, module: "pump", icon, sectionId, note, work })),
     { key: "pump.masters", title: PUMP_MASTERS.title, module: "pump", icon: Fuel, business: "masters" as const, sectionId: "setup" as const },
+  ]),
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_CNF !== "1" ? [] : [
+    ...CNF_WORK_GROUPS.map(({ work, key, title, icon, sectionId, note }) => ({ key, title, module: "cnf", icon, sectionId, note, work })),
+    { key: "cnf.masters", title: CNF_MASTERS.title, module: "cnf", icon: CNF_WORK_GROUPS[0].icon, business: "masters" as const, sectionId: "setup" as const },
   ]),
   // Group Business sits under the Organisation heading: navigation only, the levels and rights are unchanged.
   { key: "group", title: "Group Business", module: "admin", icon: Network, business: "group", sectionId: "organisation" },
@@ -492,7 +501,10 @@ export const WORK_GROUPS: Omit<MenuGroup, "items">[] = MENU.filter((g) => g.sect
 });
 
 /** Masters of plug-in business modules, for the Master Dashboard (none in a Common-only build). */
-export const MODULE_MASTERS: (typeof PUMP_MASTERS)[] = process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [PUMP_MASTERS];
+export const MODULE_MASTERS: (typeof PUMP_MASTERS)[] = [
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_PUMP === "0" ? [] : [PUMP_MASTERS]),
+  ...(process.env.NEXT_PUBLIC_SPJ_MODULE_CNF !== "1" ? [] : [CNF_MASTERS]),
+];
 
 
 /** Whether the user may open the page: module on, and VIEW where the rules say. */
