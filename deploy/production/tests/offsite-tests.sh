@@ -70,11 +70,9 @@ else
 	REMOTE="standin:spj" RPATH="$T/bin:$T/rbin"
 fi
 conf() { printf 'OFFSITE_AGE_RECIPIENT=age1standin\nOFFSITE_REMOTE=%s\n%s' "$REMOTE" "${1:-}" > "$T/var/config/offsite.env"; }
-# Fixture names are fixed in December 2026. Retention reads the date in the name, so from a later
-# calendar day the default 30-day window would prune those remote copies. The early checks are
-# about sending and local rotation, not retention: keep that window open until those checks finish.
-conf "OFFSITE_KEEP_DAYS=4000
-"
+# The first fixtures are named for December 2026. Keep that window open so a later
+# calendar day does not prune a copy this section still expects to confirm.
+conf $'OFFSITE_KEEP_DAYS=4000\n'
 # Each file gets its checksum record in meta/ as backup.sh writes it.
 sum() { (cd "$(dirname "$1")" && sha256sum "$(basename "$1")") > "$B/meta/$(basename "$1").sha256"; }
 mk() { echo "dump $1" > "$B/$1"; touch -d "$2" "$B/$1"; sum "$B/$1"; }

@@ -252,7 +252,9 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 		if l.itemID != nil {
 			var kind, name string
 			var itemActive bool
-			err := tx.QueryRow(q.ctx, `SELECT kind, name, is_active, gst_supply FROM items WHERE id = $1`, *l.itemID).Scan(&kind, &name, &itemActive, &p.lines[i].gstSupply)
+			var hsn, unit, gst string
+			err := tx.QueryRow(q.ctx, `SELECT kind, name, is_active, hsn_code, unit, gst_rate::text, gst_supply FROM items WHERE id = $1`, *l.itemID).
+				Scan(&kind, &name, &itemActive, &hsn, &unit, &gst, &p.lines[i].gstSupply)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
 			}
@@ -262,6 +264,20 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 			if !itemActive && !p.linked {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): name + " is marked inactive."})
 			}
+			// HSN, unit and GST come from the item master and cannot be changed on the invoice.
+			if l.hsn != "" && l.hsn != hsn {
+				if p := tax.HSNKindProblem(kind, l.hsn); p != "" {
+					return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
+				}
+				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): "HSN comes from the item and cannot be changed."})
+			}
+			p.lines[i].hsn, p.lines[i].unit = hsn, unit
+			gstBps, err := tax.ParseFixed(gst, tax.ScalePct)
+			if err != nil {
+				return err
+			}
+			p.lines[i].gstBps = gstBps
+			l = p.lines[i]
 			if p := tax.HSNKindProblem(kind, l.hsn); p != "" {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.hsn", i): p})
 			}
@@ -968,6 +984,8 @@ type lineView struct {
 	HSN         string     `json:"hsn"`
 	Quantity    string     `json:"quantity"`
 	Unit        string     `json:"unit"`
+	AltUnit     string     `json:"altUnit"`
+	AltFactor   string     `json:"altFactor"`
 	Rate        string     `json:"rate"`
 	DiscountPct string     `json:"discountPct"`
 	Taxable     string     `json:"taxable"`
@@ -1074,16 +1092,18 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		}
 	}
 	rows, err := tx.Query(q.ctx, `
-		SELECT item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
-		       gst_rate::text, cgst::text, sgst::text, igst::text, total::text, challan_line_no, godown_id,
-		       manufacturer_id, packing_size_id
-		  FROM sales_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`, id)
+		SELECT l.item_id, l.description, l.hsn_code, l.quantity::text, l.unit, COALESCE(i.alt_unit, ''), COALESCE(trim_scale(i.alt_factor)::text, ''),
+		       l.rate::text, l.discount_pct::text, l.taxable::text,
+		       l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text, l.challan_line_no, l.godown_id,
+		       l.manufacturer_id, l.packing_size_id
+		  FROM sales_invoice_lines l LEFT JOIN items i ON i.id = l.item_id
+		 WHERE l.invoice_id = $1 ORDER BY l.line_no`, id)
 	if err != nil {
 		return nil, err
 	}
 	v.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (lineView, error) {
 		var l lineView
-		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.Rate, &l.DiscountPct, &l.Taxable,
+		err := row.Scan(&l.ItemID, &l.Description, &l.HSN, &l.Quantity, &l.Unit, &l.AltUnit, &l.AltFactor, &l.Rate, &l.DiscountPct, &l.Taxable,
 			&l.GSTRate, &l.CGST, &l.SGST, &l.IGST, &l.Total, &l.ChallanLineNo, &l.GodownID, &l.ManufacturerID, &l.PackID)
 		return l, err
 	})
@@ -1220,9 +1240,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 
 // where builds the filter; $1..$5 are search, from, to, branch, status.
 const listWhere = `i.deleted_at IS NULL
-	AND ($1 = '' OR i.invoice_no ILIKE '%' || $1 || '%' OR i.customer->>'name' ILIKE '%' || $1 || '%'
-	     OR i.reference ILIKE '%' || $1 || '%' OR i.customer->>'gstin' ILIKE $1 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = i.company_id AND r.new_no = i.invoice_no AND r.old_no ILIKE '%' || $1 || '%'))
+	AND ($1 = '' OR search_match($1, i.invoice_no, i.customer->>'name', coalesce(i.customer->>'gstin', ''), i.reference)
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = i.company_id AND r.new_no = i.invoice_no AND search_match($1, r.old_no, '')))
 	AND ($2 = '' OR i.invoice_date >= $2::date)
 	AND ($3 = '' OR i.invoice_date <= $3::date)
 	AND ($4::uuid IS NULL OR i.branch_id = $4)`
@@ -1405,13 +1424,16 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 }
 
 type itemRow struct {
-	ID      uuid.UUID `json:"id"`
-	Code    string    `json:"code"`
-	Name    string    `json:"name"`
-	HSN     string    `json:"hsn"`
-	Unit    string    `json:"unit"`
-	Rate    string    `json:"rate"`
-	GSTRate string    `json:"gstRate"`
+	ID        uuid.UUID `json:"id"`
+	Code      string    `json:"code"`
+	Name      string    `json:"name"`
+	HSN       string    `json:"hsn"`
+	Unit      string    `json:"unit"`
+	AltUnit   string    `json:"altUnit"`
+	AltFactor string    `json:"altFactor"`
+	Rate      string    `json:"rate"`
+	GSTRate   string    `json:"gstRate"`
+	Kind      string    `json:"kind"`
 }
 
 func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
@@ -1420,8 +1442,8 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	var list []itemRow
 	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT id, code, name, hsn_code, unit, sale_price::text, gst_rate::text FROM items
-			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
+			SELECT id, code, name, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''), sale_price::text, gst_rate::text, kind FROM items
+			 WHERE is_active AND ($1 = '' OR search_match($1, code, name, hsn_code))
 			 ORDER BY name LIMIT 20`, search)
 		if err != nil {
 			return err
@@ -1432,6 +1454,40 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+type vehicleRow struct {
+	ID        string `json:"id"`
+	VehicleNo string `json:"vehicleNo"`
+}
+
+func (h *Handler) lookupVehicles(w http.ResponseWriter, r *http.Request) {
+	q := begin(r)
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	var list []vehicleRow
+	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
+		rows, err := tx.Query(q.ctx, `
+			SELECT vehicle_no, vehicle_no FROM (
+				SELECT DISTINCT vehicle_no FROM ewaybills WHERE coalesce(vehicle_no, '') <> ''
+				UNION
+				SELECT DISTINCT vehicle_no FROM goods_receipts WHERE deleted_at IS NULL AND coalesce(vehicle_no, '') <> ''
+			) v
+			 WHERE $1 = '' OR search_match($1, vehicle_no, vehicle_no, vehicle_no)
+			 ORDER BY vehicle_no LIMIT 20`, search)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, pgx.RowToStructByPos[vehicleRow])
+		return err
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if list == nil {
+		list = []vehicleRow{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
 }

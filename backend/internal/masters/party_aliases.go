@@ -167,7 +167,7 @@ func (h *Handler) listAliases(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(q.ctx, aliasSelect+`
 		 WHERE a.group_id = $1 AND (a.company_id IS NULL OR a.company_id = $2)
 		   AND ($3 = '' OR a.status = $3) AND ($4::uuid IS NULL OR a.party_id = $4)
-		   AND ($5 = '' OR a.alias ILIKE '%' || $5 || '%' OR p.code ILIKE $5 || '%' OR p.legal_name ILIKE '%' || $5 || '%')
+		   AND ($5 = '' OR search_match($5, p.code, p.legal_name, '', a.alias))
 		 ORDER BY (a.status = 'pending') DESC, a.proposed_at DESC, a.id LIMIT 200`, q.group, q.company, status, party, search)
 		if err != nil {
 			return err

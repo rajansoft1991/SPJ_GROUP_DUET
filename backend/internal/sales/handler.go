@@ -33,11 +33,14 @@ const (
 )
 
 type Handler struct {
-	pool *pgxpool.Pool
-	mail mail.Sender
+	pool       *pgxpool.Pool
+	mail       mail.Sender
+	openSecret func([]byte) ([]byte, error)
 }
 
-func NewHandler(pool *pgxpool.Pool, m mail.Sender) *Handler { return &Handler{pool: pool, mail: m} }
+func NewHandler(pool *pgxpool.Pool, m mail.Sender, openSecret func([]byte) ([]byte, error)) *Handler {
+	return &Handler{pool: pool, mail: m, openSecret: openSecret}
+}
 
 // Routes mounts /sales inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) {
@@ -47,6 +50,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/options", h.invoiceOptions)
 		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/customers", h.lookupCustomers)
 		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/items", h.lookupItems)
+		r.With(requireAny(resInvoice, authz.Create, authz.Edit)).Get("/invoices/vehicles", h.lookupVehicles)
 		r.With(authz.Require(resInvoice, authz.Create)).Post("/invoices", h.createInvoice)
 		r.With(authz.Require(resInvoice, authz.Import)).Get("/invoices/import/template", h.importTemplate)
 		r.With(authz.Require(resInvoice, authz.Import)).Post("/invoices/import", h.importInvoices)

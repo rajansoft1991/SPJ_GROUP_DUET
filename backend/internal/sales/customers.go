@@ -81,8 +81,8 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 	var list []customer
 	var total int
 	err := h.tx(q, resCustomer, authz.View, func(tx pgx.Tx) error {
-		where := `($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%'
-		          OR c.phone ILIKE '%' || $1 || '%' OR party_alias_matches(c.party_id, c.company_id, $1))
+		where := `($1 = '' OR search_match($1, c.code, c.name, coalesce(c.phone, '') || ' ' || coalesce(c.gstin, ''), c.gstin)
+		          OR (NOT search_digits_only($1) AND party_alias_matches(c.party_id, c.company_id, $1)))
 		      AND ($2 = 'all' OR c.is_active = ($2 <> 'inactive'))
 		      AND ($3 = '' OR (c.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
 		      AND ($4 = '' OR (c.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
@@ -364,7 +364,7 @@ func (h *Handler) lookupCustomers(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resInvoice, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT `+customerCols+customerFrom+`
-			 WHERE c.is_active AND ($1 = '' OR c.name ILIKE '%' || $1 || '%' OR c.code ILIKE $1 || '%' OR c.gstin ILIKE '%' || $1 || '%' OR party_alias_matches(c.party_id, c.company_id, $1))
+			 WHERE c.is_active AND ($1 = '' OR search_match($1, c.code, c.name, c.gstin, c.gstin) OR (NOT search_digits_only($1) AND party_alias_matches(c.party_id, c.company_id, $1)))
 			 ORDER BY c.name LIMIT 20`, search)
 		if err != nil {
 			return err

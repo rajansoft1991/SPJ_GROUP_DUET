@@ -745,7 +745,7 @@ func (h *Handler) lookupParties(w http.ResponseWriter, r *http.Request) {
 	err := h.companyTx(q, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT id, code, name, COALESCE(gstin, ''), is_active FROM `+table+`
-			 WHERE $1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR gstin ILIKE $1 || '%' OR party_alias_matches(party_id, company_id, $1)
+			 WHERE $1 = '' OR search_match($1, code, name, gstin, gstin) OR (NOT search_digits_only($1) AND party_alias_matches(party_id, company_id, $1))
 			 ORDER BY is_active DESC, name LIMIT 20`, search)
 		if err != nil {
 			return err

@@ -945,7 +945,7 @@ func (h *Handler) listPayslips(w http.ResponseWriter, r *http.Request) {
 			       p.paid_days::text, p.gross::text, p.total_deductions::text, p.net::text
 			  FROM payslips p JOIN payroll_runs r ON r.id = p.run_id JOIN branches b ON b.id = r.branch_id
 			 WHERE r.status <> 'cancelled' AND r.deleted_at IS NULL AND ($1 = '' OR to_char(r.period, 'YYYY-MM') = $1) AND ($2::uuid IS NULL OR r.branch_id = $2)
-			   AND ($3 = '' OR p.employee->>'name' ILIKE '%' || $3 || '%' OR p.employee->>'code' ILIKE $3 || '%')
+			   AND ($3 = '' OR search_match($3, p.employee->>'code', p.employee->>'name'))
 			 ORDER BY r.period DESC, b.name, p.employee->>'name' LIMIT 500`, month, q.pickBranch(v.Get("branch")), search)
 		if err != nil {
 			return err

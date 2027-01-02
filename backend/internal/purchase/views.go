@@ -332,10 +332,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 
 // listWhere: $1..$7 are search, from, to, branch, supplier, overdue as of, status.
 const listWhere = `p.deleted_at IS NULL
-	AND ($1 = '' OR p.bill_no ILIKE '%' || $1 || '%' OR p.supplier->>'name' ILIKE '%' || $1 || '%'
-	     OR p.supplier_invoice_no ILIKE '%' || $1 || '%' OR p.reference ILIKE '%' || $1 || '%'
-	     OR p.supplier->>'gstin' ILIKE $1 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = p.company_id AND r.new_no = p.bill_no AND r.old_no ILIKE '%' || $1 || '%'))
+	AND ($1 = '' OR search_match($1, p.bill_no, p.supplier->>'name', coalesce(p.supplier_invoice_no, '') || ' ' || coalesce(p.supplier->>'gstin', ''), p.reference)
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = p.company_id AND r.new_no = p.bill_no AND search_match($1, r.old_no, '')))
 	AND ($2 = '' OR p.bill_date >= $2::date)
 	AND ($3 = '' OR p.bill_date <= $3::date)
 	AND ($4::uuid IS NULL OR p.branch_id = $4)
@@ -551,7 +549,7 @@ func (h *Handler) lookupItems(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resBill, anyOf(q, authz.Create, authz.Edit), func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT id, code, name, hsn_code, unit, purchase_price::text, gst_rate::text FROM items
-			 WHERE is_active AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%' OR hsn_code LIKE $1 || '%')
+			 WHERE is_active AND ($1 = '' OR search_match($1, code, name, hsn_code))
 			 ORDER BY name LIMIT 20`, search)
 		if err != nil {
 			return err

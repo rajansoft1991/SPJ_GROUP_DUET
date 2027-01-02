@@ -218,10 +218,10 @@ func (h *Handler) importItems(w http.ResponseWriter, r *http.Request) {
 				}
 				p := s.p
 				if _, err := tx.Exec(q.ctx, `
-					INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, gst_supply, reorder_level, created_by)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11, $12::numeric, $13)`,
-					id, q.company, p.in.Code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
-					tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID); err != nil {
+					INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, alt_unit, alt_factor, sale_price, purchase_price, gst_rate, gst_supply, reorder_level, created_by, expense_account_id)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, '')::numeric, $10::numeric, $11::numeric, $12::numeric, $13, $14::numeric, $15, $16)`,
+					id, q.company, p.in.Code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, p.in.AltUnit, p.altFactor, tax.Money(p.sale), tax.Money(p.purchase),
+					tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID, p.in.ExpenseAccount); err != nil {
 					return err
 				}
 				s.out.ID = &id

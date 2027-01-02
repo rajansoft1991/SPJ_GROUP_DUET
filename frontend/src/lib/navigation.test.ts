@@ -43,7 +43,7 @@ const LEGACY = [
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
   "Party Masters:sales/customers,purchase/suppliers,masters/parties,masters/ledgers",
   "Group Business:admin/group,admin/business-categories,admin/sub-categories,admin/business-types,admin/group-companies,admin/group-branches",
-  "Administration:admin,admin/modules,admin/company,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
+  "Administration:admin,admin/modules,admin/company,admin/email,admin/sms,admin/whatsapp,admin/branches,admin/users,admin/roles,admin/audit,admin/recycle-bin,admin/backups",
 ];
 
 describe("one table of pages", () => {
@@ -105,7 +105,7 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("inventory.items");
     expect(operations).not.toContain("admin.company");
     expect(operations).not.toContain("group.group");
-    expect(admin).toEqual(expect.arrayContaining(["admin.dashboard", "admin.modules", "admin.company", "admin.users", "admin.roles", "admin.audit", "admin.backups", "group.group"]));
+    expect(admin).toEqual(expect.arrayContaining(["admin.dashboard", "admin.modules", "admin.company", "admin.email", "admin.sms", "admin.whatsapp", "admin.users", "admin.roles", "admin.audit", "admin.backups", "group.group"]));
     expect(admin).not.toContain("sales.invoices");
     expect(masters).toEqual(expect.arrayContaining(["inventory.items", "finance.accounts", "hr.employees", "masters.parties"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
@@ -216,10 +216,10 @@ describe("rights decide; a menu style never adds access", () => {
 
   it("administration needs a company-wide right; group and backup pages keep their own gates", () => {
     const perm = p({ branchPermissions: { "b-pl": { "admin.user": ["VIEW"] } }, permissions: { "admin.audit": ["VIEW"], "admin.company": ["VIEW"] } });
-    expect(same(perm).sort()).toEqual(["admin.audit", "admin.company", "admin.dashboard", "admin.modules"]);
+    expect(same(perm).sort()).toEqual(["admin.audit", "admin.company", "admin.dashboard", "admin.email", "admin.modules", "admin.sms", "admin.whatsapp"]);
     const ga = p({ permissions: { "admin.company": ["VIEW"] }, groupAdmin: true });
-    expect(same(ga).sort()).toEqual(["admin.company", "admin.dashboard", "admin.modules", "group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
-    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual(["admin.backups", "admin.company", "admin.dashboard", "admin.modules"]);
+    expect(same(ga).sort()).toEqual(["admin.company", "admin.dashboard", "admin.email", "admin.modules", "admin.sms", "admin.whatsapp", "group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
+    expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual(["admin.backups", "admin.company", "admin.dashboard", "admin.email", "admin.modules", "admin.sms", "admin.whatsapp"]);
   });
 
   it("while the rule is enforced, a right from a type grant alone offers no new entry (as the page's own button)", () => {

@@ -292,7 +292,7 @@ func (h *Handler) listLeave(w http.ResponseWriter, r *http.Request) {
 			  LEFT JOIN users du ON du.id = l.decided_by
 			 WHERE ($1 = '' OR l.status = $1) AND extract(year FROM l.from_date) = $2
 			   AND ($3::uuid IS NULL OR l.branch_id = $3)
-			   AND ($4 = '' OR e.name ILIKE '%' || $4 || '%' OR e.code ILIKE $4 || '%')
+			   AND ($4 = '' OR search_match($4, e.code, e.name))
 			 ORDER BY (l.status = 'pending') DESC, l.from_date DESC, l.created_at DESC
 			 LIMIT 500`, status, year, q.pickBranch(v.Get("branch")), search)
 		if err != nil {

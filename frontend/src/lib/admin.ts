@@ -186,6 +186,13 @@ export type CompanySettings = {
   negativeStock: NegativeStockSettings;
 };
 
+export type ChannelSettings = {
+  email: { enabled: boolean; host: string; port: number; user: string; from: string; passwordSet: boolean };
+  sms: { enabled: boolean; provider: string; sender: string; apiUrl: string; apiKeySet: boolean };
+  whatsapp: { enabled: boolean; provider: string; phoneNumberId: string; apiUrl: string; tokenSet: boolean };
+  canEdit: boolean;
+};
+
 export type NegativeStockSettings = {
   branches: { id: string; code: string; name: string; types: { id: string; name: string }[] }[];
   exemptions: { branchId: string; typeId: string }[];

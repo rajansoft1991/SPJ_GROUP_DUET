@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+func TestNewSMTPConfigured(t *testing.T) {
+	if NewSMTP("", 587, "", "", "").Configured() {
+		t.Fatal("empty host must not count as configured")
+	}
+	if !NewSMTP("smtp.example.test", 587, "u", "p", "billing@example.test").Configured() {
+		t.Fatal("saved host must count as configured")
+	}
+}
+
 func TestParseList(t *testing.T) {
 	got, err := ParseList("a@x.in; Bill <b@y.co.in>, ")
 	if err != nil || len(got) != 2 || got[1] != "b@y.co.in" {

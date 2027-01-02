@@ -8,6 +8,7 @@ import { adminMenu, BUSINESS_ICON, masterMenu, searchEntries } from "@/lib/navig
 import { usePreferences } from "@/lib/preferences";
 import { confirmLeave } from "@/lib/unsaved";
 import { rememberCompany } from "@/lib/session";
+import { matchesSearch } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/display";
 import { Dialog, DialogContent } from "@/components/ui/overlay";
@@ -78,8 +79,8 @@ export function CommandPalette() {
     return list;
   }, [perms, branchId, href, me.companies, company.id, router, update, prefs.layout, style, setStyle]);
 
-  const q = query.trim().toLowerCase();
-  const results = q ? commands.filter((c) => `${c.title} ${c.hint ?? ""} ${c.group}`.toLowerCase().includes(q)) : commands;
+  const q = query.trim();
+  const results = q ? commands.filter((c) => matchesSearch(q, { name: `${c.title} ${c.hint ?? ""} ${c.group}` })) : commands;
 
   const close = () => {
     setPaletteOpen(false);

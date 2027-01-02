@@ -50,6 +50,14 @@ type Sender interface {
 
 func New(cfg config.Config) Sender { return smtpSender{cfg: cfg} }
 
+// NewSMTP builds a sender from one company's saved SMTP account.
+func NewSMTP(host string, port int, user, password, from string) Sender {
+	return smtpSender{cfg: config.Config{
+		SMTP:     config.SMTP{Host: host, Port: port, User: user, Password: password},
+		MailFrom: from,
+	}}
+}
+
 type smtpSender struct{ cfg config.Config }
 
 func (s smtpSender) Configured() bool { return s.cfg.SMTP.Host != "" }
