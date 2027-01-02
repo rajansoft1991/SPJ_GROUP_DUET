@@ -203,12 +203,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Over & Above Storage Rate"),
       leaf("Storage Capacity Configuration"),
     ]),
-    group("Operational Configuration", [
-      leaf("Loading Charges"),
-      leaf("Unloading Charges"),
-      leaf("Labour Rate Mapping"),
-      leaf("Gate Pass Configuration"),
-    ]),
   ]),
 ];
 
