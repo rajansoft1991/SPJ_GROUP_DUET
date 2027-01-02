@@ -18,6 +18,7 @@ import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
 import { can } from "@/lib/permissions";
 import { CATEGORY_LABELS, CorrectionHistory, DeclaredTotalsCard, ExpensePick, PersonPick, RATE_TYPES, RateQtyFields, STATE_TONE, rateBody, type RateRow } from "./correction";
+import { CorrectionForm } from "./correctionform";
 
 /*
  * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates, the summary sale party), the Day
@@ -59,9 +60,9 @@ type Shift = {
     shiftsPlanned: number | null; supervisorId: string | null; supervisor: string | null; startAt: string | null; endAt: string | null; rates: { itemId: string; item: string; rate: string }[] };
   handovers?: Handover[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
-  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
+  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceId?: string | null; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
   allocations: { tankId: string; litres: string }[];
-  tenders: { mopId?: string | null; mop?: string | null; mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
+  tenders: { receiptId?: string | null; mopId?: string | null; mop?: string | null; mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
   adjustments?: { kind: string; mopId?: string | null; mop?: string | null; amount: string; accountId: string; account: string; note: string | null }[];
   fleetLines?: FleetLine[];
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
@@ -73,9 +74,11 @@ type Shift = {
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
-  cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
+  cashLines: { id?: string; kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
   correctionRound?: number; state?: string; metersLocked?: boolean;
+  // FP-28: whether a correction of the posted entries can be saved here, and the outcome of one.
+  correctionSave?: { supported: boolean; reason?: string }; amended?: { replay: boolean; result: unknown } | null;
   // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
   recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string; reasons?: string[] } | null;
   dayStatus?: string;
@@ -1208,7 +1211,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
   const [childSaving, setChildSaving] = useState<Record<string, boolean>>({});
   const mainDirty = snapshot !== initial;
-  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals", handover: "Cash handover" };
+  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals", handover: "Cash handover", correction: "the correction" };
   const dirtySections = Object.entries(childDirty).filter(([, d]) => d).map(([k]) => SECTION[k] ?? k);
   const dirty = mainDirty || dirtySections.length > 0;
   const markChild = (name: string) => (d: boolean) => setChildDirty((c) => (c[name] === d ? c : { ...c, [name]: d }));
@@ -1356,9 +1359,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
       {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
         {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}
         {(shift.recovery?.reasons ?? []).length > 0 && <ul className="mt-1 list-disc pl-5">{shift.recovery?.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>}</Alert>}
-      {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
-        The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
-        Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
+      {correcting && !shift.recovery && <CorrectionForm shift={shift} onSaved={(saved) => onSaved?.(saved as Shift)} onDirty={markChild("correction")} onSaving={markSaving("correction")} />}
       {/* FP-16: while the main Save runs, the entries, Shift Details and Shift totals take no input, so
           nothing typed before the server answers is dropped when the form starts again from the saved shift. */}
       {busy && <p className="text-xs text-muted-foreground print:hidden" data-saving-lock="">{save.isPending ? "Saving the shift" : close.isPending || closeState?.kind === "checking" ? "Closing the shift" : closeState ? "Close status unknown" : "Approving"}: editing waits until the server answers.</p>}

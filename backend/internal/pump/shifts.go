@@ -1,6 +1,7 @@
 package pump
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -329,6 +330,11 @@ type shiftView struct {
 	// Recovery: the shift was reopened under an earlier version, which cancelled its postings; it
 	// reads recovery until they are put back under the approved Common contract (FPR-03).
 	Recovery *recoveryView `json:"recovery,omitempty"`
+	// CorrectionSave: whether a correction of the posted sale, money and meters can be saved in
+	// place here, and why not. The screen reads it before it offers the save (FP-28).
+	CorrectionSave correctionSave `json:"correctionSave"`
+	// Amended: the outcome of a correction save, on the answer to that save only.
+	Amended *amendOutcome `json:"amended,omitempty"`
 }
 
 // recoveryView says why a shift reads recovery and since when.
@@ -486,13 +492,15 @@ type allocateView struct {
 	Litres string    `json:"litres"`
 }
 type tenderView struct {
-	MopID     *string `json:"mopId"` // the branch MOP it was tendered as
-	Mop       *string `json:"mop"`
-	Mode      string  `json:"mode"`
-	Amount    string  `json:"amount"`
-	Reference *string `json:"reference"`
-	ReceiptNo *string `json:"receiptNo"` // the receipt a cash, UPI or card tender posted as, once the shift closed
-	Salesman  *string `json:"salesman"`  // who handed it in
+	// ReceiptID: the receipt the tender posted as, once the shift closed; a correction names it.
+	ReceiptID *uuid.UUID `json:"receiptId"`
+	MopID     *string    `json:"mopId"` // the branch MOP it was tendered as
+	Mop       *string    `json:"mop"`
+	Mode      string     `json:"mode"`
+	Amount    string     `json:"amount"`
+	Reference *string    `json:"reference"`
+	ReceiptNo *string    `json:"receiptNo"` // the receipt a cash, UPI or card tender posted as, once the shift closed
+	Salesman  *string    `json:"salesman"`  // who handed it in
 }
 type adjustView struct {
 	Kind      string    `json:"kind"` // rounding, difference, or mop (an adjustment transaction mode)
@@ -504,6 +512,7 @@ type adjustView struct {
 	Note      *string   `json:"note"`
 }
 type cashView struct {
+	ID         uuid.UUID  `json:"id"` // a correction names the line it changes
 	Kind       string     `json:"kind"`
 	Amount     string     `json:"amount"`
 	Note       string     `json:"note"`
@@ -742,10 +751,10 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT t.mop_id::text, m.name, t.mode, t.amount::text, t.reference, p.payment_no, t.salesman FROM pump_tenders t LEFT JOIN payments p ON p.id = t.payment_id
+		err = collect(`SELECT t.payment_id, t.mop_id::text, m.name, t.mode, t.amount::text, t.reference, p.payment_no, t.salesman FROM pump_tenders t LEFT JOIN payments p ON p.id = t.payment_id
 			LEFT JOIN pump_mops m ON m.id = t.mop_id WHERE t.shift_id = $1 ORDER BY t.mode, t.id`, func(rows pgx.Rows) error {
 			var x tenderView
-			err := rows.Scan(&x.MopID, &x.Mop, &x.Mode, &x.Amount, &x.Reference, &x.ReceiptNo, &x.Salesman)
+			err := rows.Scan(&x.ReceiptID, &x.MopID, &x.Mop, &x.Mode, &x.Amount, &x.Reference, &x.ReceiptNo, &x.Salesman)
 			v.Tenders = append(v.Tenders, x)
 			return err
 		})
@@ -770,7 +779,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		})
 	}
 	if err == nil {
-		err = collect(`SELECT l.kind, l.amount::text, l.note, l.customer_id, l.employee_id, l.account_id,
+		err = collect(`SELECT l.id, l.kind, l.amount::text, l.note, l.customer_id, l.employee_id, l.account_id,
 			       COALESCE(c.name, e.code || ' ' || e.name, su.name, a.code || ' ' || a.name, ''), p.payment_no, l.mode, l.supplier_id,
 			       l.category, l.mop_id::text, m.name, l.expense_id::text, x.head || ': ' || x.particular
 			  FROM pump_cash_lines l LEFT JOIN customers c ON c.id = l.customer_id LEFT JOIN employees e ON e.id = l.employee_id
@@ -778,7 +787,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 			  LEFT JOIN pump_mops m ON m.id = l.mop_id LEFT JOIN pump_expense_items x ON x.id = l.expense_id
 			 WHERE l.shift_id = $1 ORDER BY l.kind, l.id`, func(rows pgx.Rows) error {
 			var x cashView
-			err := rows.Scan(&x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo, &x.Mode, &x.SupplierID,
+			err := rows.Scan(&x.ID, &x.Kind, &x.Amount, &x.Note, &x.CustomerID, &x.EmployeeID, &x.AccountID, &x.For, &x.ReceiptNo, &x.Mode, &x.SupplierID,
 				&x.Category, &x.MopID, &x.Mop, &x.ExpenseID, &x.Expense)
 			v.CashLines = append(v.CashLines, x)
 			return err
@@ -1104,6 +1113,7 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID, lock bool) (shiftView, Shift, er
 		v.Slips = []slipView{}
 	}
 	if v.Status == "correction" {
+		v.CorrectionSave = correctionSaveOf()
 		if v.MetersLocked, err = metersLocked(q, tx, id); err != nil {
 			return v, Shift{}, err
 		}
@@ -1283,6 +1293,9 @@ type shiftInput struct {
 	CountedCash tax.Dec       `json:"countedCash"`
 	// The counted cash by denomination (rupee note or coin -> how many); its total is the counted cash.
 	CashCount map[string]int `json:"cashCount"`
+	// Corrections: a correction of the posted sale, money and meters, saved in place of the posted
+	// vouchers (FP-28). Read only where correctionSave says it is supported.
+	Corrections json.RawMessage `json:"corrections"`
 }
 
 // saveShift replaces what an open shift holds. A summary sale or credit slip uses a pump rate in
@@ -1313,6 +1326,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.Version != v.Version {
 			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
+		}
+		if hasCorrections(in.Corrections) && v.Status != "correction" {
+			return problem(http.StatusUnprocessableEntity, "not_in_correction", "Only a shift reopened for correction takes a correction of its posted entries.")
 		}
 		if v.Status == "correction" {
 			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
