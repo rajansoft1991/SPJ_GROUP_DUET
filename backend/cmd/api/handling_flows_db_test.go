@@ -386,4 +386,36 @@ func TestHandlingFlows(t *testing.T) {
 		}
 	}
 	_ = job
+	// HT-11: the maker's own draft carries its request key; HT-12: a bill owes its total less what
+	// payments settled (TDS withheld is part of a payment's settlement) and less what debit notes
+	// credited; a new payment may take that less what drafts hold. Synthetic figures on one bill:
+	// gross 1000, settled 220 (200 paid, 20 TDS withheld), credited 100, a draft of 80: 680 owed, 600 available.
+	w.run(`UPDATE purchase_bills SET total = 1000, amount_paid = 220, amount_credited = 100 WHERE id = $1`, big.PurchaseBillID)
+	dkey := uuid.NewString()
+	var d80 struct{ ID string }
+	decode(w.mustH(201, "POST", w.base+"/finance/payments", map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today,
+		"amount": "80.00", "mode": "cash", "reference": "Synthetic part payment", "narration": "HT-12", "allocations": []map[string]any{{"docId": big.PurchaseBillID, "amount": "80.00"}}}, dkey), &d80)
+	var raw struct {
+		Bills []struct {
+			PurchaseBillID                               string `json:"purchaseBillId"`
+			Total, Paid, Credited, Due, Pending, Payable string
+		}
+		Drafts []struct {
+			PaymentID  string
+			RequestKey *string
+		}
+	}
+	decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &raw)
+	found := false
+	for _, x := range raw.Bills {
+		if x.PurchaseBillID == big.PurchaseBillID {
+			found = true
+			if x.Total != "1000.00" || x.Paid != "220.00" || x.Credited != "100.00" || x.Due != "680.00" || x.Pending != "80.00" || x.Payable != "600.00" {
+				t.Fatalf("HT-12 due semantics: %+v", x)
+			}
+		}
+	}
+	if !found || len(raw.Drafts) != 1 || raw.Drafts[0].PaymentID != d80.ID || raw.Drafts[0].RequestKey == nil || *raw.Drafts[0].RequestKey != dkey {
+		t.Fatalf("HT-11 own draft identity: %+v", raw.Drafts)
+	}
 }

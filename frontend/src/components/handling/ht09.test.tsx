@@ -190,13 +190,14 @@ describe("H&T Resume previous payment reads the bills again (HT-10)", () => {
   it("finishes its own payment when the lost create had made it: the exact draft is not counted against it", async () => {
     await lostCreate();
     const sent = creates()[0].body as Record<string, unknown>;
-    settlement = { ...open, drafts: [draft({ paymentId: "p1", mode: "cheque", instrumentNo: "CHQ-5", reference: sent.reference, createdBy: "Synthetic owner" })],
+    // HT-11: it is its own payment by the request key this screen sent, not by equal values.
+    settlement = { ...open, drafts: [draft({ paymentId: "p1", mode: "cheque", instrumentNo: "CHQ-5", reference: sent.reference, createdBy: "Synthetic owner", requestKey: creates()[0].key })],
       bills: [bill("l1", "LB-1", "600.00", { pending: "600.00", payable: "0.00" }), bill("l2", "LB-2", "400.00")] };
     server.replace("POST", /\/finance\/payments$/, { id: "p1" });
     await userEvent.click(screen.getByRole("button", { name: "Resume previous payment" }));
     await waitFor(() => expect(approves()).toHaveLength(1));
-    const all = creates();
-    expect(all[all.length - 1].body).toEqual(sent);
+    expect(creates()).toHaveLength(1);
+    expect(approves()[0].path).toContain("/finance/payments/p1/approve");
   });
 
   it("keeps the inputs as sent while a payment is being made", async () => {

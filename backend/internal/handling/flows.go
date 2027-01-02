@@ -452,12 +452,15 @@ type draftPayment struct {
 	Amount    string    `json:"amount"`
 	Mode      string    `json:"mode"`
 	// HT-09: the cheque or transfer instrument, so a draft is shown and compared in full.
-	InstrumentNo   string            `json:"instrumentNo"`
-	InstrumentDate string            `json:"instrumentDate"`
-	Reference      string            `json:"reference"`
-	CreatedBy      string            `json:"createdBy"`
-	Allocations    []draftAllocation `json:"allocations"`
-	Complete       bool              `json:"complete"` // every allocation is to a bill listed here
+	InstrumentNo   string `json:"instrumentNo"`
+	InstrumentDate string `json:"instrumentDate"`
+	Reference      string `json:"reference"`
+	CreatedBy      string `json:"createdBy"`
+	// HT-11: the draft's request key, answered only to the user who made it, so that user's screen
+	// recognises its own payment by identity, never by equal values.
+	RequestKey  *string           `json:"requestKey,omitempty"`
+	Allocations []draftAllocation `json:"allocations"`
+	Complete    bool              `json:"complete"` // every allocation is to a bill listed here
 }
 
 type draftAllocation struct {
@@ -487,17 +490,20 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type bill struct {
-		ID       uuid.UUID `json:"id"`
-		BillID   uuid.UUID `json:"purchaseBillId"`
-		EntryNo  string    `json:"entryNo"`
-		RakeNo   int       `json:"rakeNo"`
-		RRNo     string    `json:"rrNo"`
-		BillNo   *string   `json:"purchaseBillNo"`
-		Date     string    `json:"date"`
-		Total    string    `json:"total"`
-		Paid     string    `json:"paid"`
-		Due      string    `json:"due"`
-		Payments []string  `json:"payments"`
+		ID      uuid.UUID `json:"id"`
+		BillID  uuid.UUID `json:"purchaseBillId"`
+		EntryNo string    `json:"entryNo"`
+		RakeNo  int       `json:"rakeNo"`
+		RRNo    string    `json:"rrNo"`
+		BillNo  *string   `json:"purchaseBillNo"`
+		Date    string    `json:"date"`
+		Total   string    `json:"total"`
+		Paid    string    `json:"paid"`
+		// HT-12: Finance's own rule for what a bill still owes: its total less what payments settled
+		// (TDS withheld on a payment is part of what it settled) and less what debit notes credited.
+		Credited string   `json:"credited"`
+		Due      string   `json:"due"`
+		Payments []string `json:"payments"`
 		// HT-01: each live allocation with its payment's state, so a draft (created, not yet approved)
 		// is never shown or counted as paid, and a retry resumes it instead of making another.
 		Allocations []payAllocation `json:"allocations"`
@@ -536,7 +542,7 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code || ' ' || name, supplier_id FROM handling_gangs WHERE id = $1`, gang).Scan(&gb, &out.Gang, &out.SupplierID); err != nil || gb != branch {
 			return fieldErrors{"gang": "Choose a gang of this branch."}
 		}
-		rows, err := tx.Query(q.ctx, `SELECT lb.id, p.id, lb.entry_no, j.job_no, j.rr_no, p.bill_no, p.bill_date::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint,
+		rows, err := tx.Query(q.ctx, `SELECT lb.id, p.id, lb.entry_no, j.job_no, j.rr_no, p.bill_no, p.bill_date::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint, (p.amount_credited * 100)::bigint,
 			COALESCE((SELECT array_agg(CASE WHEN pm.status = 'draft' THEN 'Draft, not approved' ELSE COALESCE(pm.payment_no, '') END || ' ' || to_char(pm.payment_date, 'DD/MM/YYYY') || ' Rs ' || a.amount ORDER BY pm.payment_date, pm.id)
 			            FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id WHERE a.doc_id = p.id AND pm.status <> 'cancelled' AND pm.deleted_at IS NULL), '{}'),
 			COALESCE((SELECT json_agg(json_build_object('paymentId', pm.id, 'paymentNo', pm.payment_no, 'status', pm.status, 'date', pm.payment_date::text, 'amount', a.amount::text) ORDER BY pm.payment_date, pm.id)
@@ -549,22 +555,23 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		var total, paid int64
+		var total, paid, credited int64
 		out.Bills, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (bill, error) {
 			var x bill
-			var t, p, pend int64
-			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &x.Payments, &x.Allocations, &pend); err != nil {
+			var t, p, cr, pend int64
+			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &cr, &x.Payments, &x.Allocations, &pend); err != nil {
 				return x, err
 			}
-			total, paid = total+t, paid+p
-			x.Total, x.Paid, x.Due, x.Pending = tax.Money(t), tax.Money(p), tax.Money(t-p), tax.Money(pend)
-			x.Payable = tax.Money(max(t-p-pend, 0))
+			total, paid, credited = total+t, paid+p, credited+cr
+			due := max(t-p-cr, 0)
+			x.Total, x.Paid, x.Credited, x.Due, x.Pending = tax.Money(t), tax.Money(p), tax.Money(cr), tax.Money(due), tax.Money(pend)
+			x.Payable = tax.Money(max(due-pend, 0))
 			return x, nil
 		})
 		if err != nil {
 			return err
 		}
-		out.Total, out.Paid, out.Due = tax.Money(total), tax.Money(paid), tax.Money(total-paid)
+		out.Total, out.Paid, out.Due = tax.Money(total), tax.Money(paid), tax.Money(max(total-paid-credited, 0))
 		for i := range out.Bills {
 			out.Bills[i].Awaiting = out.Bills[i].Pending != "0.00"
 		}
@@ -601,9 +608,10 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		for _, id := range order {
 			d := drafts[id]
 			if err := tx.QueryRow(q.ctx, `SELECT p.version, p.branch_id, p.party_id, p.party_name, p.account_id, a.code || ' · ' || a.name, p.amount::text, p.mode,
-				COALESCE(p.instrument_no, ''), COALESCE(to_char(p.instrument_date, 'YYYY-MM-DD'), ''), COALESCE(p.reference, ''), u.full_name
-				FROM payments p JOIN accounts a ON a.id = p.account_id JOIN users u ON u.id = p.created_by WHERE p.id = $1`, id).
-				Scan(&d.Version, &d.BranchID, &d.PartyID, &d.Party, &d.AccountID, &d.Account, &d.Amount, &d.Mode, &d.InstrumentNo, &d.InstrumentDate, &d.Reference, &d.CreatedBy); err != nil {
+				COALESCE(p.instrument_no, ''), COALESCE(to_char(p.instrument_date, 'YYYY-MM-DD'), ''), COALESCE(p.reference, ''), u.full_name,
+				CASE WHEN p.created_by = $2 THEN p.idempotency_key::text END
+				FROM payments p JOIN accounts a ON a.id = p.account_id JOIN users u ON u.id = p.created_by WHERE p.id = $1`, id, q.p.UserID).
+				Scan(&d.Version, &d.BranchID, &d.PartyID, &d.Party, &d.AccountID, &d.Account, &d.Amount, &d.Mode, &d.InstrumentNo, &d.InstrumentDate, &d.Reference, &d.CreatedBy, &d.RequestKey); err != nil {
 				return err
 			}
 			rows, err := tx.Query(q.ctx, `SELECT a.doc_id, COALESCE(pb.bill_no, pb.id::text), a.amount::text FROM payment_allocations a LEFT JOIN purchase_bills pb ON pb.id = a.doc_id

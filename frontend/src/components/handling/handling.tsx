@@ -155,12 +155,12 @@ const GST_MODE: Record<string, string> = { none: "Not a GTA: no GST", rcm: "GTA,
 function NoAccess() {
   return <Card className="mx-auto mt-10 max-w-lg"><EmptyState icon={<Lock />} title="No access">H&T is off here, or you have no right to view it.</EmptyState></Card>;
 }
-function BranchPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function BranchPick({ value, onChange, disabled = false }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   const { company } = useCompany();
   return (
     <div className="max-w-xs">
       <Field label="Branch" htmlFor="hd-branch">
-        <Select id="hd-branch" value={value} onChange={(e) => onChange(e.target.value)}>
+        <Select id="hd-branch" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
           {company.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </Select>
       </Field>
@@ -2720,9 +2720,11 @@ function NewClaim({ branch }: { branch: string }) {
 // ---------- Gang weekly settlement ----------
 
 type DraftPay = { paymentId: string; date: string; bills: string[]; version?: number; branchId?: string; partyId?: string; party?: string; accountId?: string; account?: string; amount?: string;
-  mode?: string; instrumentNo?: string; instrumentDate?: string; reference?: string; createdBy?: string; allocations?: { docId: string; billNo: string; amount: string; listed: boolean }[]; complete?: boolean };
+  mode?: string; instrumentNo?: string; instrumentDate?: string; reference?: string; createdBy?: string; allocations?: { docId: string; billNo: string; amount: string; listed: boolean }[]; complete?: boolean;
+  /** HT-11: the draft's request key, answered only to the user who made it. */
+  requestKey?: string };
 type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: DraftPay[];
-  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[];
+  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; credited?: string; due: string; payments: string[];
     pending?: string; payable?: string; awaiting?: boolean }[]; financeHidden?: boolean; canPay?: boolean };
 
 /**
@@ -2767,12 +2769,19 @@ type PayBody = { branchId: string; partyId: string; accountId: string; date: str
  * trimmed, required for a cheque, at most 40 characters; the date is optional, as 2026-04-01. Cash
  * carries neither.
  */
+/** HT-12: a date as 2026-04-01 that exists on the calendar (2027-02-30 does not). */
+export function realDate(v: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
 export function instrumentOf(mode: string, no: string, date: string): { instrumentNo: string; instrumentDate: string } | string {
   if (mode === "cash") return { instrumentNo: "", instrumentDate: "" };
   const n = no.trim(), d = date.trim();
   if ([...n].length > 40) return "Use at most 40 characters for the instrument number.";
   if (mode === "cheque" && n === "") return "Enter the cheque number.";
-  if (d !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return "Use a date like 2026-04-01 for the instrument date.";
+  if (d !== "" && !realDate(d)) return "Use a real calendar date like 2026-04-01 for the instrument date.";
   return { instrumentNo: n, instrumentDate: d };
 }
 const instrumentText = (x: { mode?: string; instrumentNo?: string; instrumentDate?: string }) =>
@@ -2909,10 +2918,21 @@ export function HandlingGangSettlementView() {
           intentStore.clear(storeKey);
           return { resumed: true };
         }
-        // A draft already allocated to a ticked bill is never approved from Pay, unless it is this very
-        // intent's own payment coming back from a lost create (the same key returns it).
+        // HT-11: a draft already allocated to a ticked bill is never approved from Pay, unless it is this
+        // very intent's own payment, known by its request key (made before a lost answer). Any other
+        // draft stops Pay before anything is sent, so no second payment is made beside it.
         const touching = (fresh.drafts ?? []).filter((d) => d.bills.some((b) => chosenIds.includes(b)));
-        if (touching.length > 0 && !kept) throw new PayStop("A draft payment already covers a ticked bill. Check it below and approve it there or in Finance; nothing was paid.");
+        const own = kept ? touching.find((d) => isOwn(d, { key: kept.key })) : undefined;
+        if (touching.some((d) => d !== own)) throw new PayStop("A draft payment already covers a ticked bill. Check it below and approve it there or in Finance; nothing was paid.");
+        if (kept && own) {
+          const doc = await financeDoc(own.paymentId);
+          const diff = paymentDiffers(doc, body);
+          if (diff.length > 0 || doc.status !== "draft") throw new PayStop(`The payment made earlier differs${diff.length ? ` in ${diff.join(", ")}` : ""}. It was not approved: check it in Finance.`);
+          intentStore.write(storeKey, { ...kept, paymentId: doc.id });
+          await approveExact(doc.id, doc.version);
+          intentStore.clear(storeKey);
+          return { resumed: true };
+        }
         const intent: PayIntent = kept ?? { sig, key: crypto.randomUUID(), actor };
         intentStore.write(storeKey, intent);
         memoryBodies.set(storeKey, body);
@@ -2930,16 +2950,17 @@ export function HandlingGangSettlementView() {
   // supplier, the account and every bill are as it was prepared, each bill still owes at least what it
   // allocates, and no other draft covers them. A draft that is exactly this payment (its own, made
   // before a lost answer) is not counted against it. Each stop says why, and nothing is made.
-  const sameDraft = (d: DraftPay, body: PayBody) => paise(d.amount) === paise(body.amount) && allocKey(d.allocations ?? []) === allocKey(body.allocations)
-    && d.accountId === body.accountId && d.mode === body.mode && (d.instrumentNo ?? "") === body.instrumentNo && (d.instrumentDate ?? "") === body.instrumentDate && (d.reference ?? "") === body.reference;
-  const checkStillDue = async (body: PayBody, ownId?: string) => {
+  // HT-11: a draft is this payment only by identity: its payment id, or the request key this screen
+  // sent (Finance answers it only to the user who made it). Equal values never make it this payment.
+  const isOwn = (d: DraftPay, own: { id?: string; key?: string }) => (!!own.id && d.paymentId === own.id) || (!!own.key && d.requestKey === own.key);
+  const checkStillDue = async (body: PayBody, ownRef: { id?: string; key?: string } = {}): Promise<DraftPay | undefined> => {
     const fresh = await readFresh();
     if (body.branchId !== branch) throw new PayStop("The earlier payment was for another branch; nothing was paid.");
     if (fresh.supplierId !== body.partyId) throw new PayStop("The gang's supplier changed since the earlier payment was prepared; nothing was paid. Forget it and tick the bills again.");
     if (!cash.some((a) => a.id === body.accountId)) throw new PayStop("The account the earlier payment was to use is not a cash or bank account you can use here now; nothing was paid.");
     const inst = instrumentOf(body.mode, body.instrumentNo, body.instrumentDate);
     if (typeof inst === "string") throw new PayStop(`The earlier payment's instrument is not valid: ${inst} Nothing was paid.`);
-    const own = (fresh.drafts ?? []).find((d) => (ownId ? d.paymentId === ownId : false) || sameDraft(d, body));
+    const own = (fresh.drafts ?? []).find((d) => isOwn(d, ownRef));
     const bills = new Set(body.allocations.map((a) => a.docId));
     const other = (fresh.drafts ?? []).find((d) => d !== own && (d.allocations ?? []).some((a) => bills.has(a.docId)));
     if (other) throw new PayStop(`Another draft payment (₹${other.amount}${other.createdBy ? `, made by ${other.createdBy}` : ""}) also covers a bill of the earlier payment; nothing was paid. Check the drafts below or in Finance.`);
@@ -2950,6 +2971,7 @@ export function HandlingGangSettlementView() {
       const left = Math.min(paise(b.due), paise(b.payable ?? b.due) + mine);
       if (paise(a.amount) > left) throw new PayStop(`Bill ${b.entryNo} now owes ₹${(left / 100).toFixed(2)}, less than the ₹${a.amount} the earlier payment was for (it was paid or changed meanwhile). Nothing was paid: forget it and tick the bills again.`);
     }
+    return own;
   };
   // Resume previous payment (HT-07): finishes exactly the earlier intent of this operator, with the
   // body it sent (this page only), never the bills ticked now.
@@ -2967,16 +2989,26 @@ export function HandlingGangSettlementView() {
           if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new PayStop("That earlier payment was cancelled in Finance; nothing was approved."); }
           if (!body || await fingerprint(body) !== kept.sig || paymentDiffers(doc, body).length > 0)
             throw new PayStop("That earlier payment cannot be checked from this page. It is listed under Draft payments: approve or cancel it there or in Finance.");
-          await checkStillDue(body, doc.id);
+          await checkStillDue(body, { id: doc.id });
           await approveExact(doc.id, doc.version);
           intentStore.clear(storeKey);
           return "The earlier payment is approved.";
         }
         if (!body || await fingerprint(body) !== kept.sig)
           throw new PayStop("That earlier payment's details are not on this page any more. If it was made, it is listed under Draft payments; otherwise Forget it.");
-        // HT-10: not known to be made. Its original key gets back the payment if it was made; before that,
-        // its bills must still be due and free of other drafts.
-        await checkStillDue(body);
+        // HT-10, HT-11: not known to be made. A draft listed with this intent's own request key is its
+        // payment (made before a lost answer): that exact payment is checked and approved, nothing is
+        // made. Otherwise its bills must still be due and free of other drafts before the original key
+        // is sent (Finance returns the payment if that key made one meanwhile).
+        const own = await checkStillDue(body, { key: kept.key });
+        if (own) {
+          const doc = await financeDoc(own.paymentId);
+          if (paymentDiffers(doc, body).length > 0 || doc.status !== "draft") throw new PayStop("The payment this screen made earlier is not as it was prepared. It is listed under Draft payments: approve or cancel it there or in Finance.");
+          intentStore.write(storeKey, { ...kept, paymentId: doc.id });
+          await approveExact(doc.id, doc.version);
+          intentStore.clear(storeKey);
+          return "The earlier payment is approved.";
+        }
         await makeAndApprove(kept, body, gangName);
         return "The earlier payment is approved.";
       } finally {
@@ -2999,6 +3031,10 @@ export function HandlingGangSettlementView() {
         || (now.instrumentNo ?? "") !== (shown.instrumentNo ?? "") || (now.instrumentDate ?? "") !== (shown.instrumentDate ?? ""))
         throw new PayStop("That draft payment changed since it was shown. Check it again; nothing was approved.");
       if (!now.complete) throw new PayStop("That payment also covers bills not shown here. Approve it in Finance.");
+      // HT-11: the same protection as Pay and Resume: its bills still owe what it allocates, and no
+      // other draft covers them; this draft is itself by its payment id only.
+      await checkStillDue({ branchId: branch, partyId: now.partyId ?? "", accountId: now.accountId ?? "", date: now.date, amount: now.amount ?? "0", mode: now.mode ?? "cash",
+        instrumentNo: now.instrumentNo ?? "", instrumentDate: now.instrumentDate ?? "", reference: now.reference ?? "", allocations: (now.allocations ?? []).map((a) => ({ docId: a.docId, amount: a.amount })) }, { id: now.paymentId });
       await approveExact(now.paymentId, now.version ?? 0);
     },
     onSuccess: () => { toast.success("That payment is approved."); refresh(); },
@@ -3012,10 +3048,11 @@ export function HandlingGangSettlementView() {
     <div className="space-y-4">
       <PageHeader title="Gang weekly settlement" description="Each rake makes its own gang wage bill. Pick a gang and a week, tick its due bills and pay them together: one Finance payment allocated to each bill, so every rake's bill shows it paid. TDS under section 194C, if due, is shown in the TDS 194C guide; deduct it in Finance." />
       <div className="flex flex-wrap items-end gap-3">
-        <BranchPick value={branch} onChange={setBranch} />
-        <Field label="Gang" htmlFor="hgs-g"><Select id="hgs-g" value={gang} onChange={(e) => setGang(e.target.value)}><option value="">Choose</option>{(setup.data?.gangs ?? []).map((g) => <option key={g.id} value={g.id}>{g.code} · {g.name}</option>)}</Select></Field>
-        <Field label="Week from" htmlFor="hgs-f"><Input id="hgs-f" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
-        <Field label="To" htmlFor="hgs-t"><Input id="hgs-t" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+        {/* HT-12: while a payment is being made, resumed or approved, its branch, gang and week stay as sent. */}
+        <BranchPick value={branch} onChange={setBranch} disabled={frozen} />
+        <Field label="Gang" htmlFor="hgs-g"><Select id="hgs-g" value={gang} disabled={frozen} onChange={(e) => setGang(e.target.value)}><option value="">Choose</option>{(setup.data?.gangs ?? []).map((g) => <option key={g.id} value={g.id}>{g.code} · {g.name}</option>)}</Select></Field>
+        <Field label="Week from" htmlFor="hgs-f"><Input id="hgs-f" type="date" value={from} max={to} disabled={frozen} onChange={(e) => setFrom(e.target.value)} /></Field>
+        <Field label="To" htmlFor="hgs-t"><Input id="hgs-t" type="date" value={to} min={from} disabled={frozen} onChange={(e) => setTo(e.target.value)} /></Field>
       </div>
       {gang && (
         <Loaded query={q}>
