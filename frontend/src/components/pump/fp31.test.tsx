@@ -206,7 +206,7 @@ describe("Fixed Pump correction attempts (FP-32)", () => {
     expect(puts()).toHaveLength(0);
   });
 
-  it("after a hard reload the figures are not in browser storage, and the server's version says whether it was saved", async () => {
+  it("after a hard reload the figures are not in browser storage, and the server is asked by the save's key (FP-34)", async () => {
     server.on("GET", /\/pump\/shifts\/s1$/, withExpense(7, "40.00"));
     server.on("PUT", /\/pump\/shifts\/s1$/, () => { throw new TypeError("Failed to fetch"); });
     const a = await start();
@@ -216,14 +216,16 @@ describe("Fixed Pump correction attempts (FP-32)", () => {
     expect(stored).not.toMatch(/105|Rate was wrong|summarySales/);
     a.unmount();
     resetCorrectionAttempts(); // the page's memory is gone
+    server.on("GET", /correction-status/, { found: false, version: 7, correctionRound: 1 });
     const b = mount();
     expect(await screen.findByText("An earlier save was not answered")).toBeTruthy();
-    expect(screen.getByText(/still at that version, so it was not saved/)).toBeTruthy();
+    expect(await screen.findByText(/not known yet/)).toBeTruthy();
     b.unmount();
     resetCorrectionAttempts();
     server.replace("GET", /\/pump\/shifts\/s1$/, withExpense(8, "40.00"));
+    server.replace("GET", /correction-status/, { found: true, version: 8, correctionRound: 1, round: 1, result: {} });
     mount();
-    expect(await screen.findByText(/now at version 8, so a save went through/)).toBeTruthy();
+    expect(await screen.findByText(/It was saved/)).toBeTruthy();
     expect(puts()).toHaveLength(1);
   });
 });
