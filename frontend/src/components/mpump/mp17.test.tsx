@@ -60,7 +60,6 @@ function show() {
 }
 const closes = () => server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/close"));
 const closeBtn = () => screen.getByRole("button", { name: "Close shift" }) as HTMLButtonElement;
-const openVoucher = async (u: ReturnType<typeof userEvent.setup>) => u.click(screen.getByRole("button", { name: "Transfer" }));
 
 const ready = () => screen.queryByText("Ready to close");
 const shiftClosed = (v: number) => ({ ...shiftAt(v), status: "closed", state: "Closed" });

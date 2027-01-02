@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-777 routes are registered under /api/v1; 21 are in the contract. 78 frontend call sites name a path whose module could not be worked out and are not checked.
+778 routes are registered under /api/v1; 21 are in the contract. 79 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -27,7 +27,7 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
-| c/mpump | 43 | 0 | 20 |
+| c/mpump | 44 | 0 | 20 |
 | c/payroll | 15 | 0 | 15 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
@@ -406,6 +406,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/mpump/fills` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | PUT | `/c/{companyID}/mpump/fleet-cards` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | POST | `/c/{companyID}/mpump/lines/{lineID}/cancel` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/mpump/lines/{lineID}/correct` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/mpump/money-masters` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | PUT | `/c/{companyID}/mpump/mops` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/mpump/shared.tsx |
 | POST | `/c/{companyID}/mpump/mops/standard` | mfa-ready | company | yes | not yet | none found |

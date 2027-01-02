@@ -20,8 +20,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"spjerp/internal/authz"
+	"spjerp/internal/httpx"
+	"spjerp/internal/tax"
 )
 
 // amendSupported: whether this build can amend a posted invoice and journal in place.
@@ -207,4 +212,102 @@ func recloseKept(q *req, tx pgx.Tx, shift, branch uuid.UUID, date time.Time, rou
 		return nil, problem(http.StatusConflict, "amend_pending", "What this shift would post differs from what it posted, and this build cannot amend a posted voucher (C-AMEND-1). Nothing was changed.")
 	}
 	return []string{}, nil
+}
+
+// correctLine answers POST /mpump/lines/{lineID}/correct: in a kept correction round, a posted
+// delivery's rates and billed figures are corrected on the same line, in one step, so its key, its
+// litres and its invoice stay (MP-15). A change of the billed or actual quantity changes litres and is
+// refused by checkKept (stock_amend_missing); on a build without Common's amendment any change is
+// refused (amend_pending). Nothing is kept from a refused correction.
+func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "lineID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	var in struct {
+		RateType       string  `json:"rateType"`
+		Rate           tax.Dec `json:"rate"`
+		BilledRateType string  `json:"billedRateType"`
+		BilledRate     tax.Dec `json:"billedRate"`
+		BilledQty      tax.Dec `json:"billedQty"`
+		BilledAmount   tax.Dec `json:"billedAmount"`
+		Reason         string  `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	reason := strings.TrimSpace(in.Reason)
+	if n := len([]rune(reason)); n < 3 || n > 250 {
+		reply(w, r, fieldErrors{"reason": "Give the reason for the correction, 3 to 250 characters."})
+		return
+	}
+	q := begin(r)
+	var out map[string]any
+	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
+		var shift, day uuid.UUID
+		var kind, status string
+		var qty, oldRate, oldBilled, oldBilledQty int64
+		if err := tx.QueryRow(q.ctx, `SELECT l.shift_id, s.day_id, l.kind, l.status, (l.qty * 1000)::bigint, COALESCE((l.rate * 100)::bigint, 0), COALESCE((l.billed_amount * 100)::bigint, 0), COALESCE((l.billed_qty * 1000)::bigint, 0)
+			FROM mpump_lines l JOIN mpump_shifts s ON s.id = l.shift_id WHERE l.id = $1 AND l.company_id = $2`, id, q.company).
+			Scan(&shift, &day, &kind, &status, &qty, &oldRate, &oldBilled, &oldBilledQty); err != nil {
+			return err
+		}
+		branch, _, shiftStatus, _, err := shiftOf(q, tx, shift, authz.Edit, true)
+		if err != nil {
+			return err
+		}
+		if shiftStatus != "correction" {
+			return problem(http.StatusConflict, "not_in_correction", "A posted delivery is corrected only while its shift is in correction; an open shift's line is cancelled and entered again.")
+		}
+		if kind != "delivery" || status != "active" {
+			return problem(http.StatusConflict, "not_correctable", "Only an active delivery's rates and billed figures are corrected here.")
+		}
+		var item uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT item_id FROM mpump_lines WHERE id = $1`, id).Scan(&item); err != nil {
+			return err
+		}
+		var dayRate int64
+		if err := tx.QueryRow(q.ctx, `SELECT (rate * 100)::bigint FROM mpump_day_rates WHERE day_id = $1 AND item_id = $2`, day, item).Scan(&dayRate); err != nil {
+			return err
+		}
+		canManual := q.branchAllowed(ResShift, authz.Approve, branch)
+		f := fieldErrors{}
+		rate, msg := rateOf(orDay(in.RateType), dayRate, in.Rate, canManual)
+		if msg != "" {
+			f["rateType"] = msg
+		}
+		bRate, msg := rateOf(orDay(in.BilledRateType), dayRate, in.BilledRate, canManual)
+		if msg != "" {
+			f["billedRateType"] = msg
+		}
+		if len(f) > 0 {
+			return f
+		}
+		qtyIn := in.BilledQty
+		if strings.TrimSpace(string(qtyIn)) == "" && strings.TrimSpace(string(in.BilledAmount)) == "" {
+			qtyIn = tax.Dec(litres(oldBilledQty))
+		}
+		bq, ba, msg := billed(qtyIn, in.BilledAmount, bRate)
+		if msg != "" {
+			return fieldErrors{"billedQty": msg}
+		}
+		amount := amountOf(qty, rate)
+		if _, err := tx.Exec(q.ctx, `UPDATE mpump_lines SET rate_type = $2, rate = $3::numeric, amount = $4::numeric, billed_rate_type = $5, billed_rate = $6::numeric,
+			billed_qty = $7::numeric, billed_amount = $8::numeric, difference = $9::numeric WHERE id = $1 AND status = 'active'`,
+			id, orDay(in.RateType), tax.Money(rate), tax.Money(amount), orDay(in.BilledRateType), tax.Money(bRate), tax.FormatFixed(bq, tax.ScaleQty), tax.Money(ba), tax.Money(amount-ba)); err != nil {
+			return err
+		}
+		if err := bumpShift(q, tx, shift); err != nil {
+			return err
+		}
+		out = map[string]any{"id": id, "rate": tax.Money(rate), "billedRate": tax.Money(bRate), "billedQty": tax.FormatFixed(bq, tax.ScaleQty), "billedAmount": tax.Money(ba)}
+		q.audit(tx, "line_corrected", "mpump_line", id.String(), map[string]any{"reason": reason, "before": map[string]any{"rate": tax.Money(oldRate), "billedAmount": tax.Money(oldBilled), "billedQty": tax.FormatFixed(oldBilledQty, tax.ScaleQty)}, "after": out})
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }

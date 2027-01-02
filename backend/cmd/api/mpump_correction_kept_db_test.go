@@ -155,6 +155,14 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 	if st, b := w.call("POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": cashMop, "amount": "50"}); st != 409 || !strings.Contains(string(b), "amend_pending") {
 		t.Fatalf("a new money entry in correction: %d %s", st, b)
 	}
+	// The same delivery's rate corrected in one step (litres unchanged): this build cannot amend the
+	// posted invoice, so it is refused; a new billed quantity changes litres and is refused as such.
+	if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "amend_pending") {
+		t.Fatalf("a rate correction here: %d %s", st, b)
+	}
+	if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "billedQty": "90", "reason": "Billed 90 L"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
+		t.Fatalf("98 L to 90 L billed: %d %s", st, b)
+	}
 	if lines() != before {
 		t.Fatalf("a refused change left lines: %d vs %d", lines(), before)
 	}

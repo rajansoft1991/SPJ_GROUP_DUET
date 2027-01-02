@@ -241,6 +241,33 @@ const TABS: [string, string][] = [["test", "Pump Test"], ["transfer", "Transfer 
 const RATE_LABEL = Object.fromEntries(RATE_TYPES);
 
 /** A tanker's transfer voucher: its meter and what is allocated, then the four tabs. */
+/**
+ * MP-15: in a correction that keeps the shift's postings (and where this build amends them in place),
+ * a posted delivery's rate and billed figures are corrected on the same line in one step. The litres
+ * stay; the server refuses a change of the billed quantity while Common cannot amend posted stock.
+ */
+function DeliveryCorrect({ line }: { line: { id: string; rate?: string | null; billedRate?: string | null; billedQty?: string | null } }) {
+  const { call, refresh } = useMpCall();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ rate: line.rate ?? "", billedRate: line.billedRate ?? "", billedQty: line.billedQty ?? "", reason: "" });
+  const m = useMutation({
+    mutationFn: () => call(`lines/${line.id}/correct`, "POST", { rateType: "manual", rate: f.rate, billedRateType: "manual", billedRate: f.billedRate, billedQty: f.billedQty, reason: f.reason }),
+    onSuccess: () => { toast.success("Delivery corrected; the reclose amends its invoice in place."); setOpen(false); refresh(); },
+  });
+  if (!open) return <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>Correct rate</Button>;
+  return (
+    <div className="space-y-1" data-delivery-correct={line.id}>
+      {(["rate", "billedRate", "billedQty", "reason"] as const).map((k) => (
+        <Input key={k} aria-label={`Corrected ${k}`} placeholder={k === "rate" ? "Rate" : k === "billedRate" ? "Billed rate" : k === "billedQty" ? "Billed litres" : "Why"} className="w-28"
+          inputMode={k === "reason" ? undefined : "decimal"} value={f[k]} disabled={m.isPending} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
+      ))}
+      {m.error && <p className="text-xs text-destructive">{errorMessage(m.error)}</p>}
+      <div className="flex gap-1"><Button size="sm" loading={m.isPending} disabled={m.isPending || f.reason.trim().length < 3} onClick={() => { if (!m.isPending) m.mutate(); }}>Save</Button>
+        <Button size="sm" variant="ghost" disabled={m.isPending} onClick={() => setOpen(false)}>Back</Button></div>
+    </div>
+  );
+}
+
 function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: MpShift; unitId: string; edit: boolean; tab: string; setTab: (t: string) => void; onClose: () => void }) {
   const q = useMp<Voucher>(`shifts/${shift.id}/units/${unitId}`);
   const { call, read } = useMpCall();
@@ -286,7 +313,8 @@ function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: M
                       <TD className="text-right text-xs tabular-nums">{l.billedQty} L × ₹{l.billedRate} ({RATE_LABEL[l.billedRateType ?? ""]}) = ₹{l.billedAmount}</TD>
                       <TD className="text-right tabular-nums">{l.differenceAmount}</TD><TD>{l.challan}</TD></>}
                     <TD>{l.remarks}{l.qtyReason ? ` (quantity: ${l.qtyReason})` : ""}{l.cancelReason ? ` · Cancelled: ${l.cancelReason}` : ""}</TD>
-                    <TD>{edit && l.status === "active" && cancel.state(l.id) === null && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.start(l.id, reason); }}>Cancel</Button>}
+                    <TD>{edit && l.status === "active" && l.kind === "delivery" && shift.status === "correction" && shift.correctionSave?.supported && <DeliveryCorrect line={l} />}
+                      {edit && l.status === "active" && cancel.state(l.id) === null && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.start(l.id, reason); }}>Cancel</Button>}
                       <CancelState state={cancel.state(l.id)} onCheck={() => void cancel.check(l.id)} /></TD>
                   </TR>
                 ))}
