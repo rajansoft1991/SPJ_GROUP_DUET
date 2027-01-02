@@ -153,6 +153,14 @@ func (h *Handler) createClaim(w http.ResponseWriter, r *http.Request) {
 }
 
 // lockClaim reads a claim for a change, with the user's right at its branch.
+// partyKind names a supplier line, or none when there is no party.
+func partyKind(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return "supplier"
+}
+
 func lockClaim(q *req, tx pgx.Tx, id uuid.UUID) (branch uuid.UUID, status string, err error) {
 	if err = tx.QueryRow(q.ctx, `SELECT branch_id, status FROM handling_claims WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &status); err != nil {
 		return
@@ -185,10 +193,15 @@ func (h *Handler) approveClaim(w http.ResponseWriter, r *http.Request) {
 		var vendorAmt, recovery int64
 		var vendor, kind, goods, ref string
 		var transporter *string
-		if err := tx.QueryRow(q.ctx, `SELECT c.claim_no, cu.name, c.kind, c.goods, (c.vendor_amount * 100)::bigint, (c.recovery_amount * 100)::bigint, t.name,
+		// HT-10 / #140 handoff: the claim journal names its parties, the vendor (a customer) on the claim
+		// payable and the transporter's party ledger (a supplier) on the recovery, so party ledgers and
+		// Common's party checks see them. Past claim journals are not rewritten.
+		var vendorID uuid.UUID
+		var transporterParty *uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT c.claim_no, cu.name, c.kind, c.goods, (c.vendor_amount * 100)::bigint, (c.recovery_amount * 100)::bigint, t.name, c.customer_id, t.supplier_id,
 			COALESCE((SELECT 'rake ' || j.job_no || ' truck ' || l.truck_no FROM handling_loads l JOIN handling_jobs j ON j.id = l.job_id WHERE l.id = c.load_id), '')
 			FROM handling_claims c JOIN customers cu ON cu.id = c.customer_id LEFT JOIN handling_transporters t ON t.id = c.transporter_id WHERE c.id = $1`, id).
-			Scan(&e.Number, &vendor, &kind, &goods, &vendorAmt, &recovery, &transporter, &ref); err != nil {
+			Scan(&e.Number, &vendor, &kind, &goods, &vendorAmt, &recovery, &transporter, &vendorID, &transporterParty, &ref); err != nil {
 			return err
 		}
 		accounts := map[string]uuid.UUID{}
@@ -214,11 +227,11 @@ func (h *Handler) approveClaim(w http.ResponseWriter, r *http.Request) {
 		if vendorAmt > 0 {
 			e.Lines = append(e.Lines,
 				ledger.JournalLine{Key: ledger.KeyStockLosses, Branch: branch, Debit: vendorAmt, Narration: "Vendor goods short, claim " + e.Number},
-				ledger.JournalLine{Account: accounts[claimPayableCode], Branch: branch, Credit: vendorAmt, Narration: "Claim payable to " + vendor})
+				ledger.JournalLine{Account: accounts[claimPayableCode], Branch: branch, Credit: vendorAmt, Narration: "Claim payable to " + vendor, PartyType: "customer", PartyID: &vendorID})
 		}
 		if recovery > 0 {
 			e.Lines = append(e.Lines,
-				ledger.JournalLine{Account: accounts[claimRecoverableCode], Branch: branch, Debit: recovery, Narration: "Recoverable from " + *transporter},
+				ledger.JournalLine{Account: accounts[claimRecoverableCode], Branch: branch, Debit: recovery, Narration: "Recoverable from " + *transporter, PartyType: partyKind(transporterParty), PartyID: transporterParty},
 				ledger.JournalLine{Key: ledger.KeyStockLosses, Branch: branch, Credit: recovery, Narration: "Shortage recovered from transporter, claim " + e.Number})
 		}
 		if err := ledger.PostJournal(q.ctx, tx, e, q.p.UserID); err != nil {
@@ -430,18 +443,21 @@ type draftPayment struct {
 	Bills     []uuid.UUID `json:"bills"` // the labour bill ids it allocates to
 	// HT-05: the whole payment as Finance holds it, so it is shown in full before anyone approves
 	// it, and a retry resumes only a payment that matches the intent exactly.
-	Version     int               `json:"version"`
-	BranchID    uuid.UUID         `json:"branchId"`
-	PartyID     uuid.UUID         `json:"partyId"`
-	Party       string            `json:"party"`
-	AccountID   uuid.UUID         `json:"accountId"`
-	Account     string            `json:"account"`
-	Amount      string            `json:"amount"`
-	Mode        string            `json:"mode"`
-	Reference   string            `json:"reference"`
-	CreatedBy   string            `json:"createdBy"`
-	Allocations []draftAllocation `json:"allocations"`
-	Complete    bool              `json:"complete"` // every allocation is to a bill listed here
+	Version   int       `json:"version"`
+	BranchID  uuid.UUID `json:"branchId"`
+	PartyID   uuid.UUID `json:"partyId"`
+	Party     string    `json:"party"`
+	AccountID uuid.UUID `json:"accountId"`
+	Account   string    `json:"account"`
+	Amount    string    `json:"amount"`
+	Mode      string    `json:"mode"`
+	// HT-09: the cheque or transfer instrument, so a draft is shown and compared in full.
+	InstrumentNo   string            `json:"instrumentNo"`
+	InstrumentDate string            `json:"instrumentDate"`
+	Reference      string            `json:"reference"`
+	CreatedBy      string            `json:"createdBy"`
+	Allocations    []draftAllocation `json:"allocations"`
+	Complete       bool              `json:"complete"` // every allocation is to a bill listed here
 }
 
 type draftAllocation struct {
@@ -584,9 +600,10 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, id := range order {
 			d := drafts[id]
-			if err := tx.QueryRow(q.ctx, `SELECT p.version, p.branch_id, p.party_id, p.party_name, p.account_id, a.code || ' · ' || a.name, p.amount::text, p.mode, COALESCE(p.reference, ''), u.full_name
+			if err := tx.QueryRow(q.ctx, `SELECT p.version, p.branch_id, p.party_id, p.party_name, p.account_id, a.code || ' · ' || a.name, p.amount::text, p.mode,
+				COALESCE(p.instrument_no, ''), COALESCE(to_char(p.instrument_date, 'YYYY-MM-DD'), ''), COALESCE(p.reference, ''), u.full_name
 				FROM payments p JOIN accounts a ON a.id = p.account_id JOIN users u ON u.id = p.created_by WHERE p.id = $1`, id).
-				Scan(&d.Version, &d.BranchID, &d.PartyID, &d.Party, &d.AccountID, &d.Account, &d.Amount, &d.Mode, &d.Reference, &d.CreatedBy); err != nil {
+				Scan(&d.Version, &d.BranchID, &d.PartyID, &d.Party, &d.AccountID, &d.Account, &d.Amount, &d.Mode, &d.InstrumentNo, &d.InstrumentDate, &d.Reference, &d.CreatedBy); err != nil {
 				return err
 			}
 			rows, err := tx.Query(q.ctx, `SELECT a.doc_id, COALESCE(pb.bill_no, pb.id::text), a.amount::text FROM payment_allocations a LEFT JOIN purchase_bills pb ON pb.id = a.doc_id

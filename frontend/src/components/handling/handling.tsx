@@ -2720,7 +2720,7 @@ function NewClaim({ branch }: { branch: string }) {
 // ---------- Gang weekly settlement ----------
 
 type DraftPay = { paymentId: string; date: string; bills: string[]; version?: number; branchId?: string; partyId?: string; party?: string; accountId?: string; account?: string; amount?: string;
-  mode?: string; reference?: string; createdBy?: string; allocations?: { docId: string; billNo: string; amount: string; listed: boolean }[]; complete?: boolean };
+  mode?: string; instrumentNo?: string; instrumentDate?: string; reference?: string; createdBy?: string; allocations?: { docId: string; billNo: string; amount: string; listed: boolean }[]; complete?: boolean };
 type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: DraftPay[];
   bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[];
     pending?: string; payable?: string; awaiting?: boolean }[]; financeHidden?: boolean; canPay?: boolean };
@@ -2737,6 +2737,8 @@ type PayIntent = { sig: string; key: string; paymentId?: string; actor: string }
 const memoryIntents = new Map<string, PayIntent>();
 // The intent's own body, in this page's memory only, so a retry resends exactly what was sent.
 const memoryBodies = new Map<string, PayBody>();
+/** For tests: forget this page's memory of earlier payments, as a reload does. */
+export const resetGangPayMemory = () => { memoryIntents.clear(); memoryBodies.clear(); };
 const intentStore = {
   read: (k: string, actor: string): PayIntent | null => {
     let v: PayIntent | null = null;
@@ -2754,9 +2756,27 @@ async function fingerprint(body: unknown): Promise<string> {
   return Array.from(new Uint8Array(sum)).map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-type PaymentDoc = { id: string; status: string; version: number; branch: { id: string }; party: { id: string }; account: { id: string }; date: string; amount: string; mode: string; reference: string;
+type PaymentDoc = { id: string; status: string; version: number; branch: { id: string }; party: { id: string }; account: { id: string }; date: string; amount: string; mode: string;
+  instrumentNo?: string; instrumentDate?: string; reference: string;
   allocations: { docId: string; amount: string }[] };
-type PayBody = { branchId: string; partyId: string; accountId: string; date: string; amount: string; mode: string; reference: string; allocations: { docId: string; amount: string }[] };
+type PayBody = { branchId: string; partyId: string; accountId: string; date: string; amount: string; mode: string; instrumentNo: string; instrumentDate: string; reference: string;
+  allocations: { docId: string; amount: string }[] };
+
+/**
+ * HT-09: the cheque or transfer instrument, checked as Finance checks it (payments.go): the number is
+ * trimmed, required for a cheque, at most 40 characters; the date is optional, as 2026-04-01. Cash
+ * carries neither.
+ */
+export function instrumentOf(mode: string, no: string, date: string): { instrumentNo: string; instrumentDate: string } | string {
+  if (mode === "cash") return { instrumentNo: "", instrumentDate: "" };
+  const n = no.trim(), d = date.trim();
+  if ([...n].length > 40) return "Use at most 40 characters for the instrument number.";
+  if (mode === "cheque" && n === "") return "Enter the cheque number.";
+  if (d !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return "Use a date like 2026-04-01 for the instrument date.";
+  return { instrumentNo: n, instrumentDate: d };
+}
+const instrumentText = (x: { mode?: string; instrumentNo?: string; instrumentDate?: string }) =>
+  x.instrumentNo ? `, ${x.mode === "cheque" ? "cheque" : "instrument"} ${x.instrumentNo}${x.instrumentDate ? ` dated ${dmy(x.instrumentDate)}` : ""}` : "";
 const paise = (v: string | number | undefined) => Math.round(Number(v ?? 0) * 100);
 const allocKey = (xs: { docId: string; amount: string }[]) => xs.map((x) => `${x.docId}:${paise(x.amount)}`).sort().join(",");
 
@@ -2769,6 +2789,8 @@ export function paymentDiffers(doc: PaymentDoc, body: PayBody): string[] {
   if (paise(doc.amount) !== paise(body.amount)) out.push("amount");
   if (doc.date !== body.date) out.push("date");
   if (doc.mode !== body.mode) out.push("mode");
+  if ((doc.instrumentNo ?? "") !== body.instrumentNo) out.push("instrument number");
+  if ((doc.instrumentDate ?? "") !== body.instrumentDate) out.push("instrument date");
   if ((doc.reference ?? "") !== body.reference) out.push("reference");
   if (allocKey(doc.allocations) !== allocKey(body.allocations)) out.push("bills allocated");
   return out;
@@ -2807,9 +2829,14 @@ export function HandlingGangSettlementView() {
   const q = useHandling<Settlement>(`gang-settlement?branch=${branch}&gang=${gang}&from=${from}&to=${to}`, allowed && !!branch && !!gang);
   const accounts = useQuery({ queryKey: ["handling-cash", companyId], queryFn: () => api<{ accounts: { id: string; code: string; name: string; groupCode?: string; group?: string }[] }>(`/c/${companyId}/finance/accounts`), enabled: allowed });
   const { refresh } = useHandlingCall();
+  const cash = (accounts.data?.accounts ?? []).filter((a) => (a.groupCode ?? a.group) === "cash_bank");
   const [pick, setPick] = useState<Record<string, boolean>>({});
   const [account, setAccount] = useState("");
-  const [mode, setMode] = useState("cash");
+  const [mode, setModeRaw] = useState("cash");
+  const [instNo, setInstNo] = useState("");
+  const [instDate, setInstDate] = useState("");
+  // HT-09: a change of mode clears the instrument, so a cheque number never rides on a cash payment.
+  const setMode = (m: string) => { setModeRaw(m); setInstNo(""); setInstDate(""); };
   const [ref, setRef] = useState("");
   const actor = session?.user?.id ?? "";
   const storeKey = `handling.gang-pay.${companyId}.${actor}.${branch}.${gang}.${from}.${to}`;
@@ -2854,7 +2881,9 @@ export function HandlingGangSettlementView() {
         const chosen = fresh.bills.filter((b) => chosenIds.includes(b.id) && Number(b.payable ?? b.due) > 0);
         if (chosen.length === 0) throw new PayStop("Tick the bills to pay. Bills already paid meanwhile are left out.");
         const amount = chosen.reduce((t, b) => t + paise(b.payable ?? b.due), 0) / 100;
-        const body: PayBody = { branchId: branch, partyId: fresh.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
+        const inst = instrumentOf(mode, instNo, instDate);
+        if (typeof inst === "string") throw new PayStop(`${inst} Nothing was paid.`);
+        const body: PayBody = { branchId: branch, partyId: fresh.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, ...inst, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
           allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.payable ?? b.due })) };
         const sig = await fingerprint(body);
         let kept = intentStore.read(storeKey, actor);
@@ -2897,6 +2926,31 @@ export function HandlingGangSettlementView() {
     // A failure keeps the ticks and the stored intent: Pay again with the same ticks resumes that payment only.
     onError: (e) => { toast.error(payMessage(e)); refresh(); },
   });
+  // HT-10: before an earlier payment is finished, its bills are read again. It goes ahead only if the
+  // supplier, the account and every bill are as it was prepared, each bill still owes at least what it
+  // allocates, and no other draft covers them. A draft that is exactly this payment (its own, made
+  // before a lost answer) is not counted against it. Each stop says why, and nothing is made.
+  const sameDraft = (d: DraftPay, body: PayBody) => paise(d.amount) === paise(body.amount) && allocKey(d.allocations ?? []) === allocKey(body.allocations)
+    && d.accountId === body.accountId && d.mode === body.mode && (d.instrumentNo ?? "") === body.instrumentNo && (d.instrumentDate ?? "") === body.instrumentDate && (d.reference ?? "") === body.reference;
+  const checkStillDue = async (body: PayBody, ownId?: string) => {
+    const fresh = await readFresh();
+    if (body.branchId !== branch) throw new PayStop("The earlier payment was for another branch; nothing was paid.");
+    if (fresh.supplierId !== body.partyId) throw new PayStop("The gang's supplier changed since the earlier payment was prepared; nothing was paid. Forget it and tick the bills again.");
+    if (!cash.some((a) => a.id === body.accountId)) throw new PayStop("The account the earlier payment was to use is not a cash or bank account you can use here now; nothing was paid.");
+    const inst = instrumentOf(body.mode, body.instrumentNo, body.instrumentDate);
+    if (typeof inst === "string") throw new PayStop(`The earlier payment's instrument is not valid: ${inst} Nothing was paid.`);
+    const own = (fresh.drafts ?? []).find((d) => (ownId ? d.paymentId === ownId : false) || sameDraft(d, body));
+    const bills = new Set(body.allocations.map((a) => a.docId));
+    const other = (fresh.drafts ?? []).find((d) => d !== own && (d.allocations ?? []).some((a) => bills.has(a.docId)));
+    if (other) throw new PayStop(`Another draft payment (₹${other.amount}${other.createdBy ? `, made by ${other.createdBy}` : ""}) also covers a bill of the earlier payment; nothing was paid. Check the drafts below or in Finance.`);
+    for (const a of body.allocations) {
+      const b = fresh.bills.find((x) => x.purchaseBillId === a.docId);
+      if (!b) throw new PayStop("A bill of the earlier payment is no longer in this gang's week; nothing was paid. Forget it and tick the bills again.");
+      const mine = own ? paise((own.allocations ?? []).find((x) => x.docId === a.docId)?.amount) : 0;
+      const left = Math.min(paise(b.due), paise(b.payable ?? b.due) + mine);
+      if (paise(a.amount) > left) throw new PayStop(`Bill ${b.entryNo} now owes ₹${(left / 100).toFixed(2)}, less than the ₹${a.amount} the earlier payment was for (it was paid or changed meanwhile). Nothing was paid: forget it and tick the bills again.`);
+    }
+  };
   // Resume previous payment (HT-07): finishes exactly the earlier intent of this operator, with the
   // body it sent (this page only), never the bills ticked now.
   const resume = useMutation({
@@ -2913,12 +2967,16 @@ export function HandlingGangSettlementView() {
           if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new PayStop("That earlier payment was cancelled in Finance; nothing was approved."); }
           if (!body || await fingerprint(body) !== kept.sig || paymentDiffers(doc, body).length > 0)
             throw new PayStop("That earlier payment cannot be checked from this page. It is listed under Draft payments: approve or cancel it there or in Finance.");
+          await checkStillDue(body, doc.id);
           await approveExact(doc.id, doc.version);
           intentStore.clear(storeKey);
           return "The earlier payment is approved.";
         }
         if (!body || await fingerprint(body) !== kept.sig)
           throw new PayStop("That earlier payment's details are not on this page any more. If it was made, it is listed under Draft payments; otherwise Forget it.");
+        // HT-10: not known to be made. Its original key gets back the payment if it was made; before that,
+        // its bills must still be due and free of other drafts.
+        await checkStillDue(body);
         await makeAndApprove(kept, body, gangName);
         return "The earlier payment is approved.";
       } finally {
@@ -2937,7 +2995,8 @@ export function HandlingGangSettlementView() {
       const fresh = await readFresh();
       const now = (fresh.drafts ?? []).find((d) => d.paymentId === shown.paymentId);
       if (!now) throw new PayStop("That draft payment is no longer waiting (cancelled or approved in Finance). Nothing was approved or made.");
-      if (now.version !== shown.version || now.amount !== shown.amount || allocKey(now.allocations ?? []) !== allocKey(shown.allocations ?? []) || now.accountId !== shown.accountId || now.mode !== shown.mode)
+      if (now.version !== shown.version || now.amount !== shown.amount || allocKey(now.allocations ?? []) !== allocKey(shown.allocations ?? []) || now.accountId !== shown.accountId || now.mode !== shown.mode
+        || (now.instrumentNo ?? "") !== (shown.instrumentNo ?? "") || (now.instrumentDate ?? "") !== (shown.instrumentDate ?? ""))
         throw new PayStop("That draft payment changed since it was shown. Check it again; nothing was approved.");
       if (!now.complete) throw new PayStop("That payment also covers bills not shown here. Approve it in Finance.");
       await approveExact(now.paymentId, now.version ?? 0);
@@ -2946,8 +3005,9 @@ export function HandlingGangSettlementView() {
     onError: (e) => { toast.error(payMessage(e)); refresh(); },
   });
   if (!allowed) return <NoAccess />;
+  // HT-10: while a payment is being made or resumed, what it was made from stays as sent.
+  const frozen = pay.isPending || resume.isPending || approveDraft.isPending;
   const canPay = can(perms, "finance.payment", "APPROVE");
-  const cash = (accounts.data?.accounts ?? []).filter((a) => (a.groupCode ?? a.group) === "cash_bank");
   return (
     <div className="space-y-4">
       <PageHeader title="Gang weekly settlement" description="Each rake makes its own gang wage bill. Pick a gang and a week, tick its due bills and pay them together: one Finance payment allocated to each bill, so every rake's bill shows it paid. TDS under section 194C, if due, is shown in the TDS 194C guide; deduct it in Finance." />
@@ -2966,7 +3026,7 @@ export function HandlingGangSettlementView() {
               <Table>
                 <THead><tr><TH /><TH>Date</TH><TH>Rake</TH><TH>Bill</TH><TH>Amount ₹</TH><TH>Paid ₹</TH><TH>Due ₹</TH><TH>Payments</TH></tr></THead>
                 <tbody>{d.bills.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">No wage bill in these dates.</TD></TR> : d.bills.map((b) => (
-                  <TR key={b.id} data-gang-bill={b.entryNo}><TD>{Number(b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
+                  <TR key={b.id} data-gang-bill={b.entryNo}><TD>{Number(b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} disabled={frozen} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
                     <TD>{dmy(b.date)}</TD><TD>Rake {b.rakeNo} · {b.rrNo}</TD><TD><Link className="underline" href={href(`purchase/bills/${b.purchaseBillId}`)}>{b.purchaseBillNo ?? b.entryNo}</Link></TD>
                     <TD className="tabular-nums">{b.total}</TD><TD className="tabular-nums">{b.paid}</TD><TD className="tabular-nums">{b.due}{Number(b.pending ?? 0) > 0 ? <span className="block text-xs text-amber-600" data-pending={b.entryNo}>₹{b.pending} in a draft payment, not yet paid</span>
                       : b.awaiting && d.financeHidden ? <span className="block text-xs text-amber-600" data-awaiting={b.entryNo}>A payment waits for approval</span> : null}</TD>
@@ -2975,7 +3035,11 @@ export function HandlingGangSettlementView() {
               </Table>
               {canPay && d.canPay !== false && earlier && (
                 <div className="mt-3 space-y-2 rounded-md border p-2 text-sm" data-earlier-payment="">
-                  <p>An earlier payment from this screen did not finish{earlierBody ? `: ${earlierBody.allocations.length} bill${earlierBody.allocations.length === 1 ? "" : "s"}, ₹${earlierBody.amount}` : ""}. Pay never finishes it for other bills.</p>
+                  <p>An earlier payment from this screen did not finish{earlierBody ? `: ${earlierBody.allocations.length} bill${earlierBody.allocations.length === 1 ? "" : "s"}, ₹${earlierBody.amount}, ${earlierBody.mode}${instrumentText(earlierBody)}` : ""}. Pay never finishes it for other bills.</p>
+                  {earlierBody && <ul className="list-disc pl-4 text-xs" data-earlier-bills="">{earlierBody.allocations.map((a) => {
+                    const b = d.bills.find((x) => x.purchaseBillId === a.docId);
+                    return <li key={a.docId}>{b ? `${b.purchaseBillNo ?? b.entryNo} (rake ${b.rakeNo})` : "A bill no longer listed"}: ₹{a.amount}</li>;
+                  })}</ul>}
                   <div className="flex gap-2">
                     <Button size="sm" variant="outline" loading={resume.isPending} disabled={resume.isPending || pay.isPending} onClick={() => { if (!resume.isPending) resume.mutate(d.gang); }}>Resume previous payment</Button>
                     <Button size="sm" variant="ghost" disabled={resume.isPending || pay.isPending} onClick={() => { intentStore.clear(storeKey); bump((n) => n + 1); }}>Forget it</Button>
@@ -2984,9 +3048,13 @@ export function HandlingGangSettlementView() {
               )}
               {canPay && d.canPay !== false && Number(d.due) > 0 && (
                 <div className="mt-3 flex flex-wrap items-end gap-3 border-t pt-3">
-                  <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>
-                  <Field label="Mode" htmlFor="hgs-m"><Select id="hgs-m" value={mode} onChange={(e) => setMode(e.target.value)}>{["cash", "transfer", "upi", "cheque"].map((m) => <option key={m} value={m}>{m}</option>)}</Select></Field>
-                  <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
+                  <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} disabled={frozen} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>
+                  <Field label="Mode" htmlFor="hgs-m"><Select id="hgs-m" value={mode} disabled={frozen} onChange={(e) => setMode(e.target.value)}>{["cash", "transfer", "upi", "cheque"].map((m) => <option key={m} value={m}>{m}</option>)}</Select></Field>
+                  {mode !== "cash" && <>
+                    <Field label={mode === "cheque" ? "Cheque number" : "Instrument number"} htmlFor="hgs-in"><Input id="hgs-in" value={instNo} maxLength={40} disabled={frozen} onChange={(e) => setInstNo(e.target.value)} /></Field>
+                    <Field label={mode === "cheque" ? "Cheque date" : "Instrument date"} htmlFor="hgs-id"><Input id="hgs-id" type="date" value={instDate} disabled={frozen} onChange={(e) => setInstDate(e.target.value)} /></Field>
+                  </>}
+                  <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} disabled={frozen} onChange={(e) => setRef(e.target.value)} /></Field>
                   <Button loading={pay.isPending} disabled={pay.isPending || approveDraft.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Pay ticked bills in one payment</Button>
                 </div>
               )}
@@ -2995,7 +3063,7 @@ export function HandlingGangSettlementView() {
                   <h3 className="text-sm font-medium">Draft payments waiting for approval</h3>
                   {(d.drafts ?? []).map((x) => (
                     <div key={x.paymentId} className="rounded-md border p-2 text-sm" data-draft-payment={x.paymentId}>
-                      <div>₹{x.amount} to {x.party} from {x.account}, {x.mode}{x.reference ? `, ${x.reference}` : ""}, dated {dmy(x.date)}; made by {x.createdBy}.</div>
+                      <div>₹{x.amount} to {x.party} from {x.account}, {x.mode}{instrumentText(x)}{x.reference ? `, ${x.reference}` : ""}, dated {dmy(x.date)}; made by {x.createdBy}.</div>
                       <ul className="list-disc pl-5 text-xs">{(x.allocations ?? []).map((a) => <li key={a.docId}>Bill {a.billNo}: ₹{a.amount}{a.listed ? "" : " (not in this list)"}</li>)}</ul>
                       {x.complete && canPay && d.canPay !== false
                         ? <Button size="sm" variant="outline" className="mt-1" loading={approveDraft.isPending} disabled={approveDraft.isPending || pay.isPending}

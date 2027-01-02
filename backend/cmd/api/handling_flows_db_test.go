@@ -156,6 +156,15 @@ func TestHandlingFlows(t *testing.T) {
 	if ledgerOf("2300") != "-10000.00" || ledgerOf("1500") != "6000.00" || ledgerOf("5020") != "4000.00" {
 		t.Fatalf("transit claim posted: payable %s, recoverable %s, losses %s", ledgerOf("2300"), ledgerOf("1500"), ledgerOf("5020"))
 	}
+	// The claim journal names its parties: the vendor (customer) on the payable, the transporter's
+	// party ledger (supplier) on the recovery.
+	var named int
+	if err := w.pool.QueryRow(ctx, `SELECT count(*) FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN handling_claims c ON c.id = e.source_id
+		LEFT JOIN handling_transporters t ON t.id = c.transporter_id
+		WHERE e.source = 'handling.claim' AND e.source_id = $1 AND ((l.party_type = 'customer' AND l.party_id = c.customer_id AND l.credit > 0)
+		   OR (l.party_type = 'supplier' AND l.party_id = t.supplier_id AND l.debit > 0))`, transit).Scan(&named); err != nil || named != 2 {
+		t.Fatalf("claim journal parties: %d %v", named, err)
+	}
 	// The claim's receipt and load now stand: correcting the receipt or deleting the load is refused.
 	refuse(409, "Shortage claim", "PUT", jp+"/loads/"+hiredLoad+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "30", "receivedBags": 600, "receivedBy": "Synthetic keeper"})
 	refuse(409, "shortage claim", "DELETE", jp+"/loads/"+hiredLoad, nil)
@@ -274,6 +283,7 @@ func TestHandlingFlows(t *testing.T) {
 		}
 		Drafts []struct {
 			PaymentID, Amount, Mode, Reference, CreatedBy, AccountID, PartyID, Account string
+			InstrumentNo, InstrumentDate                                               string
 			Version                                                                    int
 			Bills                                                                      []string
 			Complete                                                                   bool
@@ -316,8 +326,13 @@ func TestHandlingFlows(t *testing.T) {
 			t.Fatalf("bill paid by the other operator: %+v", x)
 		}
 	}
-	week := map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today, "amount": big.Due, "mode": "cash",
+	// HT-09: the week is paid by cheque. Finance refuses a cheque with no number; the number goes trimmed.
+	week := map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today, "amount": big.Due, "mode": "cheque",
 		"reference": "Synthetic week settlement", "narration": "Gang G1 weekly settlement", "allocations": []map[string]any{{"docId": big.PurchaseBillID, "amount": big.Due}}}
+	if st, b := w.call("POST", w.base+"/finance/payments", week); st != 422 || !strings.Contains(string(b), "instrumentNo") {
+		t.Fatalf("cheque with no number: %d %s", st, b)
+	}
+	week["instrumentNo"], week["instrumentDate"] = "  CHQ-SYN-0001 ", today
 	key := uuid.NewString()
 	var made, again struct{ ID string }
 	decode(w.mustH(201, "POST", w.base+"/finance/payments", week, key), &made)
@@ -331,7 +346,7 @@ func TestHandlingFlows(t *testing.T) {
 		t.Fatalf("draft payment after a lost approval: %+v", s)
 	}
 	// HT-05: the draft is shown whole, as Finance holds it, so it is approved only as shown.
-	if d := s.Drafts[0]; d.Version < 1 || d.Amount != big.Due || d.Mode != "cash" || d.Reference != "Synthetic week settlement" || d.CreatedBy == "" || d.AccountID != cash ||
+	if d := s.Drafts[0]; d.Version < 1 || d.Amount != big.Due || d.Mode != "cheque" || d.InstrumentNo != "CHQ-SYN-0001" || d.InstrumentDate != today || d.Reference != "Synthetic week settlement" || d.CreatedBy == "" || d.AccountID != cash ||
 		d.PartyID != supGang || !d.Complete || len(d.Allocations) != 1 || d.Allocations[0].DocID != big.PurchaseBillID || d.Allocations[0].Amount != big.Due || !d.Allocations[0].Listed {
 		t.Fatalf("draft payment details: %+v", d)
 	}
