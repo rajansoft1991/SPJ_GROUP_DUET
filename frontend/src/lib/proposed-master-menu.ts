@@ -16,7 +16,7 @@ const AUDIT_WISE = ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "
 
 /** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
 export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
-  group("Accounting Group", [
+  group("Accounting & FY Master", [
     leaf("Group Category"),
     leaf("Primary Group"),
     leaf("Sub-Group"),
