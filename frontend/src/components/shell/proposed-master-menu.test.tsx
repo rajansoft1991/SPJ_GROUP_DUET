@@ -1,12 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, PROPOSED_MASTER_MENU, proposedMenuLeaves } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, MASTER_DASHBOARD_BUSINESS_MENUS, PROPOSED_MASTER_MENU, proposedMenuLeaves } from "@/lib/proposed-master-menu";
 import { DESTINATIONS } from "@/lib/menu";
 import type { PermissionsResponse } from "@/lib/types";
 import { perms, world } from "@/test/world";
 import { CompanyContext, type CompanyContextValue } from "./context";
-import { AdministrationSettingMenu, BusinessMasterMenus, ProposedMasterMenu } from "./proposed-master-menu";
+import { AdministrationSettingMenu, AdminBusinessMasterMenus, MasterDashboardBusinessMenus, ProposedMasterMenu } from "./proposed-master-menu";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/c/c-sdfa/dashboard",
@@ -91,7 +91,8 @@ function renderMenus(groupAdmin: boolean) {
         <ProposedMasterMenu />
       </nav>
       <nav aria-label="Business masters">
-        <BusinessMasterMenus />
+        <AdminBusinessMasterMenus />
+        <MasterDashboardBusinessMenus />
       </nav>
     </CompanyContext.Provider>,
   );
@@ -128,6 +129,12 @@ describe("Administration Setting and Proposed Master Menu", () => {
     ]);
     expect(BUSINESS_MASTER_MENUS.map((g) => g.title)).toEqual([
       "Shared Logistics Masters",
+      "Petroleum Masters",
+      "Distribution Masters",
+      "H&T Masters",
+      "Warehousing Masters",
+    ]);
+    expect(MASTER_DASHBOARD_BUSINESS_MENUS.map((g) => g.title)).toEqual([
       "Petroleum Masters",
       "Distribution Masters",
       "H&T Masters",

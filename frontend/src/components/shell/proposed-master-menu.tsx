@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, ADMIN_BUSINESS_MASTER_MENUS, MASTER_DASHBOARD_BUSINESS_MENUS, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -92,25 +92,42 @@ export function AdministrationSettingMenuBar() {
   return <ReviewMenuBar node={ADMINISTRATION_SETTING} icon={Building2} />;
 }
 
-/** Specific business masters on Admin Dashboard, one group at a time. */
-export function BusinessMasterMenus({ collapsed = false }: { collapsed?: boolean }) {
+function BusinessMasterMenus({ menus, collapsed = false }: { menus: ProposedMenuNode[]; collapsed?: boolean }) {
   return (
     <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
-      {BUSINESS_MASTER_MENUS.map((node) => (
+      {menus.map((node) => (
         <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} />
       ))}
     </div>
   );
 }
 
-export function BusinessMasterMenusBar() {
+function BusinessMasterMenusBar({ menus }: { menus: ProposedMenuNode[] }) {
   return (
     <>
-      {BUSINESS_MASTER_MENUS.map((node) => (
+      {menus.map((node) => (
         <ReviewMenuBar key={node.title} node={node} icon={GROUP_ICON[node.title] ?? FolderTree} />
       ))}
     </>
   );
+}
+
+/** Shared Logistics Masters on Admin Dashboard. */
+export function AdminBusinessMasterMenus({ collapsed = false }: { collapsed?: boolean }) {
+  return <BusinessMasterMenus menus={ADMIN_BUSINESS_MASTER_MENUS} collapsed={collapsed} />;
+}
+
+export function AdminBusinessMasterMenusBar() {
+  return <BusinessMasterMenusBar menus={ADMIN_BUSINESS_MASTER_MENUS} />;
+}
+
+/** Petroleum, Distribution, H&T and Warehousing Masters on Master Dashboard. */
+export function MasterDashboardBusinessMenus({ collapsed = false }: { collapsed?: boolean }) {
+  return <BusinessMasterMenus menus={MASTER_DASHBOARD_BUSINESS_MENUS} collapsed={collapsed} />;
+}
+
+export function MasterDashboardBusinessMenusBar() {
+  return <BusinessMasterMenusBar menus={MASTER_DASHBOARD_BUSINESS_MENUS} />;
 }
 
 function ReviewMenu({ node, collapsed, icon: Icon }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon }) {

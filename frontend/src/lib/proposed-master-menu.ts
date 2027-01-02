@@ -125,7 +125,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
 ]);
 
-/** Specific business masters, shown one group at a time on Admin Dashboard. */
+/** Specific business masters. Shared Logistics stays on Admin Dashboard; the other four open from Master Dashboard. */
 export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Shared Logistics Masters", [
     group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), link("Godowns", "inventory/godowns", "inventory.godowns"), leaf("Vendor Centre")]),
@@ -211,6 +211,9 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     ]),
   ]),
 ];
+
+export const ADMIN_BUSINESS_MASTER_MENUS = BUSINESS_MASTER_MENUS.filter((g) => g.title === "Shared Logistics Masters");
+export const MASTER_DASHBOARD_BUSINESS_MENUS = BUSINESS_MASTER_MENUS.filter((g) => g.title !== "Shared Logistics Masters");
 
 export function proposedMenuLeaves(node: ProposedMenuNode = PROPOSED_MASTER_MENU): string[] {
   if (!node.children?.length) return [node.title];

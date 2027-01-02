@@ -11,7 +11,7 @@ import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { NavTree } from "./nav-tree";
-import { AdministrationSettingMenu, BusinessMasterMenus, ProposedMasterMenu } from "./proposed-master-menu";
+import { AdministrationSettingMenu, AdminBusinessMasterMenus, MasterDashboardBusinessMenus, ProposedMasterMenu } from "./proposed-master-menu";
 import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
 export const SIDEBAR_WIDTH = "lg:pl-64";
@@ -25,7 +25,8 @@ export function Sidebar() {
   const collapsed = prefs.sidebarCollapsed;
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
   const showSetup = area === "admin";
-  const showBusinessMasters = area === "admin";
+  const showAdminMasters = area === "admin";
+  const showMasterDashboardMenus = area === "masters";
 
   return (
     <aside
@@ -44,7 +45,7 @@ export function Sidebar() {
       <nav aria-label="Main menu" className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
         {!collapsed && <BusinessContext className="mb-4" />}
         <NavTree collapsed={collapsed} />
-        {showBusinessMasters && (
+        {showAdminMasters && (
           <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
             <AdministrationSettingMenu collapsed={collapsed} />
           </nav>
@@ -54,9 +55,14 @@ export function Sidebar() {
             <ProposedMasterMenu collapsed={collapsed} />
           </nav>
         )}
-        {showBusinessMasters && (
+        {showAdminMasters && (
           <nav aria-label="Business masters" className={cn("mt-5", collapsed && "flex justify-center")}>
-            <BusinessMasterMenus collapsed={collapsed} />
+            <AdminBusinessMasterMenus collapsed={collapsed} />
+          </nav>
+        )}
+        {showMasterDashboardMenus && (
+          <nav aria-label="Business masters" className={cn("mt-5", collapsed && "flex justify-center")}>
+            <MasterDashboardBusinessMenus collapsed={collapsed} />
           </nav>
         )}
       </nav>
@@ -90,7 +96,8 @@ export function MobileNav() {
   const hideCompanyYear = hidesCompanyYearSwitch(path);
   const area = areaOfPath(path);
   const showSetup = area === "admin";
-  const showBusinessMasters = area === "admin";
+  const showAdminMasters = area === "admin";
+  const showMasterDashboardMenus = area === "masters";
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
       <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
@@ -112,7 +119,7 @@ export function MobileNav() {
           <BusinessContext className="mb-4" />
           <NavTree onNavigate={() => setMobileNavOpen(false)} />
         </nav>
-        {showBusinessMasters && (
+        {showAdminMasters && (
           <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
             <AdministrationSettingMenu />
           </nav>
@@ -122,9 +129,14 @@ export function MobileNav() {
             <ProposedMasterMenu />
           </nav>
         )}
-        {showBusinessMasters && (
+        {showAdminMasters && (
           <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
-            <BusinessMasterMenus />
+            <AdminBusinessMasterMenus />
+          </nav>
+        )}
+        {showMasterDashboardMenus && (
+          <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+            <MasterDashboardBusinessMenus />
           </nav>
         )}
       </SheetContent>
