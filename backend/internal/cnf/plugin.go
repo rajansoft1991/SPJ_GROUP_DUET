@@ -375,11 +375,25 @@ func nextNo(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day 
 		return "", err
 	}
 	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, tax.FiscalYear(day, start))
-	var n int
-	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT count(*) + 1 FROM %s WHERE branch_id = $1 AND starts_with(%s, $2)`, table, column), branch, prefix).Scan(&n); err != nil {
+	n, err := highestIssued(q, tx, branch, table, column, prefix, "")
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s%d", prefix, n), nil
+	return fmt.Sprintf("%s%d", prefix, n+1), nil
+}
+
+// highestIssued is CNF-16: the highest serial already issued at a branch in a series, read from
+// the numbers themselves, never a count: a number with a cancelled voucher stays issued, a hole is
+// not filled, and anything after the prefix that is not a serial (a malformed or hand-made number) is
+// not read as one. compact, when given, is the 16-character form's prefix (branch, type and year):
+// a number in that form ends in six digits, and the higher of the two forms counts.
+func highestIssued(q *req, tx pgx.Tx, branch uuid.UUID, table, column, prefix, compact string) (int, error) {
+	var n int
+	err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT GREATEST(
+		COALESCE((SELECT max(substr(%[2]s, length($2) + 1)::bigint) FROM %[1]s WHERE branch_id = $1 AND starts_with(%[2]s, $2) AND substr(%[2]s, length($2) + 1) ~ '^[0-9]{1,9}$'), 0),
+		COALESCE((SELECT max(right(%[2]s, 6)::bigint) FROM %[1]s WHERE $3 <> '' AND branch_id = $1 AND length(%[2]s) = 16 AND starts_with(%[2]s, $3) AND right(%[2]s, 6) ~ '^[0-9]{6}$'), 0))`, table, column),
+		branch, prefix, compact).Scan(&n)
+	return n, err
 }
 
 // offGuard keeps the module on while a company still holds a principal's goods or has an open gate

@@ -442,11 +442,12 @@ func peekNo(q *req, tx pgx.Tx, branch uuid.UUID, tag, table, column string, day 
 		return "", err
 	}
 	prefix := fmt.Sprintf("%s/%s/%s/", code, tag, tax.FiscalYear(day, start))
-	var n int
-	if err := tx.QueryRow(q.ctx, fmt.Sprintf(`SELECT count(*) + 1 FROM %s WHERE branch_id = $1 AND starts_with(%s, $2)`, table, column), branch, prefix).Scan(&n); err != nil {
+	// CNF-16: the preview reads the series the way issuing does (highest issued serial, not a count).
+	n, err := highestIssued(q, tx, branch, table, column, prefix, "")
+	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s%d", prefix, n), nil
+	return fmt.Sprintf("%s%d", prefix, n+1), nil
 }
 
 // sameStamp: the order was not saved again since the client read it (microseconds, as stored).

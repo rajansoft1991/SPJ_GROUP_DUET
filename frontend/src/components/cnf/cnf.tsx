@@ -661,22 +661,44 @@ const memoryAttempts = new Map<string, BillAttempt>();
  * tab, another tab): it reads as unknown, with Check status. Nothing is ever sent again by itself.
  */
 const inflightAttempts = new Set<string>();
+/**
+ * CNF-15: storage, where this browser gives it, is the record every tab shares; this page's memory
+ * stands in only where storage cannot be read, or where this page could not write an attempt to it.
+ * A storage read that succeeds and finds nothing means another tab cleared it: the memory copy is
+ * stale and is dropped, so an attempt settled elsewhere never shows again here.
+ */
+const memoryOnly = new Set<string>();
 const attemptStore = {
   read: (k: string, actor?: string): BillAttempt | null => {
     let v: BillAttempt | null = null;
-    try { v = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { /* storage off */ }
-    v = v ?? memoryAttempts.get(k) ?? null;
+    let readable = true;
+    try { v = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
+    if (!readable || memoryOnly.has(k)) v = v ?? memoryAttempts.get(k) ?? null;
+    else if (v === null) memoryAttempts.delete(k);
     if (!v || typeof v.key !== "string" || typeof v.token !== "string") return null;
     // CNF-12: another operator's attempt, or one kept before operators were recorded, is never shown.
     if (actor !== undefined && v.actor !== actor) return null;
     if ((v.state === "sending" || v.state === "checking") && !inflightAttempts.has(v.key)) return { ...v, state: "unknown" };
     return v;
   },
-  write: (k: string, v: BillAttempt) => { memoryAttempts.set(k, v); try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* memory keeps it */ } },
-  clear: (k: string) => { memoryAttempts.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+  write: (k: string, v: BillAttempt) => {
+    memoryAttempts.set(k, v);
+    try { localStorage.setItem(k, JSON.stringify(v)); memoryOnly.delete(k); } catch { memoryOnly.add(k); /* memory keeps it */ }
+  },
+  clear: (k: string) => { memoryAttempts.delete(k); memoryOnly.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+  /** CNF-15: settles or replaces the attempt under k only while it is still the operation that finished. */
+  settle: (k: string, key: string, token: string, next: BillAttempt | null): boolean => {
+    let cur: BillAttempt | null = null;
+    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { cur = null; }
+    if (cur === null && (memoryOnly.has(k) || !storageReadable())) cur = memoryAttempts.get(k) ?? null;
+    if (cur !== null && (cur.key !== key || cur.token !== token)) return false; // a newer operation owns it
+    if (next) attemptStore.write(k, next); else attemptStore.clear(k);
+    return true;
+  },
 };
+const storageReadable = () => { try { localStorage.getItem("cnf.probe"); return true; } catch { return false; } };
 /** For tests: forget this page's memory of Post attempts (storage is cleared by the test). */
-export const resetBillAttempts = () => { memoryAttempts.clear(); inflightAttempts.clear(); };
+export const resetBillAttempts = () => { memoryAttempts.clear(); inflightAttempts.clear(); memoryOnly.clear(); };
 
 export function CNFBillsView() {
   const { perms, companyId, me } = useCompany();
@@ -701,7 +723,9 @@ export function CNFBillsView() {
   const attemptKey = (ps: string) => `cnf.bill-attempt.${companyId}.${actor}.${ps}`;
   const [, bumpAttempt] = useState(0);
   const attempt = actor ? attemptStore.read(attemptKey(params), actor) : null;
-  const setAttempt = (ps: string, v: BillAttempt | null) => { if (v) attemptStore.write(attemptKey(ps), { ...v, actor }); else attemptStore.clear(attemptKey(ps)); bumpAttempt((n) => n + 1); };
+  // CNF-15: a finishing request settles its own attempt only: by the storage key it was made under
+  // (company, operator, branch, principal, dates) and its request key and token; anything newer stays.
+  const settleOwn = (sk: string, key: string, token: string, next: BillAttempt | null) => { const done = attemptStore.settle(sk, key, token, next); bumpAttempt((n) => n + 1); return done; };
   // Another tab's attempt changes show here too.
   useEffect(() => {
     const on = (e: StorageEvent) => { if (e.key?.startsWith("cnf.bill-attempt.")) bumpAttempt((n) => n + 1); };
@@ -712,40 +736,39 @@ export function CNFBillsView() {
   const bodyOf = (ps: string) => { const [b, pr, f, t] = ps.split("|"); return { branchId: b, principalId: pr, periodFrom: f, periodTo: t }; };
   // Ask the server what this very request did. Only its answer settles an unknown Post.
   const checkAttempt = async (ps: string) => {
-    const a = attemptStore.read(attemptKey(ps), actor);
+    const sk = attemptKey(ps);
+    const a = attemptStore.read(sk, actor);
     if (!a || inflightAttempts.has(a.key)) return;
     inflightAttempts.add(a.key);
-    setAttempt(ps, { ...a, state: "checking" });
+    settleOwn(sk, a.key, a.token, { ...a, state: "checking", actor });
     const b = bodyOf(ps);
     try {
       const r = await read<{ status: string; bill?: { invoiceNo: string; total: string } }>(
         `bills/requests/${a.key}?branchId=${b.branchId}&principalId=${b.principalId}&periodFrom=${b.periodFrom}&periodTo=${b.periodTo}`);
       inflightAttempts.delete(a.key);
       if (r.status === "posted" && r.bill) {
-        setAttempt(ps, null);
-        setConfirmed({ params: ps, text: `Invoice ${r.bill.invoiceNo} was posted, ₹${r.bill.total}. Nothing more to do.` });
+        if (settleOwn(sk, a.key, a.token, null)) setConfirmed({ params: ps, text: `Invoice ${r.bill.invoiceNo} was posted, ₹${r.bill.total}. Nothing more to do.` });
         refresh();
         preview.refetch();
       } else if (r.bill) {
         // CNF-13: that request posted an invoice which has since been cancelled; nothing is sent again.
-        setAttempt(ps, null);
-        setConfirmed({ params: ps, text: `Invoice ${r.bill.invoiceNo} (₹${r.bill.total}) was posted by that request and is now ${r.status}. Nothing more was posted; check the preview before billing again.` });
+        if (settleOwn(sk, a.key, a.token, null)) setConfirmed({ params: ps, text: `Invoice ${r.bill.invoiceNo} (₹${r.bill.total}) was posted by that request and is now ${r.status}. Nothing more was posted; check the preview before billing again.` });
         refresh();
         preview.refetch();
-      } else if (r.status === "not_posted") setAttempt(ps, { ...a, state: "not_posted" });
-      else setAttempt(ps, { ...a, state: "unknown" });
+      } else if (r.status === "not_posted") settleOwn(sk, a.key, a.token, { ...a, state: "not_posted", actor });
+      else settleOwn(sk, a.key, a.token, { ...a, state: "unknown", actor });
     } catch {
       inflightAttempts.delete(a.key);
-      setAttempt(ps, { ...a, state: "unknown" });
+      settleOwn(sk, a.key, a.token, { ...a, state: "unknown", actor });
     }
   };
   const bill = useMutation({
-    mutationFn: (v: { params: string; token: string; shown: Preview; key: string }) =>
+    mutationFn: (v: { params: string; token: string; shown: Preview; key: string; sk: string }) =>
       call<{ invoiceNo: string; total: string; invoiceStatus?: string }>("bills", "POST", { ...bodyOf(v.params), previewToken: v.token, requestKey: v.key }),
-    onMutate: (v) => { inflightAttempts.add(v.key); setConfirmed(null); setAttempt(v.params, { key: v.key, token: v.token, state: "sending", taxable: v.shown.taxable }); },
+    onMutate: (v) => { inflightAttempts.add(v.key); setConfirmed(null); attemptStore.write(v.sk, { key: v.key, token: v.token, state: "sending", taxable: v.shown.taxable, actor }); bumpAttempt((n) => n + 1); },
     onSuccess: (r, v) => {
       inflightAttempts.delete(v.key);
-      setAttempt(v.params, null);
+      if (!settleOwn(v.sk, v.key, v.token, null)) { refresh(); return; } // a newer attempt owns these dates now
       if (v.params === paramsRef.current) setChanged(null);
       if (r.invoiceStatus && r.invoiceStatus !== "posted") setConfirmed({ params: v.params, text: `Invoice ${r.invoiceNo} (₹${r.total}) was posted by this request earlier and is now ${r.invoiceStatus}. Nothing more was posted.` });
       else toast.success(`Invoice ${r.invoiceNo} posted, ₹${r.total}.`);
@@ -756,11 +779,10 @@ export function CNFBillsView() {
       const at = Date.now();
       if (!(e instanceof ApiError) || e.status >= 500) {
         // No answer: it may or may not have posted. Held until the server answers for this key.
-        setAttempt(v.params, { key: v.key, token: v.token, state: "unknown", taxable: v.shown.taxable });
-        void checkAttempt(v.params);
+        if (settleOwn(v.sk, v.key, v.token, { key: v.key, token: v.token, state: "unknown", taxable: v.shown.taxable, actor }) && v.sk === attemptKey(v.params)) void checkAttempt(v.params);
         return;
       }
-      setAttempt(v.params, null);
+      if (!settleOwn(v.sk, v.key, v.token, null)) { refresh(); return; }
       if (e.code === "preview_changed") {
         const now = e.details as Preview | undefined;
         setChanged({ params: v.params, at, text: now ? previewChanges(v.shown, now) : ["the entries or fees behind it changed"] });
@@ -791,6 +813,10 @@ export function CNFBillsView() {
           <Field label="To" htmlFor="cb-to"><Input id="cb-to" type="date" value={to} min={from} max={today()} onChange={(e) => setTo(e.target.value)} /></Field>
         </fieldset>
       </div>
+      {/* CNF-15: an unknown Post is shown, and can be checked, whatever the preview's state: a preview
+          that fails to load never hides Check status. */}
+      {principal && <>{attempt && (attempt.state === "unknown" || attempt.state === "checking") && <Alert tone="error" title="Posting status unknown"><span data-post-unknown="">The last Post of ₹{attempt.taxable} before GST got no answer, so it may or may not have made an invoice. Post waits until the server says what that request did.</span>
+                {attempt.state === "unknown" ? <Button size="sm" variant="outline" className="ml-2" data-check-post="" onClick={() => void checkAttempt(params)}>Check status</Button> : <span className="ml-2 text-xs">Checking…</span>}</Alert>}</>}
       {principal && (
         <Loaded query={preview}>
           {(p) => (
@@ -805,17 +831,15 @@ export function CNFBillsView() {
                 ? <Alert tone="info" title="No-charge entries this bill also takes">These are at a zero fee. Posting links them to this bill, and after that they can no longer be cancelled:
                     <ul className="mt-1 list-disc pl-5" data-zero-sources="">{p.zeroSources.map((z) => <li key={z.id}>{z.kind === "receipt" ? "Receipt" : "Lifting certificate"} {z.no || "(no number)"}, {dmy(z.date)}, {z.quantity} MT</li>)}</ul></Alert>
                 : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
-              {attempt && (attempt.state === "unknown" || attempt.state === "checking") && <Alert tone="error" title="Posting status unknown"><span data-post-unknown="">The last Post of ₹{attempt.taxable} before GST got no answer, so it may or may not have made an invoice. Post waits until the server says what that request did.</span>
-                {attempt.state === "unknown" ? <Button size="sm" variant="outline" className="ml-2" data-check-post="" onClick={() => void checkAttempt(params)}>Check status</Button> : <span className="ml-2 text-xs">Checking…</span>}</Alert>}
               {attempt?.state === "not_posted" && <Alert tone="info" title="Not posted"><span data-post-not-posted="">The server has no invoice from the last Post. Retry sends that same request, so it can post once at most; if the entries changed meanwhile, it is refused and the new preview is shown.</span>
                 {can(perms, "cnf.bill", "APPROVE") && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending}
-                  onClick={() => { if (!bill.isPending) bill.mutate({ params, token: attempt.token, shown: p, key: attempt.key }); }}>Retry post</Button>}</Alert>}
+                  onClick={() => { if (!bill.isPending) bill.mutate({ params, token: attempt.token, shown: p, key: attempt.key, sk: attemptKey(params) }); }}>Retry post</Button>}</Alert>}
               {confirmed && confirmed.params === params && <Alert tone="success" title="Posted"><span data-post-confirmed="">{confirmed.text}</span></Alert>}
               {shownChange && <Alert tone="error" title="Nothing was posted"><span data-preview-changed="">Since you reviewed this bill: {shownChange.text.join("; ")}. Check the preview below and post again.</span></Alert>}
               {shownChange && !freshEnough && <p className="mt-1 text-xs text-muted-foreground" data-preview-stale="">{preview.isError ? "The preview could not be read again, so Post waits until it loads." : "Reading the preview again…"}</p>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
                 {can(perms, "cnf.bill", "APPROVE") && p.postable && attempt === null && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching || !freshEnough || held}
-                  onClick={() => { if (!bill.isPending && freshEnough && attemptStore.read(attemptKey(params), actor) === null) bill.mutate({ params, token: p.token, shown: p, key: crypto.randomUUID() }); }}>Post fee invoice</Button>}</div>
+                  onClick={() => { if (!bill.isPending && freshEnough && attemptStore.read(attemptKey(params), actor) === null) bill.mutate({ params, token: p.token, shown: p, key: crypto.randomUUID(), sk: attemptKey(params) }); }}>Post fee invoice</Button>}</div>
             </Card>
           )}
         </Loaded>
