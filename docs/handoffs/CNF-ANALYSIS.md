@@ -140,3 +140,24 @@ short close), MT and bags, two godowns with a restricted clerk.
 
 Open for Rajan (unchanged): whether zero-fee entries should stay unbilled instead of being linked in
 a mixed bill. Cursor dependencies unchanged: C-INV-1, C-NUM-3, C-NOTE-1.
+
+## 9. Round 3 review (2 Jan 2027, CNF-08 and CNF-09, reviewed head 85f58e68)
+
+| Item | Reproduced on 85f58e68 | Change | Evidence |
+|---|---|---|---|
+| CNF-08 one dataset | Yes. With another operator's 20 MT committed between the preview's two reads (the fee lines, then the sources), the preview showed 100 MT (₹1,000) while its token already covered 120 MT, so a post from it would bill ₹1,200. An LC renamed during review left the token unchanged and the post went through (invoice posted with the old review). | `backend/internal/cnf/bills.go`: `feeDataset` (line 151) reads every source once, in one statement, with its number, date, quantity, agreement, agreement date, item, fee and the principal's customer; `feeLinesOf` (line 183) groups that same dataset into the fee lines (and refuses an entry no agreement covers); `sourceToken` (line 231) now also covers the number, the item and the customer, so a renamed LC, a switched agreement or customer changes it. The post holds the principal and its agreements `FOR SHARE` (lines 321, 332) beside the locked entries, builds the check, the fee lines and the invoice from one dataset, and invoices the customer read in it. `AfterFeeRead` (line 149) is a seam for tests only (nil in the app). The preview also answers every source (`sources`). | `TestCNFOneDataset` (DB): a receipt committed at the barrier leaves a preview whose lines, total and sources agree (100 MT, ₹1,000); its post is refused with the refreshed preview (₹1,200) and no invoice, journal or link; the fresh post bills ₹1,416 (1,200 + GST); an agreement switched (same fee, another agreement) and an LC renamed during review each refuse the post; the fresh post then bills. On 85f58e68, with the seam placed between its two reads, the preview reads lines ₹1,000 against sources ₹1,200; the LC rename posts (201). |
+| CNF-09 screen state | Yes. A refused post's message was kept when the principal or dates changed; the controls stayed editable while posting; after a refused post whose refresh failed, Post stayed live on the old preview; with equal totals the message gave no reason. | `frontend/src/components/cnf/cnf.tsx`: each post carries its branch, principal, dates and the preview shown; its answer shows only for those parameters. The controls sit in a fieldset disabled while the post is on its way (line 695). After a refused or unanswered post, Post waits for a preview read after it (line 688); a failed refresh says so and keeps Post disabled (line 717). `previewChanges` (line 625) names each change: added, cancelled or billed, renamed, date, quantity, fee or agreement; the total only when nothing else differs. An unanswered post is not retried; the list and preview are read again and the message says it may have made an invoice. | `cnf09.test.tsx` (4): an LC renamed and an entry swapped at an equal total are named; controls locked while posting and no stale message for another principal; a failed refresh keeps Post disabled (no second post); a lost answer whose post went through leaves nothing to post and no second post. All fail on 85f58e68. Two approvers at once: `cnf_focused_db_test.go` still gives one 201 and one 409 `preview_changed`. `feebill.test.tsx` expects the new, more specific reason (the same facts). |
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC launch:
+`.\scripts\petro-demo.ps1` with Warehouse (CNF) on (synthetic principal, godown, agreement), then
+Warehouse > Fee Bill. Journeys: (1) open the preview; in another tab rename an LC; Post: refused,
+"Lifting certificate … was renamed …"; (2) stop the server and Post: the message says it may have
+made an invoice and Post waits; (3) change the principal while a post is on its way: the controls
+stay locked until it answers.
+
+Checks at this head: backend `go test ./cmd/api ./internal/cnf` pass; vitest 741 pass (77 files);
+tsc, eslint and `next build --webpack` pass.
+
+Compatibility with the latest #126: a disposable checkout of this branch (545b7f0b plus this handoff)
+merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and Warehouse DB
+tests, tsc and the pump and Warehouse component tests (54) pass. Nothing of #126 is copied here.
