@@ -187,11 +187,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("H&T Transporter"),
       leaf("Local Transporter"),
     ]),
-    group("Labour Configuration", [
-      leaf("Labour Group Mapping"),
-      leaf("Labour Method Mapping"),
-      leaf("Labour Charges Configuration"),
-    ]),
     group("Contract & Rate Setup", [
       leaf("Company Contract"),
       leaf("Admin Charges"),
