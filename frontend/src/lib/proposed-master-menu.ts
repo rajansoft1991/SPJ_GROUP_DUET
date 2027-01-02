@@ -176,6 +176,8 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("WMFMS Party"),
       leaf("Company Vendor Mapping"),
       leaf("Other Vendor Mapping"),
+      leaf("MFMS Configuration"),
+      leaf("Dealer Authorization"),
     ]),
     group("Additional Settings", [
       leaf("Product Distribution Mapping"),
