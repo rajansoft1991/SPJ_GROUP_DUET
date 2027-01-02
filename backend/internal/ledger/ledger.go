@@ -127,6 +127,7 @@ const (
 	KeyESIPayable        = "esi_payable"
 	KeyPTPayable         = "pt_payable"
 	KeyTDSPayable        = "tds_payable"
+	KeyTDSReceivable     = "tds_receivable"
 	KeySalaryAdvances    = "salary_advances"
 	KeyOverheadsAbsorbed = "overheads_absorbed"
 	KeyPOSClearing       = "pos_clearing"
@@ -161,6 +162,7 @@ var StandardChart = []chartAccount{
 	{"1402", "Input IGST", "tax_assets", KeyInputIGST},
 	{"1403", "Input VAT", "tax_assets", KeyInputVAT},
 	{"1404", "Input CST", "tax_assets", KeyInputCST},
+	{"1410", "TDS receivable", "tax_assets", KeyTDSReceivable},
 	{"1500", "Advances and deposits", "current_assets", ""},
 	{"1510", "Inter-branch stock transfers", "current_assets", KeyBranchTransfers},
 	{"1520", "Salary advances", "current_assets", KeySalaryAdvances},
@@ -347,6 +349,9 @@ func CheckOpen(ctx context.Context, tx pgx.Tx, company uuid.UUID, date time.Time
 
 // post writes an approved document's entry. A document whose lines are all zero posts nothing.
 func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
+	if err := knownSource(ctx, tx, e.source); err != nil {
+		return err
+	}
 	if err := CheckOpen(ctx, tx, e.company, e.date); err != nil {
 		return err
 	}
@@ -497,10 +502,11 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 	var e entry
 	var customerID uuid.UUID
 	var customer string
+	var reverse bool
 	var cgst, sgst, igst, roundOff, total, goods, services, cost, delivered int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.invoice_no, d.invoice_date, d.customer_id, COALESCE(d.customer->>'name', ''),
-		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
 		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
@@ -512,13 +518,17 @@ func SalesInvoice(ctx context.Context, tx pgx.Tx, invoiceID, userID uuid.UUID) e
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id`, invoiceID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost, &delivered)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &reverse, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost, &delivered)
 	if err != nil {
 		return err
 	}
 	b := e.branch
 	e.source, e.sourceID = SourceSales, invoiceID
 	e.narration = fmt.Sprintf("Sales invoice %s to %s", e.number, customer)
+	if reverse {
+		e.narration += ", reverse charge"
+		cgst, sgst, igst = 0, 0, 0
+	}
 	e.lines = []line{
 		dr(KeyReceivables, b, total).party("customer", customerID, customer),
 		cr(KeySalesGoods, b, goods),
@@ -729,7 +739,7 @@ func PayrollRun(ctx context.Context, tx pgx.Tx, runID, userID uuid.UUID) error {
 		       (COALESCE(sum(p.gross), 0) * 100)::bigint, (COALESCE(sum(p.pf_employee), 0) * 100)::bigint,
 		       (COALESCE(sum(p.pf_employer), 0) * 100)::bigint, (COALESCE(sum(p.esi_employee), 0) * 100)::bigint,
 		       (COALESCE(sum(p.esi_employer), 0) * 100)::bigint, (COALESCE(sum(p.pt), 0) * 100)::bigint,
-		       (COALESCE(sum(p.tds), 0) * 100)::bigint, (COALESCE(sum(p.other_deductions), 0) * 100)::bigint,
+		       (COALESCE(sum(p.tds), 0) * 100)::bigint, (COALESCE(sum(p.other_deductions + p.recovery_deduction), 0) * 100)::bigint,
 		       (COALESCE(sum(p.net), 0) * 100)::bigint
 		  FROM payroll_runs r LEFT JOIN payslips p ON p.run_id = r.id
 		 WHERE r.id = $1
@@ -790,11 +800,11 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	var supplier, invNo string
 	var rc bool
 	var taxDate time.Time
-	var cgst, sgst, igst, roundOff, total, goods, other, received int64
+	var cgst, sgst, igst, roundOff, total, goods, other, received, tds int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.bill_no, d.bill_date, d.supplier_invoice_date, d.supplier_id, COALESCE(d.supplier->>'name', ''), d.supplier_invoice_no,
 		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
-		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       (d.round_off * 100)::bigint, (d.total * 100)::bigint, (d.tds_amount * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'goods'), 0) * 100)::bigint,
 		       (COALESCE(sum(round(l.quantity * g.rate, 2)), 0) * 100)::bigint
@@ -804,7 +814,7 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = d.receipt_id AND g.line_no = l.receipt_line_no
 		 WHERE d.id = $1
 		 GROUP BY d.id`, billID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other, &received)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &tds, &goods, &other, &received)
 	if err != nil {
 		return err
 	}
@@ -816,12 +826,23 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	e.lines = []line{
 		dr(KeyGoodsNotBilled, b, received),
 		dr(KeyInventory, b, goods-received),
-		dr(KeyPurchaseExpenses, b, other),
+	}
+	expense, err := serviceExpenseLines(ctx, tx, e.company, e.branch, billID, false)
+	if err != nil {
+		return err
+	}
+	e.lines = append(e.lines, expense...)
+	e.lines = append(e.lines,
 		dr(inCGST(taxDate), b, cgst),
 		dr(KeyInputSGST, b, sgst),
 		dr(inIGST(taxDate), b, igst),
 		dr(KeyRoundOff, b, roundOff),
-		cr(KeyPayables, b, total).party("supplier", supplierID, supplier),
+		cr(KeyPayables, b, total-tds).party("supplier", supplierID, supplier),
+	)
+	_ = other
+	if tds > 0 {
+		e.lines = append(e.lines, cr(KeyTDSPayable, b, tds).party("supplier", supplierID, supplier))
+		e.narration += fmt.Sprintf(", tax %s withheld", tax.Rupees(tds))
 	}
 	if rc {
 		e.narration += ", reverse charge"
@@ -838,10 +859,11 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 	var customerID uuid.UUID
 	var customer, invoiceNo string
 	var taxDate time.Time
+	var reverse bool
 	var cgst, sgst, igst, roundOff, total, goods, services, cost int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.note_no, d.note_date, inv.invoice_date, d.customer_id, COALESCE(d.party->>'name', ''), COALESCE(inv.invoice_no, ''),
-		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
 		       (SELECT (COALESCE(sum(m.value), 0) * 100)::bigint FROM stock_moves m
@@ -852,13 +874,17 @@ func CreditNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error 
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id, inv.invoice_no, inv.invoice_date`, noteID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &customerID, &customer, &invoiceNo, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &customerID, &customer, &invoiceNo, &reverse, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost)
 	if err != nil {
 		return err
 	}
 	b := e.branch
 	e.source, e.sourceID = SourceCreditNote, noteID
 	e.narration = fmt.Sprintf("Credit note %s to %s against invoice %s", e.number, customer, invoiceNo)
+	if reverse {
+		e.narration += ", reverse charge"
+		cgst, sgst, igst = 0, 0, 0
+	}
 	e.lines = []line{
 		cr(KeyReceivables, b, total).party("customer", customerID, customer),
 		dr(KeySalesGoods, b, goods),
@@ -905,17 +931,70 @@ func DebitNote(ctx context.Context, tx pgx.Tx, noteID, userID uuid.UUID) error {
 	e.lines = []line{
 		dr(KeyPayables, b, total).party("supplier", supplierID, supplier),
 		cr(KeyInventory, b, goods),
-		cr(KeyPurchaseExpenses, b, other),
+	}
+	expense, err := serviceExpenseLines(ctx, tx, e.company, e.branch, noteID, true)
+	if err != nil {
+		return err
+	}
+	for i := range expense {
+		expense[i].debit, expense[i].credit = expense[i].credit, expense[i].debit
+	}
+	e.lines = append(e.lines, expense...)
+	e.lines = append(e.lines,
 		cr(inCGST(taxDate), b, cgst),
 		cr(KeyInputSGST, b, sgst),
 		cr(inIGST(taxDate), b, igst),
 		cr(KeyRoundOff, b, roundOff),
-	}
+	)
 	if rc {
 		e.narration += ", reverse charge"
 		e.lines = append(e.lines, dr(KeyRCMPayable, b, cgst+sgst+igst))
 	}
 	return post(ctx, tx, e, userID)
+}
+
+// serviceExpenseLines debits each service line to its item's expense account, or to Purchased
+// services and expenses when the item has no mapping. A mapped account that is closed, missing
+// or not an expense is refused. Goods lines are left out.
+func serviceExpenseLines(ctx context.Context, tx pgx.Tx, company, branch, docID uuid.UUID, note bool) ([]line, error) {
+	table, col := "purchase_bill_lines", "bill_id"
+	if note {
+		table, col = "note_lines", "note_id"
+	}
+	q := "SELECT (l.taxable * 100)::bigint, i.expense_account_id, COALESCE(a.is_active, false), COALESCE(a.nature, ''), COALESCE(a.company_id = $2, false) FROM " + table + " l LEFT JOIN items i ON i.id = l.item_id LEFT JOIN accounts a ON a.id = i.expense_account_id WHERE l." + col + " = $1 AND i.kind IS DISTINCT FROM 'goods'"
+	rows, err := tx.Query(ctx, q, docID, company)
+
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sums := map[uuid.UUID]int64{}
+	fallback := int64(0)
+	for rows.Next() {
+		var taxable int64
+		var account *uuid.UUID
+		var active, same bool
+		var nature string
+		if err := rows.Scan(&taxable, &account, &active, &nature, &same); err != nil {
+			return nil, err
+		}
+		if account == nil {
+			fallback += taxable
+			continue
+		}
+		if !same || !active || (nature != "expense") {
+			return nil, fmt.Errorf("ledger: the expense account mapped to this service is missing, closed or not an expense")
+		}
+		sums[*account] += taxable
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []line{dr(KeyPurchaseExpenses, branch, fallback)}
+	for id, amount := range sums {
+		out = append(out, line{account: id, branch: branch, debit: amount})
+	}
+	return out, nil
 }
 
 // adjustmentAccount is where the other side of a stock adjustment goes, by reason.

@@ -243,12 +243,12 @@ flowchart TD
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/category`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `request_keys`, `security_incidents`
+- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `migration_history_archive`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/partysnap`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/partysnap`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -261,7 +261,7 @@ flowchart TD
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
 - Go packages: `internal/ledger`
-- Tables: `accounts`, `journal_entries`, `journal_lines`
+- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`, `operation_keys`, `voucher_amendments`
 - Frontend: none
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
@@ -291,7 +291,7 @@ flowchart TD
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
 
 - Go packages: `internal/f19rehearsal`, `internal/hr`
-- Tables: `attendance`, `employees`, `leave_requests`, `leave_types`, `payroll_runs`, `payroll_settings`, `payslips`
+- Tables: `attendance`, `employee_recovery_charges`, `employee_recovery_settlements`, `employees`, `leave_requests`, `leave_types`, `payroll_recovery_lines`, `payroll_runs`, `payroll_settings`, `payslips`
 - Frontend: `app/c/[companyId]/hr`, `app/c/[companyId]/payroll`, `components/hr`, `components/payroll`, `lib/hr.ts`
 
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
@@ -302,14 +302,14 @@ flowchart TD
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
-- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/plugin`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_channel_settings`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_installs`, `voucher_number_rewrites`
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/moduleadmin`, `internal/plugin`, `internal/recyclebin`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_channel_settings`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_backup_checks`, `plugin_branches`, `plugin_installs`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
 
 - Go packages: `internal/purchase`, `internal/receipts`
-- Tables: `goods_receipt_lines`, `goods_receipts`, `purchase_bill_lines`, `purchase_bills`, `suppliers`
+- Tables: `company_tax_settings`, `goods_receipt_lines`, `goods_receipts`, `purchase_bill_lines`, `purchase_bills`, `suppliers`
 - Frontend: `app/c/[companyId]/purchase`, `components/purchase`, `components/receipts`, `lib/purchase.ts`, `lib/receipts.ts`
 
 **Reports** (`reports`, layer 4). Read-only financial, GST, sales, purchase and inventory reports.
@@ -321,7 +321,7 @@ flowchart TD
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
 - Go packages: `internal/pos`, `internal/sales`
-- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `party_credit_overrides`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
 - Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/alt-unit.test.ts`, `lib/alt-unit.ts`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
@@ -444,10 +444,10 @@ flowchart TD
 | platform | accounting | fiscal_closings, payments | F36 read-only baseline: payment and closing source links |
 | platform | trade-documents | notes | F36 read-only baseline: note source links |
 | platform | hr | payroll_runs | F36 read-only baseline: payroll source links |
-| accounting | hr | payroll_runs | party balances, allocations and GST credit from source documents |
+| accounting | hr | employees, payroll_runs | an employee advance checks the employee; payroll balances |
 | accounting | identity | role_assignments, users | user names on documents and audit views, and the users who may operate a bank account |
 | accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |
-| accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
+| accounting | ledger-engine | accounts, journal_entries, journal_lines, operation_keys | journal and account balances; Payment Made cancel reads the stored retry result |
 | accounting | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
@@ -461,7 +461,7 @@ flowchart TD
 | inventory | ledger-engine | journal_entries | journal and account balances |
 | inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
-| ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
+| ledger-engine | accounting | bank_clearances, company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
 | ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
 | ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
@@ -490,7 +490,7 @@ flowchart TD
 | organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignment_types, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
 | organisation | inventory | boms, items, production_orders, stock_docs | recycle bin lists deleted documents and masters |
 | organisation | ledger-engine | journal_entries | read-only voucher rewrite preflight |
-| organisation | platform | audit_log | audit history |
+| organisation | platform | audit_log, migration_checksums, migration_history_archive | audit history, and the migration record an earlier Duet registry is adopted from |
 | organisation | purchase | goods_receipts, purchase_bills | recycle bin lists deleted documents and masters |
 | organisation | sales | pos_returns, pos_sales, pos_sessions, sales_invoices | recycle bin lists deleted documents and masters |
 | organisation | trade-documents | notes, orders | recycle bin lists deleted documents and masters |
@@ -508,7 +508,7 @@ flowchart TD
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
 | sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies, company_channel_settings, voucher_number_rewrites | company, branch and business type context |
+| sales | organisation | branch_business_types, branches, business_types, companies, company_business_types, company_channel_settings, voucher_number_rewrites | company, branch and business type context |
 | sales | purchase | goods_receipts | vehicle numbers already used on goods receipts, for the invoice vehicle lookup |
 | sales | tax-compliance | ewaybills | vehicle numbers already used on e-way bills, for the invoice vehicle lookup |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
@@ -540,6 +540,9 @@ flowchart TD
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
 | internal/plugin | resources | identity | Installing a business module adds its screens to the identity catalogue; identity still decides every right. |
 | internal/plugin | resource_actions | identity | Installing a business module adds the actions of its screens; a module switch still grants none of them. |
+| internal/plugin | audit_log | platform | Adopting an earlier Duet registry records one module.legacy_adopted audit row in the same transaction. |
+| internal/plugin | migration_checksums | platform | Adopting an earlier Duet registry removes only that archived version's checksum after the record is copied aside. |
+| internal/plugin | migration_history_archive | platform | Adopting an earlier Duet registry archives its old migration record with the reason; nothing else is written there. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |
 | internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |

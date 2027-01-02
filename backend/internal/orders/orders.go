@@ -449,6 +449,16 @@ func insertOrder(q *req, tx pgx.Tx, k *kind, id uuid.UUID, p *parsedOrder, key *
 		return err
 	}
 	t := p.totals
+	if k.key == "sales_order" {
+		var hold *string
+		if err := tx.QueryRow(q.ctx, `SELECT party_credit_hold($1, $2, $3::date, $4::numeric / 100, $5, false)`,
+			q.company, p.in.PartyID, p.date, t.Total, id).Scan(&hold); err != nil {
+			return err
+		}
+		if hold != nil && *hold != "" {
+			return conflict("party_held", *hold)
+		}
+	}
 	if _, err := tx.Exec(q.ctx, `
 		INSERT INTO orders (id, company_id, branch_id, business_type_id, kind, order_date, until_date, `+partyColumn(k)+`, party,
 		       place_of_supply, supply_type, reverse_charge, reference, notes, subtotal, cgst, sgst, igst, round_off, total,

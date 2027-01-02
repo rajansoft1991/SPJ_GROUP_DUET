@@ -182,11 +182,11 @@ func TestContraVoucher(t *testing.T) {
 		t.Fatalf("journal: %d %v", st, out)
 	}
 	jv := out["id"].(string)
-	_, out = call("POST", "/finance/journals/"+ct+"/approve", nil)
+	_, out = call("POST", "/finance/journals/"+ct+"/approve", map[string]any{"version": 1})
 	if out["number"] != "KON1CT"+fy+"000001" {
 		t.Fatalf("contra number: %v", out)
 	}
-	_, out = call("POST", "/finance/journals/"+jv+"/approve", nil)
+	_, out = call("POST", "/finance/journals/"+jv+"/approve", map[string]any{"version": 1})
 	if out["number"] != "KON1JV"+fy+"000001" {
 		t.Fatalf("journal number: %v", out)
 	}
@@ -286,7 +286,7 @@ func TestRefundVoucher(t *testing.T) {
 		if st != 201 {
 			t.Fatalf("refund: %d %v", st, out)
 		}
-		_, out = w.call("POST", "/finance/journals/"+out["id"].(string)+"/approve", nil)
+		_, out = w.call("POST", "/finance/journals/"+out["id"].(string)+"/approve", map[string]any{"version": 1})
 		n, _ := out["number"].(string)
 		numbers = append(numbers, n)
 	}
@@ -323,7 +323,7 @@ func TestPaymentBounceDate(t *testing.T) {
 		t.Fatalf("receipt: %d %v", st, out)
 	}
 	id := out["id"].(string)
-	if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+	if st, out := w.call("POST", "/finance/payments/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve: %d %v", st, out)
 	}
 	field := func(out map[string]any) string {
@@ -456,7 +456,7 @@ func TestBounceOnlyCheque(t *testing.T) {
 			t.Fatalf("%s by %s: %d %v", kind, mode, st, out)
 		}
 		id := out["id"].(string)
-		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 			t.Fatalf("approve %s by %s: %d %v", kind, mode, st, out)
 		}
 		return id
@@ -558,7 +558,7 @@ func TestBankReconciliationBeforeBounce(t *testing.T) {
 			t.Fatalf("receipt: %d %v", st, out)
 		}
 		id := out["id"].(string)
-		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 			t.Fatalf("approve: %d %v", st, out)
 		}
 		return id
@@ -655,7 +655,7 @@ func TestRefundAdvance(t *testing.T) {
 		t.Fatalf("advance: %d %v", st, out)
 	}
 	adv := out["id"].(string)
-	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", nil); st != 200 {
+	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve advance: %d %v", st, out)
 	}
 	rf := func(amount string, customerDebit bool, refundOf any, extra ...map[string]any) map[string]any {
@@ -690,7 +690,7 @@ func TestRefundAdvance(t *testing.T) {
 		t.Fatalf("supplier advance: %d %v", st, out)
 	}
 	supAdv := out["id"].(string)
-	w.call("POST", "/finance/payments/"+supAdv+"/approve", nil)
+	w.call("POST", "/finance/payments/"+supAdv+"/approve", map[string]any{"version": 1})
 	if st, out := w.call("POST", "/finance/journals", rf("300", true, supAdv)); st != 422 || !strings.Contains(field(out, "refundOf"), "receipt of the same customer") {
 		t.Fatalf("customer refund from a supplier payment: %d %v", st, out)
 	}
@@ -700,7 +700,7 @@ func TestRefundAdvance(t *testing.T) {
 		t.Fatalf("refund: %d %v", st, out)
 	}
 	refundID := out["id"].(string)
-	if st, out := w.call("POST", "/finance/journals/"+refundID+"/approve", nil); st != 200 {
+	if st, out := w.call("POST", "/finance/journals/"+refundID+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve refund: %d %v", st, out)
 	}
 	detail := func() map[string]any { _, out := w.call("GET", "/finance/payments/"+adv, nil); return out }
@@ -752,7 +752,7 @@ func TestRefundAdvance(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET credit = 800, debit = 0 WHERE entry_id = $1 AND party_type IS NULL`, draft); err != nil {
 		t.Fatal(err)
 	}
-	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), "not set against bills or refunded") {
+	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", map[string]any{"version": 1}); st != 409 || !strings.Contains(fmt.Sprint(out), "not set against bills or refunded") {
 		t.Fatalf("approving a draft that would refund too much: %d %v", st, out)
 	}
 	// An old draft with the customer credited is refused at approval.
@@ -762,7 +762,7 @@ func TestRefundAdvance(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE journal_lines SET debit = credit, credit = 0 WHERE entry_id = $1 AND party_type IS NULL`, draft); err != nil {
 		t.Fatal(err)
 	}
-	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), "debits their account") {
+	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", map[string]any{"version": 1}); st != 409 || !strings.Contains(fmt.Sprint(out), "debits their account") {
 		t.Fatalf("approving an old wrong-way draft: %d %v", st, out)
 	}
 	// What is left can be allocated, but not more.

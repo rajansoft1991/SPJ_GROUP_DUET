@@ -12,12 +12,13 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-627 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+633 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 76 | 0 | 68 |
+| c/business-modules | 4 | 0 | 4 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
@@ -26,14 +27,14 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
-| c/payroll | 15 | 0 | 15 |
+| c/payroll | 16 | 0 | 16 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 17 | 0 | 14 |
-| c/sales | 76 | 0 | 63 |
+| c/sales | 77 | 0 | 64 |
 | g | 80 | 0 | 12 |
 | health | 3 | 3 | 1 |
 | me | 10 | 9 | 10 |
@@ -124,6 +125,10 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/users/{userID}/overrides` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
 | POST | `/c/{companyID}/admin/users/{userID}/send-link` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
 | PUT | `/c/{companyID}/admin/users/{userID}/status` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
+| GET | `/c/{companyID}/business-modules` | mfa-ready | company | yes | not yet | components/reports/shared.tsx |
+| PUT | `/c/{companyID}/business-modules/{code}/branches/{branchID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| POST | `/c/{companyID}/business-modules/{code}/install` | mfa-ready | company | yes | not yet | components/admin/plugins.tsx |
+| POST | `/c/{companyID}/business-modules/{code}/remove` | mfa-ready | company | yes | not yet | components/admin/plugins.tsx |
 | GET | `/c/{companyID}/dashboard` | mfa-ready | company | in handler or none | not yet | components/reports/shared.tsx, components/views/business.tsx |
 | GET | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
 | POST | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
@@ -385,6 +390,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/payroll/payslips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/payslips.tsx |
 | GET | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/payroll/payslip-print.tsx |
 | POST | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}/print` | mfa-ready | company | yes | not yet | components/payroll/payslip-print.tsx |
+| GET | `/c/{companyID}/payroll/recoveries/{employeeID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
 | POST | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
 | DELETE | `/c/{companyID}/payroll/runs/{runID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/payroll/run-detail.tsx |
@@ -514,6 +520,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/sales/customers/import` | mfa-ready | company | yes | not yet | components/sales/customers.tsx |
 | GET | `/c/{companyID}/sales/customers/import/template` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/sales/customers/{customerID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/sales/customers.tsx |
+| POST | `/c/{companyID}/sales/customers/{customerID}/credit-override` | mfa-ready | company | yes | not yet | components/sales/customers.tsx |
 | GET | `/c/{companyID}/sales/customers/{customerID}/history` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/sales/delivery-challans` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/stockpick/godown.tsx |
 | POST | `/c/{companyID}/sales/delivery-challans` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/stockpick/godown.tsx |

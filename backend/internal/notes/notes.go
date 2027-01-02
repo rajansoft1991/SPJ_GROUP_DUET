@@ -127,10 +127,7 @@ type docLine struct {
 
 func lockDoc(q *req, tx pgx.Tx, k *kind, id uuid.UUID, exclude uuid.UUID) (*docState, error) {
 	d := &docState{id: id, lines: map[int]docLine{}}
-	rc := "false"
-	if k.purchase {
-		rc = "d.reverse_charge"
-	}
+	rc := "d.reverse_charge"
 	var supply string
 	err := tx.QueryRow(q.ctx, `
 		SELECT d.`+k.docNo+`, d.status, d.`+k.docDate+`, d.branch_id, b.name, d.business_type_id, d.`+k.partyCol+`, d.`+k.partyJSON+`,

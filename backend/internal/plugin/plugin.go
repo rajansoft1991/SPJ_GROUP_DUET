@@ -51,6 +51,7 @@ type Row struct {
 	Status    string `json:"status"`
 	Removable bool   `json:"removable"`
 	InBuild   bool   `json:"inBuild"`
+	Compiled  bool   `json:"compiled"`
 }
 
 var (
@@ -73,6 +74,23 @@ func ResetForTest() {
 	mu.Lock()
 	defer mu.Unlock()
 	specs = map[string]Spec{}
+}
+
+// SnapshotForTest returns a function that puts back the registered business modules as they are
+// now, so a test that resets the registry does not leave the compiled modules unregistered for
+// the tests after it. Tests only.
+func SnapshotForTest() (restore func()) {
+	mu.RLock()
+	saved := make(map[string]Spec, len(specs))
+	for k, v := range specs {
+		saved[k] = v
+	}
+	mu.RUnlock()
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		specs = saved
+	}
 }
 
 func lookup(code string) (Spec, bool) {
@@ -114,6 +132,7 @@ func List(ctx context.Context, pool *pgxpool.Pool) ([]Row, error) {
 		}
 		r.Removable = r.Kind == "business" && r.Status == "installed"
 		_, r.InBuild = lookup(r.Code)
+		_, r.Compiled = Get(r.Code)
 		if r.Kind == "common" {
 			r.InBuild = true
 		}
@@ -127,7 +146,8 @@ func List(ctx context.Context, pool *pgxpool.Pool) ([]Row, error) {
 		if seen[s.Code] {
 			continue
 		}
-		out = append(out, Row{Code: s.Code, Name: s.Name, Kind: "business", Version: s.Version, Status: "available", InBuild: true})
+		_, compiled := Get(s.Code)
+		out = append(out, Row{Code: s.Code, Name: s.Name, Kind: "business", Version: s.Version, Status: "available", InBuild: true, Compiled: compiled})
 	}
 	return out, nil
 }
@@ -198,12 +218,33 @@ func Install(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID)
 			return err
 		}
 		already := err == nil && status == "installed"
+		// A business module with its own schema (plugin_modules.go) is installed once the release
+		// step has applied that schema: until then Install only asks for it. A compatible reinstall,
+		// whose schema is already there at this build's level, is installed at once.
+		next := "installed"
+		if m, ok := Get(spec.Code); ok && m.Migrations != nil && !already {
+			applied, err := SchemaVersion(ctx, tx, spec.Code)
+			if err != nil {
+				return err
+			}
+			pkg, err := PackageVersion(m)
+			if err != nil {
+				return err
+			}
+			if applied > pkg {
+				return fmt.Errorf("newer")
+			}
+			if applied < pkg || pkg == 0 {
+				next = "install_requested"
+			}
+		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO plugin_installs (code, kind, version, status, installed_at, removed_at, changed_by)
-			VALUES ($1, 'business', $2, 'installed', now(), NULL, $3)
+			INSERT INTO plugin_installs (code, kind, version, status, installed_at, removed_at, changed_by, requested_by, requested_at, removed_by)
+			VALUES ($1, 'business', $2, $4, CASE WHEN $4 = 'installed' THEN now() END, NULL, $3, $3, now(), NULL)
 			ON CONFLICT (code) DO UPDATE
-			   SET version = EXCLUDED.version, status = 'installed', installed_at = now(), removed_at = NULL, changed_by = EXCLUDED.changed_by`,
-			spec.Code, spec.Version, by); err != nil {
+			   SET version = EXCLUDED.version, status = $4, installed_at = CASE WHEN $4 = 'installed' THEN now() ELSE plugin_installs.installed_at END,
+			       removed_at = NULL, removed_by = NULL, changed_by = EXCLUDED.changed_by, requested_by = EXCLUDED.requested_by, requested_at = now()`,
+			spec.Code, spec.Version, by, next); err != nil {
 			return err
 		}
 		if already {
@@ -252,6 +293,11 @@ func Remove(ctx context.Context, pool *pgxpool.Pool, code string, by uuid.UUID) 
 		}
 		if kind != "business" {
 			return fmt.Errorf("common")
+		}
+		if _, ok := Get(code); ok {
+			// A module with its own schema is removed on its Business Modules page, which checks the
+			// backup taken first and the module's own guards.
+			return fmt.Errorf("backup")
 		}
 		if status != "installed" {
 			return fmt.Errorf("removed")

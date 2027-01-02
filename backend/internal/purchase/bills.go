@@ -18,6 +18,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -889,6 +890,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if err := purchaseBillingHold(q, tx, s.branch); err != nil {
 			return err
 		}
+		if err := checkBillWithholding(q.ctx, tx, q.company, id); err != nil {
+			return conflict("withholding", err.Error())
+		}
 		var startMonth int
 		var branchCode string
 		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id
@@ -924,6 +928,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		}
 		// And the books: stock or expenses, input GST, and what the supplier is owed.
 		if err := ledger.PurchaseBill(q.ctx, tx, id, q.p.UserID); err != nil {
+			if strings.Contains(err.Error(), "expense account mapped") {
+				return conflict("expense_mapping", "The expense account mapped to a service on this bill is missing, closed or not an expense.")
+			}
 			return err
 		}
 		q.audit(tx, "purchase.bill_approved", "purchase_bill", id.String(), map[string]any{
@@ -965,6 +972,11 @@ func (h *Handler) cancelBill(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved bills can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.PurchaseBill, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_owned", msg)
 		}
 		if paid, err := ledger.Settled(q.ctx, tx, id); err != nil {
 			return err

@@ -76,6 +76,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resCustomer, authz.Import)).Post("/customers/import", h.importCustomers)
 		r.With(authz.Require(resCustomer, authz.View)).Get("/customers/{customerID}/history", h.customerHistory)
 		r.With(authz.Require(resCustomer, authz.Edit)).Put("/customers/{customerID}", h.updateCustomer)
+		r.With(authz.Require(resInvoice, authz.Approve)).Post("/customers/{customerID}/credit-override", h.creditOverride)
 	})
 }
 

@@ -244,6 +244,7 @@ export function RunDetailView({ runId }: { runId: string }) {
                           <TH className="text-right">PT</TH>
                           <TH className="text-right">TDS</TH>
                           <TH className="text-right">Other deductions</TH>
+                          <TH className="text-right">Shortage recovery</TH>
                           <TH className="text-right">Net pay</TH>
                           <TH className="w-px">
                             <span className="sr-only">Payslip</span>
@@ -391,6 +392,7 @@ function SlipRow({
       <TD className="text-right tabular-nums">{formatAmount(p.pt)}</TD>
       <TD className="text-right tabular-nums">{formatAmount(p.tds)}</TD>
       <TD className="text-right tabular-nums">{editable ? amountInput("otherDeductions", "Other deductions") : formatAmount(p.otherDeductions)}</TD>
+      <TD className="text-right tabular-nums">{formatAmount(p.recoveryDeduction)}</TD>
       <TD className="text-right font-semibold tabular-nums">{formatAmount(p.net)}</TD>
       <TD>
         {slipHref && (

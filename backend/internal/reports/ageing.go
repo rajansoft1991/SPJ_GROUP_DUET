@@ -248,23 +248,27 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 		}
 		return p
 	}
+	withheld := "0"
+	if k.header == "purchase_bills" {
+		withheld = "d.tds_amount"
+	}
 	billSQL := fmt.Sprintf(`
 		SELECT d.id, d.%[2]s, COALESCE(p.code, ''), COALESCE(p.name, d.%[3]s->>'name', ''), COALESCE(d.%[4]s, ''),
 		       to_char(d.%[5]s, 'YYYY-MM-DD'), to_char(COALESCE(d.due_date, d.%[5]s), 'YYYY-MM-DD'),
 		       ($1::date - COALESCE(d.due_date, d.%[5]s))::int,
-		       d.total::text, (d.amount_paid + d.amount_credited)::text, (d.total - d.amount_paid - d.amount_credited)::text
+		       d.total::text, (d.amount_paid + d.amount_credited + %[10]s)::text, (d.total - d.amount_paid - d.amount_credited - %[10]s)::text
 		  FROM %[1]s d LEFT JOIN %[6]s p ON p.id = d.%[2]s
 		 WHERE d.company_id = $2 AND d.status = 'posted' AND d.deleted_at IS NULL
-		   AND d.total - d.amount_paid - d.amount_credited > 0
+		   AND d.total - d.amount_paid - d.amount_credited - %[10]s > 0
 		   AND ($3::uuid IS NULL OR d.branch_id = $3)
 		 ORDER BY COALESCE(d.due_date, d.%[5]s), d.%[5]s, d.id`,
-		k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable)
+		k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable, "", "", "", withheld)
 	if !a.asOf.Equal(tax.Today()) {
 		billSQL = fmt.Sprintf(`
 		SELECT d.id, d.%[2]s, COALESCE(p.code, ''), COALESCE(p.name, d.%[3]s->>'name', ''), COALESCE(d.%[4]s, ''),
 		       to_char(d.%[5]s, 'YYYY-MM-DD'), to_char(COALESCE(d.due_date, d.%[5]s), 'YYYY-MM-DD'),
 		       ($1::date - COALESCE(d.due_date, d.%[5]s))::int,
-		       d.total::text, (paid.amount + credited.amount)::text, (d.total - paid.amount - credited.amount)::text
+		       d.total::text, (paid.amount + credited.amount + %[10]s)::text, (d.total - paid.amount - credited.amount - %[10]s)::text
 		  FROM %[1]s d LEFT JOIN %[6]s p ON p.id = d.%[2]s
 		  CROSS JOIN LATERAL (
 		    SELECT COALESCE(sum(e.amount * e.direction), 0) AS amount
@@ -277,10 +281,10 @@ func loadDue(q *req, tx pgx.Tx, k dueKind, a dueQuery) (dueReport, error) {
 		       AND (n.status = 'posted' OR (n.status = 'cancelled' AND (n.cancelled_at AT TIME ZONE 'Asia/Kolkata')::date > $1))) credited
 		 WHERE d.company_id = $2 AND d.deleted_at IS NULL AND d.%[5]s <= $1
 		   AND (d.status = 'posted' OR (d.status = 'cancelled' AND (d.cancelled_at AT TIME ZONE 'Asia/Kolkata')::date > $1))
-		   AND d.total - paid.amount - credited.amount > 0
+		   AND d.total - paid.amount - credited.amount - %[10]s > 0
 		   AND ($3::uuid IS NULL OR d.branch_id = $3)
 		 ORDER BY COALESCE(d.due_date, d.%[5]s), d.%[5]s, d.id`,
-			k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable, k.docType, k.noteDoc, k.noteKind)
+			k.header, k.partyCol, k.partyJSON, k.number, k.dateCol, k.partyTable, k.docType, k.noteDoc, k.noteKind, withheld)
 	}
 	rows, err := tx.Query(q.ctx, billSQL, a.asOf, q.company, a.branch)
 	if err != nil {

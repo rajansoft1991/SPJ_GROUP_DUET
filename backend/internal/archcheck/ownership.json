@@ -142,6 +142,8 @@
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
+  "internal/modguard": "shared-libraries",
+  "internal/moduleadmin": "organisation",
   "internal/notes": "trade-documents",
   "internal/navigation": "identity",
   "internal/plugin": "organisation",
@@ -190,6 +192,7 @@
   "company_business_types": "organisation",
   "company_channel_settings": "organisation",
   "company_financial_years": "accounting",
+  "company_tax_settings": "purchase",
   "company_groups": "organisation",
   "company_modules": "organisation",
   "company_number_series": "accounting",
@@ -223,16 +226,20 @@
   "items": "inventory",
   "journal_entries": "ledger-engine",
   "journal_lines": "ledger-engine",
+  "journal_sources": "ledger-engine",
   "leave_requests": "hr",
   "leave_types": "hr",
   "locations": "organisation",
   "mfa_challenges": "identity",
   "mfa_recovery_codes": "identity",
   "migration_checksums": "platform",
+  "migration_history_archive": "platform",
   "modules": "organisation",
   "note_lines": "trade-documents",
   "notes": "trade-documents",
   "number_series": "organisation",
+  "plugin_backup_checks": "organisation",
+  "plugin_branches": "organisation",
   "plugin_installs": "organisation",
   "order_lines": "trade-documents",
   "orders": "trade-documents",
@@ -306,6 +313,12 @@
   "party_addresses": "masters",
   "party_contacts": "masters",
   "party_aliases": "masters",
+  "party_credit_overrides": "sales",
+  "voucher_amendments": "ledger-engine",
+  "operation_keys": "ledger-engine",
+  "employee_recovery_charges": "hr",
+  "employee_recovery_settlements": "hr",
+  "payroll_recovery_lines": "hr",
   "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",
@@ -983,8 +996,9 @@
   {
    "from": "accounting",
    "to": "hr",
-   "via": "party balances, allocations and GST credit from source documents",
+   "via": "an employee advance checks the employee; payroll balances",
    "tables": [
+    "employees",
     "payroll_runs"
    ]
   },
@@ -1011,11 +1025,12 @@
   {
    "from": "accounting",
    "to": "ledger-engine",
-   "via": "journal and account balances",
+   "via": "journal and account balances; Payment Made cancel reads the stored retry result",
    "tables": [
     "accounts",
     "journal_entries",
-    "journal_lines"
+    "journal_lines",
+    "operation_keys"
    ]
   },
   {
@@ -1155,6 +1170,7 @@
    "to": "accounting",
    "via": "posting sources: reads the documents it turns into journals",
    "tables": [
+    "bank_clearances",
     "company_financial_years",
     "fiscal_closings",
     "payment_allocations",
@@ -1438,9 +1454,11 @@
   {
    "from": "organisation",
    "to": "platform",
-   "via": "audit history",
+   "via": "audit history, and the migration record an earlier Duet registry is adopted from",
    "tables": [
-    "audit_log"
+    "audit_log",
+    "migration_checksums",
+    "migration_history_archive"
    ]
   },
   {
@@ -1599,9 +1617,11 @@
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
+    "branch_business_types",
     "branches",
     "business_types",
     "companies",
+    "company_business_types",
     "company_channel_settings",
     "voucher_number_rewrites"
    ]
@@ -1841,6 +1861,21 @@
    "package": "internal/plugin",
    "table": "resource_actions",
    "reason": "Installing a business module adds the actions of its screens; a module switch still grants none of them."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "audit_log",
+   "reason": "Adopting an earlier Duet registry records one module.legacy_adopted audit row in the same transaction."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_checksums",
+   "reason": "Adopting an earlier Duet registry removes only that archived version's checksum after the record is copied aside."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_history_archive",
+   "reason": "Adopting an earlier Duet registry archives its old migration record with the reason; nothing else is written there."
   },
   {
    "package": "internal/admin",

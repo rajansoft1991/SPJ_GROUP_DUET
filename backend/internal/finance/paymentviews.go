@@ -59,6 +59,7 @@ type paymentView struct {
 	TDSAmount      string           `json:"tdsAmount"`
 	NetPaid        string           `json:"netPaid"` // what went through the cash or bank account
 	PartyPAN       string           `json:"partyPan"`
+	TDSCertificate string           `json:"tdsCertificate"`
 	Allocations    []allocationView `json:"allocations"`
 	Allocated      string           `json:"allocated"`
 	Unallocated    string           `json:"unallocated"`
@@ -97,7 +98,7 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at, pu.full_name, p.posted_at,
 		       xu.full_name, p.cancelled_at, p.cancel_reason, COALESCE(to_char(p.cancel_effective_on, 'YYYY-MM-DD'), ''), p.bounced,
 		       COALESCE(p.tds_section, ''), p.tds_rate::text, p.tds_base::text, p.tds_amount::text, (p.amount - p.tds_amount)::text,
-		       CASE WHEN p.party_snapshot IS NULL THEN COALESCE(p.party_pan, s.pan, '') ELSE COALESCE(p.party_pan, '') END, p.party_snapshot
+		       CASE WHEN p.party_snapshot IS NULL THEN COALESCE(p.party_pan, s.pan, '') ELSE COALESCE(p.party_pan, '') END, COALESCE(p.tds_certificate, ''), p.party_snapshot
 		  FROM payments p
 		  LEFT JOIN suppliers s ON p.party_type = 'supplier' AND s.id = p.party_id
 		  JOIN branches b    ON b.id = p.branch_id
@@ -112,7 +113,7 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 			&v.InstrumentNo, &v.InstrumentDate, &v.Reference, &v.Narration,
 			&v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt,
 			&v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CancelDate, &v.Bounced,
-			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN, &v.PartySnapshot)
+			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN, &v.TDSCertificate, &v.PartySnapshot)
 	if err != nil {
 		return nil, err
 	}
@@ -652,9 +653,13 @@ func (h *Handler) openDocuments(w http.ResponseWriter, r *http.Request) {
 		for id := range mine {
 			ids = append(ids, id)
 		}
+		open := `total > amount_paid + amount_credited`
+		if kind == "payment" {
+			open = `total > amount_paid + amount_credited + tds_amount`
+		}
 		rows, err := tx.Query(q.ctx, docsQuery(p.docType)+`
 			   AND status = 'posted' AND branch_id = $2 AND `+map[string]string{"receipt": "customer_id", "payment": "supplier_id"}[kind]+` = $1
-			   AND (total > amount_paid + amount_credited OR id = ANY($3))
+			   AND (`+open+` OR id = ANY($3))
 			 ORDER BY due_date, 2 LIMIT 500`, party, branch, ids)
 		if err != nil {
 			return err

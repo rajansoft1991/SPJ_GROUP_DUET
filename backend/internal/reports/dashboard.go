@@ -172,8 +172,12 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	due := func(resource, table, partyCol, partyJSON string) (*dashDue, error) {
 		var d dashDue
 		ok, err := h.dashTx(q, resource, authz.View, func(tx pgx.Tx) error {
-			open := `FROM ` + table + ` WHERE status = 'posted' AND deleted_at IS NULL AND total > amount_paid + amount_credited`
-			bal := `(total - amount_paid - amount_credited)`
+			withheld := "0"
+			if table == "purchase_bills" {
+				withheld = "tds_amount"
+			}
+			open := `FROM ` + table + ` WHERE status = 'posted' AND deleted_at IS NULL AND total > amount_paid + amount_credited + ` + withheld
+			bal := `(total - amount_paid - amount_credited - ` + withheld + `)`
 			if err := tx.QueryRow(q.ctx, `
 				SELECT COALESCE(sum(`+bal+`), 0)::numeric(18,2)::text,
 				       COALESCE(sum(`+bal+`) FILTER (WHERE due_date < $1), 0)::numeric(18,2)::text,

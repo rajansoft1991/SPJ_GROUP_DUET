@@ -209,7 +209,7 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		       NULL::text, NULL::date
 		  FROM sales_invoices i WHERE i.id = $1 AND i.deleted_at IS NULL`
 		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit, l.rate::text,
-		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text
+		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text, l.gst_supply
 		  FROM sales_invoice_lines l LEFT JOIN items it ON it.id = l.item_id WHERE l.invoice_id = $1 ORDER BY l.line_no`
 	} else if docType == DocPOSSale {
 		// A counter sale keeps GST-inclusive prices; the unit rate before tax is rounded up so that
@@ -234,7 +234,7 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		 WHERE s.id = $1`
 		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit,
 		       (ceil(l.price * 10000 / (100 + l.gst_rate)) / 100)::numeric(18,2)::text,
-		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text
+		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text, l.gst_supply
 		  FROM pos_sale_lines l LEFT JOIN items it ON it.id = l.item_id WHERE l.sale_id = $1 ORDER BY l.line_no`
 	} else {
 		d.doc.Kind = TypeCreditNote
@@ -244,7 +244,7 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 		  FROM notes n JOIN sales_invoices i ON i.id = n.invoice_id
 		 WHERE n.id = $1 AND n.kind = 'credit_note' AND n.deleted_at IS NULL`
 		lines = `SELECT l.description, l.hsn_code, COALESCE(it.kind = 'service', false), l.quantity::text, l.unit, l.rate::text,
-		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text
+		       l.taxable::text, l.gst_rate::text, l.cgst::text, l.sgst::text, l.igst::text, l.total::text, l.gst_supply
 		  FROM note_lines l LEFT JOIN items it ON it.id = l.item_id WHERE l.note_id = $1 ORDER BY l.line_no`
 	}
 	if err := tx.QueryRow(ctx, src, id).Scan(&number, &d.date, &d.status, &party, &d.doc.PlaceOfSup, &d.doc.Intra,
@@ -304,7 +304,7 @@ func loadDoc(ctx context.Context, tx pgx.Tx, company uuid.UUID, docType string, 
 	d.doc.Lines, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Line, error) {
 		var l Line
 		err := row.Scan(&l.Description, &l.HSN, &l.Service, &l.Quantity, &l.Unit, &l.Rate, &l.Taxable, &l.GSTRate,
-			&l.CGST, &l.SGST, &l.IGST, &l.Total)
+			&l.CGST, &l.SGST, &l.IGST, &l.Total, &l.GSTSupply)
 		return l, err
 	})
 	return d, err

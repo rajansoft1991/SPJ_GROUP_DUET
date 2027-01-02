@@ -74,6 +74,18 @@ func TestGSTRSections(t *testing.T) {
 	if r1.Nil[1].NilRated != "5000.00" { // intra-state, registered
 		t.Fatalf("nil %+v", r1.Nil)
 	}
+	exempt := line("27AAKFS4521M1Z2", "27", false, 2_000_00, 2_000_00, 0)
+	exempt.supply = "exempt"
+	outside := line("27AAKFS4521M1Z2", "27", false, 3_000_00, 3_000_00, 0)
+	outside.supply = "non_gst"
+	split := buildGSTR1([]gstLine{exempt, outside, line("27AAKFS4521M1Z2", "27", false, 5_000_00, 5_000_00, 0)}, nil)
+	if split.Nil[1].Exempted != "2000.00" || split.Nil[1].NonGST != "3000.00" || split.Nil[1].NilRated != "5000.00" {
+		t.Fatalf("table 8 %+v", split.Nil[1])
+	}
+	b3 := buildGSTR3B([]gstLine{exempt, outside}, nil)
+	if b3.Outward[2].Taxable != "2000.00" || b3.Outward[4].Taxable != "3000.00" {
+		t.Fatalf("3b %+v", b3.Outward)
+	}
 	if len(r1.HSN["b2b"]) != 2 || len(r1.HSN["b2c"]) != 2 { // B2B rows at 18% and 0%; B2C at 18% and the export at 0%
 		t.Fatalf("hsn %+v", r1.HSN)
 	}

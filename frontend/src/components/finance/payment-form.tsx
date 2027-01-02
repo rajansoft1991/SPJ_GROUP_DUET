@@ -245,12 +245,13 @@ function PaymentForm({
   const save = useMutation({
     mutationFn: async (approve: boolean) => {
       assertRequestIdentity(!payment, identity.key);
-      const { id } = payment
-        ? await call<{ id: string }>(`payments/${payment.id}`, "PUT", body)
-        : await call<{ id: string }>("payments", "POST", body, { "Idempotency-Key": identity.key });
+      const saved = payment
+        ? await call<{ id: string; version: number }>(`payments/${payment.id}`, "PUT", body)
+        : await call<{ id: string; version: number }>("payments", "POST", body, { "Idempotency-Key": identity.key });
+      const id = saved.id;
       if (!approve) return { id, number: null, approveError: null };
       try {
-        const { number } = await call<{ number: string }>(`payments/${id}/approve`, "POST");
+        const { number } = await call<{ number: string }>(`payments/${id}/approve`, "POST", { version: saved.version });
         return { id, number, approveError: null };
       } catch (e) {
         return { id, number: null, approveError: e };

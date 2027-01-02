@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
 	"spjerp/internal/tax"
 	"spjerp/internal/taxref"
 )
@@ -62,6 +63,7 @@ type paymentInput struct {
 	TDSRate        tax.Dec           `json:"tdsRate"`
 	TDSBase        tax.Dec           `json:"tdsBase"`
 	TDSAmount      tax.Dec           `json:"tdsAmount"`
+	TDSCertificate string            `json:"tdsCertificate"`
 }
 
 type allocation struct {
@@ -176,6 +178,9 @@ func parsePayment(in *paymentInput) (*parsedPayment, map[string]string) {
 	if httpx.CharCount(p.narration) > 300 {
 		f["narration"] = "Use at most 300 characters."
 	}
+	if httpx.CharCount(strings.TrimSpace(in.TDSCertificate)) > 40 {
+		f["tdsCertificate"] = "Use at most 40 characters."
+	}
 	if len(in.Allocations) > maxAllocations {
 		f["allocations"] = fmt.Sprintf("Settle at most %d %s at a time.", maxAllocations, p.documentPlural)
 	}
@@ -233,7 +238,7 @@ func docsQuery(docType string) string {
 		          FROM sales_invoices WHERE deleted_at IS NULL`
 	}
 	return `SELECT id, COALESCE(bill_no, ''), to_char(bill_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), supplier_invoice_no,
-	               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited) * 100)::bigint, supplier_id, branch_id, status
+	               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited + tds_amount) * 100)::bigint, supplier_id, branch_id, status
 	          FROM purchase_bills WHERE deleted_at IS NULL`
 }
 
@@ -429,8 +434,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := http.StatusCreated
+	version := 1
 	find := func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT id, version FROM payments WHERE idempotency_key = $1`, *key).Scan(&id, &version); err != nil {
 			return err
 		}
 		var branch uuid.UUID
@@ -480,12 +486,12 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
 			                      mode, instrument_no, instrument_date, reference, narration, idempotency_key, created_by,
-			                      tds_section, tds_rate, tds_base, tds_amount, party_pan)
+			                      tds_section, tds_rate, tds_base, tds_amount, party_pan, tds_certificate)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, NULLIF($12, ''), $13, NULLIF($14, ''), $15, $16, $17,
-			        NULLIF($18, ''), $19::numeric, $20::numeric, $21::numeric, NULLIF($22, ''))`,
+			        NULLIF($18, ''), $19::numeric, $20::numeric, $21::numeric, NULLIF($22, ''), NULLIF($23, ''))`,
 			id, q.company, p.branch.ID, p.kind, p.partyType, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
 			p.mode, p.instNo, p.instDate, p.ref, p.narration, key, q.p.UserID,
-			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN, strings.TrimSpace(p.in.TDSCertificate)); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {
@@ -508,7 +514,7 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, status, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id, "version": version})
 }
 
 // paymentState is what a change needs to know about a payment, read under a row lock.
@@ -608,10 +614,11 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,
 			       version = version + 1, updated_by = $13, updated_at = now(),
 			       tds_section = NULLIF($14, ''), tds_rate = $15::numeric, tds_base = $16::numeric, tds_amount = $17::numeric, party_pan = NULLIF($18, ''),
+			       tds_certificate = NULLIF($19, ''),
 			       party_snapshot = document_account_party(company_id, party_type, $3, $6)
 			 WHERE id = $1`, id, p.branch.ID, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
 			p.mode, p.instNo, p.instDate, p.ref, p.narration, q.p.UserID,
-			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN, strings.TrimSpace(p.in.TDSCertificate)); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {
@@ -661,6 +668,18 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		Version int `json:"version"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if in.Version < 1 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"version": "Send the version you reviewed.",
+		})
+		return
+	}
 	q := begin(r)
 	var number string
 	err := h.tx(q, resPayment, authz.Approve, func(tx pgx.Tx) error {
@@ -673,6 +692,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
+		}
+		if in.Version != s.version {
+			return conflict("stale", "Someone else saved this after you opened it. Reload it and review the new amount before approving.")
 		}
 		if err := holdAccounting(q, tx, s.branch); err != nil {
 			return err
@@ -711,6 +733,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 			}
 			if _, err := book.TDS(section, s.date); err != nil {
 				return conflict("tax_reference", err.Error())
+			}
+			if err := refuseBillWithholdingAgain(q, tx, id); err != nil {
+				return err
 			}
 		}
 		var accName string
@@ -853,6 +878,11 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved receipts and payments can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.Payment, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_owned", msg)
 		}
 		if effective.Before(s.date) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",
@@ -1036,6 +1066,17 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if bad := checkAllocations(p, docs, already); len(bad) > 0 {
 			return invalid(bad)
+		}
+		if s.kind == "payment" {
+			var section string
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(tds_section, '') FROM payments WHERE id = $1`, id).Scan(&section); err != nil {
+				return err
+			}
+			if section != "" {
+				if err := refuseBillWithholdingAgain(q, tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		if err := settle(q, tx, s.docType, old, -1); err != nil {
 			return err

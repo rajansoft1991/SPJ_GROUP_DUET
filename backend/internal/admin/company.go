@@ -18,6 +18,7 @@ import (
 	"spjerp/internal/db"
 	"spjerp/internal/einvoice"
 	"spjerp/internal/httpx"
+	"spjerp/internal/modguard"
 	"spjerp/internal/opscope"
 	"spjerp/internal/plugin"
 	"spjerp/internal/stock"
@@ -1013,6 +1014,7 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	changes := map[string]any{}
+	var refused string
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
 		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
 			return err
@@ -1021,6 +1023,26 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			if err := plugin.RequireInstalled(q.ctx, tx, code); err != nil {
 				return err
 			}
+		}
+		for code := range in.Modules {
+			if _, compiled := plugin.Get(code); !compiled {
+				continue
+			}
+			if err := plugin.ChangeLock(q.ctx, tx, code, q.company); err != nil {
+				return err
+			}
+		}
+		const effective = `SELECT COALESCE(cm.enabled, EXISTS (SELECT 1 FROM company_business_types cbt
+			  JOIN business_type_enabled_modules tem ON tem.business_type_id = cbt.business_type_id
+			 WHERE cbt.company_id = $1 AND tem.module_id = $2))
+			  FROM (SELECT 1) one LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = $2`
+		was := map[string]bool{}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			was[code] = on
 		}
 		for code, v := range in.Modules {
 			if v == nil {
@@ -1038,11 +1060,31 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			}
 			changes[code] = map[bool]string{true: "on", false: "off"}[*v]
 		}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			if was[code] && !on {
+				msg, err := modguard.Check(q.ctx, tx, q.company, code)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					refused = msg
+					return errModuleBusy
+				}
+			}
+		}
 		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
 		return nil
 	})
 	if errors.Is(err, plugin.ErrNotInstalled) {
 		invalid(w, map[string]string{"modules": "That module is not installed in this project."})
+		return
+	}
+	if errors.Is(err, errModuleBusy) {
+		httpx.Fail(w, http.StatusConflict, "module_busy", refused)
 		return
 	}
 	if err != nil {
@@ -1052,3 +1094,6 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	h.engine.BumpEpoch()
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errModuleBusy stops a module switch that a business module refused.
+var errModuleBusy = errors.New("module busy")

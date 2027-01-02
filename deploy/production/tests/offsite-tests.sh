@@ -112,7 +112,8 @@ done
 rm -f "$B/spj-predeploy-2026-12-01_100000-aaaaaaaaaaa1.dump"
 rc=$(run)
 check "a locally rotated file keeps its remote confirmation while the remote copy is still present" \
-	bash -c "[ $rc = 0 ] && grep -q aaaaaaaaaaa1 $T/var/state/offsite-sent && grep -q aaaaaaaaaaa2 $T/var/state/offsite-sent"
+	bash -c "[ $rc = 0 ] && [ -e $T/remote/spj-predeploy-2026-12-01_100000-aaaaaaaaaaa1.dump.age ] && grep -q aaaaaaaaaaa1 $T/var/state/offsite-sent && grep -q aaaaaaaaaaa2 $T/var/state/offsite-sent"
+conf
 
 # Correction Rounds 8 and 9: only a file whose own bytes match its own checksum record is sent.
 mk spj-predeploy-2026-12-10_100000-ddddddddddd1.dump "2026-12-10 10:00"

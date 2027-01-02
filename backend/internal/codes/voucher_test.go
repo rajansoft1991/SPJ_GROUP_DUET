@@ -70,6 +70,12 @@ func TestIssueNumberFromTheStart(t *testing.T) {
 	if err != nil || got != "CO/JV/2627/0001" {
 		t.Fatalf("company common: %q %v", got, err)
 	}
+	for _, typ := range []string{"WR", "GP", "LC", "PK", "WA"} {
+		got, err = IssueNumber("DIBR", typ, "2627", 1, day, "DIBR/"+typ+"/2627/1")
+		if err != nil || got != "DIBR"+typ+"2627000001" {
+			t.Fatalf("CNF %s: %q %v", typ, got, err)
+		}
+	}
 	if _, err := IssueNumber("HOMB", "SI", "2627", 1000000, day, "HOMB/2627/1000000"); err == nil {
 		t.Fatal("overflow was issued")
 	}
@@ -91,6 +97,11 @@ func TestRewriteLegacy(t *testing.T) {
 		"HOMB/R2627/00001":   "HOMBPR2627000001",
 		"HOMB/S2627/0001":    "HOMBSE2627000001",
 		"HOMB/YE/2627":       "HOMBYE2627000001",
+		"DIBR/WR/2627/1":     "DIBRWR2627000001",
+		"DIBR/GP/2627/1":     "DIBRGP2627000001",
+		"DIBR/LC/2627/1":     "DIBRLC2627000001",
+		"DIBR/PK/2627/1":     "DIBRPK2627000001",
+		"DIBR/WA/2627/1":     "DIBRWA2627000001",
 		"HOMB/2627/10000":    "HOMBSI2627010000",
 	}
 	for old, want := range cases {

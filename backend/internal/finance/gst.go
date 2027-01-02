@@ -87,7 +87,21 @@ type gstLine struct {
 	hsn, unit  string
 	qty        int64 // thousandths
 	rate       int64 // hundredths of a percent
+	supply     string
 	amt
+}
+
+// supplyClass keeps nil-rated, exempt and non-GST apart. A rate of 0 with no saved class stays
+// nil-rated, which is how earlier returns were filed. It is not treated as non-GST.
+func supplyClass(l gstLine) string {
+	switch l.supply {
+	case "nil", "exempt", "non_gst":
+		return l.supply
+	}
+	if l.rate == 0 {
+		return "nil"
+	}
+	return "taxable"
 }
 
 // s is the line's amounts with the sign they add to the totals: a note's are negative.
@@ -505,9 +519,9 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 	sql := `
 		SELECT i.id, COALESCE(i.invoice_no, ''), i.invoice_date, COALESCE(i.customer->>'gstin', ''), COALESCE(i.customer->>'name', ''),
 		       COALESCE(i.customer->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, false,
-		       false, '', i.invoice_date, 0::bigint,
+		       i.reverse_charge, '', i.invoice_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.invoice_date BETWEEN $1 AND $2 AND i.invoice_date >= DATE '2017-07-01' AND i.branch_id = ANY($3)
 		UNION ALL
@@ -515,7 +529,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       p.place_of_supply, p.igst <> 0 OR p.place_of_supply <> $4, (p.total * 100)::bigint, false,
 		       false, '', p.sale_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM pos_sales p JOIN pos_sale_lines l ON l.sale_id = p.id
 		 WHERE p.status = 'posted' AND p.sale_date BETWEEN $1 AND $2 AND p.sale_date >= DATE '2017-07-01' AND p.branch_id = ANY($3)
 		UNION ALL
@@ -523,15 +537,15 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       r.place_of_supply, r.igst <> 0 OR r.place_of_supply <> $4, (r.total * 100)::bigint, false,
 		       true, p.sale_no, p.sale_date, (p.total * 100)::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM pos_returns r JOIN pos_return_lines l ON l.return_id = r.id JOIN pos_sales p ON p.id = r.sale_id
 		 WHERE r.status = 'posted' AND r.return_date BETWEEN $1 AND $2 AND p.sale_date >= DATE '2017-07-01' AND r.branch_id = ANY($3)
 		UNION ALL
 		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
-		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, false,
+		       COALESCE(n.party->>'stateCode', ''), 		       n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, n.reverse_charge,
 		       true, COALESCE(i.invoice_no, ''), i.invoice_date, (i.total * 100)::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN sales_invoices i ON i.id = n.invoice_id
 		 WHERE n.kind = 'credit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND i.invoice_date >= DATE '2017-07-01' AND n.branch_id = ANY($3)
@@ -541,7 +555,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
 		       false, '', d.doc_date, 0::bigint,
 		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
-		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint, it.gst_supply
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
 		  JOIN branches tb ON tb.id = d.to_branch_id
 		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
@@ -553,7 +567,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       COALESCE(i.supplier->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, i.reverse_charge,
 		       false, '', i.bill_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM purchase_bills i JOIN purchase_bill_lines l ON l.bill_id = i.id
 		 WHERE i.status = 'posted' AND i.deleted_at IS NULL AND i.bill_date BETWEEN $1 AND $2 AND i.supplier_invoice_date >= DATE '2017-07-01' AND i.branch_id = ANY($3)
 		UNION ALL
@@ -561,7 +575,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, n.reverse_charge,
 		       true, COALESCE(i.bill_no, ''), i.bill_date, (i.total * 100)::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
-		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint
+		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM notes n JOIN note_lines l ON l.note_id = n.id JOIN purchase_bills i ON i.id = n.bill_id
 		 WHERE n.kind = 'debit_note' AND n.status = 'posted' AND n.deleted_at IS NULL AND n.note_date BETWEEN $1 AND $2
 		   AND i.supplier_invoice_date >= DATE '2017-07-01' AND n.branch_id = ANY($3)
@@ -571,7 +585,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		       ((d.igst + (SELECT sum(x.value) FROM stock_doc_lines x WHERE x.doc_id = d.id)) * 100)::bigint, false,
 		       false, '', d.received_date, 0::bigint,
 		       COALESCE(l.hsn_code, ''), it.unit, (abs(l.qty) * 1000)::bigint, (COALESCE(l.gst_rate, 0) * 100)::bigint,
-		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint
+		       (l.value * 100)::bigint, (l.igst * 100)::bigint, 0::bigint, 0::bigint, it.gst_supply
 		  FROM stock_docs d JOIN stock_doc_lines l ON l.doc_id = d.id JOIN items it ON it.id = l.item_id
 		  JOIN branches fb ON fb.id = d.branch_id
 		 WHERE d.kind = 'transfer' AND d.supply_type = 'inter' AND d.status = 'posted' AND d.deleted_at IS NULL
@@ -590,7 +604,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		var l gstLine
 		err := row.Scan(&l.docID, &l.number, &l.date, &l.partyGSTIN, &l.partyName, &l.partyState, &l.pos, &l.inter, &l.value, &l.reverse,
 			&l.note, &l.origNo, &l.origDate, &l.origValue,
-			&l.hsn, &l.unit, &l.qty, &l.rate, &l.taxable, &l.igst, &l.cgst, &l.sgst)
+			&l.hsn, &l.unit, &l.qty, &l.rate, &l.taxable, &l.igst, &l.cgst, &l.sgst, &l.supply)
 		return l, err
 	})
 }
@@ -658,7 +672,7 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 		rate  int64
 	}
 	cs := map[csKey]*amt{}
-	nilAmt := map[string]int64{}
+	nilAmt, exemptAmt, nonGSTAmt := map[string]int64{}, map[string]int64{}, map[string]int64{}
 	type hKey struct {
 		b2b       bool
 		hsn, unit string
@@ -717,9 +731,16 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 		case l.pos == "96":
 			exports = append(exports, l)
 			tally("exports", l)
-		case l.rate == 0:
+		case supplyClass(l) != "taxable":
 			d := map[[2]bool]string{{true, true}: "inter_reg", {true, false}: "inter_unreg", {false, true}: "intra_reg", {false, false}: "intra_unreg"}[[2]bool{l.inter, registered}]
-			nilAmt[d] += l.s().taxable
+			switch supplyClass(l) {
+			case "exempt":
+				exemptAmt[d] += l.s().taxable
+			case "non_gst":
+				nonGSTAmt[d] += l.s().taxable
+			default:
+				nilAmt[d] += l.s().taxable
+			}
 			tally("nil", l)
 		case registered:
 			b2b = append(b2b, l)
@@ -776,7 +797,7 @@ func buildGSTR1(sales []gstLine, docs []docRow) gstr1 {
 		{"inter_reg", "Inter-state supplies to registered persons"}, {"intra_reg", "Intra-state supplies to registered persons"},
 		{"inter_unreg", "Inter-state supplies to unregistered persons"}, {"intra_unreg", "Intra-state supplies to unregistered persons"},
 	} {
-		out.Nil = append(out.Nil, nilRow{Description: d.label, NilRated: tax.Money(nilAmt[d.key]), Exempted: "0.00", NonGST: "0.00"})
+		out.Nil = append(out.Nil, nilRow{Description: d.label, NilRated: tax.Money(nilAmt[d.key]), Exempted: tax.Money(exemptAmt[d.key]), NonGST: tax.Money(nonGSTAmt[d.key])})
 	}
 	hk := make([]hKey, 0, len(hsn))
 	for k := range hsn {
@@ -847,7 +868,7 @@ func buildGSTR3B(sales, purchases []gstLine) gstr3b {
 
 // buildGSTR3BFrom works out GSTR-3B with credit brought forward from earlier months, [igst, cgst, sgst].
 func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
-	var a, b, c, d amt
+	var a, b, c, d, e amt
 	type p struct{ taxable, igst int64 }
 	inter := map[string]*p{}
 	for _, l := range sales {
@@ -855,8 +876,12 @@ func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
 		switch {
 		case l.pos == "96":
 			b.add(l.amt)
-		case l.rate == 0:
+		case supplyClass(l) == "non_gst":
+			e.taxable += l.taxable
+		case supplyClass(l) != "taxable":
 			c.taxable += l.taxable
+		case l.reverse:
+			a.taxable += l.taxable
 		default:
 			a.add(l.amt)
 			if l.partyGSTIN == "" && l.inter {
@@ -895,7 +920,7 @@ func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
 			{"3.1(b)", "Outward taxable supplies (zero rated)", amt{taxable: b.taxable, igst: b.igst}.out()},
 			{"3.1(c)", "Other outward supplies (nil rated, exempted)", amt{taxable: c.taxable}.out()},
 			{"3.1(d)", "Inward supplies (liable to reverse charge)", d.out()},
-			{"3.1(e)", "Non-GST outward supplies", amt{}.out()},
+			{"3.1(e)", "Non-GST outward supplies", amt{taxable: e.taxable}.out()},
 		},
 		ITC: []gstr3bRow{
 			{"4(A)(1)", "Import of goods", imports.out()},

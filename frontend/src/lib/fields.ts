@@ -130,6 +130,8 @@ export const CUSTOMER_FIELDS: FieldDef[] = [
   { key: "email", label: "Email", surfaces: FORM_CAT, group: "contact" },
   { key: "phone", label: "Phone", surfaces: FORM_CAT, group: "contact" },
   { key: "creditDays", label: "Credit days", surfaces: FORM_CAT, group: "contact" },
+  { key: "creditLimit", label: "Credit limit", surfaces: FORM_CAT, group: "contact" },
+  { key: "creditBlocked", label: "Credit block", surfaces: FORM_CAT, group: "contact" },
   { key: "credit", label: "Credit", surfaces: LIST_CAT },
   { key: "approvedInvoices", label: "Approved invoices", surfaces: LIST_CAT },
   { key: "status", label: "Status", surfaces: LIST_CAT },

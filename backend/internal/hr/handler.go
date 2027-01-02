@@ -92,6 +92,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(resPayslip, authz.View)).Get("/payslips", h.listPayslips)
 		r.With(authz.Require(resPayslip, authz.Read)).Get("/payslips/{runID}/{employeeID}", h.getPayslip)
 		r.With(authz.Require(resPayslip, authz.Print)).Post("/payslips/{runID}/{employeeID}/print", h.printPayslip)
+		r.With(authz.Require(resRun, authz.View)).Get("/recoveries/{employeeID}", h.recoveryStatement)
 	})
 }
 

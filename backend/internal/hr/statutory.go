@@ -97,8 +97,8 @@ func (h *Handler) loadStatutory(w http.ResponseWriter, r *http.Request) (run, []
 		for rows.Next() {
 			var s statSlip
 			if err := rows.Scan(&s.EmployeeID, &s.Employee, &s.DaysInMonth, &s.EmployedDays, &s.LOPDays, &s.PaidDays, &s.Basic,
-				&s.HRA, &s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Deductions,
-				&s.Net, &s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc, &s.leaving, &s.uan, &s.ipNo, &s.birth); err != nil {
+				&s.HRA, &s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Recovery,
+				&s.Deductions, &s.Net, &s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc, &s.leaving, &s.uan, &s.ipNo, &s.birth); err != nil {
 				return err
 			}
 			slips = append(slips, s)
