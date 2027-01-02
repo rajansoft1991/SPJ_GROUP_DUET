@@ -167,6 +167,27 @@ func AmendJournal(ctx context.Context, tx pgx.Tx, source string, sourceID uuid.U
 	}
 	built := make([]line, 0, len(lines))
 	for _, l := range lines {
+		if err := checkJournalParty(ctx, tx, meta.Company, l.PartyType, l.PartyID); err != nil {
+			return Amendment{}, err
+		}
+		if l.Account != uuid.Nil {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND company_id = $2)`, l.Account, meta.Company).Scan(&ok); err != nil {
+				return Amendment{}, err
+			}
+			if !ok {
+				return Amendment{}, amendRefuse("validation", "That account is not in this company.")
+			}
+		}
+		if l.Branch != uuid.Nil {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM branches WHERE id = $1 AND company_id = $2)`, l.Branch, meta.Company).Scan(&ok); err != nil {
+				return Amendment{}, err
+			}
+			if !ok {
+				return Amendment{}, amendRefuse("validation", "That branch is not in this company.")
+			}
+		}
 		built = append(built, line{key: l.Key, account: l.Account, branch: l.Branch, debit: l.Debit, credit: l.Credit, narration: l.Narration, partyType: l.PartyType, partyID: l.PartyID})
 	}
 	if err := replaceLines(ctx, tx, entryID, meta.Company, built); err != nil {

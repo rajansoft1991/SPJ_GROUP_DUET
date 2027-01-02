@@ -20,6 +20,7 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00123 | `00123_handling_common.sql` | This branch. Service expense mapping, sales tax treatment, receipt withholding |
 | 00124 | `00124_operation_keys.sql` | This branch. Retry identity for a posted invoice, Payment Made or correction |
 | 00125 | `00125_recovery_settlements.sql` | This branch. One identity for each other settlement of an employee recovery |
+| 00126 | `00126_tds_receivable.sql` | This branch. TDS receivable when code 1410 is already used |
 
 A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
 
@@ -113,3 +114,11 @@ Batch 2, Moving Pump, disposable combination only, not committed:
 - Current #137 close still writes due date equal to the invoice date and does not call `sales.PartyCreditHold`. With that committed close, a credit-blocked customer still posted. The disposable tree then set the due date from credit days and called `sales.PartyCreditHold`; the blocked close returned 409. That wiring stays with Duet.
 - After close, the credit bill kept GST 0 and billed 98 L against 100 L actual. Two in-place corrections, 98 L to 90 L to 95 L, kept the invoice id and number. One live sales journal, two amendments, retry, and forced rollback held. A linked receipt of 5,000 stayed one receipt; `finance.AmendReceipt` then left 4,000 paid. Direct cancel returned 409.
 - Duet still has to switch Correction Mode from reverse and reclose to `sales.AmendSalesInvoice`, insert `mpump.shift` into `journal_sources`, and stop rewriting `journal_entries_source_check`.
+
+Batch 3, H&T C08, on working tree from `8ef51b8c5064df7e12d9452c1e0af508fbf59089`. Database `spj_duet_corr_test`. Command: `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/spj_duet_corr_test?sslmode=disable go test ./internal/ledger ./internal/db ./cmd/api ./internal/readiness -count=1` with the named tests. Readiness used a rebuilt `/tmp/duet-common-api`.
+
+- Claim journal amend now checks the party, account and branch of this company. `TestClaimJournalAmendParties`: unknown party, wrong-company customer, customer id used as supplier, other-company account, and other-company branch were refused. A later amend kept vendor customer and transporter supplier.
+- TDS certificate longer than 40 characters is refused. `TestHandlingCommonContracts`: draft certificate `SYN-OLD` read back, draft edit to `SYN-194C`, posted receipt certificate `SYN-194C`, TDS `20.00`, net `980.00`. Cancel reopened the invoice, net TDS receivable for that receipt became `0.00`, and the TDS register no longer listed it.
+- 00123 left a company without TDS receivable when code 1410 was already used. `TestTDSReceivableWhen1410Occupied`: occupied 1410 stayed `Own tax deposit`; that company received `tds_receivable` on `1410-S`; a company with free 1410 received `1410`. `TestNewCompanyTDSReceivable`: a company created after the migration, given its chart by `EnsureChart`, received `1410`, or `1410-S` when 1410 was already used, and the occupied name stayed.
+- Readiness upgrade and drift passed with 00126 named in `newestTables` as `function:tds_receivable_ready`.
+- Status: fixed in this commit. Duet still names claim parties on create. No H&T transporter party records were invented.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +142,46 @@ func TestHandlingCommonContracts(t *testing.T) {
 		"tdsSection": "194C", "tdsRate": "2", "tdsBase": "1000", "tdsAmount": "20", "tdsCertificate": "SYN-194C",
 		"allocations": []map[string]any{{"docId": inv, "amount": open}},
 	}), "id")
+	if st, body := w.call("POST", w.base+"/finance/payments", map[string]any{
+		"kind": "receipt", "branchId": w.br.String(), "partyId": w.cust, "accountId": account("1110"),
+		"date": day, "amount": "1000", "mode": "transfer",
+		"tdsSection": "194C", "tdsRate": "2", "tdsBase": "1000", "tdsAmount": "20", "tdsCertificate": strings.Repeat("C", 41),
+	}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("long TDS certificate: %d %s", st, body)
+	}
+	draft := w.field(w.must(http.StatusCreated, "POST", w.base+"/finance/payments", map[string]any{
+		"kind": "receipt", "branchId": w.br.String(), "partyId": w.cust, "accountId": account("1110"),
+		"date": day, "amount": open, "mode": "transfer", "reference": "HT-DRAFT",
+		"tdsSection": "194C", "tdsRate": "2", "tdsBase": "1000", "tdsAmount": "20", "tdsCertificate": "SYN-OLD",
+	}), "id")
+	var draftView struct {
+		Version        int    `json:"version"`
+		TDSCertificate string `json:"tdsCertificate"`
+	}
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/payments/"+draft, nil), &draftView)
+	if draftView.TDSCertificate != "SYN-OLD" {
+		t.Fatalf("draft certificate %s", draftView.TDSCertificate)
+	}
+	w.must(http.StatusOK, "PUT", w.base+"/finance/payments/"+draft, map[string]any{
+		"kind": "receipt", "branchId": w.br.String(), "partyId": w.cust, "accountId": account("1110"),
+		"date": day, "amount": open, "mode": "transfer", "reference": "HT-DRAFT",
+		"tdsSection": "194C", "tdsRate": "2", "tdsBase": "1000", "tdsAmount": "20", "tdsCertificate": "SYN-194C",
+		"version": draftView.Version,
+	})
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/payments/"+draft, nil), &draftView)
+	if draftView.TDSCertificate != "SYN-194C" {
+		t.Fatalf("edited certificate %s", draftView.TDSCertificate)
+	}
 	approve("/finance/payments", rcpt)
+	var postedView struct {
+		TDSCertificate string `json:"tdsCertificate"`
+		TDSAmount      string `json:"tdsAmount"`
+		NetPaid        string `json:"netPaid"`
+	}
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/payments/"+rcpt, nil), &postedView)
+	if postedView.TDSCertificate != "SYN-194C" || postedView.TDSAmount != "20.00" || postedView.NetPaid != "980.00" {
+		t.Fatalf("posted receipt %+v", postedView)
+	}
 	if text(`SELECT (total - amount_paid - amount_credited)::text FROM sales_invoices WHERE id = $1`, inv) != "0.00" {
 		t.Fatal("receipt withholding did not settle the invoice once")
 	}
@@ -152,6 +192,40 @@ func TestHandlingCommonContracts(t *testing.T) {
 	if text(`SELECT COALESCE(sum(l.debit),0)::text FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
 		WHERE e.source = 'finance.payment' AND e.source_id = $1 AND a.code = '1110'`, rcpt) != "980.00" {
 		t.Fatal("bank receipt was not 980")
+	}
+	var rcptDoc struct{ Version int }
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/payments/"+rcpt, nil), &rcptDoc)
+	var tdsBefore struct {
+		Rows []struct {
+			PaymentID string `json:"paymentId"`
+			TDS       string `json:"tds"`
+		} `json:"rows"`
+	}
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/tds?from="+day+"&to="+day, nil), &tdsBefore)
+	found := false
+	for _, row := range tdsBefore.Rows {
+		if row.PaymentID == rcpt && row.TDS == "20.00" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("TDS register did not show the withheld receipt")
+	}
+	if st, body := w.call("POST", w.base+"/finance/payments/"+rcpt+"/cancel", map[string]any{"reason": "Synthetic reversal"}); st != http.StatusNoContent {
+		t.Fatalf("cancel receipt: %d %s", st, body)
+	}
+	if text(`SELECT (total - amount_paid - amount_credited)::text FROM sales_invoices WHERE id = $1`, inv) == "0.00" {
+		t.Fatal("cancelled receipt left the invoice settled")
+	}
+	if text(`SELECT COALESCE(sum(l.debit - l.credit),0)::text FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+		WHERE e.source = 'finance.payment' AND (e.source_id = $1 OR e.reversal_of IN (SELECT id FROM journal_entries WHERE source_id = $1)) AND a.system_key = 'tds_receivable'`, rcpt) != "0.00" {
+		t.Fatal("cancelled receipt left TDS receivable posted")
+	}
+	json.Unmarshal(w.must(http.StatusOK, "GET", w.base+"/finance/tds?from="+day+"&to="+day, nil), &tdsBefore)
+	for _, row := range tdsBefore.Rows {
+		if row.PaymentID == rcpt {
+			t.Fatal("cancelled receipt stayed on the TDS register")
+		}
 	}
 
 	b1 := w.field(w.must(http.StatusCreated, "POST", w.base+"/purchase/bills", map[string]any{

@@ -178,6 +178,9 @@ func parsePayment(in *paymentInput) (*parsedPayment, map[string]string) {
 	if httpx.CharCount(p.narration) > 300 {
 		f["narration"] = "Use at most 300 characters."
 	}
+	if httpx.CharCount(strings.TrimSpace(in.TDSCertificate)) > 40 {
+		f["tdsCertificate"] = "Use at most 40 characters."
+	}
 	if len(in.Allocations) > maxAllocations {
 		f["allocations"] = fmt.Sprintf("Settle at most %d %s at a time.", maxAllocations, p.documentPlural)
 	}
