@@ -62,7 +62,7 @@ describe("CNF fee bill posts what was reviewed (CNF-05)", () => {
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0].body).toMatchObject({ principalId: "pr1", previewToken: "t-1000" });
     expect(await screen.findByText("Before GST ₹1200.00")).toBeTruthy();
-    expect(document.querySelector("[data-preview-changed]")?.textContent).toContain("₹1000.00 before GST then, ₹1200.00 now");
+    expect(document.querySelector("[data-preview-changed]")?.textContent).toContain("the total before GST is ₹1200.00 (was ₹1000.00)");
     server.replace("POST", /\/cnf\/bills$/, { invoiceNo: "INV-1", total: "1416.00" });
     await userEvent.click(screen.getByRole("button", { name: "Post fee invoice" }));
     await waitFor(() => expect(posts()).toHaveLength(2));

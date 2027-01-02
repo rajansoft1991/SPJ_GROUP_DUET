@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Warehouse } from "lucide-react";
 import { toast } from "sonner";
@@ -617,8 +617,32 @@ export function CNFAdjustmentsView() {
 
 // ---------- Fee bills ----------
 
+type FeeSource = { kind: string; id: string; no: string; date: string; quantity: string; rate?: string; agreement?: string; agreementFrom?: string; item?: string };
 type Preview = { lines: { kind: string; agreementFrom: string; quantity: string; entries: number; earlier: number; rate: string; amount: string }[]; taxable: string; token: string; postable: boolean;
-  zeroSources: { kind: string; id: string; no: string; date: string; quantity: string }[] };
+  zeroSources: FeeSource[]; sources?: FeeSource[] };
+
+/** CNF-09: what changed between the preview reviewed and the one the server holds now, entry by entry. */
+export function previewChanges(was: Preview, now: Preview): string[] {
+  const name = (x: FeeSource) => `${x.kind === "receipt" ? "Receipt" : "Lifting certificate"} ${x.no || "(no number)"}`;
+  const a = new Map((was.sources ?? []).map((x) => [x.id, x]));
+  const b = new Map((now.sources ?? []).map((x) => [x.id, x]));
+  const out: string[] = [];
+  for (const [id, x] of b) if (!a.has(id)) out.push(`${name(x)} (${x.quantity} MT) was added`);
+  for (const [id, x] of a) if (!b.has(id)) out.push(`${name(x)} (${x.quantity} MT) was cancelled or billed`);
+  for (const [id, x] of a) {
+    const y = b.get(id);
+    if (!y) continue;
+    if (x.no !== y.no) out.push(`${name(x)} was renamed ${y.no || "(no number)"}`);
+    if (x.date !== y.date) out.push(`${name(y)}'s date changed`);
+    if (x.quantity !== y.quantity) out.push(`${name(y)}: ${x.quantity} MT became ${y.quantity} MT`);
+    if ((x.rate ?? "") !== (y.rate ?? "")) out.push(`${name(y)}: fee ₹${x.rate}/MT became ₹${y.rate}/MT`);
+    else if ((x.agreement ?? "") !== (y.agreement ?? "") || (x.agreementFrom ?? "") !== (y.agreementFrom ?? "")) out.push(`${name(y)} is now priced by the agreement from ${y.agreementFrom ? dmy(y.agreementFrom) : "another day"}`);
+    else if ((x.item ?? "") !== (y.item ?? "")) out.push(`${name(y)}'s fee item changed`);
+  }
+  if (out.length === 0 && was.taxable !== now.taxable) out.push(`the total before GST is ₹${now.taxable} (was ₹${was.taxable})`);
+  if (out.length === 0) out.push("the principal's invoice details changed");
+  return out;
+}
 
 export function CNFBillsView() {
   const { perms } = useCompany();
@@ -633,32 +657,47 @@ export function CNFBillsView() {
   const { call, refresh } = useCNFCall();
   // CNF-05: the post names the preview it was made from; if the entries, fees or dates behind it
   // changed meanwhile, the server refuses it and answers the fresh preview, which must be reviewed
-  // and posted again.
-  const [changed, setChanged] = useState<string | null>(null);
+  // and posted again. CNF-09: every answer belongs to the branch, principal and dates it was sent
+  // with; the controls are locked while a post is on its way; after a refused or unanswered post,
+  // Post waits for a preview read after it, so a failed refresh never leaves a stale Post.
+  const params = `${branch}|${principal}|${from}|${to}`;
+  const [changed, setChanged] = useState<{ params: string; text: string[]; at: number } | null>(null);
   const bill = useMutation({
-    mutationFn: (token: string) => call<{ invoiceNo: string; total: string }>("bills", "POST", { branchId: branch, principalId: principal, periodFrom: from, periodTo: to, previewToken: token }),
-    onSuccess: (r) => { setChanged(null); toast.success(`Invoice ${r.invoiceNo} posted, ₹${r.total}.`); refresh(); },
-    onError: (e) => {
+    mutationFn: (v: { params: string; token: string; shown: Preview }) =>
+      call<{ invoiceNo: string; total: string }>("bills", "POST", { branchId: branch, principalId: principal, periodFrom: from, periodTo: to, previewToken: v.token }),
+    onSuccess: (r, v) => { if (v.params === paramsRef.current) setChanged(null); toast.success(`Invoice ${r.invoiceNo} posted, ₹${r.total}.`); refresh(); },
+    onError: (e, v) => {
+      const at = Date.now();
       if (e instanceof ApiError && e.code === "preview_changed") {
-        const was = preview.data?.taxable;
-        const now = (e.details as Preview | undefined)?.taxable;
-        setChanged(`Nothing was posted. The bill changed after you reviewed it${was && now ? `: ₹${was} before GST then, ₹${now} now` : ""}. Check the amounts below and post again.`);
-        preview.refetch();
+        const now = e.details as Preview | undefined;
+        setChanged({ params: v.params, at, text: now ? previewChanges(v.shown, now) : ["the entries or fees behind it changed"] });
+      } else if (!(e instanceof ApiError) || e.status >= 500) {
+        setChanged({ params: v.params, at, text: ["the post got no answer, so it may or may not have made an invoice; the bills list below is read again, so check it before posting"] });
+      } else {
+        toast.error(errorMessage(e));
         return;
       }
-      toast.error(errorMessage(e));
+      refresh();
+      preview.refetch();
     },
   });
+  const paramsRef = useRef(params);
+  useEffect(() => { paramsRef.current = params; }, [params]);
+  const shownChange = changed && changed.params === params ? changed : null;
+  // Post only from a preview read after the last refused or unanswered post of these parameters.
+  const freshEnough = !shownChange || (preview.isSuccess && !preview.isError && preview.dataUpdatedAt > shownChange.at);
   if (!allowed) return <NoAccess />;
   return (
     <div className="space-y-4">
       <PageHeader title="Handling fee bills" description="Our fee to a principal for a period: receipts at the receipt fee, lifting certificates at the dispatch fee, each at the fee in force on its own date, as a GST sales invoice. Each entry is billed once." />
       <DemoDefaults />
       <div className="flex flex-wrap items-end gap-3">
-        <BranchPick value={branch} onChange={setBranch} />
-        <PrincipalPick value={principal} onChange={setPrincipal} options={ch.principals} />
-        <Field label="From" htmlFor="cb-from"><Input id="cb-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
-        <Field label="To" htmlFor="cb-to"><Input id="cb-to" type="date" value={to} min={from} max={today()} onChange={(e) => setTo(e.target.value)} /></Field>
+        <fieldset disabled={bill.isPending} aria-busy={bill.isPending} className="contents">
+          <BranchPick value={branch} onChange={setBranch} />
+          <PrincipalPick value={principal} onChange={setPrincipal} options={ch.principals} />
+          <Field label="From" htmlFor="cb-from"><Input id="cb-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></Field>
+          <Field label="To" htmlFor="cb-to"><Input id="cb-to" type="date" value={to} min={from} max={today()} onChange={(e) => setTo(e.target.value)} /></Field>
+        </fieldset>
       </div>
       {principal && (
         <Loaded query={preview}>
@@ -674,9 +713,11 @@ export function CNFBillsView() {
                 ? <Alert tone="info" title="No-charge entries this bill also takes">These are at a zero fee. Posting links them to this bill, and after that they can no longer be cancelled:
                     <ul className="mt-1 list-disc pl-5" data-zero-sources="">{p.zeroSources.map((z) => <li key={z.id}>{z.kind === "receipt" ? "Receipt" : "Lifting certificate"} {z.no || "(no number)"}, {dmy(z.date)}, {z.quantity} MT</li>)}</ul></Alert>
                 : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
-              {changed && <Alert tone="error" title="The bill changed"><span data-preview-changed="">{changed}</span></Alert>}
+              {shownChange && <Alert tone="error" title="Nothing was posted"><span data-preview-changed="">Since you reviewed this bill: {shownChange.text.join("; ")}. Check the preview below and post again.</span></Alert>}
+              {shownChange && !freshEnough && <p className="mt-1 text-xs text-muted-foreground" data-preview-stale="">{preview.isError ? "The preview could not be read again, so Post waits until it loads." : "Reading the preview again…"}</p>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
-                {can(perms, "cnf.bill", "APPROVE") && p.postable && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching} onClick={() => bill.mutate(p.token)}>Post fee invoice</Button>}</div>
+                {can(perms, "cnf.bill", "APPROVE") && p.postable && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching || !freshEnough}
+                  onClick={() => { if (!bill.isPending && freshEnough) bill.mutate({ params, token: p.token, shown: p }); }}>Post fee invoice</Button>}</div>
             </Card>
           )}
         </Loaded>

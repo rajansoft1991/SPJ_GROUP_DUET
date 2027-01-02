@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,52 +121,38 @@ func billEntries(q *req, tx pgx.Tx, b billReq) (receipts, liftings []uuid.UUID, 
 	return receipts, liftings, rows.Err()
 }
 
-// feeLines groups the entries by fee; receipts and liftings, when not nil, limit it to those entries.
-func feeLines(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]feeLine, error) {
-	var first *time.Time
-	if err := tx.QueryRow(q.ctx, feeEntries+` SELECT min(day) FROM ea WHERE agreement IS NULL`, b.branch, b.principal, b.from, b.to, receipts, liftings).Scan(&first); err != nil {
-		return nil, err
-	}
-	if first != nil {
-		return nil, problem(http.StatusConflict, "no_agreement", "No fee agreement with this principal covers "+dmy(*first)+"; add one in Warehouse masters first.")
-	}
-	rows, err := tx.Query(q.ctx, feeEntries+` SELECT kind, agreement, item_id, to_char(valid_from, 'YYYY-MM-DD'), (sum(quantity) * 1000)::bigint, count(*)::int, count(*) FILTER (WHERE day < $3)::int, (rate * 100)::bigint
-		FROM ea GROUP BY kind, agreement, item_id, valid_from, rate ORDER BY valid_from, kind DESC`, b.branch, b.principal, b.from, b.to, receipts, liftings)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []feeLine
-	for rows.Next() {
-		var l feeLine
-		if err := rows.Scan(&l.Kind, &l.Agreement, &l.item, &l.ValidFrom, &l.qty, &l.Entries, &l.Earlier, &l.rate); err != nil {
-			return nil, err
-		}
-		l.Quantity, l.Rate = q3(l.qty), money(l.rate)
-		l.Amount = money(tax.MulDiv(l.qty, l.rate, 1, 1000))
-		out = append(out, l)
-	}
-	return out, rows.Err()
-}
-
-// CNF-05 and CNF-07: the exact source set a bill would take, each entry with its fee, and a
-// fingerprint of it. The preview shows the fingerprint; the post recomputes it under the bill's locks
-// and refuses when it differs, so nothing is posted that the user did not review.
+// CNF-05, CNF-07, CNF-08: the exact source set a bill would take, each entry with its number, date,
+// quantity, agreement, item and fee, and the principal's customer, read in ONE statement. The fee
+// lines, the total, the token and (on post) the invoice are all worked out from this one dataset, so
+// a change committed between two reads can never give lines from one state and a token from another.
 type feeSource struct {
-	Kind     string `json:"kind"`
-	ID       string `json:"id"`
-	No       string `json:"no"`
-	Date     string `json:"date"`
-	Quantity string `json:"quantity"`
-	Rate     string `json:"rate"`
-	rateP    int64
-	line     string
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	No            string `json:"no"`
+	Date          string `json:"date"`
+	Quantity      string `json:"quantity"`
+	Rate          string `json:"rate"`
+	Agreement     string `json:"agreement"`
+	AgreementFrom string `json:"agreementFrom"`
+	Item          string `json:"item"`
+	rateP         int64
+	qty           int64
+	day           time.Time
+	agreement     *uuid.UUID
+	item          uuid.UUID
+	customer      string
+	principal     string
 }
 
-func feeSources(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]feeSource, error) {
+// AfterFeeRead, when set (tests only), runs right after the fee dataset is read: it is where a
+// second read used to be, so a barrier test can commit a change exactly there (CNF-08).
+var AfterFeeRead func()
+
+func feeDataset(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]feeSource, error) {
 	rows, err := tx.Query(q.ctx, feeEntries+` SELECT ea.kind, ea.id::text, COALESCE(CASE ea.kind WHEN 'receipt' THEN (SELECT receipt_no FROM cnf_receipts WHERE id = ea.id) ELSE (SELECT doc_no FROM cnf_liftings WHERE id = ea.id) END, ''),
-		to_char(ea.day, 'YYYY-MM-DD'), trim_scale(ea.quantity)::text, COALESCE((ea.rate * 100)::bigint, 0), COALESCE(ea.agreement::text, '') || '|' || COALESCE(to_char(ea.valid_from, 'YYYY-MM-DD'), '')
-		FROM ea ORDER BY ea.kind, ea.id`, b.branch, b.principal, b.from, b.to, receipts, liftings)
+		ea.day, trim_scale(ea.quantity)::text, (ea.quantity * 1000)::bigint, COALESCE((ea.rate * 100)::bigint, 0), ea.agreement, COALESCE(ea.item_id, '00000000-0000-0000-0000-000000000000'::uuid),
+		COALESCE(to_char(ea.valid_from, 'YYYY-MM-DD'), ''), COALESCE(p.customer_id::text, ''), COALESCE(p.name, '')
+		FROM ea LEFT JOIN cnf_principals p ON p.id = $2 ORDER BY ea.kind, ea.id`, b.branch, b.principal, b.from, b.to, receipts, liftings)
 	if err != nil {
 		return nil, err
 	}
@@ -173,27 +160,86 @@ func feeSources(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([
 	out := []feeSource{}
 	for rows.Next() {
 		var x feeSource
-		if err := rows.Scan(&x.Kind, &x.ID, &x.No, &x.Date, &x.Quantity, &x.rateP, &x.line); err != nil {
+		if err := rows.Scan(&x.Kind, &x.ID, &x.No, &x.day, &x.Quantity, &x.qty, &x.rateP, &x.agreement, &x.item, &x.AgreementFrom, &x.customer, &x.principal); err != nil {
 			return nil, err
 		}
-		x.Rate = money(x.rateP)
+		x.Date, x.Rate, x.Item = x.day.Format("2006-01-02"), money(x.rateP), x.item.String()
+		if x.agreement != nil {
+			x.Agreement = x.agreement.String()
+		}
 		out = append(out, x)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if AfterFeeRead != nil {
+		AfterFeeRead()
+	}
+	return out, nil
 }
 
-// sourceToken fingerprints the period and every source with its date, quantity, agreement and fee.
+// feeLinesOf groups the dataset by fee (kind, agreement, item, agreement date, rate), as the bill
+// prices it; an entry no agreement covers refuses the bill.
+func feeLinesOf(b billReq, src []feeSource) ([]feeLine, error) {
+	var first *time.Time
+	for _, x := range src {
+		if x.agreement == nil && (first == nil || x.day.Before(*first)) {
+			d := x.day
+			first = &d
+		}
+	}
+	if first != nil {
+		return nil, problem(http.StatusConflict, "no_agreement", "No fee agreement with this principal covers "+dmy(*first)+"; add one in Warehouse masters first.")
+	}
+	type key struct {
+		kind, from      string
+		agreement, item uuid.UUID
+		rate            int64
+	}
+	idx := map[key]int{}
+	var out []feeLine
+	for _, x := range src {
+		k := key{x.Kind, x.AgreementFrom, *x.agreement, x.item, x.rateP}
+		i, ok := idx[k]
+		if !ok {
+			i = len(out)
+			idx[k] = i
+			out = append(out, feeLine{Kind: x.Kind, Agreement: *x.agreement, item: x.item, ValidFrom: x.AgreementFrom, rate: x.rateP})
+		}
+		out[i].qty += x.qty
+		out[i].Entries++
+		if x.day.Before(b.from) {
+			out[i].Earlier++
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ValidFrom != out[j].ValidFrom {
+			return out[i].ValidFrom < out[j].ValidFrom
+		}
+		return out[i].Kind > out[j].Kind
+	})
+	for i := range out {
+		out[i].Quantity, out[i].Rate = q3(out[i].qty), money(out[i].rate)
+		out[i].Amount = money(tax.MulDiv(out[i].qty, out[i].rate, 1, 1000))
+	}
+	return out, nil
+}
+
+// sourceToken fingerprints the period, the principal's customer and every source with its number,
+// date, quantity, agreement, item and fee: a renamed LC, a switched agreement or customer, or a
+// changed fee all change it (CNF-08).
 func sourceToken(b billReq, src []feeSource) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "%s|%s|%s|%s\n", b.branch, b.principal, b.from.Format("2006-01-02"), b.to.Format("2006-01-02"))
 	for _, x := range src {
-		fmt.Fprintf(h, "%s|%s|%s|%s|%d|%s\n", x.Kind, x.ID, x.Date, x.Quantity, x.rateP, x.line)
+		fmt.Fprintf(h, "%s|%s|%s|%s|%s|%d|%s|%s|%s|%s\n", x.Kind, x.ID, x.No, x.Date, x.Quantity, x.rateP, x.Agreement, x.AgreementFrom, x.Item, x.customer)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // previewOf answers what the preview screen shows: the fee lines, the total before GST, the token,
-// whether anything can be invoiced, and the no-charge entries a bill would link (CNF-07).
+// whether anything can be invoiced, the no-charge entries a bill would link (CNF-07) and every
+// source, so a changed preview can be explained entry by entry (CNF-09).
 func previewOf(lines []feeLine, src []feeSource, token string) map[string]any {
 	if lines == nil {
 		lines = []feeLine{}
@@ -210,7 +256,7 @@ func previewOf(lines []feeLine, src []feeSource, token string) map[string]any {
 			zero = append(zero, x)
 		}
 	}
-	return map[string]any{"lines": lines, "taxable": money(total), "token": token, "postable": postable, "zeroSources": zero}
+	return map[string]any{"lines": lines, "taxable": money(total), "token": token, "postable": postable, "zeroSources": zero, "sources": src}
 }
 
 func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
@@ -228,10 +274,10 @@ func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
 	var src []feeSource
 	err := h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
 		var err error
-		if lines, err = feeLines(q, tx, b, nil, nil); err != nil {
+		if src, err = feeDataset(q, tx, b, nil, nil); err != nil {
 			return err
 		}
-		src, err = feeSources(q, tx, b, nil, nil)
+		lines, err = feeLinesOf(b, src)
 		return err
 	})
 	if err != nil {
@@ -271,9 +317,8 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-bill:' || $1::text || ':' || $2::text, 0))`, b.branch, b.principal); err != nil {
 			return err
 		}
-		var customer uuid.UUID
 		var pname string
-		if err := tx.QueryRow(q.ctx, `SELECT customer_id, name FROM cnf_principals WHERE id = $1`, b.principal).Scan(&customer, &pname); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT name FROM cnf_principals WHERE id = $1 FOR SHARE`, b.principal).Scan(&pname); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fieldErrors{"principalId": "Choose the principal."}
 			}
@@ -283,18 +328,29 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		lines, err := feeLines(q, tx, b, receipts, liftings)
+		// The agreements priced are held too, so no fee changes between the check and the invoice.
+		if _, err := tx.Exec(q.ctx, `SELECT 1 FROM cnf_agreements WHERE branch_id = $1 AND principal_id = $2 FOR SHARE`, b.branch, b.principal); err != nil {
+			return err
+		}
+		// CNF-05, CNF-08: under the locks, one dataset gives the check and the invoice; the bill is
+		// exactly what was reviewed, or nothing is posted.
+		src, err := feeDataset(q, tx, b, receipts, liftings)
 		if err != nil {
 			return err
 		}
-		// CNF-05: under the locks, the bill is exactly what was reviewed, or nothing is posted.
-		src, err := feeSources(q, tx, b, receipts, liftings)
+		lines, err := feeLinesOf(b, src)
 		if err != nil {
 			return err
 		}
 		if token := sourceToken(b, src); token != in.PreviewToken {
 			stale = previewOf(lines, src, token)
 			return errPreviewChanged
+		}
+		var customer uuid.UUID
+		if len(src) > 0 {
+			if customer, err = uuid.Parse(src[0].customer); err != nil {
+				return fieldErrors{"principalId": "This principal has no customer to invoice."}
+			}
 		}
 		var billable []feeLine
 		var rq, dq int64
