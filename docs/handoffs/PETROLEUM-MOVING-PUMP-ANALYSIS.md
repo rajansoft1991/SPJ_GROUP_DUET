@@ -445,3 +445,21 @@ patch, then regenerate with `go test ./internal/archcheck -run TestModulesDocDia
 BLOCKED (owner Cursor): a litre correction (billed or actual quantity, flush, shortage, excess) needs
 a Common contract to amend a posted stock adjustment and the unit's stock; until then it is refused
 (`stock_amend_missing`). Browser: NOT RUN.
+
+## Round 8 (2 Jan 2027): MP-21 and MP-22 (reviewed head d2cb9baa)
+
+Refs read first: this branch `d2cb9baa` (no commits since), `duet-d3` `4991b4ae` (merged in).
+Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| MP-21 one snapshot per delivery correction | ON PR (form, voucher version, request identity); COMBINED ONLY (the saved replay) | `shift.tsx` `DeliveryCorrect`: the correction captures the shift version, round and the line's figures when editing starts, in page memory by shift and line (`shared.tsx` corrections store), and the voucher read now carries its version and round (`lines.go`), which must agree with the shift before a correction starts. A first Save on a shift saved since sends nothing. The first send freezes the whole request (body, version, round, key); Send again sends it exactly, also after a refresh, a tab change or a remount; a double press sends once. Editing, sending and unknown corrections are listed with the shift's unsaved work, so they hold the close; Back drops only an unsent one; nothing changes while a close is held. `correction_mode.go`: the request identity is what the correction changes, without the version and round, so a retry of a saved correction answers its result instead of `request_conflict`; the version and round are still checked for a correction not yet saved. | `mp21.test.tsx` (MP-21, 5): stale first Save blocked with no POST; lost answer, refresh to v5 and remount, Send again with the same body (version 4) and key, one press one POST; unsaved and unknown corrections hold the close, Back refused while unknown; close held freezes Send again; voucher and shift at different versions offer no correction. Combination: the saved correction sent again with a newer version answers `replay` with the version and the audit count unchanged; the reclose amends the same invoice to 98 L × ₹105 = ₹10,290, no stock move, one amendment, difference 0 (MP-18/MP-20 checks kept). |
+| MP-22 manual pricing and branch rights | ON PR | Rights are read for the shift's branch in rendering and on submit. Without APPROVE a manual rate already on the line is kept and shown locked (both sides, or the manual side of a mixed line while the day side may change); day pricing is never put in its place. The server accepts a manual rate sent back unchanged without APPROVE and refuses a new or changed one; APPROVE at another branch does not count. Billed litres stay locked until Common amends stock. | `mp21.test.tsx` (MP-22, 3): manual/manual ₹110 kept in the body; mixed line keeps manual ₹110, billed side Upward; APPROVE only at branch B leaves the manual side locked at A, EDIT only at B offers nothing at A. `TestMovingPumpCorrectionKept`: EDIT only, manual ₹110 kept → passes pricing (refused as `amend_pending` on this branch); manual changed to ₹105 → 422; APPROVE at a second branch → 422. Combination: EDIT only, manual ₹105 kept → 200. All 8 new UI tests fail on `d2cb9baa`, the server test fails on it with 422. |
+
+Integration patch `docs/handoffs/patches/MP-21-combo-140.patch` supersedes MP-18. Apply order: #140
+`25ab1d47`, merge #126 head, `FP-33-combo-140.patch`, merge this branch (keep both sides' keys in
+`ownership.json`), `git apply`, then regenerate the module diagram and the route inventory. Checked
+with `git apply --check` on that merge. COMBINED ONLY: `TestMovingPump*`, `TestPump*`,
+`TestBusinessModules`, `TestModules*` pass (125 s).
+
+Browser with two tabs and branch rights: NOT RUN (the remote browser cannot reach a local app here).
