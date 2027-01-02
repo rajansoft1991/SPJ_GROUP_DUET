@@ -171,10 +171,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Distribution Manufacturer"),
       leaf("Distribution Plant"),
     ]),
-    group("Party Configuration", [
-      leaf("MFMS Configuration"),
-      leaf("Dealer Authorization"),
-    ]),
     group("Additional Settings", [
       leaf("MFMS Configuration"),
       leaf("Dealer Authorization"),
