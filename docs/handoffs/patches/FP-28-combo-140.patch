@@ -567,10 +567,10 @@ index 00000000..42bc9287
 +}
 diff --git a/backend/cmd/api/pump_correction_rows_db_test.go b/backend/cmd/api/pump_correction_rows_db_test.go
 new file mode 100644
-index 00000000..e4299b97
+index 00000000..c5052a84
 --- /dev/null
 +++ b/backend/cmd/api/pump_correction_rows_db_test.go
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,229 @@
 +//go:build !commononly
 +
 +package main
@@ -731,6 +731,21 @@ index 00000000..e4299b97
 +		}
 +		if got := state(); got != before {
 +			t.Fatalf("%s changed something: %s vs %s", c.name, got, before)
++		}
++	}
++	// Lines with no amendment contract sent beside a correction: the whole save is refused first.
++	for name, extra := range map[string]any{
++		"slips":      []map[string]any{{"customerId": w.cust, "itemId": f.ms, "litres": "5", "rate": "100"}},
++		"fleetLines": []map[string]any{{"kind": "net_loading", "cardNo": "SYN0003", "amount": "100"}},
++		"cashLines":  []map[string]any{{"kind": "payment", "amount": "100", "note": "Synthetic supplier"}},
++	} {
++		st, b := w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": cur(), name: extra,
++			"corrections": map[string]any{"requestKey": uuid.NewString(), "reason": "Synthetic refusal", "receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}}}})
++		if st != 422 || !strings.Contains(string(b), "correction_lines_unsupported") {
++			t.Fatalf("%s beside a correction: %d %s", name, st, b)
++		}
++		if got := state(); got != before {
++			t.Fatalf("%s beside a correction changed something: %s vs %s", name, got, before)
 +		}
 +	}
 +	// A tank-only change that leaves the tanks disagreeing with the meters.
@@ -1902,7 +1917,7 @@ index 986ae222..c6338e67 100644
  func init() {
  	sub, err := fs.Sub(migrationFiles, "migrations")
 diff --git a/backend/internal/pump/shifts.go b/backend/internal/pump/shifts.go
-index 8df99329..32d3e8ec 100644
+index 8df99329..91c5e2b5 100644
 --- a/backend/internal/pump/shifts.go
 +++ b/backend/internal/pump/shifts.go
 @@ -1,7 +1,6 @@
@@ -1935,7 +1950,7 @@ index 8df99329..32d3e8ec 100644
  }
  
  // saveShift replaces what an open shift holds. A summary sale or credit slip uses a pump rate in
-@@ -1324,14 +1321,47 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
+@@ -1324,14 +1321,55 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
  		if !v.editable() {
  			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
  		}
@@ -1964,6 +1979,14 @@ index 8df99329..32d3e8ec 100644
 -			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
 +			if in.Corrections == nil {
 +				return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
++			}
++			// A correction save carries the correction alone. Any other line sent with it (credit slips,
++			// fleet, Apna card, Net Loading, counter sales, cash lines, tenders, bills) has no amendment
++			// contract in Common yet and would otherwise be dropped unseen: refuse the whole save first.
++			if n := len(in.Readings) + len(in.Bills) + len(in.Slips) + len(in.RateReadings) + len(in.Resolutions) + len(in.Allocations) + len(in.CounterSales) +
++				len(in.Tenders) + len(in.CashLines) + len(in.Adjustments) + len(in.FleetLines) + len(in.CashCount); n > 0 || in.Trip != nil || in.CountedCash != "" {
++				return problem(http.StatusUnprocessableEntity, "correction_lines_unsupported", "A correction changes only summary sales, receipts, shift expenses, meter closings, tank litres and counted cash. "+
++					"Credit slips, fleet and Own Party lines, Apna card, Net Loading, cash loading, credit receipts, payments, refunds, advances and recoveries cannot be corrected in place yet: Common has no contract to amend those postings. Nothing was saved.")
 +			}
 +			// FP-27 (integration with Common's C-AMEND-1): the named vouchers are amended in place.
 +			outcome := &amendOutcome{}

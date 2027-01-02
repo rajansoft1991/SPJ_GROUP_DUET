@@ -650,11 +650,34 @@ BLOCKED, NOT RUN.
 | FP-29 lost answer with the original version | COMBINED BUILD ONLY | `saveShift` looks up the committed request (company, shift, key) before the version check. It answers the first result only for the same operator, the same correction round and the same body (payload hash); otherwise `409 request_conflict` (another operator, another round, other values). The answer carries the latest view and `amended {replay: true, result}`. | `TestPumpCorrectionRetryAndRows`: two identical saves at once give one amendment, one stock effect (15 L) and one version step; the same save resent with the old version answers 200 replay with the newest version and changes nothing; same key with other values, another operator's key and a round-1 key in round 2 refused; a new key at an old version is `changed_meanwhile`. |
 | FP-30 lock and row checks | COMBINED BUILD ONLY | `amendInPlace` checks every row before it changes anything: each nozzle and tank must be this shift's, each id once; with later shifts following, readings, allocations and any change of litres are refused; each UPDATE must touch exactly one row (`row_changed` otherwise); after a change of litres the meters, bills plus summary sales and variances, and tanks must agree for every product (`422 litres_unbalanced`). | Same test: a missing nozzle id, a tank of no shift, a nozzle twice, a receipt twice and a bad last expense line after valid lines are each 422 naming the field, with no amendment, audit, request, version, allocation or reading changed; a tank-only change is `litres_unbalanced` with nothing kept; on the locked shift allocation-only, reading-only and litre changes are refused and a money-only correction (rate 110, receipt ₹1,650) saves. `TestPumpCorrectionAmendFlow` adapted: its 10 to 15 L save now carries the meter and tank, as FP-30 requires. |
 
+The twelve Shift Update functions, by state (PR = this branch; COMBINED = with the patch below):
+
+| Function | Open | Closed | Correction, PR | Correction, COMBINED | Earlier-shift lock |
+|---|---|---|---|---|---|
+| 01 Nozzle Sale | edited | read only | `amend_pending` | closing by `nozzleId`; litres must reconcile | refused |
+| 02 Sales By MOP | edited | read only | `amend_pending` | receipt amount by `receiptId` (same receipt, allocations cut or grown) | money allowed |
+| 03 Credit Customer | edited | read only | `amend_pending` | refused first (`correction_lines_unsupported`) | refused |
+| 04 Fleet Sale Customer | edited | read only | `amend_pending` | refused first | refused |
+| 05 Fleet Sale Own Party | edited | read only | `amend_pending` | refused first | refused |
+| 06 Apna Card Reconcile | edited | read only | `amend_pending` | refused first | refused |
+| 07 DSM Shortage | edited | read only | `amend_pending` | refused first (no employee charged from a correction) | refused |
+| 08 Shift Expenses | edited | read only | `amend_pending` | amount by cash line `id`, same journal entry | money allowed |
+| 09 Credit Receipt | edited | read only | `amend_pending` | refused first | refused |
+| 10 Payment Made | edited | read only | `amend_pending` | refused first | refused |
+| 11 Net Loading (and Cash Loading) | edited | read only | `amend_pending` | refused first | refused |
+| 12 Shift Final Reconciliation | read only | read only | read only | read only, worked out again after a save | read only |
+
+Summary sales (litres and rate by `invoiceId`, same invoice id and number) and counted cash are
+corrected in the combination as well. Shift Details, declared totals and handovers are corrected on
+both builds. Role permissions are unchanged: `pump.shift` EDIT saves, `pump.day` APPROVE reopens.
+
 Lines the correction does not take (credit slips, fleet and Own Party, Apna card, Net Loading, cash
-loading, supplier payment, refund, advance, recovery): the form does not offer them and the server
-takes only the rows above, so a correction of them is not possible on either build. They need their
-own Common contracts (amending a posted credit slip invoice with its customer, a posted fleet
-receivable, a posted party payment). NOT RUN: no Common contract for them in #140.
+loading, credit receipts, bill-wise supplier payment, refund, advance, recovery): the form does not
+offer them, and in the combination a correction sent with any of them is refused before anything
+changes (`422 correction_lines_unsupported`, proved for slips, fleet and payment lines in
+`TestPumpCorrectionRetryAndRows`). BLOCKED on Common: #140 has no contract to amend a posted credit
+slip invoice with its customer, a posted fleet or Own Party receivable, a posted party payment, refund
+or advance, or an approved employee recovery (owner: Cursor, #140). A new-post API cannot amend them.
 
 ### Integration patch `docs/handoffs/patches/FP-28-combo-140.patch` (supersedes FP-27)
 
