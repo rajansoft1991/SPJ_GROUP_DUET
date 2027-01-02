@@ -192,6 +192,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   ]),
   group("Warehousing Masters", [
     group("Warehouse Setup", [
+      leaf("Rack Point Mapping"),
       leaf("Warehouse Mapping"),
       leaf("Godown Mapping"),
       leaf("Vendor Center Mapping"),
