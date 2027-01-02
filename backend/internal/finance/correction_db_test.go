@@ -71,9 +71,9 @@ func TestCorrectionSafetyReceipt(t *testing.T) {
 		  FROM generate_series(2022, CASE WHEN extract(month FROM current_date) < 4
 		       THEN extract(year FROM current_date)::int - 1 ELSE extract(year FROM current_date)::int END) AS y`, company)
 	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, 'Receipt yard', '{"state":"Maharashtra"}')`, loc, group, code)
-	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, 'Other yard', '{"state":"Maharashtra"}')`, otherLoc, group, code[:3]+"B")
+	must(`INSERT INTO locations (id, group_id, code, name, address) VALUES ($1, $2, $3, 'Other yard', '{"state":"Maharashtra"}')`, otherLoc, group, "Y"+code[1:])
 	must(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'Receipt branch', 'branch', '{"state":"Maharashtra"}')`, branch, company, loc, code)
-	must(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'Other branch', 'branch', '{"state":"Maharashtra"}')`, otherBranch, company, otherLoc, code[:3]+"B")
+	must(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, $4, 'Other branch', 'branch', '{"state":"Maharashtra"}')`, otherBranch, company, otherLoc, "Y"+code[1:])
 	must(`INSERT INTO customers (id, company_id, code, name, state_code, credit_days) VALUES ($1, $2, 'CRRC', 'Receipt customer', '27', 0)`, customer, company)
 	must(`INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, gst_rate) VALUES ($1, $2, 'CRRS', 'Fee', 'service', '9967', 'NOS', 100, 0)`, item, company)
 

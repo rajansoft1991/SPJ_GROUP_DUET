@@ -316,6 +316,7 @@
   "voucher_amendments": "ledger-engine",
   "operation_keys": "ledger-engine",
   "employee_recovery_charges": "hr",
+  "employee_recovery_settlements": "hr",
   "payroll_recovery_lines": "hr",
   "tax_reference_rules": "masters",
   "product_manufacturers": "masters",

@@ -85,7 +85,7 @@ func TestEmployeeShortageRecovery(t *testing.T) {
 		if _, err := hr.RecordRecoveryCharge(ctx, tx, hr.RecoveryCharge{Company: company, Employee: e2, SourceRef: "shift-2", Kind: "shortage", Amount: 4000, Approved: true}); err != nil {
 			return err
 		}
-		return hr.SettleRecoveryOther(ctx, tx, company, "shift-1", 5000)
+		return hr.SettleRecoveryOther(ctx, tx, company, "shift-1", "cash-1", 5000)
 	})
 	if err != nil {
 		t.Fatal(err)

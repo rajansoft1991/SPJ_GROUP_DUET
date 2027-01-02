@@ -44,8 +44,15 @@ func RecordRecoveryCharge(ctx context.Context, tx pgx.Tx, in RecoveryCharge) (uu
 		return uuid.Nil, errors.New("a recovery charge is a shortage or a handover difference")
 	}
 	var existing uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id FROM employee_recovery_charges WHERE company_id = $1 AND source_ref = $2`, in.Company, in.SourceRef).Scan(&existing)
+	var employee uuid.UUID
+	var kind string
+	var amount int64
+	err := tx.QueryRow(ctx, `SELECT id, employee_id, kind, (amount * 100)::bigint FROM employee_recovery_charges WHERE company_id = $1 AND source_ref = $2`, in.Company, in.SourceRef).
+		Scan(&existing, &employee, &kind, &amount)
 	if err == nil {
+		if employee != in.Employee || kind != in.Kind || amount != in.Amount {
+			return uuid.Nil, errors.New("that source reference already belongs to a different recovery charge")
+		}
 		return existing, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -82,22 +89,61 @@ func ApproveRecoveryCharge(ctx context.Context, tx pgx.Tx, company uuid.UUID, so
 }
 
 // SettleRecoveryOther records a settlement that is not a payroll deduction.
-func SettleRecoveryOther(ctx context.Context, tx pgx.Tx, company uuid.UUID, sourceRef string, amount int64) error {
+// settlementRef is the identity of this settlement. The same identity returns the first result.
+func SettleRecoveryOther(ctx context.Context, tx pgx.Tx, company uuid.UUID, sourceRef, settlementRef string, amount int64) error {
 	if amount <= 0 {
 		return errors.New("the settlement must be more than zero")
+	}
+	sourceRef = strings.TrimSpace(sourceRef)
+	settlementRef = strings.TrimSpace(settlementRef)
+	if len(settlementRef) < 3 {
+		return errors.New("the settlement needs its own identity")
+	}
+	var charge uuid.UUID
+	var approved bool
+	err := tx.QueryRow(ctx, `SELECT id, approved FROM employee_recovery_charges WHERE company_id = $1 AND source_ref = $2 FOR UPDATE`, company, sourceRef).
+		Scan(&charge, &approved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("that settlement is more than the open approved balance")
+	}
+	if err != nil {
+		return err
+	}
+	var priorCharge uuid.UUID
+	var priorAmount int64
+	err = tx.QueryRow(ctx, `SELECT charge_id, (amount * 100)::bigint FROM employee_recovery_settlements WHERE company_id = $1 AND settlement_ref = $2`, company, settlementRef).
+		Scan(&priorCharge, &priorAmount)
+	if err == nil {
+		if priorCharge != charge || priorAmount != amount {
+			return errors.New("that settlement identity already belongs to a different recovery settlement")
+		}
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !approved {
+		return errors.New("that settlement is more than the open approved balance")
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE employee_recovery_charges
 		   SET settled_other = settled_other + $3::numeric
-		 WHERE company_id = $1 AND source_ref = $2 AND approved
-		   AND recovered + settled_other + $3::numeric <= amount`, company, strings.TrimSpace(sourceRef), tax.Money(amount))
+		 WHERE id = $1 AND company_id = $2 AND approved
+		   AND recovered + settled_other + $3::numeric <= amount`, charge, company, tax.Money(amount))
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return errors.New("that settlement is more than the open approved balance")
 	}
-	return nil
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO employee_recovery_settlements (id, company_id, charge_id, settlement_ref, amount)
+		VALUES ($1, $2, $3, $4, $5::numeric)`, id, company, charge, settlementRef, tax.Money(amount))
+	return err
 }
 
 // RecoveryBalance is the approved amount still open for one employee.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,6 +52,9 @@ type PaymentMade struct {
 	Date           time.Time
 	Amount         int64 // paise
 	Mode           string
+	InstrumentNo   string
+	InstrumentDate string
+	Reference      string
 	Narration      string
 	IdempotencyKey uuid.UUID
 	Allocations    []MadeAllocation
@@ -106,6 +110,25 @@ func PostPaymentMade(ctx context.Context, tx pgx.Tx, in PaymentMade) (PostedPaym
 	}
 	if _, ok := paymentModes[in.Mode]; !ok {
 		return PostedPaymentMade{}, madeRefuse("validation", "Choose cash, cheque, transfer, UPI or card.")
+	}
+	in.InstrumentNo = strings.TrimSpace(in.InstrumentNo)
+	in.Reference = strings.TrimSpace(in.Reference)
+	if len([]rune(in.InstrumentNo)) > 40 {
+		return PostedPaymentMade{}, madeRefuse("validation", "Use at most 40 characters.")
+	}
+	if in.Mode == "cheque" && in.InstrumentNo == "" {
+		return PostedPaymentMade{}, madeRefuse("validation", "Enter the cheque number.")
+	}
+	if in.Mode == "cash" {
+		in.InstrumentNo, in.InstrumentDate = "", ""
+	}
+	if in.InstrumentDate != "" {
+		if _, err := time.Parse(tax.DateLayout, in.InstrumentDate); err != nil {
+			return PostedPaymentMade{}, madeRefuse("validation", "Use a date like 2026-04-01.")
+		}
+	}
+	if len([]rune(in.Reference)) > 40 {
+		return PostedPaymentMade{}, madeRefuse("validation", "Use at most 40 characters.")
 	}
 	day := in.Date
 	if day.IsZero() {
@@ -255,7 +278,7 @@ func postCustomerRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time
 			return PostedPaymentMade{}, madeRefuse("validation", "Choose each receipt once, with an amount.")
 		}
 		seen[a.DocID] = true
-		left, party, status, kind, err := lockAdvance(ctx, tx, in.Company, a.DocID)
+		left, party, branch, status, kind, err := lockAdvance(ctx, tx, in.Company, a.DocID)
 		if err != nil {
 			return PostedPaymentMade{}, err
 		}
@@ -264,6 +287,9 @@ func postCustomerRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time
 		}
 		if party != in.Party {
 			return PostedPaymentMade{}, madeRefuse("party_mismatch", "That receipt is for another customer.")
+		}
+		if branch != in.Branch {
+			return PostedPaymentMade{}, madeRefuse("validation", "That receipt belongs to another branch.")
 		}
 		if a.Amount > left {
 			return PostedPaymentMade{}, madeRefuse("overpayment", "Only "+tax.Rupees(left)+" of that receipt is still an advance.")
@@ -691,9 +717,9 @@ func insertPostedPayment(ctx context.Context, tx pgx.Tx, in PaymentMade, day tim
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_no, payment_date,
-		                      amount, mode, narration, status, idempotency_key, created_by, posted_by, posted_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12, $13, 'posted', $14, $15, $15, now())`,
-		id, in.Company, in.Branch, kind, partyType, in.Party, name, in.Account, number, day, tax.Money(in.Amount), in.Mode, in.Narration, in.IdempotencyKey, in.User)
+		                      amount, mode, instrument_no, instrument_date, reference, narration, status, idempotency_key, created_by, posted_by, posted_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12, NULLIF($13, ''), NULLIF($14, '')::date, NULLIF($15, ''), $16, 'posted', $17, $18, $18, now())`,
+		id, in.Company, in.Branch, kind, partyType, in.Party, name, in.Account, number, day, tax.Money(in.Amount), in.Mode, in.InstrumentNo, in.InstrumentDate, in.Reference, in.Narration, in.IdempotencyKey, in.User)
 	return id, number, err
 }
 
@@ -888,18 +914,18 @@ func openMadeDocs(ctx context.Context, tx pgx.Tx, q string, company, branch, par
 	return out, rows.Err()
 }
 
-func lockAdvance(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (left int64, party uuid.UUID, status, kind string, err error) {
+func lockAdvance(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (left int64, party, branch uuid.UUID, status, kind string, err error) {
 	var amount, allocated, refunded int64
 	err = tx.QueryRow(ctx, `
-		SELECT p.party_id, p.status, p.kind, (p.amount * 100)::bigint,
+		SELECT p.party_id, p.branch_id, p.status, p.kind, (p.amount * 100)::bigint,
 		       (COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = p.id), 0) * 100)::bigint,
 		       (COALESCE((SELECT sum(e.total) FROM journal_entries e WHERE e.refund_payment_id = p.id AND e.status = 'posted' AND e.deleted_at IS NULL), 0) * 100)::bigint
 		  FROM payments p WHERE p.id = $1 AND p.company_id = $2 AND p.deleted_at IS NULL FOR UPDATE OF p`, id, company).
-		Scan(&party, &status, &kind, &amount, &allocated, &refunded)
+		Scan(&party, &branch, &status, &kind, &amount, &allocated, &refunded)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, uuid.Nil, "", "", madeRefuse("validation", "That receipt was not found.")
+		return 0, uuid.Nil, uuid.Nil, "", "", madeRefuse("validation", "That receipt was not found.")
 	}
-	return amount - allocated - refunded, party, status, kind, err
+	return amount - allocated - refunded, party, branch, status, kind, err
 }
 
 func partyName(ctx context.Context, tx pgx.Tx, table string, company, id uuid.UUID) (string, error) {
@@ -941,20 +967,24 @@ func refundSourceID(key uuid.UUID, n int) uuid.UUID {
 }
 
 type madePayload struct {
-	Kind        string
-	Branch      uuid.UUID
-	Party       uuid.UUID
-	Account     uuid.UUID
-	Date        string
-	Amount      int64
-	Mode        string
-	Allocations []MadeAllocation
+	Kind           string
+	Branch         uuid.UUID
+	Party          uuid.UUID
+	Account        uuid.UUID
+	Date           string
+	Amount         int64
+	Mode           string
+	InstrumentNo   string
+	InstrumentDate string
+	Reference      string
+	Allocations    []MadeAllocation
 }
 
 func madeRequestHash(in PaymentMade, day time.Time) string {
 	return ledger.RequestHash(madePayload{
 		Kind: in.Kind, Branch: in.Branch, Party: in.Party, Account: in.Account,
-		Date: day.Format("2006-01-02"), Amount: in.Amount, Mode: in.Mode, Allocations: in.Allocations,
+		Date: day.Format("2006-01-02"), Amount: in.Amount, Mode: in.Mode,
+		InstrumentNo: in.InstrumentNo, InstrumentDate: in.InstrumentDate, Reference: in.Reference, Allocations: in.Allocations,
 	})
 }
 
