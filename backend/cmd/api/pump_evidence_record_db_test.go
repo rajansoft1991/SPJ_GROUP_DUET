@@ -82,6 +82,18 @@ func TestPumpEvidenceRecord(t *testing.T) {
 			[]string{`UPDATE sales_invoices SET invoice_date = invoice_date + 1 WHERE id = '` + invM + `'`, `ALTER TABLE sales_invoices ENABLE TRIGGER USER`}},
 		{"a recorded party differs", ": party", []string{edit(`jsonb_set(before, '{docs}', (SELECT jsonb_agg(CASE WHEN e LIKE 'invoice|` + invM + `|%' THEN regexp_replace(e, '\|customer:[^|]*\|', '|customer:00000000-0000-0000-0000-000000000000|') ELSE e END) FROM jsonb_array_elements_text(before -> 'docs') e))`)}, nil},
 		{"a docs entry that cannot be read", "cannot be read: broken", []string{edit(`jsonb_set(before, '{docs}', (before -> 'docs') || '["broken"]'::jsonb)`)}, nil},
+		// FP-21: exactly one readable fact of the right kind per recorded document, none for others.
+		{"docs emptied", "has no party, date and amount for the invoice", []string{edit(`jsonb_set(before, '{docs}', '[]')`)}, nil},
+		{"a receipt's fact missing", "has no party, date and amount for the receipt", []string{edit(`jsonb_set(before, '{docs}', (SELECT COALESCE(jsonb_agg(e), '[]') FROM jsonb_array_elements_text(before -> 'docs') e WHERE e NOT LIKE 'receipt|%'))`)}, nil},
+		{"an extra fact for an unlisted document", "facts for documents it does not list", []string{edit(`jsonb_set(before, '{docs}', (before -> 'docs') || '["invoice|00000000-0000-0000-0000-0000000000aa|X-1|customer:00000000-0000-0000-0000-000000000001|2027-01-01|1.00"]'::jsonb)`)}, nil},
+		{"the same id twice with another amount", "names a document more than once: " + invM, []string{edit(`jsonb_set(before, '{docs}', (before -> 'docs') || (SELECT to_jsonb(regexp_replace(e, '\|[^|]*$', '|1.00')) FROM jsonb_array_elements_text(before -> 'docs') e WHERE e LIKE 'invoice|` + invM + `|%'))`)}, nil},
+		{"a recorded amount differs", "amount 1.00 to 10000.00", []string{edit(`jsonb_set(before, '{docs}', (SELECT jsonb_agg(CASE WHEN e LIKE 'invoice|` + invM + `|%' THEN regexp_replace(e, '\|[^|]*$', '|1.00') ELSE e END) FROM jsonb_array_elements_text(before -> 'docs') e))`)}, nil},
+		{"an invoice's fact recorded as a receipt", "call it a receipt", []string{edit(`jsonb_set(before, '{docs}', (SELECT jsonb_agg(CASE WHEN e LIKE 'invoice|` + invM + `|%' THEN 'receipt' || substr(e, 8) ELSE e END) FROM jsonb_array_elements_text(before -> 'docs') e))`)}, nil},
+		{"a generation marker as text", "generation marker that cannot be read", []string{edit(`jsonb_set(before, '{evidence}', '"2"')`)}, nil},
+		{"a generation never written", "generation marker that cannot be read: 3", []string{edit(`jsonb_set(before, '{evidence}', '3')`)}, nil},
+		{"a fractional generation", "generation marker that cannot be read: 2.5", []string{edit(`jsonb_set(before, '{evidence}', '2.5')`)}, nil},
+		{"a bad marker hiding a missing list", "has no stock moves", []string{edit(`jsonb_set(before - 'stockMoves', '{evidence}', '"old"')`)}, nil},
+		{"a wrong journal number under the right id", "journal keeps its id but its number differs", []string{edit(`jsonb_set(before, '{journals}', '["JV-WRONG"]')`)}, nil},
 	}
 	for _, c := range cases {
 		for _, q := range c.break_ {

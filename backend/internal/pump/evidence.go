@@ -143,7 +143,10 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 	// generation must hold every list. A malformed or incomplete record is reported, never read as
 	// clean, and no missing value is filled in from today's records.
 	var out []string
-	gen := evidenceGeneration(before)
+	gen, genOK := evidenceGeneration(before)
+	if !genOK {
+		out = append(out, fmt.Sprintf("Correction round %d's record has an evidence generation marker that cannot be read: %s.", round, string(before["evidence"])))
+	}
 	list := func(key string) ([]string, bool) {
 		v, ok := before[key]
 		if !ok {
@@ -183,9 +186,16 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 	// What the round recorded against what the rows link to now: by id where the record has them,
 	// and by number too, so a document renumbered under the same id is caught. A record with
 	// neither list is incomplete (every retained-posting record since FPR-01 holds the numbers).
-	compare := func(what string, idKey, noKey, table, noCol string, docs []shiftDoc) {
+	expected := map[string]string{} // recorded document id -> its kind, for the facts check
+	compare := func(what, kind string, idKey, noKey, table, noCol string, docs []shiftDoc) {
 		recIDs, byID := list(idKey)
 		recNos, byNo := list(noKey)
+		for _, i := range recIDs {
+			if prev, dup := expected[i]; dup && prev != kind {
+				out = append(out, fmt.Sprintf("Correction round %d's record lists document %s as both an invoice and a receipt.", round, i))
+			}
+			expected[i] = kind
+		}
 		if !byID && !byNo {
 			if _, id := before[idKey]; !id {
 				if _, no := before[noKey]; !no {
@@ -225,8 +235,8 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 			}
 		}
 	}
-	compare("Invoices", "invoiceIds", "invoices", "sales_invoices", "invoice_no", invoices)
-	compare("Receipts", "receiptIds", "receipts", "payments", "payment_no", receipts)
+	compare("Invoices", "invoice", "invoiceIds", "invoices", "sales_invoices", "invoice_no", invoices)
+	compare("Receipts", "receipt", "receiptIds", "receipts", "payments", "payment_no", receipts)
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +268,13 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 		if len(extra) > 0 {
 			out = append(out, fmt.Sprintf("The shift has %d live journal(s) not recorded when it was reopened.", len(extra)))
 		}
+	} else if byID && byJNo {
+		// FP-21: the same journal ids, but the numbers recorded must match too.
+		curNos := append([]string(nil), nos...)
+		sort.Strings(curNos)
+		if m, x := diff(recJNos, curNos); len(m)+len(x) > 0 {
+			out = append(out, fmt.Sprintf("The shift's journal keeps its id but its number differs from the record: recorded %s, now %s.", strings.Join(m, ", "), strings.Join(x, ", ")))
+		}
 	}
 	if rec, ok := list("allocations"); ok {
 		if bad := malformedAllocations(rec); len(bad) > 0 {
@@ -273,7 +290,7 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, docFactChanges(rec, cur)...)
+		out = append(out, docFactChanges(rec, cur, expected)...)
 	}
 	// FPR-11: product by product, the rows against their invoices and the invoices against their
 	// stock, and the stock against what the round recorded.
@@ -506,12 +523,18 @@ var evidenceNames = map[string]string{
 }
 
 // evidenceGeneration reads the record's generation; a record without one is older than FP-17.
-func evidenceGeneration(before map[string]json.RawMessage) int {
-	var g int
-	if v, ok := before["evidence"]; ok && json.Unmarshal(v, &g) == nil {
-		return g
+func evidenceGeneration(before map[string]json.RawMessage) (int, bool) {
+	v, ok := before["evidence"]
+	if !ok {
+		return 0, true // a record from before FP-17, which wrote no marker
 	}
-	return 0
+	// FP-21: only the generations ever written are read; anything else (text, a fraction, a
+	// number never written) is a malformed record, read as strictly as the current generation.
+	var g int
+	if err := json.Unmarshal(v, &g); err != nil || string(v) != fmt.Sprint(g) || g != evidenceGen {
+		return evidenceGen, false
+	}
+	return g, true
 }
 
 // stringList reads a JSON list of distinct strings, or says what is wrong with it.
@@ -575,44 +598,85 @@ func shiftDocFacts(q *req, tx pgx.Tx, id uuid.UUID) ([]string, error) {
 	return out, err
 }
 
-// docFactChanges compares the recorded documents with today's, by id: a document whose number,
-// party, date or amount changed, or that is missing from either side, is named.
-func docFactChanges(rec, cur []string) []string {
+// docFactChanges compares the recorded documents' facts with today's, by id. FP-21: the record must
+// hold exactly one readable fact, of the right kind, for each document it lists (expected, id to
+// kind) and none for a document it does not list; each recorded fact must match today's, kind and
+// number included. A document missing from either side of the id lists is named by the id check.
+func docFactChanges(rec, cur []string, expected map[string]string) []string {
 	type fact struct{ kind, no, party, date, amount string }
-	parse := func(list []string) (map[string]fact, []string) {
-		m, bad := map[string]fact{}, []string{}
+	valid := map[string]bool{"invoice": true, "receipt": true}
+	parse := func(list []string) (map[string]fact, []string, []string) {
+		m, bad, dup := map[string]fact{}, []string{}, []string{}
 		for _, x := range list {
 			p := strings.Split(x, "|")
-			if len(p) != 6 || p[1] == "" {
+			if len(p) != 6 || !valid[p[0]] || p[1] == "" || p[3] == "" || p[4] == "" || p[5] == "" {
 				bad = append(bad, x)
+				continue
+			}
+			if _, seen := m[p[1]]; seen {
+				dup = append(dup, p[1])
 				continue
 			}
 			m[p[1]] = fact{p[0], p[2], p[3], p[4], p[5]}
 		}
-		return m, bad
+		return m, bad, dup
 	}
-	r, bad := parse(rec)
-	c, _ := parse(cur)
+	r, bad, dup := parse(rec)
+	c, _, _ := parse(cur)
 	var out []string
 	if len(bad) > 0 {
 		out = append(out, fmt.Sprintf("The record of the shift's documents holds entries that cannot be read: %s.", strings.Join(bad, ", ")))
+	}
+	if len(dup) > 0 {
+		sort.Strings(dup)
+		out = append(out, fmt.Sprintf("The record of the shift's documents names a document more than once: %s.", strings.Join(dup, ", ")))
+	}
+	nameOf := func(id string) string {
+		if f, ok := c[id]; ok && f.no != "" {
+			return f.no
+		}
+		if f, ok := r[id]; ok && f.no != "" {
+			return f.no
+		}
+		return id
+	}
+	exp := make([]string, 0, len(expected))
+	for id := range expected {
+		exp = append(exp, id)
+	}
+	sort.Strings(exp)
+	for _, id := range exp {
+		f, ok := r[id]
+		switch {
+		case !ok:
+			out = append(out, fmt.Sprintf("The record has no party, date and amount for the %s %s.", expected[id], nameOf(id)))
+		case f.kind != expected[id]:
+			out = append(out, fmt.Sprintf("The record's facts for %s call it a %s, but the record lists it as a %s.", nameOf(id), f.kind, expected[id]))
+		}
 	}
 	ids := make([]string, 0, len(r))
 	for k := range r {
 		ids = append(ids, k)
 	}
 	sort.Strings(ids)
+	var unlisted []string
 	for _, k := range ids {
-		was, ok := r[k]
+		if _, listed := expected[k]; !listed {
+			unlisted = append(unlisted, nameOf(k))
+		}
+		was := r[k]
 		now, still := c[k]
-		if !ok || !still {
-			continue // a missing or extra document is named by the id comparison
+		if !still {
+			continue // a document no longer linked is named by the id comparison
 		}
 		name := was.no
 		if name == "" {
 			name = "(unnumbered)"
 		}
 		var what []string
+		if was.kind != now.kind {
+			what = append(what, fmt.Sprintf("kind %s to %s", was.kind, now.kind))
+		}
 		if was.no != now.no {
 			what = append(what, fmt.Sprintf("number %s to %s", was.no, now.no))
 		}
@@ -628,6 +692,9 @@ func docFactChanges(rec, cur []string) []string {
 		if len(what) > 0 {
 			out = append(out, fmt.Sprintf("The %s %s changed since the shift was reopened: %s.", was.kind, name, strings.Join(what, ", ")))
 		}
+	}
+	if len(unlisted) > 0 {
+		out = append(out, fmt.Sprintf("The record holds facts for documents it does not list: %s.", strings.Join(unlisted, ", ")))
 	}
 	return out
 }
