@@ -111,11 +111,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Business Structure",
       "User Management",
       "Duties And Taxes",
-      "Audit log",
-      "Change History",
-      "Database Backup",
-      "Device Registration",
+      "Admin Control",
     ]);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Admin Control")?.children?.map((g) => g.title)).toEqual(["Audit log", "Change History", "Database Backup", "Device Registration"]);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control", "Company Wise Permissions", "Branch Wise Permissions", "Business Wise Permissions", "Module Wise Permissions"]);
     expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
     expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
@@ -298,19 +296,19 @@ describe("Administration Setting and Proposed Master Menu", () => {
     const admin = screen.getByRole("navigation", { name: "Administration Setting" });
     await user.click(within(admin).getByRole("button", { name: "Administration Setting" }));
     await user.click(within(admin).getByRole("button", { name: "Organization Structure" }));
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...ORG_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(ORG_LINKS.map(([title]) => title));
     for (const [title, href] of ORG_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
     await user.click(within(admin).getByRole("button", { name: "Business Structure" }));
     expect(within(admin).queryByRole("link", { name: "Group Company" })).toBeNull();
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...BUSINESS_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(BUSINESS_LINKS.map(([title]) => title));
     for (const [title, href] of BUSINESS_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
     await user.click(within(admin).getByRole("button", { name: "Geographical Masters" }));
     expect(within(admin).queryByRole("link", { name: "Company Settings" })).toBeNull();
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...GEO_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(GEO_LINKS.map(([title]) => title));
     for (const [title, href] of GEO_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
@@ -318,7 +316,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByText("Villages and panchayats")).toBeNull();
     await user.click(within(admin).getByRole("button", { name: "User Management" }));
     expect(within(admin).queryByRole("link", { name: "Countries" })).toBeNull();
-    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual([...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title));
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(ACCESS_LINKS.map(([title]) => title));
     for (const [title, href] of ACCESS_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
@@ -333,8 +331,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("button", { name: "User Permission" })).toBeNull();
     expect(within(admin).queryByRole("button", { name: "Permission Management" })).toBeNull();
     expect(within(admin).queryByRole("button", { name: "User & Access Management" })).toBeNull();
-    expect(within(admin).getByText("Change History")).toBeTruthy();
-    expect(within(admin).getByText("Device Registration")).toBeTruthy();
+    expect(within(admin).queryByText("Change History")).toBeNull();
+    expect(within(admin).queryByText("Device Registration")).toBeNull();
+    expect(within(admin).getByRole("button", { name: "Admin Control" })).toBeTruthy();
     expect(within(admin).getByRole("button", { name: "Accounting & FY Master" })).toBeTruthy();
     expect(within(admin).getByRole("button", { name: "Duties And Taxes" })).toBeTruthy();
     await user.click(within(admin).getByRole("button", { name: "Accounting & FY Master" }));
@@ -363,6 +362,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
 
     expect(within(admin).queryByText("Group Company")).toBeNull();
     expect(within(admin).getByRole("button", { name: "Organization Structure" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(admin).getByRole("button", { name: "Admin Control" }));
+    expect(within(admin).queryByRole("link", { name: "HSN & SAC Codes" })).toBeNull();
+    expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(DIRECT_LINKS.map(([title]) => title));
+    for (const [title, href] of DIRECT_LINKS) {
+      expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+    }
+    expect(within(admin).getByText("Change History")).toBeTruthy();
+    expect(within(admin).getByText("Device Registration")).toBeTruthy();
 
     const nav = screen.getByRole("navigation", { name: "Setup" });
     await user.click(within(nav).getByRole("button", { name: "Setup" }));
@@ -482,6 +489,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByRole("link", { name: "Roles" }).getAttribute("href")).toBe("/c/c-sdfa/admin/roles");
     expect(within(admin).getByText("Company Wise Permissions")).toBeTruthy();
     expect(within(admin).queryByRole("button", { name: "User Permission" })).toBeNull();
+    expect(within(admin).queryByRole("link", { name: "Audit log" })).toBeNull();
+    await user.click(within(admin).getByRole("button", { name: "Admin Control" }));
+    expect(within(admin).queryByRole("link", { name: "Roles" })).toBeNull();
     expect(within(admin).getByRole("link", { name: "Audit log" }).getAttribute("href")).toBe("/c/c-sdfa/admin/audit");
     expect(within(admin).getByText("Change History")).toBeTruthy();
     expect(within(admin).getByRole("link", { name: "Database Backup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/backups");
