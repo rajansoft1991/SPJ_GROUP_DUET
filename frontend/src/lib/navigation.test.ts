@@ -103,7 +103,12 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("inventory.items");
     expect(operations).not.toContain("admin.company");
     expect(operations).not.toContain("group.group");
-    expect(admin).toEqual(expect.arrayContaining(["manufacturing.boms", "manufacturing.production", "masters.ref.departments", "masters.ref.designations", "hr.employees", "hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips", "payroll.settings"]));
+    expect(admin).toEqual(expect.arrayContaining(["manufacturing.boms", "masters.ref.departments", "masters.ref.designations", "hr.employees", "payroll.settings"]));
+    expect(admin).not.toContain("manufacturing.production");
+    expect(admin).not.toContain("hr.attendance");
+    expect(admin).not.toContain("hr.leave");
+    expect(admin).not.toContain("payroll.runs");
+    expect(admin).not.toContain("payroll.payslips");
     expect(admin).not.toContain("admin.dashboard");
     expect(admin).not.toContain("admin.backups");
     expect(admin).not.toContain("admin.modules");
@@ -115,9 +120,15 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("admin.recycle-bin");
     expect(areaOfPath("admin/recycle-bin")).toBe("admin");
     expect(areaOfPath("inventory/items")).toBe("admin");
-    expect(areaOfPath("manufacturing/production")).toBe("admin");
-    expect(areaOfPath("hr/attendance")).toBe("admin");
-    expect(areaOfPath("payroll/runs")).toBe("admin");
+    expect(areaOfPath("manufacturing/boms")).toBe("admin");
+    expect(areaOfPath("hr/employees")).toBe("admin");
+    expect(areaOfPath("payroll/settings")).toBe("admin");
+    expect(areaOfPath("masters/ref/departments")).toBe("admin");
+    expect(areaOfPath("manufacturing/production")).toBe("operations");
+    expect(areaOfPath("hr/attendance")).toBe("operations");
+    expect(areaOfPath("hr/leave")).toBe("operations");
+    expect(areaOfPath("payroll/runs")).toBe("operations");
+    expect(areaOfPath("payroll/payslips")).toBe("operations");
     expect(areaOfPath("dashboard")).toBe("operations");
     expect(areaOfPath("masters")).toBe("masters");
     expect(areaOfPath("masters/ref/countries")).toBe("admin");
@@ -133,13 +144,18 @@ describe("one table of pages", () => {
     expect(masters).not.toContain("hr.employees");
     expect(masters).not.toContain("masters.ref.departments");
     expect(masters).not.toContain("masters.ref.designations");
-    expect(operations).not.toContain("manufacturing.production");
-    expect(operations).not.toContain("hr.attendance");
-    expect(operations).not.toContain("payroll.runs");
-    expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees", "hr.attendance", "hr.leave"]);
+    expect(operations).toEqual(expect.arrayContaining(["manufacturing.production", "hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips"]));
+    expect(operations).not.toContain("manufacturing.boms");
+    expect(operations).not.toContain("hr.employees");
+    expect(operations).not.toContain("payroll.settings");
+    expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
+    expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "manufacturing")!.items.map((i) => i.key)).toEqual(["manufacturing.boms"]);
+    expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "payroll")!.items.map((i) => i.key)).toEqual(["payroll.settings"]);
+    expect(menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["hr.attendance", "hr.leave"]);
+    expect(menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "payroll")!.items.map((i) => i.key)).toEqual(["payroll.runs", "payroll.payslips"]);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")).toBeUndefined();
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
-      "Sales", "Purchase", "Stock", "Point of sale", "Finance", "Compliance & closing", "Reports",
+      "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
     ]);
     expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Sales")!.items.map((i) => i.key)).toEqual([
       "sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes",
