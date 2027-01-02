@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ChevronDown, Plus } from "lucide-react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, areaOfPath, menuHeading } from "@/lib/menu";
-import { adminDashboardOpen, masterMenu, orderedGroups } from "@/lib/navigation";
+import { adminDashboardOpen, masterDashboardOpen, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { usePathname } from "next/navigation";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
@@ -23,12 +23,12 @@ export function HorizontalMenu() {
   const { menu } = useNav();
   const pathname = usePathname();
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
-  const showSetup = area === "masters";
+  const showSetup = area === "admin";
   const showBusinessMasters = area === "admin";
   const isActive = useIsActive();
   const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
-  const showMasters = !menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0;
+  const showMasters = !menu.some((g) => g.items.some((i) => i.path === "masters")) && masterDashboardOpen(perms);
   const showAdmin = !menu.some((g) => g.items.some((i) => i.path === "admin")) && adminDashboardOpen(perms);
   const homes = [DASHBOARD, ...(showAdmin ? [ADMIN_HOME] : []), ...(showMasters ? [MASTER_HOME] : []), OPERATIONS_HOME];
   const dashActive = homes.some((h) => isActive(h.path));

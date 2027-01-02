@@ -187,8 +187,8 @@ export const DESTINATIONS: Destination[] = [
   d("inventory", "registers", "branch", { key: "inventory.godown-stock", title: "Godown stock", path: "inventory/godown-stock", resource: "inventory.stock_ledger", icon: Warehouse, description: "Each item's stock at a branch by godown." }),
   d("inventory", "registers", "branch", { key: "inventory.ledger", title: "Stock ledger", path: "inventory/ledger", resource: "inventory.stock_ledger", icon: BookOpen, description: "Every stock movement by item and location." }),
   // Manufacturing
-  d("manufacturing", "masters", "company-master", { key: "manufacturing.boms", title: "Bills of materials", path: "manufacturing/boms", resource: "manufacturing.bom", icon: ListChecks, area: "masters", description: "Components and quantities for each product." }),
-  d("manufacturing", "orders", "branch", { key: "manufacturing.production", title: "Production orders", path: "manufacturing/production", resource: "manufacturing.production_order", icon: Hammer, description: "Plan and record production runs." }),
+  d("manufacturing", "masters", "company-master", { key: "manufacturing.boms", title: "Bills of materials", path: "manufacturing/boms", resource: "manufacturing.bom", icon: ListChecks, area: "admin", description: "Components and quantities for each product." }),
+  d("manufacturing", "orders", "branch", { key: "manufacturing.production", title: "Production orders", path: "manufacturing/production", resource: "manufacturing.production_order", icon: Hammer, area: "admin", description: "Plan and record production runs." }),
   // Point of sale
   d("pos", "registers", "branch", { key: "pos.sales", title: "POS sales", path: "pos/sales", resource: "pos.sale", icon: CreditCard, description: "Counter sales at stores." }),
   d("pos", "registers", "branch", { key: "pos.returns", title: "Counter returns", path: "pos/returns", resource: "pos.sale", icon: Undo2, description: "Goods taken back at the counter, with the money paid back." }),
@@ -204,13 +204,13 @@ export const DESTINATIONS: Destination[] = [
   d("finance", "compliance", "company", { key: "finance.bank", title: "Bank reconciliation", path: "finance/bank", resource: "finance.bank", icon: Landmark, description: "Match bank statements to the books." }),
   d("finance", "compliance", "company", { key: "finance.closing", title: "Year-end closing", path: "finance/closing", resource: "finance.period", icon: CalendarCheck, description: "Close a financial year and lock its books." }),
   // HR
-  d("hr", "masters", "branch", { key: "hr.employees", title: "Employees", path: "hr/employees", resource: "hr.employee", icon: IdCard, area: "masters", description: "Employee records, statutory numbers and pay." }),
-  d("hr", "people", "branch", { key: "hr.attendance", title: "Attendance", path: "hr/attendance", resource: "hr.attendance", icon: CalendarCheck, description: "Daily attendance and the month at a glance." }),
-  d("hr", "people", "branch", { key: "hr.leave", title: "Leave", path: "hr/leave", resource: "hr.leave", icon: CalendarDays, description: "Leave requests and balances." }),
+  d("hr", "masters", "branch", { key: "hr.employees", title: "Employees", path: "hr/employees", resource: "hr.employee", icon: IdCard, area: "admin", description: "Employee records, statutory numbers and pay." }),
+  d("hr", "people", "branch", { key: "hr.attendance", title: "Attendance", path: "hr/attendance", resource: "hr.attendance", icon: CalendarCheck, area: "admin", description: "Daily attendance and the month at a glance." }),
+  d("hr", "people", "branch", { key: "hr.leave", title: "Leave", path: "hr/leave", resource: "hr.leave", icon: CalendarDays, area: "admin", description: "Leave requests and balances." }),
   // Payroll
-  d("payroll", "people", "branch", { key: "payroll.runs", title: "Payroll runs", path: "payroll/runs", resource: "payroll.run", icon: Banknote, description: "Monthly salary processing." }),
-  d("payroll", "people", "branch", { key: "payroll.payslips", title: "Payslips", path: "payroll/payslips", resource: "payroll.payslip", icon: FileText, description: "Payslips for each employee and month." }),
-  d("payroll", "masters", "company", { key: "payroll.settings", title: "Payroll rules", path: "payroll/settings", resource: "payroll.run", icon: SlidersHorizontal, area: "masters", description: "PF, ESI and professional tax rates." }),
+  d("payroll", "people", "branch", { key: "payroll.runs", title: "Payroll runs", path: "payroll/runs", resource: "payroll.run", icon: Banknote, area: "admin", description: "Monthly salary processing." }),
+  d("payroll", "people", "branch", { key: "payroll.payslips", title: "Payslips", path: "payroll/payslips", resource: "payroll.payslip", icon: FileText, area: "admin", description: "Payslips for each employee and month." }),
+  d("payroll", "masters", "company", { key: "payroll.settings", title: "Payroll rules", path: "payroll/settings", resource: "payroll.run", icon: SlidersHorizontal, area: "admin", description: "PF, ESI and professional tax rates." }),
   // Reports
   d("reports", "reports", "branch", { key: "reports.sales", title: "Sales reports", path: "reports/sales", resource: "reports.sales", icon: ChartColumn, description: "Sales by customer, item, branch and type of business." }),
   d("reports", "reports", "branch", { key: "reports.purchase", title: "Purchase reports", path: "reports/purchase", resource: "reports.purchase", icon: ChartColumn, description: "Purchases by supplier and item." }),
@@ -251,8 +251,8 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Goods and services codes." }),
   d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TDS sections." }),
   d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TCS sections." }),
-  d("admin", "people", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "masters", description: "Departments of the group." }),
-  d("admin", "people", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "masters", description: "Designations of the group." }),
+  d("admin", "people", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "admin", description: "Departments of the group." }),
+  d("admin", "people", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "admin", description: "Designations of the group." }),
   // Group Business (group administrators)
   d("admin", "group", "group", { key: "group.group", title: "Group Company", path: "admin/group", resource: "admin.company", icon: Network, groupOnly: true, area: "admin", description: "The group's name and the whole tree from categories down to branches." }),
   d("admin", "group", "group", { key: "group.categories", title: "Business Category", path: "admin/business-categories", resource: "admin.company", icon: FolderTree, groupOnly: true, area: "admin", description: "Top level such as Trading or Services, with default modules." }),
@@ -472,11 +472,12 @@ export function menuHeading(items: MenuItem[], index: number, groupKey?: string)
 /** The menu a company path belongs to. */
 export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
-  if (clean === "admin/recycle-bin" || clean.startsWith("admin/recycle-bin/")) return "masters";
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
   if (clean === "finance/years" || clean.startsWith("finance/years/") || clean === "masters/geography-import" || clean.startsWith("masters/geography-import/")) return "admin";
+  if (clean.startsWith("manufacturing/") || clean.startsWith("hr/") || clean.startsWith("payroll/") || clean.startsWith("masters/ref/departments") || clean.startsWith("masters/ref/designations")) return "admin";
   if (clean.startsWith("masters/ref/countries") || clean.startsWith("masters/ref/states") || clean.startsWith("masters/ref/districts") || clean.startsWith("masters/ref/sub-districts") || clean.startsWith("masters/ref/blocks") || clean.startsWith("masters/ref/towns") || clean.startsWith("masters/ref/villages") || clean.startsWith("masters/ref/police-stations") || clean.startsWith("masters/ref/post-offices") || clean.startsWith("masters/ref/hsn-sac") || clean.startsWith("masters/ref/tds-sections") || clean.startsWith("masters/ref/tcs-sections")) return "admin";
-  if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
+  if (clean === "masters") return "masters";
+  if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "admin";
   return "operations";
 }
 

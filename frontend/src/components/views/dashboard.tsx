@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowUpRight, Boxes, Building2, KeyRound, LayoutGrid, MapPin, Palette, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { MENU } from "@/lib/menu";
-import { adminDashboardOpen, masterMenu } from "@/lib/navigation";
+import { adminDashboardOpen, masterDashboardOpen } from "@/lib/navigation";
 import { can } from "@/lib/permissions";
 import { BRANCH_KIND_LABEL, LEVEL_LABEL } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -68,7 +68,7 @@ export function DashboardView() {
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(16rem,1fr))]">
-        {masterMenu(perms).length > 0 && (
+        {masterDashboardOpen(perms) && (
           <Card className="p-5">
             <p className="font-medium">Master Dashboard</p>
             <p className="mt-1 text-sm text-muted-foreground">Party Masters and the other master records.</p>

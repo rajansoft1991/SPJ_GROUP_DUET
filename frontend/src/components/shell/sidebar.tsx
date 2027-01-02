@@ -24,7 +24,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const collapsed = prefs.sidebarCollapsed;
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
-  const showSetup = area === "masters";
+  const showSetup = area === "admin";
   const showBusinessMasters = area === "admin";
 
   return (
@@ -89,7 +89,7 @@ export function MobileNav() {
   const path = pathname.replace(`/c/${companyId}/`, "");
   const hideCompanyYear = hidesCompanyYearSwitch(path);
   const area = areaOfPath(path);
-  const showSetup = area === "masters";
+  const showSetup = area === "admin";
   const showBusinessMasters = area === "admin";
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>

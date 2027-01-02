@@ -103,7 +103,7 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("inventory.items");
     expect(operations).not.toContain("admin.company");
     expect(operations).not.toContain("group.group");
-    expect(admin).toEqual([]);
+    expect(admin).toEqual(expect.arrayContaining(["manufacturing.boms", "manufacturing.production", "masters.ref.departments", "masters.ref.designations", "hr.employees", "hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips", "payroll.settings"]));
     expect(admin).not.toContain("admin.dashboard");
     expect(admin).not.toContain("admin.backups");
     expect(admin).not.toContain("admin.modules");
@@ -113,7 +113,11 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("admin.roles");
     expect(admin).not.toContain("admin.audit");
     expect(admin).not.toContain("admin.recycle-bin");
-    expect(areaOfPath("admin/recycle-bin")).toBe("masters");
+    expect(areaOfPath("admin/recycle-bin")).toBe("admin");
+    expect(areaOfPath("inventory/items")).toBe("admin");
+    expect(areaOfPath("manufacturing/production")).toBe("admin");
+    expect(areaOfPath("hr/attendance")).toBe("admin");
+    expect(areaOfPath("payroll/runs")).toBe("admin");
     expect(areaOfPath("dashboard")).toBe("operations");
     expect(areaOfPath("masters")).toBe("masters");
     expect(areaOfPath("masters/ref/countries")).toBe("admin");
@@ -126,11 +130,16 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("sales.invoices");
     expect(masters).not.toContain("finance.accounts");
     expect(masters).not.toContain("finance.cost-centres");
-    expect(masters).toEqual(expect.arrayContaining(["hr.employees", "masters.ref.departments", "masters.ref.designations"]));
-    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
+    expect(masters).not.toContain("hr.employees");
+    expect(masters).not.toContain("masters.ref.departments");
+    expect(masters).not.toContain("masters.ref.designations");
+    expect(operations).not.toContain("manufacturing.production");
+    expect(operations).not.toContain("hr.attendance");
+    expect(operations).not.toContain("payroll.runs");
+    expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees", "hr.attendance", "hr.leave"]);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")).toBeUndefined();
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
-      "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
+      "Sales", "Purchase", "Stock", "Point of sale", "Finance", "Compliance & closing", "Reports",
     ]);
     expect(menuFor("business", full(), { branchId: null }, "operations").find((g) => g.title === "Sales")!.items.map((i) => i.key)).toEqual([
       "sales.quotations", "sales.orders", "sales.challans", "sales.invoices", "sales.credit-notes",
@@ -162,6 +171,7 @@ describe("one table of pages", () => {
     expect(searchEntries(customerOnly, null).some((e) => e.item.key === "sales.customers")).toBe(true);
     expect(searchEntries(customerOnly, null).find((e) => e.item.key === "sales.customers")?.hint).toBe("Party Masters");
     expect(menuFor("modules", customerOnly, null, "admin")).toEqual([]);
+    expect(areaOfPath("sales/customers")).toBe("admin");
   });
 
   it("Business groups daily work by purpose, frequent entries first", () => {

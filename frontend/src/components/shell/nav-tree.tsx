@@ -5,7 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight, Plus } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
-import { adminDashboardOpen, masterMenu, navSections, resolveActive } from "@/lib/navigation";
+import { adminDashboardOpen, masterDashboardOpen, navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -147,7 +147,7 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
     });
 
   const masterInMenu = menu.some((g) => g.items.some((i) => i.path === "masters"));
-  const showMasters = !masterInMenu && masterMenu(perms).length > 0;
+  const showMasters = !masterInMenu && masterDashboardOpen(perms);
   const adminInMenu = menu.some((g) => g.items.some((i) => i.path === "admin"));
   const showAdmin = !adminInMenu && adminDashboardOpen(perms);
   const homes = [

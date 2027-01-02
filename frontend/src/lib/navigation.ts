@@ -3,7 +3,7 @@
  * of pages and create entry points in lib/menu.ts. A menu style changes navigation only: it never
  * grants access, changes the working context, the address or an open page.
  */
-import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
+import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, FilePlus2, Gavel, Landmark, Package, ScrollText, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
 import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, GEOGRAPHY_MENU_KEYS, INVENTORY_SETUP_KEYS, MENU, NAV_SECTIONS, PARTY_SETUP_KEYS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, TAX_SETUP_KEYS, BANK_SETUP_KEYS, ACCOUNT_SETUP_KEYS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
@@ -85,9 +85,7 @@ const BUSINESS_WORK: { key: string; title: string; icon: LucideIcon; sectionId: 
   { key: "business.purchase", title: "Purchase", icon: ShoppingBag, sectionId: "daily", note: "Orders, goods receipts, bills and debit notes. Lists follow the working branch.", keys: ["purchase.orders", "purchase.receipts", "purchase.bills", "purchase.debit-notes"] },
   { key: "business.stock", title: "Stock", icon: Package, sectionId: "daily", note: "Stock movements of this company. Lists follow the working branch.", keys: ["inventory.transfers", "inventory.adjustments", "inventory.packs", "inventory.godown-transfers"] },
   { key: "business.pos", title: "Point of sale", icon: Store, sectionId: "daily", note: "Cash sessions, counter sales and returns. Lists follow the working branch.", keys: ["pos.sessions", "pos.sales", "pos.returns"] },
-  { key: "business.manufacturing", title: "Manufacturing", icon: Factory, sectionId: "daily", note: "Production orders of this company. Lists follow the working branch.", keys: ["manufacturing.production"] },
   { key: "business.finance", title: "Finance", icon: Landmark, sectionId: "daily", note: "Payments and journals. Lists follow the working branch.", keys: ["finance.payments", "finance.journals"] },
-  { key: "business.people", title: "HR & payroll", icon: Users, sectionId: "daily", note: "Attendance, leave, payroll runs and payslips. Lists follow the working branch.", keys: ["hr.attendance", "hr.leave", "payroll.runs", "payroll.payslips"] },
   { key: "business.compliance", title: "Compliance & closing", icon: Gavel, sectionId: "daily", note: "Bank reconciliation and year-end closing cover the whole company.", keys: ["finance.bank", "finance.closing"] },
   { key: "business.reports", title: "Reports", icon: ChartColumn, sectionId: "insights", note: "Rows follow the working branch, not the line of business. E-Documents lists sit here; generate and cancel stay on the invoice.", keys: ["reports.sales", "reports.receivable-ageing", "reports.purchase", "reports.payable-ageing", "reports.inventory", "inventory.godown-stock", "inventory.ledger", "reports.finance", "reports.gst", "finance.daybook", "finance.tds", "reports.consolidated", "sales.einvoices", "sales.ewaybills"] },
 ];
@@ -156,16 +154,22 @@ export function masterMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   return visibleAreaMenu(p, "masters");
 }
 
+/** Whether Master Dashboard may open. Setup and the moved masters no longer sit on its menu. */
+export function masterDashboardOpen(p: PermissionsResponse | undefined): boolean {
+  const dash = DESTINATIONS.find((x) => x.key === "masters.dashboard");
+  return !!p && !!dash && mayOpen(p, dash.module, dash);
+}
+
 /** Whether Admin Dashboard may open. The Administration heading is gone; moved pages open from Administration Setting. */
 export function adminDashboardOpen(p: PermissionsResponse | undefined): boolean {
   const dash = DESTINATIONS.find((x) => x.key === "admin.dashboard");
   return !!p && !!dash && mayOpen(p, dash.module, dash);
 }
 
-/** Admin Dashboard menu: the Administration heading is removed. */
+/** Admin Dashboard menu: Manufacturing, HR and Payroll, with the Administration heading removed. */
 export function adminMenu(p: PermissionsResponse | undefined): MenuGroup[] {
-  void p;
-  return [];
+  if (!p) return [];
+  return visibleMenu(p).filter((g) => g.key === "manufacturing" || g.key === "hr" || g.key === "payroll");
 }
 
 /** The menu shown for a style and area. A style never adds a page the other style cannot open. */
