@@ -131,6 +131,20 @@ func TestMovingPumpStage4(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM (SELECT entry_id FROM journal_lines GROUP BY entry_id HAVING sum(debit) <> sum(credit)) x`); n != 0 {
 		t.Fatalf("unbalanced journals: %d", n)
 	}
+	// MP-11: the Sales and Inventory screens cannot cancel what the closed shift posted; the shift's own
+	// correction reverses it and posts afresh.
+	var postedInv, postedAdj string
+	w.pool.QueryRow(t.Context(), `SELECT doc_id::text FROM mpump_postings WHERE shift_id = $1 AND kind = 'invoice' LIMIT 1`, sh).Scan(&postedInv)
+	w.pool.QueryRow(t.Context(), `SELECT doc_id::text FROM mpump_postings WHERE shift_id = $1 AND kind = 'adjustment' LIMIT 1`, sh).Scan(&postedAdj)
+	if st, b := w.call("POST", w.base+"/sales/invoices/"+postedInv+"/cancel", map[string]any{"reason": "Wrong vehicle"}); st != 409 || !strings.Contains(string(b), "Moving Pump shift 1") || !strings.Contains(string(b), "credit note") {
+		t.Fatalf("Sales cancel of a Moving Pump bill: %d %s", st, b)
+	}
+	if st, b := w.call("POST", w.base+"/inventory/adjustments/"+postedAdj+"/cancel", map[string]any{"reason": "Wrong"}); st != 409 || !strings.Contains(string(b), "Moving Pump shift 1") {
+		t.Fatalf("Inventory cancel of a Moving Pump flush: %d %s", st, b)
+	}
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'posted' AND id = '` + postedInv + `'`); n != 1 {
+		t.Fatalf("the refused cancel changed the bill: %d", n)
+	}
 	// A closed shift takes no new lines or entries.
 	if st, _ := w.call("POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": mop["Cash"], "amount": "1"}); st != 409 {
 		t.Fatalf("entry on a closed shift: %d", st)

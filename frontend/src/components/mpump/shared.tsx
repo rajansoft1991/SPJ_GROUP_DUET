@@ -1,10 +1,10 @@
 "use client";
 
-import { createContext, useContext, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import { useCompany } from "@/components/shell/context";
 import { Select } from "@/components/ui/controls";
 import { EmptyState } from "@/components/ui/controls";
@@ -66,7 +66,9 @@ export type MpDraft = { label: string; value: Record<string, string> };
 export type MpPending = { label: string; sent: Record<string, string>; key: string; unconfirmed?: boolean; attempt: string };
 /** One send of a submission (MP-09): its request key and this send's own identity. */
 export type MpAttempt = { key: string; attempt: string };
-export type MpStore = { drafts: Record<string, MpDraft>; bases: Record<string, Record<string, string>>; pending: Record<string, MpPending>; cancelling: Record<string, string> };
+export type MpStore = { drafts: Record<string, MpDraft>; bases: Record<string, Record<string, string>>; pending: Record<string, MpPending>; cancelling: Record<string, string>;
+  /** MP-10: a cancel being read back (checking) or whose outcome could not be read (unknown); it keeps holding the close. */
+  cancelState: Record<string, "checking" | "unknown"> };
 export type MpDrafts = {
   store: MpStore;
   get: (key: string) => Record<string, string> | undefined;
@@ -78,7 +80,7 @@ export type MpDrafts = {
   /** The context's default, when no shift screen holds the store. */
   none?: boolean;
 };
-export const emptyStore: MpStore = { drafts: {}, bases: {}, pending: {}, cancelling: {} };
+export const emptyStore: MpStore = { drafts: {}, bases: {}, pending: {}, cancelling: {}, cancelState: {} };
 export const MpDraftContext = createContext<MpDrafts>({ store: emptyStore, get: () => undefined, put: () => {}, update: () => {}, inflight: new Set(), none: true });
 
 /** The shift screen's store, or a store of its own for a part shown without one. */
@@ -90,23 +92,55 @@ export function useMpDrafts(): MpDrafts {
 
 const same = (a: Record<string, string>, b: Record<string, string>) => JSON.stringify(a) === JSON.stringify(b);
 
+type CancelHolds = Pick<MpStore, "cancelling" | "cancelState">;
+/**
+ * MP-10: cancels on their way, being read back or unknown are kept outside the screen, by shift and
+ * row, so a tab change or a remount of the shift screen keeps holding the close, and an answer that
+ * arrives after the screen closed still settles the hold. A reload starts empty: each row then shows
+ * its saved status, read afresh.
+ */
+let cancelHolds: CancelHolds = { cancelling: {}, cancelState: {} };
+const cancelSubs = new Set<() => void>();
+const setCancelHolds = (v: CancelHolds) => { cancelHolds = v; cancelSubs.forEach((f) => f()); };
+const subscribeCancels = (f: () => void) => { cancelSubs.add(f); return () => { cancelSubs.delete(f); }; };
+const readCancels = () => cancelHolds;
+/** MP-10: a close with no answer, and its note, kept by shift so a remount or tab change keeps them. */
+export const closeHolds = new Map<string, "checking" | "unknown">();
+export const closeNotes = new Map<string, string>();
+/** For tests: forget every cancel and close hold, as a reload does. */
+export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeHolds.clear(); closeNotes.clear(); };
+
 /** The shift screen's draft store. */
 export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
-  const [store, setStore] = useState<MpStore>(emptyStore);
+  const [local, setLocal] = useState<MpStore>(emptyStore);
+  const holds = useSyncExternalStore(subscribeCancels, readCancels, readCancels);
   const [inflight] = useState(() => new Set<string>());
-  return useMemo<MpDrafts>(() => ({
-    store,
-    get: (k) => store.drafts[k]?.value,
-    put: (k, d) => setStore((cur) => {
-      if (!d && !(k in cur.drafts)) return cur;
-      const drafts = { ...cur.drafts };
-      if (d) drafts[k] = d; else delete drafts[k];
-      return { ...cur, drafts };
-    }),
-    update: (fn) => setStore(fn),
-    open,
-    inflight,
-  }), [store, open, inflight]);
+  return useMemo<MpDrafts>(() => {
+    const store: MpStore = { ...local, cancelling: holds.cancelling, cancelState: holds.cancelState };
+    return {
+      store,
+      get: (k) => store.drafts[k]?.value,
+      put: (k, d) => setLocal((cur) => {
+        if (!d && !(k in cur.drafts)) return cur;
+        const drafts = { ...cur.drafts };
+        if (d) drafts[k] = d; else delete drafts[k];
+        return { ...cur, drafts };
+      }),
+      update: (fn) => {
+        // The cancel part is applied once, against the latest holds; the rest is the screen's own state.
+        const probe = fn({ ...emptyStore, cancelling: cancelHolds.cancelling, cancelState: cancelHolds.cancelState });
+        if (probe.cancelling !== cancelHolds.cancelling || probe.cancelState !== cancelHolds.cancelState)
+          setCancelHolds({ cancelling: probe.cancelling, cancelState: probe.cancelState });
+        setLocal((cur) => {
+          const next = fn({ ...cur, cancelling: cancelHolds.cancelling, cancelState: cancelHolds.cancelState });
+          return next.drafts === cur.drafts && next.bases === cur.bases && next.pending === cur.pending ? cur
+            : { ...cur, drafts: next.drafts, bases: next.bases, pending: next.pending };
+        });
+      },
+      open,
+      inflight,
+    };
+  }, [local, holds, open, inflight]);
 }
 
 /** What holds the shift's close: each open draft and each unanswered submission or cancel, with its key. */
@@ -114,13 +148,14 @@ export function unsavedOf(s: MpStore): { key: string; label: string; what: strin
   return [
     ...Object.entries(s.drafts).map(([key, d]) => ({ key, label: d.label, what: "unsaved" })),
     ...Object.entries(s.pending).map(([key, p]) => ({ key, label: p.label, what: p.unconfirmed ? "not confirmed" : "being added" })),
-    ...Object.entries(s.cancelling).map(([key, label]) => ({ key, label, what: "being cancelled" })),
+    ...Object.entries(s.cancelling).map(([key, label]) => ({ key, label, what: s.cancelState?.[key] === "unknown" ? "cancel not confirmed" : "being cancelled" })),
   ];
 }
 
 /**
- * MP-09: after a cancel whose answer is unknown, the cancel stays held (the close waits) while the
- * saved status is read back; the answer says what the server holds, never a guess.
+ * MP-09, MP-10: after a cancel whose answer is unknown, the saved status is read back. Cancelled and
+ * active are what the server holds; a failed read, or a row that is not there, is unknown, and the
+ * cancel keeps holding the close until a later read settles it.
  */
 export async function settleCancel(readStatus: () => Promise<string | undefined>, what: string): Promise<"cancelled" | "active" | "unknown"> {
   try {
@@ -128,8 +163,62 @@ export async function settleCancel(readStatus: () => Promise<string | undefined>
     if (st === "cancelled") { toast.success(`The ${what} was cancelled; nothing more to do.`); return "cancelled"; }
     if (st === "active") { toast.error(`The cancel got no answer and the ${what} is still active; cancel it again if it is wrong.`); return "active"; }
   } catch { /* fall through */ }
-  toast.error(`The cancel got no answer and the ${what} could not be read back; open the shift again before closing.`);
+  toast.error(`The cancel got no answer and the ${what} could not be read back. It keeps holding the close: use Check status.`);
   return "unknown";
+}
+
+/**
+ * MP-10: one cancel for a money entry or a tanker line. It is held in the shift's store from the
+ * press until the server's answer, or a read of the row, settles it: a second press sends nothing; a
+ * lost answer is read back by this shift and this row only; cancelled refreshes the totals once;
+ * active lets a deliberate retry; unknown keeps holding the close, with Check status.
+ */
+export function useGuardedCancel(prefix: string, label: string, what: string, send: (id: string, reason: string) => Promise<unknown>,
+  readStatus: (id: string) => Promise<string | undefined>) {
+  const drafts = useContext(MpDraftContext);
+  const { refresh } = useMpCall();
+  const key = (id: string) => `${prefix}|cancel|${id}`;
+  const release = (id: string) => {
+    drafts.inflight.delete(key(id));
+    drafts.update((s) => {
+      const c = { ...s.cancelling }, st = { ...s.cancelState };
+      delete c[key(id)]; delete st[key(id)];
+      return { ...s, cancelling: c, cancelState: st };
+    });
+  };
+  const mark = (id: string, v: "checking" | "unknown") => drafts.update((s) => ({ ...s, cancelState: { ...s.cancelState, [key(id)]: v } }));
+  const check = async (id: string) => {
+    mark(id, "checking");
+    const r = await settleCancel(() => readStatus(id), what);
+    if (r === "unknown") { mark(id, "unknown"); return; }
+    release(id);
+    if (r === "cancelled") refresh();
+  };
+  const m = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => send(id, reason),
+    onSuccess: (_r, { id }) => { toast.success(`${what[0].toUpperCase()}${what.slice(1)} cancelled.`); release(id); refresh(); },
+    onError: (e, { id }) => {
+      if (!unconfirmedError(e)) { toast.error(errorMessage(e)); release(id); return; }
+      void check(id);
+    },
+  });
+  const start = (id: string, reason: string) => {
+    if (drafts.inflight.has(key(id)) || key(id) in drafts.store.cancelling) return;
+    drafts.inflight.add(key(id));
+    drafts.update((s) => ({ ...s, cancelling: { ...s.cancelling, [key(id)]: label } }));
+    m.mutate({ id, reason });
+  };
+  const state = (id: string): "sending" | "checking" | "unknown" | null =>
+    drafts.store.cancelState?.[key(id)] ?? (key(id) in drafts.store.cancelling ? "sending" : null);
+  return { start, check, state };
+}
+
+/** MP-10: a row's cancel as it stands: on its way, being read back, or not confirmed with Check status. */
+export function CancelState({ state, onCheck }: { state: "sending" | "checking" | "unknown" | null; onCheck: () => void }) {
+  if (state === null) return null;
+  if (state === "unknown") return <span className="flex items-center gap-1 text-xs" data-cancel-state="unknown">Cancel not confirmed
+    <Button size="sm" variant="outline" data-check-cancel="" onClick={onCheck}>Check status</Button></span>;
+  return <span className="text-xs text-muted-foreground" data-cancel-state={state}>{state === "checking" ? "Checking the cancel…" : "Cancelling…"}</span>;
 }
 
 /** A network failure or a server error leaves it unknown whether the request was saved. */

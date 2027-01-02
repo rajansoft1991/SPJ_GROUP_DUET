@@ -56,6 +56,7 @@ func init() {
 		Guard: offGuard, BranchGuard: branchGuard,
 	})
 	modguard.Register(Code, offGuard)
+	modguard.RegisterCancel(cancelGuard)
 }
 
 // Handler serves the module's routes under /c/{companyID}/mpump.

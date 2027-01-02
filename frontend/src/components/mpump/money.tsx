@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
@@ -13,7 +13,7 @@ import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RATE_TYPES } from "@/components/pump/correction";
-import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, settleCancel, unconfirmedError, useDraft, useMpDrafts, useMp, useMpAllowed, useMpCall } from "./shared";
+import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, closeHolds, closeNotes, unconfirmedError, useDraft, useGuardedCancel, useMpDrafts, useMp, useMpAllowed, useMpCall } from "./shared";
 import type { MpShift } from "./shift";
 
 /**
@@ -299,21 +299,11 @@ function EntryForm({ kind, shift, money, masters }: { kind: string; shift: MpShi
 }
 
 function EntryList({ kind, shiftId, entries, edit }: { kind: string; shiftId: string; entries: Entry[]; edit: boolean }) {
-  const { call, read, refresh } = useMpCall();
-  const drafts = useContext(MpDraftContext);
+  const { call, read } = useMpCall();
   const [reason, setReason] = useState<Record<string, string>>({});
-  // MP-07: a cancel on its way is kept by the shift's store, so it survives switching and holds the close.
-  // MP-09: a cancel with no clear answer stays held until the entry's saved status is read back.
-  const ck = (id: string) => `${shiftId}|cancel|${id}`;
-  const release = (id: string) => drafts.update((s) => { const c = { ...s.cancelling }; delete c[ck(id)]; return { ...s, cancelling: c }; });
-  const cancel = useMutation({ mutationFn: (id: string) => call(`entries/${id}/cancel`, "POST", { reason: reason[id] ?? "" }),
-    onMutate: (id) => drafts.update((s) => ({ ...s, cancelling: { ...s.cancelling, [ck(id)]: "Entry cancel" } })),
-    onSuccess: (_r, id) => { toast.success("Entry cancelled."); release(id); refresh(); },
-    onError: (e, id) => {
-      if (!unconfirmedError(e)) { toast.error(errorMessage(e)); release(id); return; }
-      void settleCancel(() => read<{ entries: Entry[] }>(`shifts/${shiftId}/entries`).then((r) => r.entries.find((x) => x.id === id)?.status), "entry")
-        .finally(() => { release(id); refresh(); });
-    } });
+  // MP-07, MP-09, MP-10: one guarded cancel per entry; an unknown answer keeps holding the close.
+  const cancel = useGuardedCancel(shiftId, "Entry cancel", "entry", (id, why) => call(`entries/${id}/cancel`, "POST", { reason: why }),
+    (id) => read<{ entries: Entry[] }>(`shifts/${shiftId}/entries`).then((r) => r.entries.find((x) => x.id === id)?.status));
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">No {ENTRY_TABS.find(([k]) => k === kind)?.[1]} entries yet.</p>;
   return (
     <Table data-entries={kind}>
@@ -329,7 +319,9 @@ function EntryList({ kind, shiftId, entries, edit }: { kind: string; shiftId: st
             <TD><Badge tone={e.status === "active" ? "success" : "neutral"}>{e.status}</Badge></TD>
             <TD>{edit && e.status === "active" && <div className="flex gap-1">
               <Input aria-label={`Reason to cancel ${e.id}`} className="w-32" placeholder="Reason" value={reason[e.id] ?? ""} onChange={(x) => setReason({ ...reason, [e.id]: x.target.value })} />
-              <Button size="sm" variant="ghost" loading={ck(e.id) in drafts.store.cancelling} disabled={ck(e.id) in drafts.store.cancelling} onClick={() => cancel.mutate(e.id)}>Cancel</Button></div>}</TD>
+              {cancel.state(e.id) === null && <Button size="sm" variant="ghost" onClick={() => cancel.start(e.id, reason[e.id] ?? "")}>Cancel</Button>}
+              <CancelState state={cancel.state(e.id)} onCheck={() => void cancel.check(e.id)} /></div>}
+              {!(edit && e.status === "active") && <CancelState state={cancel.state(e.id)} onCheck={() => void cancel.check(e.id)} />}</TD>
           </TR>
         ))}
       </tbody>
@@ -371,8 +363,32 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
   const q = useMp<Recon>(`shifts/${shift.id}/reconciliation`);
   const { call, refresh } = useMpCall();
   const [reason, setReason] = useState("");
-  const close = useMutation({ mutationFn: (version: number) => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version }),
-    onSuccess: (r) => { toast.success(`Shift closed; ${r.posted.length} documents posted.`); refresh(); }, onError: () => refresh() });
+  const { read } = useMpCall();
+  // MP-10: a close whose answer is lost is read back from this shift; only its status says closed.
+  // Until then, or while the read fails, the close is held with Check status, and it is never called Not closed.
+  const [closeState, setCloseStateRaw] = useState<"checking" | "unknown" | null>(() => closeHolds.get(shift.id) ?? null);
+  const [closeNote, setCloseNoteRaw] = useState<string | null>(() => closeNotes.get(shift.id) ?? null);
+  const setCloseState = (v: "checking" | "unknown" | null) => { if (v) closeHolds.set(shift.id, v); else closeHolds.delete(shift.id); setCloseStateRaw(v); };
+  const setCloseNote = (v: string | null) => { if (v) closeNotes.set(shift.id, v); else closeNotes.delete(shift.id); setCloseNoteRaw(v); };
+  const settleClose = async (from: string) => {
+    setCloseState("checking");
+    try {
+      const now = await read<MpShift>(`shifts/${shift.id}`);
+      if (now.id !== shift.id) throw new Error("another shift");
+      setCloseState(null);
+      if (now.status === "closed") { toast.success(`The shift was ${from === "correction" ? "reclosed" : "closed"}; nothing more to do.`); setCloseNote(null); }
+      else if (now.status === from) setCloseNote(`Not closed: the shift is still ${from === "correction" ? "in correction" : "open"}. Close it again when ready.`);
+      else setCloseNote(`The shift is ${now.status} now; check it before closing again.`);
+      refresh();
+    } catch { setCloseState("unknown"); }
+  };
+  const close = useMutation({ mutationFn: (v: { version: number; from: string }) => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version: v.version }),
+    onMutate: () => setCloseNote(null),
+    onSuccess: (r) => { setCloseState(null); toast.success(`Shift closed; ${r.posted.length} documents posted.`); refresh(); },
+    onError: (e, v) => { if (unconfirmedError(e)) void settleClose(v.from); else { setCloseNote(`Not closed: ${errorMessage(e)}`); refresh(); } } });
+  const closeBlocked = closeState === "checking" ? "Checking whether the last close went through…"
+    : closeState === "unknown" ? "Close status unknown: the last close got no answer and the shift could not be read back. Use Check status." : null;
+  const holdClose = blocked ?? closeBlocked;
   const reopen = useMutation({ mutationFn: () => call(`shifts/${shift.id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Shift opened for correction."); setReason(""); refresh(); } });
   const approve = can(perms, "mpump.shift", "APPROVE");
   const open = shift.status === "open" || shift.status === "correction";
@@ -396,17 +412,19 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
             </div>
             {open && (d.blockers.length > 0
               ? <Alert tone="info" title="Before the shift closes"><ul className="list-disc pl-4">{d.blockers.map((b) => <li key={b}>{b}</li>)}</ul></Alert>
-              : <Alert tone="success" title="Ready to close">Every tanker is reconciled and every rupee is accounted for.</Alert>)}
-            {close.error && <Alert tone="error" title="Not closed">{errorMessage(close.error)}</Alert>}
+              // MP-10: Ready only when nothing holds the close and the figures are this revision's.
+              : holdClose === null && d.version === shift.version && <Alert tone="success" title="Ready to close">Every tanker is reconciled and every rupee is accounted for.</Alert>)}
+            {closeNote && <Alert tone="info" title="Close" data-close-note="">{closeNote}</Alert>}
             {/* MP-01: no close while anything typed on this shift is unsaved, saving or stale. */}
-            {open && blocked && <p className="text-xs text-muted-foreground" data-close-blocked="">{blocked}</p>}
+            {open && holdClose && <p className="text-xs text-muted-foreground" data-close-blocked="">{holdClose}</p>}
+            {open && closeState === "unknown" && <Button size="sm" variant="outline" data-check-close="" onClick={() => void settleClose(shift.status)}>Check status</Button>}
             {/* MP-06: each draft that holds the close opens its own tanker and tab, or money voucher. */}
             {open && onOpen && held.some((h) => !h.key.includes("|cancel|")) && <div className="flex flex-wrap gap-1" data-close-drafts="">
               {held.filter((h) => !h.key.includes("|cancel|")).map((h) => <Button key={h.key} size="sm" variant="outline" onClick={() => onOpen(h.key)}>Open {h.label}</Button>)}</div>}
             {/* MP-08: the figures shown and the shift must be one revision; a close names that revision. */}
             {open && d.version !== shift.version && <p className="text-xs text-muted-foreground" data-recon-revision="">The reconciliation is from another revision of this shift; it is being read again.</p>}
-            {open && approve && <Button disabled={d.blockers.length > 0 || blocked !== null || d.version !== shift.version} title={blocked ?? undefined} loading={close.isPending}
-              onClick={() => { if (blocked === null && d.blockers.length === 0 && d.version === shift.version && !close.isPending) close.mutate(d.version); }}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
+            {open && approve && <Button disabled={d.blockers.length > 0 || holdClose !== null || d.version !== shift.version} title={holdClose ?? undefined} loading={close.isPending || closeState === "checking"}
+              onClick={() => { if (holdClose === null && d.blockers.length === 0 && d.version === shift.version && !close.isPending) close.mutate({ version: d.version, from: shift.status }); }}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
             {shift.status === "closed" && approve && (
               <div className="space-y-2 rounded-md border p-2" data-shift-correction>
                 <p className="text-sm text-muted-foreground">Correction reverses what this shift posted, on today&apos;s date, and opens it again; the reclose posts afresh. The day must be open or in correction.</p>

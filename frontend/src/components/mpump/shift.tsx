@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, settleCancel, unconfirmedError, unsavedOf, useDraft, useMp, useMpAllowed, useMpCall, useMpDraftStore } from "./shared";
+import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpDraftStore } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -234,19 +234,10 @@ const RATE_LABEL = Object.fromEntries(RATE_TYPES);
 /** A tanker's transfer voucher: its meter and what is allocated, then the four tabs. */
 function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: MpShift; unitId: string; edit: boolean; tab: string; setTab: (t: string) => void; onClose: () => void }) {
   const q = useMp<Voucher>(`shifts/${shift.id}/units/${unitId}`);
-  const { call, read, refresh } = useMpCall();
-  const drafts = useContext(MpDraftContext);
-  // MP-07: a cancel on its way is kept by the shift's store, so it survives switching and holds the close.
-  // MP-09: a cancel with no clear answer stays held until the line's saved status is read back.
-  const release = (id: string) => drafts.update((s) => { const c = { ...s.cancelling }; delete c[`${shift.id}|cancel|${id}`]; return { ...s, cancelling: c }; });
-  const cancel = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => call(`lines/${id}/cancel`, "POST", { reason }),
-    onMutate: ({ id }) => drafts.update((s) => ({ ...s, cancelling: { ...s.cancelling, [`${shift.id}|cancel|${id}`]: "Line cancel" } })),
-    onSuccess: (_r, { id }) => { toast.success("Line cancelled."); release(id); refresh(); },
-    onError: (e, { id }) => {
-      if (!unconfirmedError(e)) { toast.error(errorMessage(e)); release(id); return; }
-      void settleCancel(() => read<Voucher>(`shifts/${shift.id}/units/${unitId}`).then((v) => v.lines.find((l) => l.id === id)?.status), "line")
-        .finally(() => { release(id); refresh(); });
-    } });
+  const { call, read } = useMpCall();
+  // MP-07, MP-09, MP-10: one guarded cancel per line; an unknown answer keeps holding the close.
+  const cancel = useGuardedCancel(shift.id, "Line cancel", "line", (id, reason) => call(`lines/${id}/cancel`, "POST", { reason }),
+    (id) => read<Voucher>(`shifts/${shift.id}/units/${unitId}`).then((v) => v.lines.find((l) => l.id === id)?.status));
   return (
     <Card className="space-y-3 p-3" data-tanker-voucher={unitId}>
       <Loaded query={q}>
@@ -286,7 +277,8 @@ function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: M
                       <TD className="text-right text-xs tabular-nums">{l.billedQty} L × ₹{l.billedRate} ({RATE_LABEL[l.billedRateType ?? ""]}) = ₹{l.billedAmount}</TD>
                       <TD className="text-right tabular-nums">{l.differenceAmount}</TD><TD>{l.challan}</TD></>}
                     <TD>{l.remarks}{l.qtyReason ? ` (quantity: ${l.qtyReason})` : ""}{l.cancelReason ? ` · Cancelled: ${l.cancelReason}` : ""}</TD>
-                    <TD>{edit && l.status === "active" && <Button variant="ghost" size="sm" disabled={`${shift.id}|cancel|${l.id}` in drafts.store.cancelling} onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.mutate({ id: l.id, reason }); }}>Cancel</Button>}</TD>
+                    <TD>{edit && l.status === "active" && cancel.state(l.id) === null && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.start(l.id, reason); }}>Cancel</Button>}
+                      <CancelState state={cancel.state(l.id)} onCheck={() => void cancel.check(l.id)} /></TD>
                   </TR>
                 ))}
               </tbody>
