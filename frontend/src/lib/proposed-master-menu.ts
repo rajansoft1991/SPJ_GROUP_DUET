@@ -158,15 +158,11 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     ]),
     leaf("Operational Personnel"),
     group("Petroleum Commercial Settings", [
-      leaf("Product Rate Master"),
-      leaf("MOP of Receipt Configuration"),
+      leaf("MOP of Receipt"),
       leaf("Fleet Card Master"),
-      leaf("Pump Income Mapping"),
-      leaf("Pump Expenses Mapping"),
-      leaf("Expense Particulars"),
+      leaf("Pump Income"),
+      leaf("Pump Expenses"),
       leaf("15°C Density Chart"),
-      leaf("Credit Customer Settings"),
-      leaf("Credit Vendor Settings"),
     ]),
   ]),
   group("Distribution Masters", [
