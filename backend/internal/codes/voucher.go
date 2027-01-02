@@ -57,12 +57,18 @@ var VoucherTypes = map[string]string{
 	"PD": "production order",
 	"PL": "payroll run",
 	"SE": "POS session",
+	"WR": "warehouse receipt",
+	"GP": "warehouse gate pass",
+	"LC": "warehouse lifting certificate",
+	"PK": "warehouse packing slip",
+	"WA": "warehouse adjustment",
 }
 
 var legacyType = map[string]string{
 	"PB": "PI", "GRN": "GR", "PRD": "PD", "PAY": "PL", "RV": "RC", "PV": "PY",
 	"CN": "CN", "DN": "DN", "ST": "ST", "TI": "TI", "SA": "SA", "QT": "QT",
 	"SO": "SO", "PO": "PO", "JV": "JV", "CT": "CT", "RF": "RF", "YE": "YE",
+	"WR": "WR", "GP": "GP", "LC": "LC", "PK": "PK", "WA": "WA",
 }
 
 // FormatVoucher returns the 16-character internal number. It does not allocate a serial.
