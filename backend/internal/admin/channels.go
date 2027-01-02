@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -91,8 +92,12 @@ func (h *Handler) saveEmailChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Host, in.User, in.From = strings.TrimSpace(in.Host), strings.TrimSpace(in.User), strings.TrimSpace(in.From)
 	h.saveChannel(w, r, "email", func(st storedChannels) (storedChannels, map[string]string, []byte, error) {
-		if f := checkEmail(in, len(st.emailSealed) > 0 || in.Password != ""); len(f) > 0 {
+		same := emailIdentity(st.email) == emailIdentity(in)
+		if f := checkEmail(in, (same && len(st.emailSealed) > 0) || in.Password != ""); len(f) > 0 {
 			return st, f, nil, nil
+		}
+		if in.Password == "" && !same && len(st.emailSealed) > 0 {
+			return st, map[string]string{"password": "Enter the SMTP password again because the server or login changed."}, nil, nil
 		}
 		sealed := st.emailSealed
 		if in.Password != "" {
@@ -101,6 +106,8 @@ func (h *Handler) saveEmailChannel(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return st, nil, nil, err
 			}
+		} else if !same {
+			sealed = nil
 		}
 		st.email = emailSettings{Enabled: in.Enabled, Host: in.Host, Port: in.Port, User: in.User, From: in.From}
 		st.emailSealed = sealed
@@ -115,8 +122,12 @@ func (h *Handler) saveSMSChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Provider, in.Sender, in.APIURL = strings.TrimSpace(in.Provider), strings.TrimSpace(in.Sender), strings.TrimSpace(in.APIURL)
 	h.saveChannel(w, r, "sms", func(st storedChannels) (storedChannels, map[string]string, []byte, error) {
-		if f := checkSMS(in, len(st.smsSealed) > 0 || in.APIKey != ""); len(f) > 0 {
+		same := smsIdentity(st.sms) == smsIdentity(in)
+		if f := checkSMS(in, (same && len(st.smsSealed) > 0) || in.APIKey != ""); len(f) > 0 {
 			return st, f, nil, nil
+		}
+		if in.APIKey == "" && !same && len(st.smsSealed) > 0 {
+			return st, map[string]string{"apiKey": "Enter the SMS API key again because the provider or address changed."}, nil, nil
 		}
 		sealed := st.smsSealed
 		if in.APIKey != "" {
@@ -125,6 +136,8 @@ func (h *Handler) saveSMSChannel(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return st, nil, nil, err
 			}
+		} else if !same {
+			sealed = nil
 		}
 		st.sms = smsSettings{Enabled: in.Enabled, Provider: in.Provider, Sender: in.Sender, APIURL: in.APIURL}
 		st.smsSealed = sealed
@@ -139,8 +152,12 @@ func (h *Handler) saveWhatsAppChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Provider, in.PhoneNumberID, in.APIURL = strings.TrimSpace(in.Provider), strings.TrimSpace(in.PhoneNumberID), strings.TrimSpace(in.APIURL)
 	h.saveChannel(w, r, "whatsapp", func(st storedChannels) (storedChannels, map[string]string, []byte, error) {
-		if f := checkWhatsApp(in, len(st.whatsappSealed) > 0 || in.Token != ""); len(f) > 0 {
+		same := whatsappIdentity(st.whatsapp) == whatsappIdentity(in)
+		if f := checkWhatsApp(in, (same && len(st.whatsappSealed) > 0) || in.Token != ""); len(f) > 0 {
 			return st, f, nil, nil
+		}
+		if in.Token == "" && !same && len(st.whatsappSealed) > 0 {
+			return st, map[string]string{"token": "Enter the access token again because the provider or address changed."}, nil, nil
 		}
 		sealed := st.whatsappSealed
 		if in.Token != "" {
@@ -149,6 +166,8 @@ func (h *Handler) saveWhatsAppChannel(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return st, nil, nil, err
 			}
+		} else if !same {
+			sealed = nil
 		}
 		st.whatsapp = whatsappSettings{Enabled: in.Enabled, Provider: in.Provider, PhoneNumberID: in.PhoneNumberID, APIURL: in.APIURL}
 		st.whatsappSealed = sealed
@@ -163,6 +182,12 @@ func (h *Handler) saveChannel(w http.ResponseWriter, r *http.Request, kind strin
 	}
 	var fields map[string]string
 	err := db.InCompanyTx(q.ctx, h.pool, q.p.UserID, []uuid.UUID{q.company}, nil, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('channel:' || $1::text, 0))`, q.company); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx, `INSERT INTO company_channel_settings (company_id) VALUES ($1) ON CONFLICT (company_id) DO NOTHING`, q.company); err != nil {
+			return err
+		}
 		before, err := loadChannels(q.ctx, tx, q.company)
 		if err != nil {
 			return err
@@ -175,7 +200,7 @@ func (h *Handler) saveChannel(w http.ResponseWriter, r *http.Request, kind strin
 			fields = f
 			return nil
 		}
-		if err := saveChannels(q.ctx, tx, q.company, q.p.UserID, next); err != nil {
+		if err := saveChannelKind(q.ctx, tx, q.company, q.p.UserID, kind, next); err != nil {
 			return err
 		}
 		q.audit(tx, "settings.channel_saved", "company", q.company.String(), map[string]any{
@@ -259,6 +284,35 @@ func saveChannels(ctx context.Context, tx pgx.Tx, company, user uuid.UUID, st st
 		st.whatsapp.Enabled, st.whatsapp.Provider, st.whatsapp.PhoneNumberID, st.whatsapp.APIURL, st.whatsappSealed,
 		user)
 	return err
+}
+
+func emailIdentity(in emailSettings) string {
+	return strings.Join([]string{in.Host, strconv.Itoa(portOrDefault(in.Port)), in.User, in.From}, "\n")
+}
+
+func smsIdentity(in smsSettings) string {
+	return strings.Join([]string{in.Provider, in.Sender, in.APIURL}, "\n")
+}
+
+func whatsappIdentity(in whatsappSettings) string {
+	return strings.Join([]string{in.Provider, in.PhoneNumberID, in.APIURL}, "\n")
+}
+
+func saveChannelKind(ctx context.Context, tx pgx.Tx, company, user uuid.UUID, kind string, st storedChannels) error {
+	switch kind {
+	case "email":
+		_, err := tx.Exec(ctx, `UPDATE company_channel_settings SET email_enabled=$2, email_host=$3, email_port=$4, email_user=$5, email_from=$6, email_password_sealed=$7, updated_by=$8, updated_at=now() WHERE company_id=$1`,
+			company, st.email.Enabled, st.email.Host, portOrDefault(st.email.Port), st.email.User, st.email.From, st.emailSealed, user)
+		return err
+	case "sms":
+		_, err := tx.Exec(ctx, `UPDATE company_channel_settings SET sms_enabled=$2, sms_provider=$3, sms_sender=$4, sms_api_url=$5, sms_api_key_sealed=$6, updated_by=$7, updated_at=now() WHERE company_id=$1`,
+			company, st.sms.Enabled, st.sms.Provider, st.sms.Sender, st.sms.APIURL, st.smsSealed, user)
+		return err
+	default:
+		_, err := tx.Exec(ctx, `UPDATE company_channel_settings SET whatsapp_enabled=$2, whatsapp_provider=$3, whatsapp_phone_id=$4, whatsapp_api_url=$5, whatsapp_token_sealed=$6, updated_by=$7, updated_at=now() WHERE company_id=$1`,
+			company, st.whatsapp.Enabled, st.whatsapp.Provider, st.whatsapp.PhoneNumberID, st.whatsapp.APIURL, st.whatsappSealed, user)
+		return err
+	}
 }
 
 func portOrDefault(p int) int {

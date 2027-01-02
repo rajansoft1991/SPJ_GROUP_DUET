@@ -2,6 +2,22 @@ package admin
 
 import "testing"
 
+func TestChannelIdentityBindsSecret(t *testing.T) {
+	saved := emailSettings{Host: "smtp.example.test", Port: 587, User: "billing", From: "billing@example.test"}
+	if emailIdentity(saved) != emailIdentity(emailSettings{Host: "smtp.example.test", Port: 0, User: "billing", From: "billing@example.test"}) {
+		t.Fatal("default port must keep the same SMTP identity")
+	}
+	if emailIdentity(saved) == emailIdentity(emailSettings{Host: "smtp.other.test", Port: 587, User: "billing", From: "billing@example.test"}) {
+		t.Fatal("a changed SMTP host must be a new identity")
+	}
+	if smsIdentity(smsSettings{Provider: "Example", Sender: "SPJGRP", APIURL: "https://sms.example.test/send"}) == smsIdentity(smsSettings{Provider: "Example", Sender: "SPJGRP", APIURL: "https://sms.other.test/send"}) {
+		t.Fatal("a changed SMS address must be a new identity")
+	}
+	if whatsappIdentity(whatsappSettings{Provider: "Example", PhoneNumberID: "1099", APIURL: "https://graph.example.test"}) == whatsappIdentity(whatsappSettings{Provider: "Example", PhoneNumberID: "2000", APIURL: "https://graph.example.test"}) {
+		t.Fatal("a changed WhatsApp account must be a new identity")
+	}
+}
+
 func TestChannelChecks(t *testing.T) {
 	if f := checkEmail(emailSettings{Enabled: true, Port: 587}, false); f["host"] == "" || f["from"] == "" || f["password"] == "" {
 		t.Fatalf("enabled email needs host, from and password: %v", f)
