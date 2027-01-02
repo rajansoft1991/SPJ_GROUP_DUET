@@ -74,6 +74,8 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
     group("Accounting Masters", [
       leaf("Common Ledger"),
       leaf("Cash in Hand"),
+      link("Bank", "masters/ref/banks", "masters.ref.banks"),
+      link("Bank Ifsc Codes", "masters/ref/bank-branches", "masters.ref.bank-branches"),
       leaf("Bank Accounts"),
       leaf("MOP Of Receipt"),
     ]),
