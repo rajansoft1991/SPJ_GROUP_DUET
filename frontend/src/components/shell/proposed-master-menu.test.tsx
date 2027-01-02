@@ -106,14 +106,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(ADMINISTRATION_SETTING.title).toBe("Administration Setting");
     expect(ADMINISTRATION_SETTING.children?.map((g) => g.title)).toEqual([
       "Accounting & FY Master",
+      "Duties & Taxes Master",
       "Geographical Masters",
       "Organization Structure",
       "Business Structure",
       "User Management",
-      "Duties And Taxes",
-      "Admin Control",
+      "Admin Monitoring",
     ]);
-    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Admin Control")?.children?.map((g) => g.title)).toEqual(["Audit log", "Change History", "Database Backup", "Device Registration"]);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Admin Monitoring")?.children?.map((g) => g.title)).toEqual(["Audit log", "Change History", "Database Backup", "Device Registration"]);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control", "Company Wise Permissions", "Branch Wise Permissions", "Business Wise Permissions", "Module Wise Permissions"]);
     expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
     expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
@@ -160,8 +160,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Inventory Master",
       "Party Masters",
     ]);
-    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Duties And Taxes")?.children?.map((g) => g.title)).toEqual([
-      "Duties And Taxes",
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Duties & Taxes Master")?.children?.map((g) => g.title)).toEqual([
+      "Duties & Taxes Master",
       "HSN & SAC Codes",
       "TDS Section",
       "TCS Section",
@@ -333,9 +333,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("button", { name: "User & Access Management" })).toBeNull();
     expect(within(admin).queryByText("Change History")).toBeNull();
     expect(within(admin).queryByText("Device Registration")).toBeNull();
-    expect(within(admin).getByRole("button", { name: "Admin Control" })).toBeTruthy();
+    expect(within(admin).getByRole("button", { name: "Admin Monitoring" })).toBeTruthy();
     expect(within(admin).getByRole("button", { name: "Accounting & FY Master" })).toBeTruthy();
-    expect(within(admin).getByRole("button", { name: "Duties And Taxes" })).toBeTruthy();
+    expect(within(admin).getByRole("button", { name: "Duties & Taxes Master" })).toBeTruthy();
     await user.click(within(admin).getByRole("button", { name: "Accounting & FY Master" }));
     expect(within(admin).queryByText("Company Wise Permissions")).toBeNull();
     expect(within(admin).getByText("Group Category")).toBeTruthy();
@@ -345,10 +345,10 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByText("Child Group")).toBeTruthy();
     expect(within(admin).getByRole("link", { name: "Financial Year" }).getAttribute("href")).toBe("/c/c-sdfa/finance/years");
     expect(within(admin).queryByRole("button", { name: "Financial Configuration" })).toBeNull();
-    await user.click(within(admin).getByRole("button", { name: "Duties And Taxes" }));
+    await user.click(within(admin).getByRole("button", { name: "Duties & Taxes Master" }));
     expect(within(admin).queryByText("Group Category")).toBeNull();
     expect(within(admin).queryByRole("link", { name: "Financial Year" })).toBeNull();
-    expect(within(admin).getAllByText("Duties And Taxes").length).toBeGreaterThan(1);
+    expect(within(admin).getAllByText("Duties & Taxes Master").length).toBeGreaterThan(1);
     expect(within(admin).getByRole("link", { name: "HSN & SAC Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/hsn-sac");
     expect(within(admin).getByRole("link", { name: "TDS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tds-sections");
     expect(within(admin).getByRole("link", { name: "TCS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tcs-sections");
@@ -362,7 +362,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
 
     expect(within(admin).queryByText("Group Company")).toBeNull();
     expect(within(admin).getByRole("button", { name: "Organization Structure" }).getAttribute("aria-expanded")).toBe("false");
-    await user.click(within(admin).getByRole("button", { name: "Admin Control" }));
+    await user.click(within(admin).getByRole("button", { name: "Admin Monitoring" }));
     expect(within(admin).queryByRole("link", { name: "HSN & SAC Codes" })).toBeNull();
     expect(within(admin).getAllByRole("link").map((a) => a.textContent)).toEqual(DIRECT_LINKS.map(([title]) => title));
     for (const [title, href] of DIRECT_LINKS) {
@@ -378,7 +378,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
     expect(within(nav).queryByRole("button", { name: "Accounting & FY Master" })).toBeNull();
-    expect(within(nav).queryByRole("button", { name: "Duties And Taxes" })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Duties & Taxes Master" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
     expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
@@ -490,7 +490,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByText("Company Wise Permissions")).toBeTruthy();
     expect(within(admin).queryByRole("button", { name: "User Permission" })).toBeNull();
     expect(within(admin).queryByRole("link", { name: "Audit log" })).toBeNull();
-    await user.click(within(admin).getByRole("button", { name: "Admin Control" }));
+    await user.click(within(admin).getByRole("button", { name: "Admin Monitoring" }));
     expect(within(admin).queryByRole("link", { name: "Roles" })).toBeNull();
     expect(within(admin).getByRole("link", { name: "Audit log" }).getAttribute("href")).toBe("/c/c-sdfa/admin/audit");
     expect(within(admin).getByText("Change History")).toBeTruthy();

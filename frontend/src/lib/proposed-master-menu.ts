@@ -24,6 +24,12 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Child Group"),
     link("Financial Year", "finance/years", "finance.years"),
   ]),
+  group("Duties & Taxes Master", [
+    leaf("Duties & Taxes Master"),
+    link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
+    link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
+    link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
+  ]),
   group("Geographical Masters", [
     link("India Geography Import", "masters/geography-import", "masters.geography-import"),
     link("Countries", "masters/ref/countries", "masters.ref.countries"),
@@ -57,13 +63,7 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Business Wise Permissions"),
     leaf("Module Wise Permissions"),
   ]),
-  group("Duties And Taxes", [
-    leaf("Duties And Taxes"),
-    link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
-    link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
-    link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
-  ]),
-  group("Admin Control", [
+  group("Admin Monitoring", [
     link("Audit log", "admin/audit", "admin.audit"),
     leaf("Change History"),
     link("Database Backup", "admin/backups", "admin.backups"),

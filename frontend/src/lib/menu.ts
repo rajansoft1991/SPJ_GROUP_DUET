@@ -371,7 +371,7 @@ export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "
 /** Party masters opened from Setup › Common Masters › Party Masters. */
 export const PARTY_SETUP_KEYS = new Set(["sales.customers", "purchase.suppliers", "masters.parties", "masters.ledgers"]);
 
-/** Tax lists opened from Setup › Common Masters › Duties And Taxes. */
+/** Tax lists opened from Administration Setting › Duties & Taxes Master. */
 export const TAX_SETUP_KEYS = new Set(["masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections"]);
 
 /** Bank lists and Payment modes opened from Setup › Common Masters › Accounting Masters. */
