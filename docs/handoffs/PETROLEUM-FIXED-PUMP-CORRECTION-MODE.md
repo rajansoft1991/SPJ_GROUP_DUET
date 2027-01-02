@@ -487,3 +487,69 @@ pending variance, user B saves another variance, A presses Approve: refused, the
 figures; (2) type a salesman handover, Close stays disabled with "Cash handover" named, Discard
 enables it; (3) in Correction the same with Reclose; (4) a user without day approve sees no Take
 back on a closed shift.
+
+## 23. Round 4 review (review of 0ae6340f, 2 Jan 2027): FP-22 to FP-24
+
+| Item | Reproduced on 0ae6340f | Change | Proof |
+|---|---|---|---|
+| FP-22 close confirmation | Yes. A close sent at open v2 whose read-back found the shift in correction at v3 reported "was closed"; a failed read cleared the wait in `finally`, so Close, Save and approval were offered again with the outcome unknown; a 409 said only the server's words; the wait was lost on a remount. | `frontend/src/components/pump/pump.tsx` `ShiftEditor`: one close state for both Close buttons. A 4xx is a definite refusal (409 explained: someone saved meanwhile, entries kept). A network error or 5xx reads **this** shift (`read`, never the cache): closed only when it answers this shift id with status closed; still open or in correction, in correction now (someone else's change), or needing recovery are each said as such. A failed read keeps **Close status unknown**: Save, approval and both Close buttons stay disabled and **Check status** reads again. The unknown state and its note are kept per shift id (`unresolvedCloses`, `closeNotes`), so a remount keeps them and another shift's reply changes nothing. | `fp22.test.tsx` (FP-22, 6): lost reply of a committed close reads closed with one close request; a 409 explains and keeps the typed closing; a failed read holds both buttons and Save, survives a remount, and Check status ends it as still open; a delayed read holds everything, then reports closed; a newer correction state is never read as closed; the recovery guard is reported. 4 of 6 fail on 0ae6340f (the delayed read and the lost reply were already right and stay as guards). |
+| FP-23 handover in flight | Yes. A handover's answer cleared the whole form, so a note typed for the next handover while the first was on its way was lost; two quick presses could send twice. | `CashHandovers`: each send carries the form as sent; its answer clears only the fields still holding what was sent; a failed send keeps all; one send at a time (`sending`), for Take cash, Hand over, Accept, Name employee and Resolve difference. The handover's unsaved and saving state already holds Save, approval and Close (FP-20). | `fp22.test.tsx` (FP-23, 2): a double click sends one handover and the note typed meanwhile stays; a failed send keeps the form and Close stays held. The first fails on 0ae6340f. |
+| FP-24 correction and recovery | On this base Common cannot amend a posted voucher, so the safe behaviour stays: every change to posted sale, money or meters in correction is `amend_pending`. | No business change on this branch. | `TestPumpCorrectionScope` (DB): in correction, a change through each of the 12 Shift Update functions (Nozzle Sale, Sales By MOP, Credit Customer, Fleet Sale Customer, Fleet Sale Own Party, Apna Card Reconcile, DSM Shortage, Shift Expenses, Credit Receipt, Payment Made, Net Loading; Shift Final Reconciliation only reads and answers the shift's version) is refused `amend_pending` with nothing changed, a stale version is refused first, and a closed shift is read only. |
+
+### FP-24 against Cursor's #140 (disposable combination, not in this branch)
+
+Combination: `0ae6340f` (#126) merged with `40fbab9f` (#140, newer than a8f0e3fc), merge commit
+`b726b5c4`, then `5c4df4e1` and `7d0a0cb5`; tree `/tmp/combo-fp`, nothing pushed. Conflicts: 18 files
+(Common's own plug-in, ledger, modguard, moduleadmin, release, finance, sales, inventory, admin,
+backup, archcheck, readiness files and two docs), resolved by taking #140's side, since Common owns
+them; Duet's core `00113_plugin_registry_business.sql` removed in the combination because #140's
+`00116` is the same shape and adopts a database that recorded 00113 by name and checksum
+(`d35f4200…7b624`, matches this branch's file). Two more fixes were needed to run anything:
+
+1. **Blocker (owner decision, then Cursor):** on a fresh install of the combination, the pump module's
+   own `migrations/00001_fixed_pump.sql` (line 648) drops and rewrites `journal_entries_source_check`,
+   which #140's `00117` has removed: `plugin pump: partial migration error … constraint
+   "journal_entries_source_check" … does not exist`. `00002` is safe (it skips when the CHECK is gone).
+   00001 was applied by Duet demo releases (e828fd6, 622c4d1), so it is not edited here. In the
+   combination it is guarded (skip the rewrite and register `pump.shift`, `pump.settlement`,
+   `pump.claim` in `journal_sources` when that table exists). Missing contract: either Rajan allows
+   that guarded 00001 to replace the applied one (goose records module versions only, no checksum),
+   or Common's module runner provides a supported shim for known module migrations. Safe current
+   behaviour: #126 stays on its demo base, where the rewrite is valid.
+2. `cmd/api/router.go`: the merge mounted `moduleadmin` twice (chi panic); one mount kept.
+
+Tests in the combination (`backend/cmd/api`, patch in `docs/handoffs/patches/FP-24-combo-140.patch`):
+
+- `TestPumpCommonAmendCombo`: a real pump close (10 L summary sale, cash receipt) corrected with
+  `sales.AmendSalesInvoice` 10 L to 15 L to 8 L on the same invoice id, number, date and party; stock
+  out 10, 15, 8; two histories with reason, actor, shift and round; a retry with the same key returns
+  the first; a stale version refused; a rate-only change moves no stock; a forced failure (trigger on
+  `voucher_amendments`) changes nothing; lowering the invoice below what its receipt settles is refused
+  until `finance.AmendReceipt` corrects the receipt first (same number) with its allocation; an
+  allocation above the invoice is refused. `ledger.AmendJournal`: NOT RUN, this shift posts no
+  `pump.shift` journal. Then the missing wiring shows: the pump's round record does not know the
+  amendments, so the shift reads "Its postings do not stand … amount 1000.00 to 880.00", and the
+  pump screen still refuses the change (`amend_pending`).
+- `TestPumpCommonRecoveryCombo`: the pump's own DSM shortage, by employee id and the source
+  `pump.cash_line:<id>`, through `hr.RecordRecoveryCharge`: unapproved is kept and not recoverable; the
+  same source returns the same charge; approved, ₹50 recoverable; a partial settlement of ₹20 leaves
+  ₹30 and more than that is refused; the 5 L stock variance makes no charge; a charge with no employee
+  (a free-text name) is refused.
+- Existing pump tests (`TestPumpApprovalVersion`, `TestFixedPumpShift`, `TestPumpEvidenceRecord`) pass
+  in the combination.
+
+Missing pump caller (Duet, once #140 is the base): in correction, save the changed summary-sale,
+tender and cash rows against their existing voucher links, then at reclose call
+`AmendSalesInvoice` (receipts first when an amount goes down), `AmendReceipt` and `AmendJournal` with
+`Shift` = shift id, `Round` = correction round and a request key per voucher and round; record each
+amendment in the round's evidence so it is not read as an unexplained change. Shortage and handover
+recovery: call `hr.RecordRecoveryCharge` on approval, source `pump.cash_line:<id>` or
+`pump.handover:<id>`. Until then the branch keeps `amend_pending` and the Salary advances path.
+Bill-wise supplier payment, refund and employee advance (`finance.PostPaymentMade`): the pump's
+Payment Made posts through its own cash receipt path today; not rewired, NOT RUN against #140.
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC launch:
+`.\scripts\petro-demo.ps1`; route Pump days and shifts > a day > Shift 1. Journeys: (1) stop the
+server after pressing Close: "Close status unknown", Save and both Close buttons disabled, Check status;
+(2) type a salesman handover, press Take cash twice quickly: one handover; (3) reopen a closed shift:
+"Posted entries stay as posted", a change to a sale is refused.
