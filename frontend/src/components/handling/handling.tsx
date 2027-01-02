@@ -3270,7 +3270,7 @@ export function HandlingGangSettlementView() {
                 </div>
               )}
               {canPay && actor && intentStore.localOnly(storeKey)?.actor === actor && <p className="mt-2 text-xs text-amber-700" data-local-intent="">
-                An earlier payment from this page could not be kept in the browser's storage, and another tab has started a payment since. This page leaves that one as it is; if the earlier one was made, it is listed under Draft payments or in Finance.</p>}
+                An earlier payment from this page could not be kept in browser storage, and another tab has started a payment since. This page leaves that one as it is; if the earlier one was made, it is listed under Draft payments or in Finance.</p>}
               {canPay && d.canPay !== false && Number(d.due) > 0 && (
                 <div className="mt-3 flex flex-wrap items-end gap-3 border-t pt-3">
                   <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} disabled={frozen} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>

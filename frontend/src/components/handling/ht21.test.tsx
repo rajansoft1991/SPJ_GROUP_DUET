@@ -250,7 +250,7 @@ describe("H&T settlement intent under a transient storage failure (CNF-24 repeat
     await waitFor(() => expect(errs().length).toBeGreaterThan(0));
     expect(approves()).toHaveLength(0);
     expect(JSON.parse(localStorage.getItem(slotKey)!)).toMatchObject({ key: "bbbbbbbb-0000-4000-8000-00000000000b" });
-    expect(await screen.findByText(/could not be kept in the browser's storage/)).toBeTruthy();
+    expect(await screen.findByText(/could not be kept in browser storage/)).toBeTruthy();
   });
 
   it("a remove that fails leaves the slot; the next press settles it from Finance without a second payment", async () => {
