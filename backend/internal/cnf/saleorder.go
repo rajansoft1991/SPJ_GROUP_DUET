@@ -1340,11 +1340,16 @@ func (h *Handler) updateLifting(w http.ResponseWriter, r *http.Request) {
 		var qtyT string
 		var day time.Time
 		var bags *int
-		if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id, cancelled_at, quantity::text, lc_date, bags FROM cnf_liftings WHERE id = $1 FOR UPDATE`, id).Scan(&gp, &cancelled, &qtyT, &day, &bags); err != nil {
+		// CNF-06: one lock order everywhere, the gate pass first and then its voucher, re-read after
+		// the wait, so an edit and a cancel of the same certificate serialize without a deadlock.
+		if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id FROM cnf_liftings WHERE id = $1`, id).Scan(&gp); err != nil {
 			return err
 		}
 		g, err := lockGatePass(q, tx, gp)
 		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT cancelled_at, quantity::text, lc_date, bags FROM cnf_liftings WHERE id = $1 AND gate_pass_id = $2 FOR UPDATE`, id, gp).Scan(&cancelled, &qtyT, &day, &bags); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Edit, g.branch) {
@@ -1446,17 +1451,23 @@ func (h *Handler) saveChallan(w http.ResponseWriter, r *http.Request) {
 		}
 		if editing {
 			id = urlid
+			if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id FROM cnf_challans WHERE id = $1`, id).Scan(&gp); err != nil {
+				return err
+			}
+		}
+		// CNF-06: the gate pass is locked first, then the challan is re-read under its own lock.
+		g, err := lockGatePass(q, tx, gp)
+		if err != nil {
+			return err
+		}
+		if editing {
 			var cancelled *time.Time
-			if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id, cancelled_at, consignee_id, consignor_id FROM cnf_challans WHERE id = $1 FOR UPDATE`, id).Scan(&gp, &cancelled, &old.consignee, &old.consignor); err != nil {
+			if err := tx.QueryRow(q.ctx, `SELECT cancelled_at, consignee_id, consignor_id FROM cnf_challans WHERE id = $1 AND gate_pass_id = $2 FOR UPDATE`, id, gp).Scan(&cancelled, &old.consignee, &old.consignor); err != nil {
 				return err
 			}
 			if cancelled != nil {
 				return problem(http.StatusConflict, "already_cancelled", "This delivery challan is cancelled.")
 			}
-		}
-		g, err := lockGatePass(q, tx, gp)
-		if err != nil {
-			return err
 		}
 		if !q.branchAllowed(ResStock, act, g.branch) {
 			return errNoAccess
@@ -1576,11 +1587,15 @@ func (h *Handler) cancelChallan(w http.ResponseWriter, r *http.Request) {
 		var gp uuid.UUID
 		var no string
 		var cancelled *time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id, dc_no, cancelled_at FROM cnf_challans WHERE id = $1 FOR UPDATE`, id).Scan(&gp, &no, &cancelled); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT gate_pass_id FROM cnf_challans WHERE id = $1`, id).Scan(&gp); err != nil {
 			return err
 		}
+		// CNF-06: the gate pass first, then the challan re-read under its own lock.
 		g, err := lockGatePass(q, tx, gp)
 		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx, `SELECT dc_no, cancelled_at FROM cnf_challans WHERE id = $1 AND gate_pass_id = $2 FOR UPDATE`, id, gp).Scan(&no, &cancelled); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResStock, authz.Approve, g.branch) {
