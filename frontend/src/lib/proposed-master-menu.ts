@@ -182,10 +182,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Warehouse Mapping"),
       leaf("Godown Mapping"),
       leaf("Vendor Center Mapping"),
-    ]),
-    group("Transport Configuration", [
-      leaf("H&T Transporter"),
-      leaf("Local Transporter"),
+      leaf("H&T Transporter Mapping"),
     ]),
     group("Contract & Rate Setup", [
       leaf("Company Contract"),
