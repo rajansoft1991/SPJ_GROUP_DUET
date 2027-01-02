@@ -346,3 +346,55 @@ Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC rout
 Daily Update > a shift. Journeys: (1) stop the server, press Cancel on a money entry: Cancel not
 confirmed, Close held, Check status; (2) stop the server, press Close shift: Close status unknown,
 never Not closed; (3) Sales > invoices > a Moving Pump bill > Cancel: refused, names the shift.
+
+## Round 5 review (review of 1ea068bd, 2 Jan 2027): MP-12 to MP-14
+
+| Item | Reproduced on 1ea068bd | Change | Proof |
+|---|---|---|---|
+| MP-12 CI on the right base | The Backend job failed gofmt on a Fixed Pump test file: the PR run merged this branch with the old `duet-d3` head (104d2f0d), and a rerun reuses that merge. | No change here: the Fixed Pump fix is on `duet-d3` (21b6e17c, now a16dae29) and is not copied. This round's push starts a new PR run on the current base. | New PR run on this push (see the PR checks). |
+| MP-13 close status across navigation | Yes. The close hold was read from a module map once, when the close panel mounted. The panel unmounts while a tanker's voucher (Tanker Detail > Transfer) is open, so a close on its way was not held when the panel came back (the new panel's mutation is idle), and an unknown result set while it was away was not seen by a mounted view. | `shared.tsx`: a per-shift close store (`useMpClose`, `setClose`, `readClose`) read with `useSyncExternalStore`: sending, checking or unknown, the note and the attempt. `money.tsx` `MpShiftClose` holds the close from the press (`sending`) until the answer or read-back, and only the latest attempt settles it. `shift.tsx`: while a close is held, Tanker Detail inputs are disabled on every view, with a note, even when the close panel is not shown. | `mp13.test.tsx` (3): a close on its way stays held in the Tanker Detail grid and in the remounted panel, a second press sends nothing, its late answer (arriving while the panel is not shown) settles it; an unknown result stays unknown across navigation and Check status settles it; two views of one shift share one close. All 3 fail on 1ea068bd. |
+| MP-14 credit hold and in-place correction | On this base Common has no party credit decision and no amendment of a posted voucher. | No business change here: the close posts as before and a correction reverses and reposts (the safe behaviour on this base). Zero-only close gate and the fuel tax classification unchanged. The real callers are in the integration patch below. | See below. |
+
+### MP-14 against Cursor's #140 (integration patch, not in this branch)
+
+Refs and apply order: the Fixed Pump integration (`docs/handoffs/PETROLEUM-FIXED-PUMP-CORRECTION-MODE.md`
+section 24: #140 `e65d6e59` + #126 `cc3a7d12` + `FP-27-combo-140.patch`), then merge this branch's
+head (3 conflicts: `docs/API_ROUTES.md`, `docs/MODULES.md`, `archcheck/ownership.json`; keep the
+combination's side), then `git apply docs/handoffs/patches/MP-14-combo-140.patch` (supersedes
+`MP-11-combo-140.patch`).
+
+- **Credit hold in the close's transaction** (`close.go` `postInvoice`): each credit bill (a customer
+  other than the branch's summary party) asks `sales.PartyCreditHold(..., consume=true)` before it is
+  written. A held customer stops the whole close (`party_credit_hold`, the customer and the reason),
+  so no invoice, stock move, unit move, posting record or journal is left; a one-time override lets
+  that one bill through and is used by it (bound to the invoice); concurrent closes for one customer
+  are serialised by Common's row lock on the customer.
+- **In-place correction** (`amend_round.go`): a reopen reverses nothing; the postings and unit stock
+  stay, and the litres the shift moved are kept as a stock signature (by line content, so a delivery
+  cancelled and entered again keeps its invoice). The reclose amends the same invoice
+  (`sales.AmendSalesInvoice`) and the same shift journal (`ledger.AmendJournal`), shift id and round on
+  each, in its own transaction. A correction that changes litres is refused (`stock_amend_missing`)
+  with nothing changed, because Common cannot amend a posted stock adjustment or unit stock yet.
+  The old reverse-and-repost path remains only for rounds opened before. The correction text on the
+  screen says so.
+
+Tests in the combination (all `MovingPump` DB tests pass there, 21 s):
+
+- `TestMovingPumpCreditHoldAmend` (new): held credit site, close refused twice with nothing left
+  (invoices, postings, unit moves, stock and journals unchanged); one override, the close posts and the
+  override is used by that bill, none left unused; 100 L delivered, 98 L billed: invoice 98 L
+  ₹10,780, stock out 100 L exactly once (invoice 98 plus the 2 L apart), branch stock 5,888; reopen
+  reverses nothing; billed rate 110 to 105: same invoice number, ₹10,290, stock unchanged, one invoice
+  amendment and one journal amendment with shift and round; a billed-quantity change is refused with
+  nothing changed.
+- `TestMovingPumpCommonConsumer`: the close of a held credit site is now refused; `TestMovingPumpStage4`
+  and `TestMovingPumpReview` adapted to the kept-posting correction in the combination only.
+
+Not covered, still open:
+
+- A parallel two-close test for one override: NOT RUN in the module (Common's lock covers it).
+- Litre corrections in place need a Common contract for amending a posted stock adjustment and the
+  module's unit stock (Cursor).
+- `sales.PostPluginInvoice` still moves stock by the invoiced quantity (Round 4 note); the module keeps
+  its direct posting.
+- Browser: NOT RUN.
