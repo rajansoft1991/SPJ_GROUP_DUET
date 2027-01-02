@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -159,10 +160,15 @@ function Detail({ bill: b }: { bill: Bill }) {
                   <span className="text-muted-foreground">{s.stateCode === "96" ? "Foreign supplier" : "Unregistered supplier"}</span>
                 )}
               </p>
+              <PartySnapshot party={s} />
             </div>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
               <Row label="Supplier invoice" value={<span className="font-mono">{b.supplierInvoiceNo}</span>} />
               <Row label="Invoice date" value={formatDate(b.supplierInvoiceDate)} />
+              {b.supplierIrn && <Row label="Supplier IRN" value={<span className="break-all font-mono">{b.supplierIrn}</span>} />}
+              {b.supplierIrnDate && <Row label="IRN date" value={formatDate(b.supplierIrnDate)} />}
+              {b.supplierEwbNo && <Row label="Supplier e-way bill" value={<span className="font-mono">{b.supplierEwbNo}</span>} />}
+              {b.supplierEwbDate && <Row label="E-way bill date" value={formatDate(b.supplierEwbDate)} />}
               <Row label="Bill date" value={formatDate(b.billDate)} />
               <Row label="Due date" value={formatDate(b.dueDate)} />
               <Row label="Place of supply" value={`${b.placeOfSupplyName} (${b.placeOfSupply})`} />

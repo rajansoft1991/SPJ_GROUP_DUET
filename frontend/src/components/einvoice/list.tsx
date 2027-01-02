@@ -49,6 +49,7 @@ export function EInvoicesView() {
   };
 
   const query = new URLSearchParams({ status, q: get("q"), page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useSales<EInvoicesResponse>(`einvoices?${query}`, { keepPrevious: true });
   const counts = list.data?.counts;
@@ -58,6 +59,7 @@ export function EInvoicesView() {
   return (
     <SalesPage
       resource="sales.invoice"
+      root="Reports"
       title="E-invoices"
       description="B2B and export invoices and credit notes that need an IRN from the GST portal, and the IRN each one got."
     >
@@ -192,7 +194,7 @@ export function EInvoicesView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }

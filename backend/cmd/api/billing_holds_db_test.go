@@ -7,6 +7,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"spjerp/internal/plugin"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +38,7 @@ type billingWorld struct {
 	field                                                   func(b []byte, key string) string
 	call                                                    func(method, path string, body any) (int, []byte)
 	callH                                                   func(method, path string, body any, hdr map[string]string) (int, []byte)
+	backupDir, dbURL                                        string
 	baseURL                                                 string
 }
 
@@ -65,6 +68,15 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	}
 	if _, err := release.Run(ctx, release.Options{DatabaseURL: dbURL, NoBackup: true, WhileServing: true, RuntimeRole: pc.User, Note: "billing holds"}); err != nil {
 		t.Fatal(err)
+	}
+	// A plug-in business module asked for (Fuel station, Sample yard) is installed as the release
+	// step would install it: its own schema, applied with the owner's rights.
+	for _, m := range extraModules {
+		if _, ok := plugin.Get(m); ok {
+			if err := plugin.Apply(ctx, dbURL, m); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
@@ -99,6 +111,11 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'DIBR', 'Identity branch')`, loc, g, co)
 	run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'DIBR', 'Identity branch', 'branch', '{"state":"Maharashtra"}'::jsonb)`, br, co, loc)
 	run(`INSERT INTO branch_business_types (branch_id, company_id, business_type_id) VALUES ($1, $2, $3)`, br, co, typ)
+	for _, m := range extraModules {
+		if _, ok := plugin.Get(m); ok { // switched on at the world's branch
+			run(`INSERT INTO plugin_branches (company_id, branch_id, code, enabled) VALUES ($1, $2, $3, true)`, co, br, m)
+		}
+	}
 
 	hash, err := auth.HashPassword("Synthetic-Doc-Identity-1")
 	if err != nil {
@@ -108,12 +125,16 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	t.Setenv("DATABASE_URL", dbURL)
 	t.Setenv("JWT_SECRET", "document-identity-secret-0123456789abcdef")
 	t.Setenv("APP_ENV", "development")
-	t.Setenv("BACKUP_DIR", t.TempDir())
+	backupDir := t.TempDir()
+	t.Setenv("BACKUP_DIR", backupDir)
 	cfg, err := config.Load("does-not-exist.env")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.MFAForAdmins = false
+	// Backups of this world's own database, for the checks that need a real one (Duet D3 module remove).
+	cfg.PGBin = os.Getenv("SPJ_PG_BIN")
+	cfg.MaintenanceDatabaseURL = dbURL
 	srv, err := newServer(cfg, pool, time.Minute, "")
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +189,7 @@ func newBillingWorld(t *testing.T, extraModules ...string) *billingWorld {
 	purchaseOrder := map[string]any{"branchId": br.String(), "partyId": sup, "orderDate": day, "untilDate": "2026-06-30", "lines": billLine}
 	adjust := map[string]any{"branchId": br.String(), "date": day, "reason": "opening", "lines": []map[string]any{{"itemId": item, "quantity": "2", "rate": "60"}}}
 
-	return &billingWorld{t: t, pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
+	return &billingWorld{t: t, backupDir: backupDir, dbURL: dbURL, pool: pool, co: co, g: g, br: br, base: base, item: item, cust: cust, sup: sup, day: day,
 		line: line, billLine: billLine, invoice: invoice, bill: bill, quote: quote, salesOrder: salesOrder, purchaseOrder: purchaseOrder, adjust: adjust,
 		run: run, count: count, must: must, field: field,
 		call: func(method, path string, body any) (int, []byte) { return call(t, cl, ts.URL, method, path, body, nil) },

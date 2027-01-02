@@ -2,6 +2,8 @@
 .dev/
 .env
 .env.local
+# Petroleum demo instance settings (scripts/petro-demo.ps1)
+.env.petrodemo
 *.log
 
 # Go
@@ -9,6 +11,7 @@ backend/bin/
 backend/tmp/
 # Database Backup screen files (BACKUP_DIR)
 backend/backups/
+backend/backups-petrodemo/
 
 # Node / Next.js
 node_modules/
@@ -22,3 +25,4 @@ frontend/next-env.d.ts
 .idea/
 .DS_Store
 Thumbs.db
+/backend/petrodemo

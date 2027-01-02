@@ -18,3 +18,23 @@ func TestReadImport(t *testing.T) {
 		t.Fatal("missing columns accepted")
 	}
 }
+
+func TestHorizontalInvoiceImportRejectsPartial(t *testing.T) {
+	head := "Invoice key,Branch code,Customer code,Customer GSTIN,Invoice date,Due date,Place of supply,Reference,Notes,Item code 1,Description 1,HSN/SAC 1,Quantity 1,Unit 1,Rate 1,Discount % 1,GST % 1"
+	valid := head + "\nINV-1,HO,C1,,2026-12-01,,,,,ITEM1,,,2,,10,,\n"
+	groups, errs := readImport(valid)
+	if len(errs) != 0 || len(groups) != 1 {
+		t.Fatalf("valid horizontal invoice rejected: groups=%d errs=%v", len(groups), errs)
+	}
+	for _, bad := range []string{
+		valid + "INV-2,HO,C1,,2026-12-01,,,,,\"ITEM2,,,1,,5,,\n",
+		valid + ",,,,,,,,,ITEM2,,,1,,5,,\n",
+		head + ",Item code 21,Description 21,HSN/SAC 21,Quantity 21,Unit 21,Rate 21,Discount % 21,GST % 21\n" +
+			"INV-1,HO,C1,,2026-12-01,,,,,ITEM1,,,2,,10,,,ITEMX,,,1,,9,,\n",
+	} {
+		groups, errs := readImport(bad)
+		if len(groups) != 0 || len(errs) == 0 {
+			t.Fatalf("partial horizontal invoice accepted: groups=%d errs=%v csv=%q", len(groups), errs, bad)
+		}
+	}
+}

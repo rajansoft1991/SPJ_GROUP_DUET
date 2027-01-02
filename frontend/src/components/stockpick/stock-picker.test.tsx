@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Harness, me, perms, world } from "@/test/world";
-import { installServer } from "@/test/server";
+import { installServer, type Call } from "@/test/server";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const { PackOpeningView, StockPicker, convertQuantity, packQuantity } = await import("./stock-picker");
@@ -54,20 +54,23 @@ describe("stock picker", () => {
 
   it("needs the approved manufacturer and fills the exact quantity from its pack", async () => {
     server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [row] });
+    server.on("GET", /\/inventory\/maker-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", rows: [
+      { itemId: "i1", manufacturerId: "m1", packId: "k50", godownId: null, quantity: "900", unassigned: false },
+    ] });
     server.on("GET", /\/pick-options\/i1$/, options);
     const onPick = vi.fn();
     wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" onPick={onPick} onClose={() => {}} />);
-    const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    const r = document.querySelector('[data-item="UREA"]') as HTMLElement;
     expect(r.textContent).toContain("900 KGS");
     expect(r.textContent).toContain("Whole packs only");
-    expect(server.calls[0].path).toContain("branch=b-rn&purpose=sale&asOf=2026-06-15");
+    expect(server.calls.some((c) => c.path.includes("product-stock?") && c.path.includes("branch=b-rn&purpose=sale&asOf=2026-06-15"))).toBe(true);
+    expect(server.calls.some((c) => c.path.includes("maker-stock?") && c.path.includes("branch=b-rn") && c.path.includes("asOf=2026-06-15"))).toBe(true);
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    // Manufacturer Required: no line until one is chosen.
-    await userEvent.type(await screen.findByLabelText("Quantity"), "10");
-    expect(screen.getByTestId("line-result").textContent).toContain("needs one");
-    expect((screen.getByRole("button", { name: "Add line" }) as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.selectOptions(screen.getByLabelText("Manufacturer (required)"), "m1");
-    await userEvent.selectOptions(screen.getByLabelText("Pack"), "k50");
+    // One manufacturer and one pack with stock are taken at once.
+    await screen.findByLabelText("Pack");
+    expect((screen.getByLabelText("Manufacturer (required)") as HTMLSelectElement).value).toBe("m1");
+    expect((screen.getByLabelText("Pack") as HTMLSelectElement).value).toBe("k50");
     await userEvent.clear(screen.getByLabelText("Packs"));
     await userEvent.type(screen.getByLabelText("Packs"), "3");
     expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 150 KGS");
@@ -80,10 +83,12 @@ describe("stock picker", () => {
     server.on("GET", /\/pick-options\/i1$/, options);
     const onPick = vi.fn();
     wrap(<StockPicker branchId="b-rn" purpose="inward" onPick={onPick} onClose={() => {}} />);
-    const r = (await screen.findByText("Synthetic urea")).closest("[data-item]") as HTMLElement;
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    const r = document.querySelector('[data-item="UREA"]') as HTMLElement;
     expect(r.textContent).toContain("0 KGS");
     await userEvent.click(within(r).getByRole("button", { name: "Choose" }));
-    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
+    await screen.findByLabelText("Manufacturer (required)");
+    expect((screen.getByLabelText("Manufacturer (required)") as HTMLSelectElement).value).toBe("m1");
     await userEvent.selectOptions(screen.getByLabelText("In unit"), "GMS");
     await userEvent.type(screen.getByLabelText("Quantity"), "0.5");
     expect(screen.getByTestId("line-result").textContent).toContain("does not convert exactly");
@@ -93,6 +98,63 @@ describe("stock picker", () => {
     expect(screen.getByTestId("line-result").textContent).toBe("Line quantity: 0.5 KGS");
     await userEvent.click(screen.getByRole("button", { name: "Add line" }));
     expect(onPick).toHaveBeenCalledWith({ row: { ...row, quantity: "0" }, quantity: "0.5", note: "IFFCO, 500 GMS", manufacturerId: "m1", packId: null });
+  });
+
+  it("shows two manufacturers, packs and godowns, and never gives unassigned stock to a manufacturer", async () => {
+    const urea = { ...row, quantity: "160" };
+    const dap = { itemId: "i2", itemCode: "DAP", itemName: "Synthetic DAP", unit: "KGS", productId: "p2", productCode: "P-DAP", manufacturerId: null, linked: true,
+      quantity: "50", negativeOpen: false, packedPacks: "2", looseQty: "0", allowLooseSale: false };
+    server.on("GET", /\/inventory\/product-stock\?/, { branchId: "b-rn", asOf: "2026-06-15", purpose: "sale", rows: [urea, dap] });
+    server.on("GET", /\/inventory\/maker-stock\?/, (call: Call) => {
+      const godown = new URL(call.path, "http://local").searchParams.get("godown");
+      const rows = [
+        { itemId: "i1", manufacturerId: "m1", packId: "k50", godownId: "g1", quantity: "100", unassigned: false },
+        { itemId: "i2", manufacturerId: "m2", packId: "k25", godownId: "g2", quantity: "50", unassigned: false },
+        { itemId: "i1", manufacturerId: null, packId: null, godownId: "g1", quantity: "10", unassigned: true },
+      ];
+      return { branchId: "b-rn", asOf: "2026-06-15", rows: godown ? rows.filter((x) => x.godownId === godown) : rows };
+    });
+    server.on("GET", /\/pick-options\/i1$/, {
+      itemId: "i1", unit: "KGS", productId: "p1", manufacturerRequired: true,
+      manufacturers: [
+        { id: "m1", code: "IFFCO", name: "IFFCO", packs: [{ id: "k50", code: "BAG50", name: "Bag 50 kg", quantity: "50", unit: "KGS", itemQuantity: "50" }] },
+        { id: "m2", code: "KRIBHCO", name: "KRIBHCO", packs: [{ id: "k25", code: "BAG25", name: "Bag 25 kg", quantity: "25", unit: "KGS", itemQuantity: "25" }] },
+      ],
+      units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }],
+    });
+    server.on("GET", /\/pick-options\/i2$/, {
+      itemId: "i2", unit: "KGS", productId: "p2", manufacturerRequired: true,
+      manufacturers: [
+        { id: "m2", code: "KRIBHCO", name: "KRIBHCO", packs: [{ id: "k25", code: "BAG25", name: "Bag 25 kg", quantity: "25", unit: "KGS", itemQuantity: "25" }] },
+      ],
+      units: [{ code: "KGS", name: "KGS", factor: "1", source: "item" }],
+    });
+    wrap(<StockPicker branchId="b-rn" asOf="2026-06-15" purpose="sale" godownId="g1" onPick={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    const ureaRow = document.querySelector('[data-item="UREA"]') as HTMLElement;
+    expect(ureaRow.textContent).toContain("IFFCO Bag 50 kg 100");
+    expect(ureaRow.textContent).toContain("Unassigned 10");
+    expect(ureaRow.textContent).toContain("110 KGS");
+    expect(document.querySelector('[data-item="DAP"]')).toBeNull();
+    expect(server.calls.some((c) => c.path.includes("maker-stock?") && c.path.includes("godown=g1"))).toBe(true);
+    await userEvent.click(within(ureaRow).getByRole("button", { name: "Choose" }));
+    expect((await screen.findByTestId("unassigned-stock")).textContent).toContain("Unassigned: 10 KGS");
+    expect((screen.getByLabelText("Manufacturer (required)") as HTMLSelectElement).value).toBe("");
+    expect(screen.queryByRole("option", { name: /KRIBHCO/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Manufacturer first" }));
+    expect(await screen.findByRole("button", { name: /IFFCO · 100/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Unassigned · 10/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /KRIBHCO/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Unassigned · 10/ }));
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    await userEvent.click(within(document.querySelector('[data-item="UREA"]') as HTMLElement).getByRole("button", { name: "Choose" }));
+    expect(await screen.findByText(/Unassigned stock is not a manufacturer's stock/)).toBeTruthy();
+    expect(screen.queryByLabelText("Manufacturer (required)")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Item first" }));
+    await waitFor(() => expect(document.querySelector('[data-item="UREA"]')).toBeTruthy());
+    await userEvent.click(within(document.querySelector('[data-item="UREA"]') as HTMLElement).getByRole("button", { name: "Choose" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Manufacturer (required)"), "m1");
+    expect((screen.getByLabelText("Pack") as HTMLSelectElement).value).toBe("k50");
   });
 });
 

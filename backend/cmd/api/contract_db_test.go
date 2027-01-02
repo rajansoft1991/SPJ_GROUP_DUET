@@ -474,6 +474,19 @@ func TestFoundationContract(t *testing.T) {
 		t.Fatalf("%s never answered 429", name)
 	}
 	nobody := "nobody." + w.tag + "@example.invalid"
+	// The sign-in limit by address (20 a minute) is what the member's call below must meet. Each try
+	// uses a new unknown email, so the per-email limit (10 in 15 minutes) cannot answer first and the
+	// address limit is reached however slowly the password checks run (on a slow or large test
+	// database the earlier sign-ins of this test may fall outside the minute).
+	for i := 0; ; i++ {
+		if i == 40 {
+			t.Fatal("login by address never answered 429")
+		}
+		addr := fmt.Sprintf("nobody%d.%s@example.invalid", i, w.tag)
+		if st, _ := call(t, &http.Client{}, ts.URL, "POST", "/auth/login", creds(addr, password), nil); st == http.StatusTooManyRequests {
+			break
+		}
+	}
 	exhaust("login", "POST", "/auth/login", creds(nobody, password))
 	exhaust("forgot", "POST", "/auth/forgot-password", emailOnly(nobody))
 	exhaust("verify", "POST", "/auth/mfa/verify", verify("not-a-challenge", wrong))

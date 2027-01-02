@@ -47,9 +47,10 @@ export function OrdersView() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState("25");
   const q = useDebounced(search.trim(), 250);
   const dates = resolveListDates({ range, from, to });
-  const list = useMfg<OrdersResponse>(`production?${new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page) })}`, { keepPrevious: true });
+  const list = useMfg<OrdersResponse>(`production?${new URLSearchParams({ status, branch, q, from: dates.from, to: dates.to, page: String(page), pageSize })}`, { keepPrevious: true });
   const [creating, setCreating] = useState(false);
   const counts = list.data?.counts ?? {};
   const all = (counts.draft ?? 0) + (counts.completed ?? 0) + (counts.cancelled ?? 0);
@@ -163,7 +164,7 @@ export function OrdersView() {
                     ))}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} />
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={setPage} onPageSize={(n) => { setPageSize(String(n)); setPage(1); }} />
               </div>
             )
           }

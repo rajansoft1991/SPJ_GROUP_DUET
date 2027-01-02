@@ -55,6 +55,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.With(authz.Require(resInventory, authz.View)).Get("/reports/inventory", h.inventory)
 	r.With(authz.Require(resInventory, authz.Download)).Get("/reports/inventory/export", h.exportInventory)
 	// Open to every member of the company: each block checks the right of the screen behind it.
+	// Each side of the MIS is checked against its own report right inside the handler.
+	r.Get("/reports/mis", h.mis)
 	r.Get("/dashboard", h.dashboard)
 }
 

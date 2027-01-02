@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,14 +88,22 @@ func (h *Handler) listBOMs(w http.ResponseWriter, r *http.Request) {
 	search := strings.TrimSpace(v.Get("q"))
 	status := v.Get("status") // active (default) | inactive | all
 	from, to := httpx.ListDates(r)
+	page, _ := strconv.Atoi(v.Get("page"))
+	page = max(page, 1)
+	size := httpx.PageSize(r, 50)
 	var list []bomRow
+	var total int
 	err := h.companyTx(q, resBOM, authz.View, func(tx pgx.Tx) error {
-		rows, err := tx.Query(q.ctx, `SELECT `+bomCols+bomFrom+`
+		where := bomFrom + `
 			WHERE ($1 = '' OR b.code ILIKE '%' || $1 || '%' OR b.name ILIKE '%' || $1 || '%' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE '%' || $1 || '%')
 			  AND ($2 = 'all' OR ($2 = 'inactive') = NOT b.is_active)
 			  AND ($3 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $3::date)
-			  AND ($4 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)
-			ORDER BY b.code LIMIT 500`, search, status, from, to)
+			  AND ($4 = '' OR (b.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $4::date)`
+		if err := tx.QueryRow(q.ctx, `SELECT count(*)`+where, search, status, from, to).Scan(&total); err != nil {
+			return err
+		}
+		rows, err := tx.Query(q.ctx, `SELECT `+bomCols+where+` ORDER BY b.code LIMIT $5 OFFSET $6`,
+			search, status, from, to, size, (page-1)*size)
 		if err != nil {
 			return err
 		}
@@ -113,7 +122,7 @@ func (h *Handler) listBOMs(w http.ResponseWriter, r *http.Request) {
 			hideBOM(&list[i])
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"boms": list, "can": q.bomCan()})
+	httpx.JSON(w, http.StatusOK, map[string]any{"boms": list, "total": total, "page": page, "pageSize": size, "can": q.bomCan()})
 }
 
 func loadBOMLines(q *req, tx pgx.Tx, id uuid.UUID) ([]bomLine, error) {
@@ -334,6 +343,56 @@ func checkGoods(q *req, tx pgx.Tx, finished uuid.UUID, lines []parsedLine, finis
 	return nil
 }
 
+func bomUnchanged(q *req, tx pgx.Tx, id uuid.UUID, p parsedBOM) (bool, error) {
+	var name, notes string
+	var item uuid.UUID
+	var output, overhead string
+	var active bool
+	if err := tx.QueryRow(q.ctx, `SELECT name, item_id, trim_scale(output_qty)::text, overhead::text, notes, is_active FROM boms WHERE id = $1`, id).
+		Scan(&name, &item, &output, &overhead, &notes, &active); err != nil {
+		return false, err
+	}
+	if name != p.name || item != p.item || notes != p.notes || active != p.active {
+		return false, nil
+	}
+	outQty, err := tax.ParseFixed(output, tax.ScaleQty)
+	if err != nil {
+		return false, err
+	}
+	over, err := tax.ParseFixed(overhead, tax.ScaleMoney)
+	if err != nil {
+		return false, err
+	}
+	if outQty != p.output || over != p.overhead {
+		return false, nil
+	}
+	rows, err := tx.Query(q.ctx, `SELECT item_id, trim_scale(qty)::text, note FROM bom_lines WHERE bom_id = $1 ORDER BY line_no`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var lineItem uuid.UUID
+		var qty, note string
+		if err := rows.Scan(&lineItem, &qty, &note); err != nil {
+			return false, err
+		}
+		lineQty, err := tax.ParseFixed(qty, tax.ScaleQty)
+		if err != nil {
+			return false, err
+		}
+		if i >= len(p.lines) || p.lines[i].item != lineItem || lineQty != p.lines[i].qty || note != p.lines[i].note {
+			return false, nil
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return i == len(p.lines), nil
+}
+
 func writeBOMLines(q *req, tx pgx.Tx, id uuid.UUID, lines []parsedLine) error {
 	if _, err := tx.Exec(q.ctx, `DELETE FROM bom_lines WHERE bom_id = $1`, id); err != nil {
 		return err
@@ -487,7 +546,14 @@ func (h *Handler) updateBOM(w http.ResponseWriter, r *http.Request) {
 		if err := checkGoods(q, tx, p.item, p.lines, "itemId"); err != nil {
 			return err
 		}
-		_, err := tx.Exec(q.ctx, `UPDATE boms SET code = $2, name = $3, item_id = $4, output_qty = $5::bigint / 1000.0, overhead = $6::bigint / 100.0,
+		same, err := bomUnchanged(q, tx, id, p)
+		if err != nil {
+			return err
+		}
+		if same {
+			return nil
+		}
+		_, err = tx.Exec(q.ctx, `UPDATE boms SET code = $2, name = $3, item_id = $4, output_qty = $5::bigint / 1000.0, overhead = $6::bigint / 100.0,
 			notes = $7, is_active = $8, updated_by = $9, updated_at = now() WHERE id = $1`,
 			id, p.code, p.name, p.item, p.output, p.overhead, p.notes, p.active, q.p.UserID)
 		if err != nil {

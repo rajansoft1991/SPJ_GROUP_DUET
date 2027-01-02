@@ -1,6 +1,7 @@
 package sales
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
@@ -39,7 +41,7 @@ func (h *Handler) listChallans(w http.ResponseWriter, r *http.Request) {
 	var list []map[string]any
 	err := h.tx(q, resInvoice, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
-			SELECT id, status, challan_no, version, branch_id, customer_id, challan_date
+			SELECT id, status, challan_no, version, branch_id, customer_id, challan_date, COALESCE(customer->>'name', '')
 			  FROM delivery_challans ORDER BY challan_date DESC, created_at DESC LIMIT 100`)
 		if err != nil {
 			return err
@@ -51,13 +53,14 @@ func (h *Handler) listChallans(w http.ResponseWriter, r *http.Request) {
 			var number *string
 			var version int
 			var day time.Time
-			if err := rows.Scan(&id, &status, &number, &version, &branch, &customer, &day); err != nil {
+			var customerName string
+			if err := rows.Scan(&id, &status, &number, &version, &branch, &customer, &day, &customerName); err != nil {
 				return err
 			}
 			if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
 				continue
 			}
-			list = append(list, map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout)})
+			list = append(list, map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "customerName": customerName, "challanDate": day.Format(tax.DateLayout)})
 		}
 		return rows.Err()
 	})
@@ -230,8 +233,9 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 		var version int
 		var branch, customer uuid.UUID
 		var day time.Time
-		if err := tx.QueryRow(q.ctx, `SELECT status, challan_no, version, branch_id, customer_id, challan_date
-			FROM delivery_challans WHERE id = $1`, id).Scan(&status, &number, &version, &branch, &customer, &day); err != nil {
+		var snap json.RawMessage
+		if err := tx.QueryRow(q.ctx, `SELECT status, challan_no, version, branch_id, customer_id, challan_date, customer
+			FROM delivery_challans WHERE id = $1`, id).Scan(&status, &number, &version, &branch, &customer, &day, &snap); err != nil {
 			return err
 		}
 		if !q.perms.CanSeeSaved(resInvoice, branch, nil) {
@@ -256,7 +260,8 @@ func (h *Handler) getChallan(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		out = map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout), "lines": lines}
+		out = map[string]any{"id": id, "status": status, "number": number, "version": version, "branchId": branch, "customerId": customer, "challanDate": day.Format(tax.DateLayout), "lines": lines,
+			"customer": partysnap.Whole(snap, q.perms.Can(partysnap.Resource, authz.View))}
 		return nil
 	})
 	if err != nil {
@@ -329,7 +334,7 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 		}, need); err != nil {
 			return issueErr(err)
 		}
-		rows, err := tx.Query(q.ctx, `SELECT item_id, (quantity * 1000)::bigint, godown_id FROM delivery_challan_lines WHERE challan_id = $1`, id)
+		rows, err := tx.Query(q.ctx, `SELECT item_id, (quantity * 1000)::bigint, godown_id, manufacturer_id, packing_size_id FROM delivery_challan_lines WHERE challan_id = $1`, id)
 		if err != nil {
 			return err
 		}
@@ -337,24 +342,59 @@ func (h *Handler) approveChallan(w http.ResponseWriter, r *http.Request) {
 			item   uuid.UUID
 			qty    int64
 			godown *uuid.UUID
+			maker  *uuid.UUID
+			pack   *uuid.UUID
 		}
 		var lines []needLine
 		for rows.Next() {
 			var n needLine
-			if err := rows.Scan(&n.item, &n.qty, &n.godown); err != nil {
+			if err := rows.Scan(&n.item, &n.qty, &n.godown, &n.maker, &n.pack); err != nil {
 				rows.Close()
 				return err
 			}
 			lines = append(lines, n)
 		}
 		rows.Close()
+		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: branch, BranchName: branchName, On: day,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, branch),
+			Reason: in.NegativeStockReason,
+		}, items)
+		if err != nil {
+			return err
+		}
+		grouped := map[string]needLine{}
+		godownNeed := map[string]needLine{}
 		for _, n := range lines {
-			msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty)
+			gk := n.item.String() + "|" + textID(n.godown)
+			g := godownNeed[gk]
+			g.item, g.godown = n.item, n.godown
+			g.qty += n.qty
+			godownNeed[gk] = g
+			k := n.item.String() + "|" + textID(n.godown) + "|" + textID(n.maker) + "|" + textID(n.pack)
+			m := grouped[k]
+			m.item, m.godown, m.maker, m.pack = n.item, n.godown, n.maker, n.pack
+			m.qty += n.qty
+			grouped[k] = m
+		}
+		for _, n := range godownNeed {
+			msg, err := stock.GodownShort(q.ctx, tx, branch, n.item, n.godown, n.qty, day, open)
 			if err != nil {
 				return err
 			}
 			if msg != "" {
 				return conflict("godown_short", msg)
+			}
+		}
+		if !open {
+			for _, n := range grouped {
+				msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty, day)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					return conflict("maker_short", msg)
+				}
 			}
 		}
 		var startMonth int
@@ -447,7 +487,7 @@ func (h *Handler) cancelChallan(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
-func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
+func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID, override bool, canOverride bool, reason string) error {
 	var challan *uuid.UUID
 	if err := tx.QueryRow(q.ctx, `SELECT challan_id FROM sales_invoices WHERE id = $1`, invoice).Scan(&challan); err != nil {
 		return err
@@ -536,11 +576,37 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 		}
 		return nil
 	}
+	var date time.Time
+	var typeID uuid.UUID
+	var branchName string
+	if err := tx.QueryRow(q.ctx, `
+		SELECT i.invoice_date, i.business_type_id, b.name
+		  FROM sales_invoices i JOIN branches b ON b.id = i.branch_id
+		 WHERE i.id = $1`, invoice).Scan(&date, &typeID, &branchName); err != nil {
+		return err
+	}
+	var items []uuid.UUID
+	godownNeed := map[string]billLine{}
 	for _, n := range lines {
-		if n.item == nil {
+		if n.item == nil || n.line != nil {
 			continue
 		}
-		msg, err := stock.GodownShort(q.ctx, tx, branch, *n.item, n.godown, n.qty)
+		items = append(items, *n.item)
+		k := n.item.String() + "|" + textID(n.godown)
+		g := godownNeed[k]
+		g.item, g.godown = n.item, n.godown
+		g.qty += n.qty
+		godownNeed[k] = g
+	}
+	open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+		Company: q.company, Branch: branch, BranchName: branchName, TypeID: &typeID, On: date,
+		Override: override, CanOverride: canOverride, Reason: reason,
+	}, items)
+	if err != nil {
+		return err
+	}
+	for _, n := range godownNeed {
+		msg, err := stock.GodownShort(q.ctx, tx, branch, *n.item, n.godown, n.qty, date, open)
 		if err != nil {
 			return err
 		}
@@ -549,6 +615,57 @@ func checkChallanBill(q *req, tx pgx.Tx, invoice, branch uuid.UUID) error {
 		}
 	}
 	return nil
+}
+
+func checkInvoiceMakers(q *req, tx pgx.Tx, invoice, branch uuid.UUID, on time.Time) error {
+	rows, err := tx.Query(q.ctx, `
+		SELECT l.item_id, (l.quantity * 1000)::bigint, l.godown_id, l.manufacturer_id, l.packing_size_id
+		  FROM sales_invoice_lines l
+		  JOIN items i ON i.id = l.item_id AND i.kind = 'goods'
+		 WHERE l.invoice_id = $1 AND l.challan_line_no IS NULL`, invoice)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type need struct {
+		item   uuid.UUID
+		qty    int64
+		godown *uuid.UUID
+		maker  *uuid.UUID
+		pack   *uuid.UUID
+	}
+	grouped := map[string]need{}
+	for rows.Next() {
+		var n need
+		if err := rows.Scan(&n.item, &n.qty, &n.godown, &n.maker, &n.pack); err != nil {
+			return err
+		}
+		k := n.item.String() + "|" + textID(n.godown) + "|" + textID(n.maker) + "|" + textID(n.pack)
+		g := grouped[k]
+		g.item, g.godown, g.maker, g.pack = n.item, n.godown, n.maker, n.pack
+		g.qty += n.qty
+		grouped[k] = g
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, n := range grouped {
+		msg, err := stock.MakerShort(q.ctx, tx, branch, n.item, n.godown, n.maker, n.pack, n.qty, on)
+		if err != nil {
+			return err
+		}
+		if msg != "" {
+			return conflict("maker_short", msg)
+		}
+	}
+	return nil
+}
+
+func textID(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
 }
 
 // allocateChallanCost stores each linked invoice line's share of the challan cost.

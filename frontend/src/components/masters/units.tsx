@@ -18,6 +18,8 @@ import { resolveListDates } from "@/lib/list-dates";
 import { Loaded, Segmented, fieldErrors, formError } from "@/components/admin/shared";
 import { rightsLabel } from "./dashboard";
 import { MasterPage } from "./frame";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
+import { OrderedFields } from "@/components/documents/ordered-fields";
 import { useMasterScope } from "./scope";
 
 /**
@@ -109,11 +111,11 @@ function UnitsBody() {
                 <Table>
                   <THead>
                     <tr>
-                      <TH className="w-28">Code</TH>
-                      <TH>Name</TH>
-                      <TH>Measures</TH>
-                      <TH className="text-right">Items here</TH>
-                      <TH>Status</TH>
+                      {fieldsOn(liveFields("units"), "list").map((f) => (
+                        <TH key={f.key} data-field={f.key} className={f.key === "code" ? "w-28" : f.key === "itemsHere" ? "text-right" : undefined}>
+                          {f.label}
+                        </TH>
+                      ))}
                       <TH className="w-56">
                         <span className="sr-only">Actions</span>
                       </TH>
@@ -122,13 +124,22 @@ function UnitsBody() {
                   <tbody>
                     {d.units.map((u) => (
                       <TR key={u.id} data-unit={u.code}>
-                        <TD className="font-mono font-medium">{u.code}</TD>
-                        <TD>{u.name}</TD>
-                        <TD>
-                          <Measure unit={u} />
-                        </TD>
-                        <TD className="text-right tabular-nums">{u.items}</TD>
-                        <TD>{u.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>
+                        {fieldsOn(liveFields("units"), "list").map((f) => {
+                          if (f.key === "code") return <TD key={f.key} className="font-mono font-medium">{u.code}</TD>;
+                          if (f.key === "name") return <TD key={f.key}>{u.name}</TD>;
+                          if (f.key === "measures") {
+                            return (
+                              <TD key={f.key}>
+                                <Measure unit={u} />
+                              </TD>
+                            );
+                          }
+                          if (f.key === "itemsHere") return <TD key={f.key} className="text-right tabular-nums">{u.items}</TD>;
+                          if (f.key === "status") {
+                            return <TD key={f.key}>{u.active ? <Badge tone="success">Active</Badge> : <Badge tone="neutral">Inactive</Badge>}</TD>;
+                          }
+                          throw new Error(`missing renderer ${f.key}`);
+                        })}
                         <TD>
                           <div className="flex justify-end gap-1">
                             {d.can.edit && (
@@ -274,43 +285,55 @@ function DefinitionDialog({ unit, onClose }: { unit: UnitOfMeasure; onClose: () 
             can still change while every packing size fits.
           </Alert>
         )}
-        <Field label="Dimension" htmlFor="uom-dim" error={errors.dimension} hint="Nothing is guessed from the code or name. Leave it unknown if unsure.">
-          <Select id="uom-dim" disabled={unit.locked || save.isPending} value={dimension} onChange={(e) => setDimension(e.target.value as Dimension | "")}>
-            <option value="">Unknown</option>
-            {DIMENSIONS.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label} (base {d.base})
-              </option>
-            ))}
-          </Select>
-        </Field>
-        {dimension !== "" && (
-          <Field
-            label={`1 ${unit.code} equals how many ${dim?.base}`}
-            htmlFor="uom-factor"
-            error={factorProblem ?? errors.baseFactor}
-            hint="Exact, up to 12 decimals, never rounded. Example: grams are 0.001 kg."
-          >
-            <Input
-              id="uom-factor"
-              inputMode="decimal"
-              disabled={unit.locked || save.isPending}
-              value={factor}
-              aria-invalid={!!(factorProblem ?? errors.baseFactor)}
-              onChange={(e) => setFactor(e.target.value)}
-            />
-          </Field>
-        )}
-        <Field label="Decimals" htmlFor="uom-dec" error={errors.decimals} hint="How many decimal places a packing size in this unit may have.">
-          <Select id="uom-dec" disabled={save.isPending} value={decimals} onChange={(e) => setDecimals(e.target.value)}>
-            <option value="">Not set (up to 3)</option>
-            {[0, 1, 2, 3].map((n) => (
-              <option key={n} value={String(n)}>
-                {n === 0 ? "0 (whole numbers)" : n}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <OrderedFields
+          defs={liveFields("units")}
+          only={["dimension", "decimals"]}
+          render={{
+            dimension: () => (
+              <>
+                <Field label={labelOf(liveFields("units"), "dimension")} htmlFor="uom-dim" error={errors.dimension} hint="Nothing is guessed from the code or name. Leave it unknown if unsure.">
+                  <Select id="uom-dim" disabled={unit.locked || save.isPending} value={dimension} onChange={(e) => setDimension(e.target.value as Dimension | "")}>
+                    <option value="">Unknown</option>
+                    {DIMENSIONS.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.label} (base {d.base})
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                {dimension !== "" && (
+                  <Field
+                    label={`1 ${unit.code} equals how many ${dim?.base}`}
+                    htmlFor="uom-factor"
+                    error={factorProblem ?? errors.baseFactor}
+                    hint="Exact, up to 12 decimals, never rounded. Example: grams are 0.001 kg."
+                  >
+                    <Input
+                      id="uom-factor"
+                      inputMode="decimal"
+                      disabled={unit.locked || save.isPending}
+                      value={factor}
+                      aria-invalid={!!(factorProblem ?? errors.baseFactor)}
+                      onChange={(e) => setFactor(e.target.value)}
+                    />
+                  </Field>
+                )}
+              </>
+            ),
+            decimals: () => (
+              <Field label={labelOf(liveFields("units"), "decimals")} htmlFor="uom-dec" error={errors.decimals} hint="How many decimal places a packing size in this unit may have.">
+                <Select id="uom-dec" disabled={save.isPending} value={decimals} onChange={(e) => setDecimals(e.target.value)}>
+                  <option value="">Not set (up to 3)</option>
+                  {[0, 1, 2, 3].map((n) => (
+                    <option key={n} value={String(n)}>
+                      {n === 0 ? "0 (whole numbers)" : n}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ),
+          }}
+        />
         <button type="submit" className="hidden" />
       </form>
     </FormDialog>
@@ -414,26 +437,36 @@ function UnitDialog({ unit, onClose }: { unit: UnitOfMeasure | null; onClose: ()
       >
         {conflict && <ChangedMeanwhile now={conflict} what="new name" />}
         {general && <Alert tone="error">{general}</Alert>}
-        <Field
-          label="Code"
-          htmlFor="uom-code"
-          error={codeError}
-          hint={unit ? "A unit's code cannot change: items and documents store it." : "2 to 8 capital letters, such as KGS. It cannot change later."}
-        >
-          <Input
-            id="uom-code"
-            className="font-mono uppercase"
-            required
-            disabled={!!unit || save.isPending}
-            value={code}
-            aria-invalid={!!codeError}
-            aria-describedby={codeError ? "uom-code-error" : "uom-code-hint"}
-            onChange={(e) => setCode(e.target.value.toUpperCase())}
-          />
-        </Field>
-        <Field label="Name" htmlFor="uom-name" error={errors.name}>
-          <Input id="uom-name" maxLength={60} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? "uom-name-error" : undefined} onChange={(e) => setName(e.target.value)} />
-        </Field>
+        <OrderedFields
+          defs={liveFields("units")}
+          only={["code", "name"]}
+          render={{
+            code: () => (
+              <Field
+                label={labelOf(liveFields("units"), "code")}
+                htmlFor="uom-code"
+                error={codeError}
+                hint={unit ? "A unit's code cannot change: items and documents store it." : "2 to 8 capital letters, such as KGS. It cannot change later."}
+              >
+                <Input
+                  id="uom-code"
+                  className="font-mono uppercase"
+                  required
+                  disabled={!!unit || save.isPending}
+                  value={code}
+                  aria-invalid={!!codeError}
+                  aria-describedby={codeError ? "uom-code-error" : "uom-code-hint"}
+                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                />
+              </Field>
+            ),
+            name: () => (
+              <Field label={labelOf(liveFields("units"), "name")} htmlFor="uom-name" error={errors.name}>
+                <Input id="uom-name" maxLength={60} required disabled={save.isPending} value={name} aria-invalid={!!errors.name} aria-describedby={errors.name ? "uom-name-error" : undefined} onChange={(e) => setName(e.target.value)} />
+              </Field>
+            ),
+          }}
+        />
         <button type="submit" className="hidden" />
       </form>
     </FormDialog>

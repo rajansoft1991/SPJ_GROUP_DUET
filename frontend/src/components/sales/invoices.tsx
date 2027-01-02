@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, Receipt, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Plus, Printer, Receipt, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@/lib/api";
 import { downloadFile, formatAmount, useSales, type InvoicesResponse, type InvoiceStatus } from "@/lib/sales";
@@ -19,9 +19,11 @@ import { useCompany } from "@/components/shell/context";
 import { PaymentStatusBadge } from "@/components/documents/payments-card";
 import { ImportButton } from "./invoice-import";
 import { formatDate, Loaded, Pager, SalesPage, Segmented, StatusBadge } from "./shared";
+import { RegisterCards, RegisterLayoutSwitch, useRegisterLayout } from "@/components/documents/register-view";
+import { fieldsOn, labelOf, liveFields } from "@/lib/fields";
 
 type Tab = "" | InvoiceStatus;
-const SORTABLE = { number: "Number", date: "Date", customer: "Customer", total: "Total" } as const;
+type SortField = "number" | "date" | "customer" | "total";
 
 export function InvoicesView() {
   const { companyId, company, branchId, href } = useCompany();
@@ -53,12 +55,15 @@ export function InvoicesView() {
 
   const period = usePeriod(get, company.fiscalYearStart);
   const query = new URLSearchParams({ status, q: get("q"), from: period.from, to: period.to, sort, page: String(page) });
+  if (get("pageSize")) query.set("pageSize", get("pageSize"));
   if (!branchId && get("branch")) query.set("branch", get("branch"));
   const list = useSales<InvoicesResponse>(`invoices?${query}`, { keepPrevious: true });
+  const layout = useRegisterLayout();
 
   const exportCsv = useMutation({
-    mutationFn: () => {
+    mutationFn: (format: "csv" | "xlsx") => {
       const p = new URLSearchParams(query);
+      if (format === "xlsx") p.set("format", "xlsx");
       p.delete("page");
       p.delete("sort");
       return downloadFile(`/c/${companyId}/sales/invoices/export?${p}`, branchId);
@@ -77,11 +82,21 @@ export function InvoicesView() {
       actions={
         <>
           {list.data?.can.download && (
-            <Button variant="outline" loading={exportCsv.isPending} onClick={() => exportCsv.mutate()}>
-              <Download />
-              Export
-            </Button>
+            <>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "csv"} onClick={() => exportCsv.mutate("csv")}>
+                <Download />
+                CSV
+              </Button>
+              <Button variant="outline" loading={exportCsv.isPending && exportCsv.variables === "xlsx"} onClick={() => exportCsv.mutate("xlsx")}>
+                <Download />
+                XLSX
+              </Button>
+            </>
           )}
+          <Button variant="outline" className="print:hidden" onClick={() => window.print()}>
+            <Printer />
+            Print
+          </Button>
           {list.data?.can.import && <ImportButton />}
           {list.data?.can.create && (
             <Link href={href("sales/invoices/new")} className={buttonClass("primary")}>
@@ -114,8 +129,8 @@ export function InvoicesView() {
       </div>
 
       <Card className="overflow-hidden">
-        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center">
-          <div className="relative flex-1">
+        <div className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:flex-wrap xl:items-center">
+          <div className="relative min-w-64 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
@@ -127,6 +142,7 @@ export function InvoicesView() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <RegisterLayoutSwitch />
             <PeriodFilter period={period} fyStart={company.fiscalYearStart} setParams={setParams} />
             {!branchId && company.branches.length > 1 && (
               <Select aria-label="Branch" className="w-44 [&_select]:h-9" value={get("branch")} onChange={(e) => setParams({ branch: e.target.value })}>
@@ -162,17 +178,37 @@ export function InvoicesView() {
               </EmptyState>
             ) : (
               <div className={cn(list.isPlaceholderData && "opacity-60 transition-opacity")}>
+                {layout === "card" ? (
+                  <RegisterCards
+                    items={data.items.map((i) => ({
+                      id: i.id,
+                      href: href(`sales/invoices/${i.id}`),
+                      title: i.number ?? "Draft",
+                      subtitle: i.customer,
+                      meta: formatDate(i.invoiceDate),
+                      amount: `₹${formatAmount(i.total)}`,
+                      status: <StatusBadge status={i.status} />,
+                    }))}
+                  />
+                ) : (
                 <Table>
                   <THead>
                     <tr>
-                      <SortTH field="number" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <SortTH field="date" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <SortTH field="customer" sort={sort} onSort={(s) => setParams({ sort: s })} />
-                      <TH>Branch</TH>
-                      <TH className="text-right">Taxable</TH>
-                      <TH className="text-right">GST</TH>
-                      <SortTH field="total" sort={sort} onSort={(s) => setParams({ sort: s })} className="text-right" />
-                      <TH>Status</TH>
+                      {fieldsOn(liveFields("sales-invoices"), "list").map((f) =>
+                        f.key === "number" || f.key === "date" || f.key === "customer" || f.key === "total" ? (
+                          <SortTH
+                            key={f.key}
+                            field={f.key}
+                            sort={sort}
+                            onSort={(s) => setParams({ sort: s })}
+                            className={f.key === "total" ? "text-right" : undefined}
+                          />
+                        ) : (
+                          <TH key={f.key} data-field={f.key} className={f.key === "taxable" || f.key === "gst" ? "text-right" : undefined}>
+                            {f.label}
+                          </TH>
+                        ),
+                      )}
                       <QtyHead />
                       <ChangedHead />
                     </tr>
@@ -188,34 +224,57 @@ export function InvoicesView() {
                             if (!(e.target as HTMLElement).closest("a")) router.push(link);
                           }}
                         >
-                          <TD className="whitespace-nowrap">
-                            <Link href={link} className="font-medium hover:underline">
-                              {i.number ?? <span className="text-muted-foreground">Draft</span>}
-                            </Link>
-                          </TD>
-                          <TD className="whitespace-nowrap tabular-nums">
-                            <div>{formatDate(i.invoiceDate)}</div>
-                            <div className="text-[0.75rem] text-muted-foreground">Due {formatDate(i.dueDate)}</div>
-                          </TD>
-                          <TD>
-                            <div className="font-medium">{i.customer}</div>
-                            {i.gstin && <code className="text-[0.75rem] text-muted-foreground">{i.gstin}</code>}
-                          </TD>
-                          <TD className="text-[0.8125rem]">{i.branch.name}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(i.subtotal)}</TD>
-                          <TD className="text-right tabular-nums">{formatAmount(i.tax)}</TD>
-                          <TD className="text-right font-medium tabular-nums">
-                            ₹{formatAmount(i.total)}
-                            {i.paymentStatus === "partly_paid" && (
-                              <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(i.balance)} owed</div>
-                            )}
-                          </TD>
-                          <TD>
-                            <span className="flex flex-wrap gap-1">
-                              <StatusBadge status={i.status} />
-                              <PaymentStatusBadge status={i.paymentStatus} />
-                            </span>
-                          </TD>
+                          {fieldsOn(liveFields("sales-invoices"), "list").map((f) => {
+                            if (f.key === "number") {
+                              return (
+                                <TD key={f.key} className="whitespace-nowrap">
+                                  <Link href={link} className="font-medium hover:underline">
+                                    {i.number ?? <span className="text-muted-foreground">Draft</span>}
+                                  </Link>
+                                </TD>
+                              );
+                            }
+                            if (f.key === "date") {
+                              return (
+                                <TD key={f.key} className="whitespace-nowrap tabular-nums">
+                                  <div>{formatDate(i.invoiceDate)}</div>
+                                  <div className="text-[0.75rem] text-muted-foreground">Due {formatDate(i.dueDate)}</div>
+                                </TD>
+                              );
+                            }
+                            if (f.key === "customer") {
+                              return (
+                                <TD key={f.key}>
+                                  <div className="font-medium">{i.customer}</div>
+                                  {i.gstin && <code className="text-[0.75rem] text-muted-foreground">{i.gstin}</code>}
+                                </TD>
+                              );
+                            }
+                            if (f.key === "branchList") return <TD key={f.key} className="text-[0.8125rem]">{i.branch.name}</TD>;
+                            if (f.key === "taxable") return <TD key={f.key} className="text-right tabular-nums">{formatAmount(i.subtotal)}</TD>;
+                            if (f.key === "gst") return <TD key={f.key} className="text-right tabular-nums">{formatAmount(i.tax)}</TD>;
+                            if (f.key === "total") {
+                              return (
+                                <TD key={f.key} className="text-right font-medium tabular-nums">
+                                  ₹{formatAmount(i.total)}
+                                  {i.paymentStatus === "partly_paid" && (
+                                    <div className="text-[0.75rem] font-normal text-muted-foreground">₹{formatAmount(i.balance)} owed</div>
+                                  )}
+                                </TD>
+                              );
+                            }
+                            if (f.key === "status") {
+                              return (
+                                <TD key={f.key}>
+                                  <span className="flex flex-wrap gap-1">
+                                    <StatusBadge status={i.status} />
+                                    <PaymentStatusBadge status={i.paymentStatus} />
+                                  </span>
+                                </TD>
+                              );
+                            }
+                            throw new Error(`missing renderer ${f.key}`);
+                          })}
                           <QtyCell quantity={i.quantity} />
                           <ChangedCell by={i.updatedBy} at={i.updatedAt} />
                         </TR>
@@ -223,7 +282,8 @@ export function InvoicesView() {
                     })}
                   </tbody>
                 </Table>
-                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} />
+                )}
+                <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParams({ page: String(p) }, true)} onPageSize={(n) => setParams({ pageSize: String(n) })} />
               </div>
             )
           }
@@ -239,7 +299,7 @@ function SortTH({
   onSort,
   className,
 }: {
-  field: keyof typeof SORTABLE;
+  field: SortField;
   sort: string;
   onSort: (s: string) => void;
   className?: string;
@@ -254,7 +314,7 @@ function SortTH({
         className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", active && "text-foreground")}
         onClick={() => onSort(active && !desc ? `-${field}` : field)}
       >
-        {SORTABLE[field]}
+        {labelOf(liveFields("sales-invoices"), field)}
         <Icon className={cn("size-3", !active && "opacity-50")} />
       </button>
     </TH>

@@ -55,7 +55,7 @@ func TestF36Baseline(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
-	previous := latestMigration(t) - 1
+	previous := previousMigration(t)
 	if err := goose.UpTo(sqlDB, "migrations", previous); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,18 @@ func latestMigration(t *testing.T) int64 {
 		t.Fatalf("migration versions: %v", err)
 	}
 	return versions[len(versions)-1]
+}
+
+// previousMigration is the highest version in this binary that is strictly below the latest file.
+// Numbers are not contiguous: GEO-01 is 00109, source identity is 00110, manual names are 00111, 00108 is
+// not in this build, and Duet's 00113 adds business modules to Common's registry (00112).
+func previousMigration(t *testing.T) int64 {
+	t.Helper()
+	versions, err := MigrationVersions()
+	if err != nil || len(versions) < 2 {
+		t.Fatalf("migration versions: %v", err)
+	}
+	return versions[len(versions)-2]
 }
 
 func openBaselineDB(t *testing.T, ctx context.Context, admin, label string) baselineDB {

@@ -17,7 +17,9 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/ledger"
 	"spjerp/internal/listcols"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 type allocationView struct {
@@ -80,6 +82,9 @@ type paymentView struct {
 	CancelDate string          `json:"cancelDate"`
 	Bounced    bool            `json:"bounced"`
 	Can        map[string]bool `json:"can"`
+	// PartySnapshot is the party's details saved with the payment (T50).
+	PartySnapshot json.RawMessage `json:"partySnapshot"`
+	legacyParty   bool
 }
 
 func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, error) {
@@ -92,7 +97,7 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 		       p.print_count, p.version, cu.full_name, p.created_at, uu.full_name, p.updated_at, pu.full_name, p.posted_at,
 		       xu.full_name, p.cancelled_at, p.cancel_reason, COALESCE(to_char(p.cancel_effective_on, 'YYYY-MM-DD'), ''), p.bounced,
 		       COALESCE(p.tds_section, ''), p.tds_rate::text, p.tds_base::text, p.tds_amount::text, (p.amount - p.tds_amount)::text,
-		       COALESCE(p.party_pan, s.pan, '')
+		       CASE WHEN p.party_snapshot IS NULL THEN COALESCE(p.party_pan, s.pan, '') ELSE COALESCE(p.party_pan, '') END, p.party_snapshot
 		  FROM payments p
 		  LEFT JOIN suppliers s ON p.party_type = 'supplier' AND s.id = p.party_id
 		  JOIN branches b    ON b.id = p.branch_id
@@ -107,10 +112,12 @@ func (h *Handler) loadPayment(q *req, tx pgx.Tx, id uuid.UUID) (*paymentView, er
 			&v.InstrumentNo, &v.InstrumentDate, &v.Reference, &v.Narration,
 			&v.PrintCount, &v.Version, &v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt,
 			&v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.CancelDate, &v.Bounced,
-			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN)
+			&v.TDSSection, &v.TDSRate, &v.TDSBase, &v.TDSAmount, &v.NetPaid, &v.PartyPAN, &v.PartySnapshot)
 	if err != nil {
 		return nil, err
 	}
+	v.legacyParty = len(v.PartySnapshot) == 0
+	v.PartySnapshot = partysnap.Whole(v.PartySnapshot, q.perms.Can(partysnap.Resource, authz.View))
 	v.ModeLabel = paymentModes[v.Mode]
 	if sec, ok := tdsSectionByCode(v.TDSSection); ok {
 		v.TDSLabel = sec.Label
@@ -245,6 +252,10 @@ func (h *Handler) printPayment(w http.ResponseWriter, r *http.Request) {
 			  FROM companies c WHERE c.id = $1`, q.company, v.Branch.ID).Scan(&company.LegalName, &company.GSTIN, &company.Address, &branchAddress); err != nil {
 			return err
 		}
+		if !v.legacyParty {
+			return json.Unmarshal(v.PartySnapshot, &party)
+		}
+		// A payment saved before T50 has no snapshot and prints as before.
 		table := map[string]string{"customer": "customers", "supplier": "suppliers"}[v.PartyType]
 		var state string
 		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(gstin, ''), address, state_code FROM `+table+` WHERE id = $1`, v.Party.ID).
@@ -550,10 +561,16 @@ func (h *Handler) paymentOptions(w http.ResponseWriter, r *http.Request) {
 		OwnerBranchID *uuid.UUID `json:"ownerBranchId,omitempty"`
 	}
 	var accounts []accountOpt
+	var taxRules []taxref.Rule
 	err = h.companyTx(q, func(tx pgx.Tx) error {
 		if err := ensureChart(q, tx); err != nil {
 			return err
 		}
+		book, err := taxref.Load(q.ctx, tx, q.company)
+		if err != nil {
+			return err
+		}
+		taxRules = book.Of(taxref.TDSSection)
 		rows, err := tx.Query(q.ctx, `SELECT id, code, name, system_key IS NOT DISTINCT FROM 'cash', owner_branch_id FROM accounts
 			WHERE group_code = 'cash_bank' AND is_active ORDER BY (system_key IS NOT DISTINCT FROM 'bank') DESC, code`)
 		if err != nil {
@@ -584,7 +601,7 @@ func (h *Handler) paymentOptions(w http.ResponseWriter, r *http.Request) {
 		modes = append(modes, map[string]string{"value": m, "label": paymentModes[m]})
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"branches": branches, "accounts": accounts, "modes": modes,
-		"today": tax.Today().Format(tax.DateLayout), "tdsSections": tdsSections})
+		"today": tax.Today().Format(tax.DateLayout), "tdsSections": tdsSections, "taxRules": taxRules})
 }
 
 // openDocuments lists a party's approved invoices (or bills) at a branch with money still owed on

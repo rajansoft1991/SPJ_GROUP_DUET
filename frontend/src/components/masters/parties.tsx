@@ -13,6 +13,7 @@ import {
 } from "@/lib/masters";
 import { Button } from "@/components/ui/button";
 import { PartyDetailsDialog } from "./party-details";
+import { PartyAliasDialog, PartyAliasReview } from "./party-aliases";
 import { ConfirmDialog, EmptyState, FormDialog, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
 import { Field, Input } from "@/components/ui/form";
@@ -45,7 +46,7 @@ export function PartiesView() {
   );
 }
 
-type PartiesTab = "parties" | "customer" | "supplier";
+type PartiesTab = "parties" | "aliases" | "customer" | "supplier";
 
 function PartiesBody() {
   const [tab, setTab] = useState<PartiesTab>("parties");
@@ -57,11 +58,12 @@ function PartiesBody() {
         onChange={setTab}
         options={[
           { value: "parties", label: "Parties" },
+          { value: "aliases", label: "Alias review" },
           { value: "customer", label: "Link this company's customers" },
           { value: "supplier", label: "Link this company's suppliers" },
         ]}
       />
-      {tab === "parties" ? <PartyList /> : <AccountReview key={tab} role={tab} />}
+      {tab === "parties" ? <PartyList /> : tab === "aliases" ? <PartyAliasReview /> : <AccountReview key={tab} role={tab} />}
     </div>
   );
 }
@@ -85,6 +87,7 @@ function PartyList() {
   const [accounts, setAccounts] = useState<Party | null>(null);
   const [details, setDetails] = useState<Party | null>(null);
   const [ledger, setLedger] = useState<Party | null>(null);
+  const [aliases, setAliases] = useState<Party | null>(null);
   const { call, refresh } = useMastersCall();
   const resubmit = useMutation({
     mutationFn: (p: Party) => call<Party>(`parties/${p.id}/submit`, "POST", { version: p.version }),
@@ -126,7 +129,7 @@ function PartyList() {
           <Input
             type="search"
             aria-label="Search parties"
-            placeholder="Search name, code, PAN or GSTIN"
+            placeholder="Search name, alias, code, PAN or GSTIN"
             className="h-8 w-64"
             maxLength={60}
             value={q}
@@ -241,6 +244,9 @@ function PartyList() {
                             <Button variant="ghost" size="sm" aria-label={`Details of ${p.code}`} onClick={() => setDetails(p)}>
                               Details
                             </Button>
+                            <Button variant="ghost" size="sm" aria-label={`Aliases of ${p.code}`} onClick={() => setAliases(p)}>
+                              Aliases
+                            </Button>
                             <Button variant="ghost" size="icon-sm" aria-label={`Accounts of ${p.code}`} onClick={() => setAccounts(p)}>
                               <Users className="text-muted-foreground" />
                             </Button>
@@ -277,6 +283,7 @@ function PartyList() {
       {history && <PartyHistoryDialog party={history} onClose={() => setHistory(null)} />}
       {accounts && <PartyAccountsDialog party={accounts} onClose={() => setAccounts(null)} />}
       {details && <PartyDetailsDialog party={details} onClose={() => setDetails(null)} />}
+      {aliases && <PartyAliasDialog party={aliases} onClose={() => setAliases(null)} />}
       {ledger && <PartyLedgerDialog party={ledger} onClose={() => setLedger(null)} />}
       {deciding && <PartyDecisionDialog party={deciding.party} approve={deciding.approve} onClose={() => setDeciding(null)} />}
     </div>

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"spjerp/internal/modguard"
+	"spjerp/internal/plugin"
 	"strings"
 	"time"
 
@@ -589,6 +591,7 @@ func (h *Handler) getCompany(w http.ResponseWriter, r *http.Request) {
 		              WHERE cbt.company_id = $1 AND tem.module_id = m.id
 		              ORDER BY cbt.is_primary DESC, t.name)
 		  FROM modules m
+		  JOIN plugin_installs pi ON pi.code = m.code AND pi.status = 'installed'
 		  LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = m.id
 		 ORDER BY m.sort_order`, q.company)
 	if err != nil {
@@ -1010,8 +1013,70 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Duet D3 (demo): a plug-in business module is switched on only once it is installed in this
+	// deployment (a module with its own schema, once the release step has applied it).
+	for code, v := range in.Modules {
+		if v == nil || !*v {
+			continue
+		}
+		var status string
+		err := h.pool.QueryRow(q.ctx, `SELECT status FROM plugin_installs WHERE code = $1`, code).Scan(&status)
+		_, compiled := plugin.Get(code)
+		switch {
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			httpx.Internal(w, r, err)
+			return
+		case err == nil && status != "installed", errors.Is(err, pgx.ErrNoRows) && compiled:
+			invalid(w, map[string]string{"modules": fmt.Sprintf("Install the %q module before switching it on.", code)})
+			return
+		}
+	}
 	changes := map[string]any{}
+	var refused string
 	err = db.WithTx(q.ctx, h.pool, func(tx pgx.Tx) error {
+		// Common's module lock first, then each switched module must be installed (Common #131).
+		if err := plugin.LockRegistry(q.ctx, tx); err != nil {
+			return err
+		}
+		for code := range in.Modules {
+			if err := plugin.RequireInstalled(q.ctx, tx, code); err != nil {
+				return err
+			}
+		}
+		// Duet D3 (demo): a plug-in module's state lock for the company first, so its running work
+		// finishes before the guard below reads it and work that starts later sees the switch; a
+		// module switched on is checked again for being installed, under the same lock.
+		for code, v := range in.Modules {
+			if _, compiled := plugin.Get(code); !compiled {
+				continue
+			}
+			if err := plugin.ChangeLock(q.ctx, tx, code, q.company); err != nil {
+				return err
+			}
+			if v != nil && *v {
+				var installed bool
+				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM plugin_installs WHERE code = $1 AND status = 'installed')`, code).Scan(&installed); err != nil {
+					return err
+				}
+				if !installed {
+					refused = "Install the " + code + " module before switching it on."
+					return errModuleBusy
+				}
+			}
+		}
+		// What each module is now, so a business module switched off can refuse while its work is open.
+		const effective = `SELECT COALESCE(cm.enabled, EXISTS (SELECT 1 FROM company_business_types cbt
+			  JOIN business_type_enabled_modules tem ON tem.business_type_id = cbt.business_type_id
+			 WHERE cbt.company_id = $1 AND tem.module_id = $2))
+			  FROM (SELECT 1) one LEFT JOIN company_modules cm ON cm.company_id = $1 AND cm.module_id = $2`
+		was := map[string]bool{}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			was[code] = on
+		}
 		for code, v := range in.Modules {
 			if v == nil {
 				if _, err := tx.Exec(q.ctx, `DELETE FROM company_modules WHERE company_id = $1 AND module_id = $2`, q.company, ids[code]); err != nil {
@@ -1028,9 +1093,33 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 			}
 			changes[code] = map[bool]string{true: "on", false: "off"}[*v]
 		}
+		for code := range in.Modules {
+			var on bool
+			if err := tx.QueryRow(q.ctx, effective, q.company, ids[code]).Scan(&on); err != nil {
+				return err
+			}
+			if was[code] && !on {
+				msg, err := modguard.Check(q.ctx, tx, q.company, code)
+				if err != nil {
+					return err
+				}
+				if msg != "" {
+					refused = msg
+					return errModuleBusy
+				}
+			}
+		}
 		q.audit(tx, "settings.modules_saved", "company", q.company.String(), map[string]any{"changes": changes})
 		return nil
 	})
+	if errors.Is(err, plugin.ErrNotInstalled) {
+		invalid(w, map[string]string{"modules": "That module is not installed in this project."})
+		return
+	}
+	if errors.Is(err, errModuleBusy) {
+		httpx.Fail(w, http.StatusConflict, "module_busy", refused)
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
@@ -1038,3 +1127,6 @@ func (h *Handler) saveModules(w http.ResponseWriter, r *http.Request) {
 	h.engine.BumpEpoch()
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errModuleBusy stops a module switch that a business module refused (see internal/modguard).
+var errModuleBusy = errors.New("module busy")

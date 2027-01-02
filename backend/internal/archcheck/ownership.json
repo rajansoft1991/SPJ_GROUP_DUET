@@ -127,10 +127,10 @@
   "internal/dbroles": "operations",
   "internal/einvoice": "tax-compliance",
   "internal/exportcap": "platform",
-  "internal/finance": "accounting",
   "internal/f19rehearsal": "hr",
   "internal/f20matrix": "identity",
   "internal/f22access": "identity",
+  "internal/finance": "accounting",
   "internal/g7rehearsal": "organisation",
   "internal/hr": "hr",
   "internal/httpx": "platform",
@@ -138,17 +138,24 @@
   "internal/intercompany": "inventory",
   "internal/inventory": "inventory",
   "internal/ledger": "ledger-engine",
-  "internal/listbranch": "identity", "internal/listcols": "shared-libraries",
+  "internal/listbranch": "identity",
+  "internal/listcols": "shared-libraries",
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
-  "internal/notes": "trade-documents",
+  "internal/modguard": "shared-libraries",
+  "internal/moduleadmin": "organisation",
   "internal/navigation": "identity",
+  "internal/notes": "trade-documents",
+  "internal/plugin": "shared-libraries",
   "internal/places": "masters",
+  "internal/taxref": "masters",
+  "internal/partysnap": "shared-libraries",
   "internal/opscope": "identity",
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
   "internal/pos": "sales",
+  "internal/pump": "inventory",
   "internal/purchase": "purchase",
   "internal/readiness": "operations",
   "internal/receipts": "purchase",
@@ -157,12 +164,14 @@
   "internal/regression": "operations",
   "internal/release": "operations",
   "internal/reports": "reports",
-  "internal/xlsx": "reports",
   "internal/sales": "sales",
+  "internal/sampleyard": "operations",
   "internal/seed": "operations",
   "internal/stock": "stock-engine",
   "internal/tax": "shared-libraries",
-  "internal/testdb": "platform"
+  "internal/testdb": "platform",
+  "internal/xlsx": "reports",
+  "cmd/petrodemo": "operations"
  },
  "tables": {
   "accounts": "ledger-engine",
@@ -229,6 +238,7 @@
   "note_lines": "trade-documents",
   "notes": "trade-documents",
   "number_series": "organisation",
+  "plugin_installs": "organisation",
   "order_lines": "trade-documents",
   "orders": "trade-documents",
   "password_history": "identity",
@@ -275,6 +285,8 @@
   "units_of_measure": "masters",
   "product_groups": "masters",
   "reference_entries": "masters",
+  "geography_imports": "masters",
+  "geography_import_rows": "masters",
   "product_sub_groups": "masters",
   "product_categories": "masters",
   "manufacturers": "masters",
@@ -298,13 +310,69 @@
   "party_gstins": "masters",
   "party_addresses": "masters",
   "party_contacts": "masters",
+  "party_aliases": "masters",
+  "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",
   "godowns": "masters",
   "godown_bins": "masters",
   "cost_centres": "masters",
   "group_ledgers": "masters",
-  "company_ledger_scopes": "masters"
+  "company_ledger_scopes": "masters",
+  "pump_tanks": "inventory",
+  "pump_branches": "inventory",
+  "pump_nozzles": "inventory",
+  "pump_dispensers": "inventory",
+  "pump_nozzle_tanks": "inventory",
+  "pump_rates": "inventory",
+  "pump_days": "inventory",
+  "pump_shifts": "inventory",
+  "pump_readings": "inventory",
+  "pump_shift_bills": "inventory",
+  "pump_credit_slips": "inventory",
+  "pump_resolutions": "inventory",
+  "pump_tank_allocations": "inventory",
+  "pump_tenders": "inventory",
+  "pump_cash_lines": "inventory",
+  "pump_dips": "inventory",
+  "pump_receipts": "inventory",
+  "pump_rate_readings": "inventory",
+  "pump_orders": "inventory",
+  "pump_tank_charts": "inventory",
+  "pump_densities": "inventory",
+  "pump_trips": "inventory",
+  "pump_measure_checks": "inventory",
+  "pump_loss_limits": "inventory",
+  "pump_customer_vehicles": "inventory",
+  "pump_compliance": "inventory",
+  "pump_counter_sales": "inventory",
+  "pump_settlements": "inventory",
+  "pump_claims": "inventory",
+  "pump_customer_discounts": "inventory",
+  "pump_complaints": "inventory",
+  "pump_delivery_attempts": "inventory",
+  "pump_order_amendments": "inventory",
+  "pump_reading_handovers": "inventory",
+  "pump_cash_handovers": "inventory",
+  "pump_handover_requests": "inventory",
+  "plugin_branches": "organisation",
+  "yard_notes": "operations",
+  "migration_history_archive": "platform",
+  "plugin_backup_checks": "organisation",
+  "pump_opening_allocations": "inventory",
+  "pump_return_links": "inventory",
+  "pump_day_rates": "inventory",
+  "pump_day_tanks": "inventory",
+  "pump_day_meters": "inventory",
+  "pump_mops": "inventory",
+  "pump_adjustments": "inventory",
+  "pump_fleet_cards": "inventory",
+  "pump_fleet_lines": "inventory",
+  "pump_day_corrections": "inventory",
+  "pump_shift_corrections": "inventory",
+  "pump_shift_declared": "inventory",
+  "pump_staff_roles": "inventory",
+  "pump_expense_items": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -321,6 +389,7 @@
   "app/c/[companyId]/admin/roles": "identity",
   "app/c/[companyId]/admin/users": "identity",
   "app/c/[companyId]/dashboard": "client-shell",
+  "app/c/[companyId]/operations": "client-shell",
   "app/c/[companyId]/finance": "accounting",
   "app/c/[companyId]/hr": "hr",
   "app/c/[companyId]/inventory": "inventory",
@@ -329,6 +398,7 @@
   "app/c/[companyId]/masters": "masters",
   "app/c/[companyId]/payroll": "hr",
   "app/c/[companyId]/pos": "sales",
+  "app/c/[companyId]/pump": "inventory",
   "app/c/[companyId]/purchase": "purchase",
   "app/c/[companyId]/purchase/debit-notes": "trade-documents",
   "app/c/[companyId]/purchase/orders": "trade-documents",
@@ -348,6 +418,8 @@
   "app/g/[groupId]/masters/product-sub-groups/page.tsx": "masters",
   "app/g/[groupId]/masters/products/page.tsx": "masters",
   "app/g/[groupId]/masters/ref/[key]/page.tsx": "masters",
+  "app/g/[groupId]/masters/geography-import/page.tsx": "masters",
+  "app/c/[companyId]/masters/geography-import/page.tsx": "masters",
   "app/g/[groupId]/masters/ledgers/page.tsx": "masters",
   "app/g/[groupId]/masters/units/page.tsx": "masters",
   "app/favicon.ico": "client-shell",
@@ -375,6 +447,7 @@
   "components/orders": "trade-documents",
   "components/payroll": "hr",
   "components/pos": "sales",
+  "components/pump": "inventory",
   "components/purchase": "purchase",
   "components/receipts": "purchase",
   "components/reports": "reports",
@@ -401,6 +474,8 @@
   "lib/ewaybill.ts": "tax-compliance",
   "lib/f21-decision-path.test.ts": "client-shell",
   "lib/f27-audit-time.test.ts": "client-shell",
+  "lib/fields.ts": "client-shell",
+  "lib/fields.test.ts": "client-shell",
   "lib/finance.ts": "accounting",
   "lib/form-context.ts": "identity",
   "lib/hr.ts": "hr",
@@ -410,7 +485,10 @@
   "lib/list-dates.ts": "client-shell",
   "lib/manufacturing.ts": "inventory",
   "lib/masters.ts": "masters",
+  "lib/geography-applied.ts": "masters",
+  "lib/geography-applied.test.ts": "masters",
   "lib/refcat.ts": "masters",
+  "lib/tax-rules.ts": "client-shell",
   "lib/menu.ts": "client-shell",
   "lib/navigation.test.ts": "client-shell",
   "lib/navigation.ts": "client-shell",
@@ -441,9 +519,32 @@
   "lib/use-document-title.ts": "client-shell",
   "lib/utils.ts": "client-shell",
   "proxy.ts": "identity",
-  "test": "client-shell"
+  "test": "client-shell",
+  "lib/menu-pump.ts": "inventory",
+  "lib/modules-build.ts": "client-shell",
+  "lib/modules-build.test.ts": "client-shell"
  },
  "calls": [
+  {
+   "from": "accounting",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "trade-documents",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "sales",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
+  {
+   "from": "purchase",
+   "to": "masters",
+   "via": "T40: dated GST and TDS references resolved on the document's date"
+  },
   {
    "from": "accounting",
    "to": "identity",
@@ -656,6 +757,11 @@
   },
   {
    "from": "organisation",
+   "to": "ledger-engine",
+   "via": "recycle restore of a draft voucher checks the closed-year lock"
+  },
+  {
+   "from": "organisation",
    "to": "platform",
    "via": "database, HTTP, configuration and audit helpers"
   },
@@ -813,9 +919,23 @@
    "from": "masters",
    "to": "shared-libraries",
    "via": "PM-01: GST rate list and HSN pattern for group products"
+  },
+  {
+   "from": "composition",
+   "to": "shared-libraries",
+   "via": "Duet D3: mounts the plug-in business modules this build carries"
   }
  ],
  "reads": [
+  {
+   "from": "masters",
+   "to": "accounting",
+   "via": "T40: a dated tax reference cannot change a closed year or a filed GST period",
+   "tables": [
+    "fiscal_closings",
+    "gst_filings"
+   ]
+  },
   {
    "from": "inventory",
    "to": "masters",
@@ -1014,6 +1134,14 @@
   },
   {
    "from": "hr",
+   "to": "masters",
+   "via": "employee form suggests active department and designation names from the group catalogues",
+   "tables": [
+    "reference_entries"
+   ]
+  },
+  {
+   "from": "hr",
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
@@ -1049,8 +1177,9 @@
   {
    "from": "inventory",
    "to": "identity",
-   "via": "user names on documents and audit views",
+   "via": "user names on documents and audit views, and who may take a pump shift's cash",
    "tables": [
+    "role_assignments",
     "users"
    ]
   },
@@ -1059,7 +1188,9 @@
    "to": "ledger-engine",
    "via": "journal and account balances",
    "tables": [
-    "journal_entries"
+    "accounts",
+    "journal_entries",
+    "journal_lines"
    ]
   },
   {
@@ -1068,7 +1199,9 @@
    "via": "company, branch and business type context",
    "tables": [
     "branches",
+    "business_types",
     "companies",
+    "plugin_branches",
     "voucher_number_rewrites"
    ]
   },
@@ -1188,9 +1321,17 @@
   {
    "from": "masters",
    "to": "inventory",
-   "via": "units in use by items before a unit is closed",
+   "via": "units in use by items before a unit is closed; a used HSN cannot go to the recycle bin",
    "tables": [
     "items"
+   ]
+  },
+  {
+   "from": "masters",
+   "to": "hr",
+   "via": "a used department or designation cannot go to the recycle bin",
+   "tables": [
+    "employees"
    ]
   },
   {
@@ -1255,7 +1396,13 @@
    "tables": [
     "boms",
     "items",
-    "stock_docs"
+    "stock_docs",
+    "pump_days",
+    "pump_nozzles",
+    "pump_orders",
+    "pump_resolutions",
+    "pump_tanks",
+    "pump_tenders"
    ]
   },
   {
@@ -1279,7 +1426,9 @@
     "companies",
     "company_groups",
     "locations",
-    "modules"
+    "modules",
+    "plugin_branches",
+    "plugin_installs"
    ]
   },
   {
@@ -1295,7 +1444,8 @@
    "to": "sales",
    "via": "release backfill and demo seed checks",
    "tables": [
-    "customers"
+    "customers",
+    "sales_invoices"
    ]
   },
   {
@@ -1690,7 +1840,8 @@
    "via": "PM-01: the group product an item is linked to",
    "tables": [
     "packing_sizes",
-    "products"
+    "products",
+    "units_of_measure"
    ]
   },
   {
@@ -1725,6 +1876,88 @@
    "tables": [
     "identity_attachments"
    ]
+  },
+  {
+   "from": "inventory",
+   "to": "sales",
+   "via": "Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party",
+   "tables": [
+    "customers",
+    "sales_invoice_lines",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "accounting",
+   "via": "Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1)",
+   "tables": [
+    "payment_allocations",
+    "payments"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "hr",
+   "via": "Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company",
+   "tables": [
+    "employees"
+   ]
+  },
+  {
+   "from": "inventory",
+   "to": "purchase",
+   "via": "Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line, and Payment Made names the party (supplier) paid",
+   "tables": [
+    "purchase_bill_lines",
+    "purchase_bills",
+    "suppliers"
+   ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "organisation",
+   "via": "Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches",
+   "tables": [
+    "companies",
+    "modules",
+    "plugin_branches",
+    "plugin_installs"
+   ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "platform",
+   "via": "Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum)",
+   "tables": [
+    "migration_checksums",
+    "migration_history_archive"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "hr",
+   "via": "Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it",
+   "tables": [
+    "employees"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "accounting",
+   "via": "Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it",
+   "tables": [
+    "payments"
+   ]
+  },
+  {
+   "from": "shared-libraries",
+   "to": "identity",
+   "via": "Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it)",
+   "tables": [
+    "actions",
+    "resources"
+   ]
   }
  ],
  "write_exceptions": [
@@ -1737,6 +1970,16 @@
    "package": "internal/seed",
    "table": "company_financial_years",
    "reason": "Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resources",
+   "reason": "Installing a business module adds its screens to the identity catalogue; identity still decides every right."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "resource_actions",
+   "reason": "Installing a business module adds the actions of its screens; a module switch still grants none of them."
   },
   {
    "package": "internal/admin",
@@ -1864,6 +2107,16 @@
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
   },
   {
+   "package": "internal/pump",
+   "table": "sales_invoices",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles."
+  },
+  {
+   "package": "internal/pump",
+   "table": "sales_invoice_lines",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule."
+  },
+  {
    "package": "internal/pos",
    "table": "number_series",
    "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Existing pattern, reviewed at F12."
@@ -1974,6 +2227,26 @@
    "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
   },
   {
+   "package": "internal/pump",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payments",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payment_allocations",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
+  },
+  {
+   "package": "internal/pump",
+   "table": "payment_allocation_events",
+   "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment)."
+  },
+  {
    "package": "internal/seed",
    "table": "production_order_lines",
    "reason": "Demo seed data for local setup only; never run on a live database. Existing, reviewed at F12."
@@ -2037,6 +2310,116 @@
    "package": "internal/masters",
    "table": "suppliers",
    "reason": "PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "audit_log",
+   "reason": "Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_checksums",
+   "reason": "Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else)"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_history_archive",
+   "reason": "Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason"
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "branch_business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "branches",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_categories",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_category_modules",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_sub_categories",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "companies",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_business_types",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_financial_years",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "company_modules",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "employees",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "locations",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "role_assignments",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "role_permissions",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "roles",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "users",
+   "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "company_modules",
+   "reason": "Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "modules",
+   "reason": "Common #131: Install puts the business module's row in the module list"
+  },
+  {
+   "package": "internal/plugin",
+   "table": "plugin_installs",
+   "reason": "Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema"
   }
  ],
  "dynamic_writers": [

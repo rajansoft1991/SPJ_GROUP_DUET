@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -113,6 +114,15 @@ function Detail({ data }: { data: SaleResponse }) {
                 </Link>
               }
             />
+              {s.customerSnapshot && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <dt className="text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">Saved party details</dt>
+                  <dd className="mt-0.5">
+                    {[s.customerSnapshot.address?.line1, s.customerSnapshot.address?.line2, s.customerSnapshot.address?.city, s.customerSnapshot.address?.postalCode].filter(Boolean).join(", ")}
+                    <PartySnapshot party={s.customerSnapshot} />
+                  </dd>
+                </div>
+              )}
           </dl>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[44rem] text-sm">

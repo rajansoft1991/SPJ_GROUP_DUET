@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"spjerp/internal/modguard"
 	"strconv"
 	"strings"
 	"time"
@@ -22,8 +23,10 @@ import (
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // Invoices are drafts until approved. Approval gives the next number of the branch's series for
@@ -200,7 +203,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	}
 
 	var c customer
-	c, err = scanCustomer(tx.QueryRow(q.ctx, `SELECT `+customerCols+` FROM customers c WHERE c.id = $1`, p.in.CustomerID))
+	c, err = scanCustomer(tx.QueryRow(q.ctx, `SELECT `+customerCols+customerFrom+` WHERE c.id = $1`, p.in.CustomerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return invalid(map[string]string{"customerId": "Choose a customer of this company."})
 	}
@@ -212,6 +215,19 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	}
 	p.cust, _ = json.Marshal(map[string]any{"id": c.ID, "code": c.Code, "name": c.Name, "gstin": c.GSTIN,
 		"stateCode": c.StateCode, "state": c.State, "address": c.Address, "email": c.Email, "phone": c.Phone})
+	// T50: an invoice made from a delivery challan keeps the challan's saved customer details
+	// while the customer's GST registration is the one the invoice's tax is worked out on.
+	if action == authz.Create && p.in.ChallanID != nil {
+		var snap json.RawMessage
+		err := tx.QueryRow(q.ctx, `SELECT customer FROM delivery_challans WHERE id = $1 AND company_id = $2 AND customer_id = $3
+			AND customer->>'gstin' = $4 AND customer->>'stateCode' = $5`, *p.in.ChallanID, q.company, c.ID, c.GSTIN, c.StateCode).Scan(&snap)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if len(snap) > 0 {
+			p.cust = partysnap.Named(snap)
+		}
+	}
 	if p.pos == "" {
 		p.pos = c.StateCode
 	}
@@ -281,6 +297,16 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 			}
 		}
 		p.amounts[i] = tax.ComputeLineOn(p.date, l.qty, l.rate, l.disc, l.gstBps, p.intra)
+	}
+	// T40: the group's dated GST references on the document's tax date.
+	tl := make([]taxref.Line, len(p.lines))
+	for i, l := range p.lines {
+		tl[i] = taxref.Line{HSN: l.hsn, Bps: l.gstBps}
+	}
+	if bad, err := taxref.CheckLines(q.ctx, tx, q.company, p.date, tl, false); err != nil {
+		return err
+	} else if bad != nil {
+		return invalid(bad)
 	}
 	p.totals = tax.ComputeTotals(p.amounts)
 	if err := billingHold(q, tx, p.branch.ID, p.itemIDs()); err != nil {
@@ -635,6 +661,12 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		if err := opscope.CheckLimit(q.perms, resInvoice, s.branch, s.typeID, s.total); err != nil {
 			return err
 		}
+		if problem, err := taxref.SavedProblem(q.ctx, tx, q.company, s.date, false,
+			`SELECT COALESCE(hsn_code, ''), gst_rate::text FROM sales_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`, id); err != nil {
+			return err
+		} else if problem != "" {
+			return conflict("tax_reference", problem)
+		}
 		if s.date.After(tax.Today()) {
 			return conflict("future_date", "An invoice dated in the future cannot be approved yet. Change its date or approve it on that day.")
 		}
@@ -677,13 +709,26 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// The goods leave the branch's stock in the same transaction as the approval.
-		if err := checkChallanBill(q, tx, id, s.branch); err != nil {
+		if err := checkChallanBill(q, tx, id, s.branch, in.OverrideNegativeStock, q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch), in.NegativeStockReason); err != nil {
 			return err
 		}
 		if line, problem, err := firstSalesLineProblem(q.ctx, tx, id); err != nil {
 			return err
 		} else if problem != "" {
 			return conflict("line_manufacturer", fmt.Sprintf("Line %d: %s", line, problem))
+		}
+		open, err := stock.BelowZeroOpen(q.ctx, tx, stock.Issue{
+			Company: q.company, Branch: s.branch, BranchName: s.branchNm, TypeID: &s.typeID, On: s.date,
+			Override: in.OverrideNegativeStock, CanOverride: q.perms.CanAt(stock.NegativeStock, authz.Approve, s.branch),
+			Reason: in.NegativeStockReason,
+		}, items)
+		if err != nil {
+			return err
+		}
+		if !open {
+			if err := checkInvoiceMakers(q, tx, id, s.branch, s.date); err != nil {
+				return err
+			}
 		}
 		if err := allocateChallanCost(q, tx, id); err != nil {
 			return err
@@ -741,6 +786,11 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved invoices can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.SalesInvoice, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_voucher", msg)
 		}
 		if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
 			return err
@@ -913,6 +963,7 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 	if err != nil {
 		return nil, err
 	}
+	v.Customer = partysnap.View(v.Customer, q.perms.Can(partysnap.Resource, authz.View))
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
 	v.Balance, v.PaymentStatus = tax.Money(max(total-paid, 0)), ledger.PaymentStatus(v.Status, total, paid)
 	v.Payments = []ledger.Settlement{}
@@ -1119,7 +1170,7 @@ func (h *Handler) listInvoices(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []invoiceRow
 	counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 	var postedValue, outstanding string
@@ -1240,9 +1291,14 @@ func (h *Handler) invoiceOptions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	taxRules, err := taxref.GSTOptions(q.ctx, h.pool, q.p.UserID, q.company)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
 	rates := tax.Rates()
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": rates,
+		"branches": branches, "businessTypes": opscope.Types(q.perms), "enforced": enforced, "states": tax.States, "gstRates": rates, "taxRules": taxRules,
 		"today": tax.Today().Format(dateLayout),
 	})
 }

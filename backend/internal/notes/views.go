@@ -19,6 +19,7 @@ import (
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/tax"
 )
 
@@ -117,6 +118,7 @@ func (h *Handler) load(q *req, tx pgx.Tx, k *kind, id uuid.UUID) (*noteView, err
 	if err != nil {
 		return nil, err
 	}
+	v.Party = partysnap.View(v.Party, q.perms.Can(partysnap.Resource, authz.View))
 	v.PlaceName, v.ReasonLabel = tax.StateName(v.PlaceOfSupply), reasons[v.Reason]
 	rows, err := tx.Query(q.ctx, `
 		SELECT doc_line_no, item_id, description, hsn_code, quantity::text, unit, rate::text, discount_pct::text, taxable::text,
@@ -324,7 +326,7 @@ func (h *Handler) list(k *kind) http.HandlerFunc {
 		}
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page = max(page, 1)
-		const size = 25
+		size := httpx.PageSize(r, 25)
 		list := []noteRow{}
 		counts := map[string]int{"all": 0, "draft": 0, "posted": 0, "cancelled": 0}
 		var postedValue string
@@ -578,7 +580,7 @@ func (h *Handler) source(k *kind) http.HandlerFunc {
 					ReturnLeft: tax.FormatFixed(max(l.qty-l.usedQty, 0), tax.ScaleQty), CreditLeft: tax.Money(max(l.taxable-l.usedTaxable, 0))})
 			}
 			out = map[string]any{"id": d.id, "number": d.number, "date": d.date.Format(tax.DateLayout), "branch": d.branchNm, "branchId": d.branch,
-				"party": d.party, "placeOfSupply": d.pos, "placeOfSupplyName": tax.StateName(d.pos), "supplyType": supply(d.intra),
+				"party": partysnap.View(d.party, q.perms.Can(partysnap.Resource, authz.View)), "placeOfSupply": d.pos, "placeOfSupplyName": tax.StateName(d.pos), "supplyType": supply(d.intra),
 				"reverseCharge": d.reverse, "lines": lines, "reasons": reasons, "today": tax.Today().Format(tax.DateLayout)}
 			return nil
 		})

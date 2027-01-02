@@ -176,7 +176,7 @@ func loadDayBook(q *req, tx pgx.Tx, d dayBookQuery) (dayBook, error) {
 			out.Limited = true
 			break
 		}
-		e.Type = sourceLabels[e.Source]
+		e.Type = sourceLabel(e.Source)
 		if e.Type == "" {
 			e.Type = e.Source
 		}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"spjerp/internal/modguard"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // A receipt (money from a customer) or a payment (money to a supplier) is booked at one branch,
@@ -348,6 +350,15 @@ func (h *Handler) resolvePayment(q *req, tx pgx.Tx, p *parsedPayment, action aut
 	case !active:
 		bad["accountId"] = p.accountName + " is closed."
 	}
+	if p.tdsSection != "" {
+		book, err := taxref.Load(q.ctx, tx, q.company)
+		if err != nil {
+			return err
+		}
+		if _, err := book.TDS(p.tdsSection, p.date); err != nil {
+			bad["tdsSection"] = err.Error()
+		}
+	}
 	if len(bad) == 0 {
 		if err := h.checkBankUse(q, tx, p.in.AccountID, p.branch.ID); err != nil {
 			return err
@@ -394,6 +405,9 @@ func (h *Handler) writeAllocations(q *req, tx pgx.Tx, id uuid.UUID, docType stri
 func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 	var in paymentInput
 	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if !h.datedTDSRate(w, r, &in, authz.Create) {
 		return
 	}
 	p, fields := parsePayment(&in)
@@ -551,6 +565,9 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	if !h.datedTDSRate(w, r, &in, authz.Edit) {
+		return
+	}
 	p, fields := parsePayment(&in)
 	if len(fields) > 0 {
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fields)
@@ -591,7 +608,8 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 			UPDATE payments SET branch_id = $2, party_id = $3, party_name = $4, account_id = $5, payment_date = $6, amount = $7::numeric,
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,
 			       version = version + 1, updated_by = $13, updated_at = now(),
-			       tds_section = NULLIF($14, ''), tds_rate = $15::numeric, tds_base = $16::numeric, tds_amount = $17::numeric, party_pan = NULLIF($18, '')
+			       tds_section = NULLIF($14, ''), tds_rate = $15::numeric, tds_base = $16::numeric, tds_amount = $17::numeric, party_pan = NULLIF($18, ''),
+			       party_snapshot = document_account_party(company_id, party_type, $3, $6)
 			 WHERE id = $1`, id, p.branch.ID, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
 			p.mode, p.instNo, p.instDate, p.ref, p.narration, q.p.UserID,
 			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
@@ -682,6 +700,19 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := ledger.CheckOpen(q.ctx, tx, q.company, s.date); err != nil {
 			return err
+		}
+		var section string
+		if err := tx.QueryRow(q.ctx, `SELECT COALESCE(tds_section, '') FROM payments WHERE id = $1`, id).Scan(&section); err != nil {
+			return err
+		}
+		if section != "" {
+			book, err := taxref.Load(q.ctx, tx, q.company)
+			if err != nil {
+				return err
+			}
+			if _, err := book.TDS(section, s.date); err != nil {
+				return conflict("tax_reference", err.Error())
+			}
 		}
 		var accName string
 		var accActive, branchActive bool
@@ -823,6 +854,11 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved receipts and payments can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.Payment, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_voucher", msg)
 		}
 		if effective.Before(s.date) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",

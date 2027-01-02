@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"spjerp/internal/plugin"
 	"strings"
 	"time"
 
@@ -101,6 +102,46 @@ func (s Status) Problem() error {
 			ErrNotReady, s.BackfillSchema, s.Current(), Command)
 	}
 	return nil
+}
+
+// without is the status once the earlier plug-in registry record at version v is moved aside:
+// v is no longer applied, and is pending again if this build has a migration with that number.
+func (s Status) without(v int64) Status {
+	out := s
+	out.Applied, out.Unknown, out.Pending = nil, nil, nil
+	for _, x := range s.Applied {
+		if x != v {
+			out.Applied = append(out.Applied, x)
+		}
+	}
+	for _, x := range s.Unknown {
+		if x != v {
+			out.Unknown = append(out.Unknown, x)
+		}
+	}
+	have := map[int64]bool{}
+	for _, x := range out.Applied {
+		have[x] = true
+	}
+	for _, x := range s.Expected {
+		if !have[x] {
+			out.Pending = append(out.Pending, x)
+		}
+	}
+	return out
+}
+
+// planAdoption asks the plug-in registry whether this database holds its record at an older number.
+func planAdoption(ctx context.Context, url string) (*plugin.Adoption, error) {
+	files, err := db.MigrationFiles()
+	if err != nil {
+		return nil, err
+	}
+	build := make([]plugin.BuildMigration, len(files))
+	for i, f := range files {
+		build[i] = plugin.BuildMigration{Version: f.Version, Filename: f.Filename, SHA256: f.SHA256}
+	}
+	return plugin.PlanLegacyDemo(ctx, url, build)
 }
 
 func list(v []int64) string {
@@ -276,6 +317,18 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("read unfinished restores: %w", err)
 	}
+	// Duet D3 (demo): a demo database made by an earlier Duet build holds the plug-in registry
+	// at an older number (00104 or 00105), which Common has since taken for its own migrations.
+	// The record is found here, by file name and checksum, and changes nothing yet; it is moved
+	// aside after the safety backup, just before the migrations. An unknown record stops the
+	// release here with nothing changed.
+	adopt, err := planAdoption(ctx, o.DatabaseURL)
+	if err != nil {
+		return res, err
+	}
+	if adopt != nil {
+		res.Before = res.Before.without(adopt.Version)
+	}
 	if len(res.Before.Unknown) > 0 || res.Before.Backfills > BackfillVersion {
 		return res, res.Before.Problem()
 	}
@@ -307,10 +360,22 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	if len(res.Before.Pending) > 0 {
 		slog.Info("release: applying migrations", "from", res.Before.Current(), "to", res.Before.Target(), "count", len(res.Before.Pending))
+		if adopt != nil {
+			if _, err := plugin.AdoptLegacyDemo(ctx, o.DatabaseURL, *adopt); err != nil {
+				return res, fmt.Errorf("moving the earlier plug-in registry record aside failed, so no migration ran: %w", err)
+			}
+			slog.Info("release: earlier plug-in registry record archived", "version", adopt.Version, "file", adopt.Filename)
+		}
 		if err := db.Migrate(o.DatabaseURL); err != nil {
 			return res, fmt.Errorf("migrations stopped; every finished migration stays applied and the failed one was rolled back. "+
 				"Fix the cause and run %q again, or restore the safety backup %s: %w", Command, orNone(res.SafetyBackup), err)
 		}
+	}
+	// Duet D3 (demo): the plug-in business modules this build carries that an admin asked to
+	// install, or that are installed and carry newer migrations, get their own schema now, on every
+	// release, whether or not Common had a migration pending.
+	if err := plugin.ApplyRequested(ctx, o.DatabaseURL); err != nil {
+		return res, fmt.Errorf("business module schema stopped; Common's schema is applied. Fix the cause and run %q again: %w", Command, err)
 	}
 	// The serving API's own login gets exactly what it needs on the schema as it now stands.
 	if o.RuntimeRole != "" {

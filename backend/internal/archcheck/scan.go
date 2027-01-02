@@ -87,6 +87,22 @@ func Scan(root string) (Facts, error) {
 	if err != nil {
 		return f, err
 	}
+	// Duet D3 (demo): a plug-in business module carries its own schema in internal/<module>/migrations.
+	pluginDirs, err := filepath.Glob(filepath.Join(root, "backend", "internal", "*", "migrations"))
+	if err != nil {
+		return f, err
+	}
+	for _, d := range pluginDirs {
+		if filepath.Base(filepath.Dir(d)) == "db" {
+			continue
+		}
+		more, err := migrationTables(d)
+		if err != nil {
+			return f, err
+		}
+		tables = append(tables, more...)
+	}
+	sort.Strings(tables)
 	f.Tables = tables
 	known := map[string]bool{}
 	for _, t := range tables {

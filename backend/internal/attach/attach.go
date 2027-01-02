@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const MaxBytes = 100 * 1024
@@ -78,8 +79,13 @@ func SafeName(name string) string {
 	if name == "" {
 		return "file"
 	}
-	if len(name) > 80 {
-		name = name[:80]
+	if utf8.RuneCountInString(name) > 80 {
+		i := 0
+		for n := 0; n < 80; n++ {
+			_, size := utf8.DecodeRuneInString(name[i:])
+			i += size
+		}
+		name = name[:i]
 	}
 	return name
 }

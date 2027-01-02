@@ -523,7 +523,7 @@ func (s entryState) manualOnly() error {
 			num = " " + *s.number
 		}
 		return conflict("posted_by_document", fmt.Sprintf("This entry was posted by %s%s. Change or cancel that document instead.",
-			strings.ToLower(sourceLabels[s.source]), num))
+			strings.ToLower(sourceLabel(s.source)), num))
 	}
 	if s.reversalOf != nil {
 		return conflict("reversal", "This entry reverses a cancelled one and cannot be changed.")

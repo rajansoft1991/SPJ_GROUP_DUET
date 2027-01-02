@@ -27,11 +27,13 @@ import (
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/masters"
+	"spjerp/internal/moduleadmin"
 	"spjerp/internal/navigation"
 	"spjerp/internal/notes"
 	"spjerp/internal/opscope"
 	"spjerp/internal/orders"
 	"spjerp/internal/places"
+	"spjerp/internal/plugin"
 	"spjerp/internal/pos"
 	"spjerp/internal/purchase"
 	"spjerp/internal/readiness"
@@ -209,6 +211,8 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							mastersH.Routes(r)
 							mastersH.PickRoutes(r) // Duet D2.4: picker options for any voucher user
 							placesH.Routes(r)
+							plugin.MountAll(pool, r) // Duet D3: the plug-in business modules this build carries
+							moduleadmin.New(pool, backupStore).Routes(r)
 						})
 						r.Route("/g/{groupID}", func(r chi.Router) {
 							r.Use(engine.GroupScope)

@@ -603,6 +603,14 @@ export const PARTY_ACTION: Record<string, string> = {
   "master.party_customer_unlinked": "Customer unlinked",
   "master.party_supplier_linked": "Supplier linked",
   "master.party_supplier_unlinked": "Supplier unlinked",
+  "master.party_alias_proposed": "Alias proposed",
+  "master.party_alias_approved": "Alias approved",
+  "master.party_alias_rejected": "Alias rejected",
+  "master.party_alias_retired": "Alias retired",
+  "master.party_alias_company_proposed": "Alias proposed",
+  "master.party_alias_company_approved": "Alias approved",
+  "master.party_alias_company_rejected": "Alias rejected",
+  "master.party_alias_company_retired": "Alias retired",
 };
 
 /** The words for one history entry of a party. */
@@ -611,6 +619,7 @@ export function partyChanges(action: string, d: Record<string, unknown>): string
     const v = d[k] as { from?: unknown; to?: unknown } | undefined;
     return v && typeof v === "object" ? [`${label} ${String(v.from ?? "") || "blank"} to ${String(v.to ?? "") || "blank"}`] : [];
   };
+  if (action.startsWith("master.party_alias_")) return [String(d.alias ?? ""), ...(d.reason ? [String(d.reason)] : [])];
   switch (action) {
     case "master.party_created":
       return [`added as ${String(d.legalName ?? "")}`, ...(d.pan ? [`PAN ${String(d.pan)}`] : [])];

@@ -329,6 +329,21 @@ func (s *Store) Verify(ctx context.Context, path string) error {
 	return run(cmd)
 }
 
+// Contents returns pg_restore's table of contents of a backup file, one entry a line. Duet D3
+// (demo) uses it to check that a backup taken before a module is removed holds that module.
+func (s *Store) Contents(ctx context.Context, path string) (string, error) {
+	cmd, err := s.command(ctx, "pg_restore", "--list", path)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	cmd.Stdout = &out
+	if err := run(cmd); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
 func (s *Store) Delete(name string) error {
 	p, err := s.Path(name)
 	if err != nil {

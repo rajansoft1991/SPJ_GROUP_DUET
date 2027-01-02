@@ -1,5 +1,6 @@
 "use client";
 
+import { PartySnapshot } from "@/components/documents/party-snapshot";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
@@ -224,6 +225,15 @@ function Detail({ payment: d }: { payment: Payment }) {
                 />
               )}
               <Info label="Reference" value={d.reference || "—"} />
+              {d.partySnapshot && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <dt className="text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">Saved party details</dt>
+                  <dd className="mt-0.5">
+                    {[d.partySnapshot.address?.line1, d.partySnapshot.address?.line2, d.partySnapshot.address?.city, d.partySnapshot.address?.postalCode].filter(Boolean).join(", ")}
+                    <PartySnapshot party={d.partySnapshot} />
+                  </dd>
+                </div>
+              )}
               {d.narration && (
                 <div className="sm:col-span-2 lg:col-span-4">
                   <dt className="text-[0.75rem] font-medium uppercase tracking-wide text-muted-foreground">Narration</dt>

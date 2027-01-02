@@ -406,7 +406,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 	if _, ok := CancelReasons[in.Reason]; !ok {
 		bad["reason"] = "Choose a reason."
 	}
-	if len(in.Remark) < 3 || len(in.Remark) > 100 {
+	if httpx.CharCount(in.Remark) < 3 || httpx.CharCount(in.Remark) > 100 {
 		bad["remark"] = "Give a remark of 3 to 100 characters."
 	}
 	if len(bad) > 0 {
@@ -489,7 +489,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = max(page, 1)
-	const size = 50
+	size := httpx.PageSize(r, 50)
 	invoices, notes := anywhere(q.scope, resInvoice, authz.View), anywhere(q.scope, resCreditNote, authz.View)
 	counter := anywhere(q.scope, resPOSSale, authz.View)
 	resource := resInvoice

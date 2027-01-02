@@ -48,6 +48,7 @@ func NewHandler(pool *pgxpool.Pool) *Handler { return &Handler{pool: pool} }
 // Routes mounts /purchase/receipts inside /c/{companyID}.
 func (h *Handler) Routes(r chi.Router) {
 	r.With(authz.Require(resource, authz.View)).Get(base, h.list)
+	r.With(authz.Require(resource, authz.Download)).Get(base+"/export", h.exportReceipts)
 	r.With(requireAny(authz.Create, authz.Edit)).Get(base+"/orders", h.lookupOrders)
 	r.With(requireAny(authz.Create, authz.Edit)).Get(base+"/orders/{orderID}", h.source)
 	r.With(authz.Require(resource, authz.Create)).Post(base, h.create)

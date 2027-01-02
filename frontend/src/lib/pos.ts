@@ -77,6 +77,7 @@ export type Sale = {
   customerPhone: string;
   /** The buyer's GSTIN, for a business buyer; "" otherwise. */
   customerGstin: string;
+  customerSnapshot?: { address?: { line1?: string; line2?: string; city?: string; postalCode?: string } };
   placeOfSupply: string;
   /** Goods sent to another state: IGST in place of CGST and SGST. */
   inter: boolean;

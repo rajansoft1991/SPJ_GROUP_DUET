@@ -481,7 +481,7 @@ func (h *Handler) exportBank(w http.ResponseWriter, r *http.Request) {
 			if n > exportLimit {
 				return exportcap.ErrTooLarge
 			}
-			_ = cw.Write([]string{date, num, sourceLabels[source], tax.SafeCell(party), tax.SafeCell(inst), branch, tax.SafeCell(narr),
+			_ = cw.Write([]string{date, num, sourceLabel(source), tax.SafeCell(party), tax.SafeCell(inst), branch, tax.SafeCell(narr),
 				blankZero(dr), blankZero(cr), cl})
 		}
 		if err := rows.Err(); err != nil {

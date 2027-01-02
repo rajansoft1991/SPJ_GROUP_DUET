@@ -1,6 +1,7 @@
 package pos
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -18,8 +19,10 @@ import (
 	"spjerp/internal/ledger"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
+	"spjerp/internal/partysnap"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
+	"spjerp/internal/taxref"
 )
 
 // saleRow is a counter sale as lists show it.
@@ -60,6 +63,8 @@ type saleRow struct {
 	CancelReason  *string   `json:"cancelReason"`
 	// DUET-FIX 11: quantity per unit. Counter documents are never edited, so they have no "updated by".
 	Quantity []listcols.UnitQty `json:"quantity"`
+	// CustomerSnapshot is the registered buyer saved with a sale that names a GSTIN (T50).
+	CustomerSnapshot json.RawMessage `json:"customerSnapshot,omitempty"`
 }
 
 var saleCols = `
@@ -117,7 +122,7 @@ func (h *Handler) listSales(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(v.Get("page"))
 	page = max(page, 1)
-	const size = 25
+	size := httpx.PageSize(r, 25)
 	var list []saleRow
 	var total int
 	var amount string
@@ -521,6 +526,10 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 		// Items, with what the line needs from them.
 		fields := map[string]string{}
 		var subtotal, cgst, sgst, igst, sum int64
+		taxBook, err := taxref.Load(q.ctx, tx, q.company)
+		if err != nil {
+			return err
+		}
 		for i := range lines {
 			l := &lines[i]
 			var rate string
@@ -534,6 +543,10 @@ func (h *Handler) createSale(w http.ResponseWriter, r *http.Request) {
 			}
 			if l.rate, err = tax.ParseFixed(rate, 2); err != nil {
 				return err
+			}
+			if bad := taxBook.LineProblems(today, []taxref.Line{{HSN: l.hsn, Bps: l.rate}}, false); bad != nil {
+				fields["lines."+strconv.Itoa(i)+".itemId"] = l.desc + ": " + bad["lines.0.gstRate"]
+				continue
 			}
 			l.compute(inter, today)
 			subtotal += l.taxable
@@ -687,6 +700,13 @@ func (h *Handler) getSale(w http.ResponseWriter, r *http.Request) {
 		}
 		if x, err = pgx.CollectExactlyOneRow(rows, scanSale); err != nil {
 			return err
+		}
+		if x.CustomerGSTIN != "" {
+			var snap json.RawMessage
+			if err := tx.QueryRow(q.ctx, `SELECT customer_snapshot FROM pos_sales WHERE id = $1`, id).Scan(&snap); err != nil {
+				return err
+			}
+			x.CustomerSnapshot = partysnap.Whole(snap, q.perms.Can(partysnap.Resource, authz.View))
 		}
 		rows, err = tx.Query(q.ctx, `
 			SELECT l.line_no, l.item_id, i.code, l.description, l.hsn_code, trim_scale(l.quantity)::text, l.unit, l.price::text,

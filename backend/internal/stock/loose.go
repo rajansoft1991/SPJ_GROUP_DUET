@@ -16,12 +16,12 @@ func LooseSaleHold(ctx context.Context, tx pgx.Tx, company, branch, invoice uuid
 	return looseHold(ctx, tx, `
 		SELECT i.id, i.name, trim_scale(l.quantity)::text, p.allow_loose_sale,
 		       trim_scale(COALESCE(s.quantity, 0))::text,
-		       trim_scale(COALESCE(b.packed_packs, 0))::text
+		       trim_scale(COALESCE((SELECT sum(b.packed_packs) FROM pack_buckets b
+		         WHERE b.company_id = l.company_id AND b.branch_id = $2 AND b.item_id = i.id), 0))::text
 		  FROM sales_invoice_lines l
 		  JOIN items i ON i.id = l.item_id
 		  LEFT JOIN products p ON p.id = i.product_id
 		  LEFT JOIN packing_sizes s ON s.id = p.packing_size_id
-		  LEFT JOIN pack_buckets b ON b.company_id = l.company_id AND b.branch_id = $2 AND b.item_id = i.id
 		 WHERE l.invoice_id = $1 AND i.company_id = $3`, invoice, branch, company)
 }
 
@@ -30,12 +30,12 @@ func LooseSaleHoldPOS(ctx context.Context, tx pgx.Tx, company, branch, sale uuid
 	return looseHold(ctx, tx, `
 		SELECT i.id, i.name, trim_scale(l.quantity)::text, p.allow_loose_sale,
 		       trim_scale(COALESCE(s.quantity, 0))::text,
-		       trim_scale(COALESCE(b.packed_packs, 0))::text
+		       trim_scale(COALESCE((SELECT sum(b.packed_packs) FROM pack_buckets b
+		         WHERE b.company_id = l.company_id AND b.branch_id = $2 AND b.item_id = i.id), 0))::text
 		  FROM pos_sale_lines l
 		  JOIN items i ON i.id = l.item_id
 		  LEFT JOIN products p ON p.id = i.product_id
 		  LEFT JOIN packing_sizes s ON s.id = p.packing_size_id
-		  LEFT JOIN pack_buckets b ON b.company_id = l.company_id AND b.branch_id = $2 AND b.item_id = i.id
 		 WHERE l.sale_id = $1 AND i.company_id = $3`, sale, branch, company)
 }
 

@@ -40,6 +40,7 @@ export function ModulePage({
   children,
   bare,
   entry,
+  root,
 }: {
   module: DocumentModule;
   resource: string;
@@ -56,6 +57,8 @@ export function ModulePage({
    * an open entry with this notice and lose what was typed.
    */
   entry?: boolean;
+  /** Breadcrumb root when the page is listed outside its module menu. */
+  root?: string;
 }) {
   const { company, perms, href, branchId: working } = useCompany();
   const branchId = entry ? null : working;
@@ -90,7 +93,7 @@ export function ModulePage({
         <PageHeader
           title={title}
           description={description}
-          crumbs={[{ label: MODULE_LABEL[module] }, ...(crumbs ?? [{ label: title }])]}
+          crumbs={[{ label: root ?? MODULE_LABEL[module] }, ...(crumbs ?? [{ label: title }])]}
           actions={actions}
         />
       )}
