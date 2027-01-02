@@ -154,7 +154,20 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Nozzles",
       "Pump Godown",
     ]);
-    expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(80);
+    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Petroleum Masters")?.children?.find((g) => g.title === "Moving Pump Setup")?.children?.map((g) => g.title)).toEqual([
+      "Mobile Fuel Unit",
+      "Delivery Vehicle Mapping",
+      "Mobile Tank Configuration",
+      "Dispenser & Nozzle Mapping",
+      "Meter / Totalizer Configuration",
+      "Calibration",
+      "Tanker Pump",
+      "Tanker Tank",
+      "Tanker Calibration",
+      "Tanker Dispensers",
+      "Tanker Nozzles",
+    ]);
+    expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(85);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title).concat(["Change History"])));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS, ...PARTY_LINKS].map(([title]) => title).concat(["Transporter"])));
     for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties", "Suppliers / Vendors", "Company / Manufacturer", "Transporters", "Moving Pump / Fuel On Call Setup", "Petrol Pump / Retail Outlet", "Tanks", "Tank Calibration Chart", "Pump Godown Mapping", "Pump Setup"]) {

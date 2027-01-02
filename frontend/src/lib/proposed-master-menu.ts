@@ -150,6 +150,11 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Dispenser & Nozzle Mapping"),
       leaf("Meter / Totalizer Configuration"),
       leaf("Calibration"),
+      leaf("Tanker Pump"),
+      leaf("Tanker Tank"),
+      leaf("Tanker Calibration"),
+      leaf("Tanker Dispensers"),
+      leaf("Tanker Nozzles"),
     ]),
     group("Fuel Tanker Setup", [
       leaf("Tanker Vehicle Mapping"),
