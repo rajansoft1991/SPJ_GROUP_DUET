@@ -553,3 +553,87 @@ Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC laun
 server after pressing Close: "Close status unknown", Save and both Close buttons disabled, Check status;
 (2) type a salesman handover, press Take cash twice quickly: one handover; (3) reopen a closed shift:
 "Posted entries stay as posted", a change to a sale is refused.
+
+## 24. Round 5 review (review of 21b6e17c, 2 Jan 2027): FP-25 to FP-27
+
+| Item | Reproduced on 21b6e17c | Change | Proof |
+|---|---|---|---|
+| FP-25 close decision matches the screen | Yes. After a lost close answer, the read-back found the shift still open at a newer revision and put it in the cache, but the open editor still held the older revision; when the refresh was slow or failed, Close was offered again against the old revision and a second close could be sent. | `frontend/src/components/pump/pump.tsx` `ShiftEditor`: the read-back revision is kept per shift (`verifiedCloses`) and written into the shift's query (`put`); while the screen shows an older revision than the one read back, Save, approval and both Close buttons stay disabled with a note saying why; a stale read-back attempt is ignored; the hold ends when the screen reaches that revision. | `fp25.test.tsx` (FP-25, 3): a slow refresh and a failing refresh (with the reconciliation refresh also slow or failing) leave no enabled Close and one close request; the next close is sent only with the read-back revision. All 3 fail on 21b6e17c. |
+| FP-26 salesman handover retries | Yes. A lost handover answer and a retry could insert a second handover; a correction replaced whatever salesman row stood, even one changed meanwhile. | `handover.go` `salesmanHandover`: the request carries `requestKey` and `replaces`. The same key with the same values answers the first row (`replay: true`); the same key with other values is `request_conflict`; a key whose row was replaced meanwhile is `handover_replaced`. A correction must name the row it replaces (`handover_changed` otherwise); a resolved row is `handover_settled`. Answer is now 201 with `{id, replay}`. Pump migration `00009_handover_requests.sql` (forward only), module version 1.8.0. Frontend sends the key, reuses it only for an unconfirmed send of the same values, and names the row it replaces; a 409 keeps the form. | `TestPumpHandoverRetry` (DB): A to B correction, A's retry refused, B's retry replays, naming none or an older row refused, key reuse with other values refused, resolved row refused, two audits. Fails on 21b6e17c (400, unknown fields). `fp25.test.tsx` (FP-26, 2): a lost answer resends the same key, changed values get a new key, `replaces` is sent, a 409 keeps the form. |
+| FP-27 correction with Common | On this base Common cannot amend a posted voucher. | No business change here: `amend_pending` stays, and `TestPumpCorrectionScope` still proves it for the 12 Shift Update functions in correction and the closed state. The real caller is in the integration patch below. | See below. |
+
+### FP-27 against Cursor's #140 (integration patch, not in this branch)
+
+Refs: #126 `cc3a7d12` (this round's standalone fixes) merged with #140 `e65d6e59` (newer than
+7cda4ebe). Apply order:
+
+1. `git checkout e65d6e59` (or #140's head if it is still `e65d6e59`), `git merge <#126 head>`.
+2. The same 18 Common-owned files conflict as in Round 4; take #140's side in each.
+3. Keep Duet core `00113_plugin_registry_business.sql` (this time it is kept: #140 `00116` adopts it).
+4. `git apply docs/handoffs/patches/FP-27-combo-140.patch` (supersedes `FP-24-combo-140.patch`).
+
+What the patch holds:
+
+- **Real caller** `backend/internal/pump/amend_correction.go`: the correction save
+  (`PUT /pump/shifts/{id}` with `corrections`: `requestKey`, `reason`, `summarySales` by invoice id
+  with litres and rate, `receipts` by receipt id with amount, `expenses` by shift expense id with
+  amount, and the meters, tank allocations and counted cash that go with them). In one transaction:
+  the round's evidence must stand first (an unexplained change stops it, nothing amended); receipts
+  come down first with their allocations cut to the new invoice totals (`finance.AmendReceipt`); then
+  `sales.AmendSalesInvoice` (same id, number, date, party; Common moves stock by the difference);
+  then receipts go up; the shift's own journal is rebuilt from its rows (`shiftJournalDraft`) and
+  amended in place (`ledger.AmendJournal`). Each voucher gets a request key derived from the save's
+  key, the voucher and the phase, and the expected version it was read at. Each amendment is kept in
+  `pump_shift_amendments` (round, voucher, request key, Common's amendment id, prior version, before,
+  after, actor, reason); the round's evidence as it now stands is kept in
+  `pump_shift_corrections.amended`; the save itself in `pump_shift_amend_requests` (a retry answers
+  the first result, the same key with another body is `request_conflict`). Pump migration
+  `00010_correction_amendments.sql`, module 1.9.0. Meters stay refused when a later shift follows them.
+- **Evidence**: `postingEvidence` reads the amended lists in place of the reopen's, after checking that
+  every amendment the round lists is one Common holds; any other change is still named.
+- **Integration-only fixes**: one `moduleadmin` mount in `router.go`; pump `00001` guarded where
+  `journal_sources` exists (see the blocker below); `SettleRecoveryOther` now called with its
+  settlement ref.
+
+Tests in the combination (all `Pump|FixedPump` DB tests pass there, 74 s):
+
+- `TestPumpCorrectionAmendFlow` (new, through the pump's own save and reclose): 10 L to 15 L (invoice
+  and receipt up, same numbers, stock 15), retry of the same save unchanged, same key with other values
+  refused; 15 L to 8 L (receipt and allocation down first, stock 8, meter and tank allocation
+  corrected); rate only (no stock move); shift expense ₹100 to ₹120 on the same `pump.shift` journal
+  entry; at least 7 amendment records with round, request, prior version, actor and reason, one of
+  them the journal; a forced failure (trigger) leaves pump rows and Common's vouchers as they were; an
+  invoice cut below its unchanged receipt is refused with nothing changed; evidence clean; the
+  salesman's handover corrected by naming the row it replaces; reclose succeeds; after a second
+  reopen, a change made directly to the invoice is named and the next save is refused.
+- `TestPumpCommonAmendCombo`, `TestPumpCommonRecoveryCombo` (settlement ref, a replay keeps the
+  balance), `TestPumpCorrectionScope` (no `corrections` body is still `amend_pending`),
+  `TestPumpHandoverRetry`, `TestFixedPumpShift`, `TestPumpApprovalVersion` pass there.
+- **Upgrade**: a database released at this branch (core 113 with Duet's `00113`, pump 9) upgraded to
+  the combination: core 116 to 125 applied (00124 operation keys, 00125 recovery settlements), pump
+  10 applied, `pump.shift`, `pump.settlement`, `pump.claim`, `pump.cashdiff` registered in
+  `journal_sources`. Fresh install passes with the guarded 00001. One `moduleadmin` mount
+  (`router.go:195`), one `modguard.PurchaseBill` (`modguard.go:54`). Ownership checks unchanged.
+
+Not covered, still open:
+
+- The correction **screen** still sends no `corrections` body: the API path is real and tested, the
+  form to enter a corrected sale in correction mode is not built (frontend, Duet, next).
+- Credit slip, fleet and Net Loading lines in correction, bill-wise supplier payment, refund and
+  advance, and approved employee recovery through the correction save: NOT RUN; they stay
+  `amend_pending` in the combination too.
+- `TestBusinessModules` in the combination: #140's admin refusal no longer names "pump" (wording).
+- Browser: NOT RUN (no browser reaches a local app here).
+
+### Blockers for Cursor (reported separately, not changed here)
+
+1. **Pump `00001` on a fresh install with #140.** Reproducer: fresh database, #140 `e65d6e59` core
+   migrations, then the pump module's unguarded `00001_fixed_pump.sql`: it fails near line 648 with
+   `constraint "journal_entries_source_check" … does not exist`, because #140 `00117` removed that
+   CHECK in favour of `journal_sources`. 00001 was applied by released demo builds, so it is not
+   rewritten. Ask: a supported compatibility path in Common's module runner (for example, a known-module
+   pre-step that registers the module's sources and lets 00001's CHECK rewrite be skipped), or Rajan's
+   word that the guarded 00001 may replace it.
+2. **#138 `00113_channel_settings`** uses the same core number as Duet's `00113`.
+3. **INFRA-01, run 53281944364** ("Shell and compose checks", offsite fixture): Cursor's
+   infrastructure; not a business failure; retention rules and checks not changed.
