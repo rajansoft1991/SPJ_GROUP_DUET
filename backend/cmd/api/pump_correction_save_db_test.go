@@ -82,4 +82,18 @@ func TestPumpCorrectionSaveGuard(t *testing.T) {
 	if after != before {
 		t.Fatalf("the refused save changed something: %s vs %s", before, after)
 	}
+	// FP-34: what became of a save is asked by its exact key. On this branch no correction can have
+	// been saved: not found, with the shift's version and round to compare with.
+	var st struct {
+		Found   bool
+		Version int
+		Round   int `json:"correctionRound"`
+	}
+	json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh+"/correction-status?requestKey=8f3b2d4e-0000-4000-8000-000000000001", nil), &st)
+	if st.Found || st.Version != v.Version || st.Round != v.Round {
+		t.Fatalf("correction status: %+v (shift version %d round %d)", st, v.Version, v.Round)
+	}
+	if code, b := w.call("GET", f.base+"/shifts/"+sh+"/correction-status?requestKey=not-a-key", nil); code != 422 {
+		t.Fatalf("a malformed key: %d %s", code, b)
+	}
 }

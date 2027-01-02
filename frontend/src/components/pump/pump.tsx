@@ -1359,7 +1359,8 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
       {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
         {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}
         {(shift.recovery?.reasons ?? []).length > 0 && <ul className="mt-1 list-disc pl-5">{shift.recovery?.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>}</Alert>}
-      {correcting && !shift.recovery && <CorrectionForm shift={shift} onSaved={(saved) => onSaved?.(saved as Shift)} onDirty={markChild("correction")} onSaving={markSaving("correction")} />}
+      {correcting && !shift.recovery && <CorrectionForm shift={shift} onSaved={(saved) => onSaved?.(saved as Shift)} onDirty={markChild("correction")} onSaving={markSaving("correction")}
+        held={busy || Object.entries(childSaving).some(([k, v]) => k !== "correction" && v)} />}
       {/* FP-16: while the main Save runs, the entries, Shift Details and Shift totals take no input, so
           nothing typed before the server answers is dropped when the form starts again from the saved shift. */}
       {busy && <p className="text-xs text-muted-foreground print:hidden" data-saving-lock="">{save.isPending ? "Saving the shift" : close.isPending || closeState?.kind === "checking" ? "Closing the shift" : closeState ? "Close status unknown" : "Approving"}: editing waits until the server answers.</p>}
