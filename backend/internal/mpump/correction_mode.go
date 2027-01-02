@@ -14,6 +14,7 @@ package mpump
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -191,7 +192,11 @@ func checkKept(q *req, tx pgx.Tx, shift uuid.UUID) error {
 	if amendSupported() {
 		// A posted shift journal cannot be amended to no lines (Common refuses an empty journal), so a
 		// change that leaves the shift with none is refused now, while the shift can still reclose.
-		if len(p.journalLines(branch)) == 0 && amendedJournalExists(q, tx, shift) {
+		has, err := amendedJournalExists(q, tx, shift)
+		if err != nil {
+			return err
+		}
+		if len(p.journalLines(branch)) == 0 && has {
 			return problem(http.StatusConflict, "journal_amend_empty", "After this change the shift's posted journal would have no lines left, and Common cannot amend a posted journal to no lines. Nothing was changed; the shift can be reclosed as it is.")
 		}
 		return nil
@@ -224,6 +229,14 @@ func recloseKept(q *req, tx pgx.Tx, shift, branch uuid.UUID, date time.Time, rou
 // litres and its invoice stay (MP-15). A change of the billed or actual quantity changes litres and is
 // refused by checkKept (stock_amend_missing); on a build without Common's amendment any change is
 // refused (amend_pending). Nothing is kept from a refused correction.
+//
+// MP-18: the correction is one operation. The shift is locked first and the line reread under it
+// (the same order as every other shift change), and the request names the shift version and the
+// correction round it was made on, with its own key. A retry of the same correction by the same
+// operator answers the first result once; the same key with another payload or operator, a version
+// or round that moved, a line of another shift, a cancelled line or a round whose postings were
+// reversed (legacy) is refused. The line, the version step, the key's record and the audit are
+// written in one transaction, and the line update must touch exactly one row.
 func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "lineID"))
 	if err != nil {
@@ -238,46 +251,96 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		BilledQty      tax.Dec `json:"billedQty"`
 		BilledAmount   tax.Dec `json:"billedAmount"`
 		Reason         string  `json:"reason"`
+		Version        *int    `json:"version"`
+		Round          *int    `json:"round"`
+		RequestKey     string  `json:"requestKey"`
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
 	reason := strings.TrimSpace(in.Reason)
+	f := fieldErrors{}
 	if n := len([]rune(reason)); n < 3 || n > 250 {
-		reply(w, r, fieldErrors{"reason": "Give the reason for the correction, 3 to 250 characters."})
+		f["reason"] = "Give the reason for the correction, 3 to 250 characters."
+	}
+	key, kerr := uuid.Parse(strings.TrimSpace(in.RequestKey))
+	if kerr != nil {
+		f["requestKey"] = "The correction needs its request key."
+	}
+	if in.Version == nil || in.Round == nil {
+		f["version"] = "The correction names the shift version and correction round it was made on."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
 		return
 	}
+	payload, _ := json.Marshal(map[string]any{"line": id, "rateType": orDay(in.RateType), "rate": strings.TrimSpace(string(in.Rate)), "billedRateType": orDay(in.BilledRateType),
+		"billedRate": strings.TrimSpace(string(in.BilledRate)), "billedQty": strings.TrimSpace(string(in.BilledQty)), "billedAmount": strings.TrimSpace(string(in.BilledAmount)),
+		"reason": reason, "version": *in.Version, "round": *in.Round})
+	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
 	q := begin(r)
 	var out map[string]any
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
-		var shift, day uuid.UUID
-		var kind, status string
-		var qty, oldRate, oldBilled, oldBilledQty int64
-		if err := tx.QueryRow(q.ctx, `SELECT l.shift_id, s.day_id, l.kind, l.status, (l.qty * 1000)::bigint, COALESCE((l.rate * 100)::bigint, 0), COALESCE((l.billed_amount * 100)::bigint, 0), COALESCE((l.billed_qty * 1000)::bigint, 0)
-			FROM mpump_lines l JOIN mpump_shifts s ON s.id = l.shift_id WHERE l.id = $1 AND l.company_id = $2`, id, q.company).
-			Scan(&shift, &day, &kind, &status, &qty, &oldRate, &oldBilled, &oldBilledQty); err != nil {
+		var shift uuid.UUID
+		if err := tx.QueryRow(q.ctx, `SELECT shift_id FROM mpump_lines WHERE id = $1 AND company_id = $2`, id, q.company).Scan(&shift); err != nil {
 			return err
 		}
-		branch, _, shiftStatus, _, err := shiftOf(q, tx, shift, authz.Edit, true)
+		// The shift first, locked; then everything about the line is read again under that lock.
+		branch, day, shiftStatus, version, err := shiftOf(q, tx, shift, authz.Edit, true)
 		if err != nil {
+			return err
+		}
+		var prior struct {
+			actor uuid.UUID
+			hash  string
+			line  uuid.UUID
+			res   []byte
+		}
+		switch err := tx.QueryRow(q.ctx, `SELECT actor, payload_hash, line_id, result FROM mpump_line_corrections WHERE company_id = $1 AND request_key = $2`, q.company, key).
+			Scan(&prior.actor, &prior.hash, &prior.line, &prior.res); {
+		case err == nil:
+			if prior.actor != q.p.UserID || prior.hash != hash || prior.line != id {
+				return problem(http.StatusConflict, "request_conflict", "This request key was already used for another correction. Nothing was changed.")
+			}
+			_ = json.Unmarshal(prior.res, &out)
+			out["replay"] = true
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		var round int
+		if err := tx.QueryRow(q.ctx, `SELECT correction_round FROM mpump_shifts WHERE id = $1`, shift).Scan(&round); err != nil {
 			return err
 		}
 		if shiftStatus != "correction" {
 			return problem(http.StatusConflict, "not_in_correction", "A posted delivery is corrected only while its shift is in correction; an open shift's line is cancelled and entered again.")
 		}
+		if *in.Version != version || *in.Round != round {
+			return problem(http.StatusConflict, "changed_meanwhile", "Someone saved this shift after you opened it. Nothing was changed; open it again and repeat the correction.")
+		}
+		kept, err := keptOf(q, tx, shift, round)
+		if err != nil {
+			return err
+		}
+		if !kept.Kept {
+			return problem(http.StatusConflict, "not_kept_round", "This correction round reversed the shift's postings (an older reopen), so a delivery is cancelled and entered again instead. Nothing was changed.")
+		}
+		var kind, status string
+		var item uuid.UUID
+		var qty, oldRate, oldBilled, oldBilledQty int64
+		if err := tx.QueryRow(q.ctx, `SELECT kind, status, item_id, (qty * 1000)::bigint, COALESCE((rate * 100)::bigint, 0), COALESCE((billed_amount * 100)::bigint, 0), COALESCE((billed_qty * 1000)::bigint, 0)
+			FROM mpump_lines WHERE id = $1 AND shift_id = $2 AND company_id = $3 FOR UPDATE`, id, shift, q.company).
+			Scan(&kind, &status, &item, &qty, &oldRate, &oldBilled, &oldBilledQty); err != nil {
+			return err
+		}
 		if kind != "delivery" || status != "active" {
 			return problem(http.StatusConflict, "not_correctable", "Only an active delivery's rates and billed figures are corrected here.")
-		}
-		var item uuid.UUID
-		if err := tx.QueryRow(q.ctx, `SELECT item_id FROM mpump_lines WHERE id = $1`, id).Scan(&item); err != nil {
-			return err
 		}
 		var dayRate int64
 		if err := tx.QueryRow(q.ctx, `SELECT (rate * 100)::bigint FROM mpump_day_rates WHERE day_id = $1 AND item_id = $2`, day, item).Scan(&dayRate); err != nil {
 			return err
 		}
 		canManual := q.branchAllowed(ResShift, authz.Approve, branch)
-		f := fieldErrors{}
 		rate, msg := rateOf(orDay(in.RateType), dayRate, in.Rate, canManual)
 		if msg != "" {
 			f["rateType"] = msg
@@ -298,16 +361,28 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 			return fieldErrors{"billedQty": msg}
 		}
 		amount := amountOf(qty, rate)
-		if _, err := tx.Exec(q.ctx, `UPDATE mpump_lines SET rate_type = $2, rate = $3::numeric, amount = $4::numeric, billed_rate_type = $5, billed_rate = $6::numeric,
-			billed_qty = $7::numeric, billed_amount = $8::numeric, difference = $9::numeric WHERE id = $1 AND status = 'active'`,
-			id, orDay(in.RateType), tax.Money(rate), tax.Money(amount), orDay(in.BilledRateType), tax.Money(bRate), tax.FormatFixed(bq, tax.ScaleQty), tax.Money(ba), tax.Money(amount-ba)); err != nil {
+		tag, err := tx.Exec(q.ctx, `UPDATE mpump_lines SET rate_type = $3, rate = $4::numeric, amount = $5::numeric, billed_rate_type = $6, billed_rate = $7::numeric,
+			billed_qty = $8::numeric, billed_amount = $9::numeric, difference = $10::numeric WHERE id = $1 AND shift_id = $2 AND status = 'active'`,
+			id, shift, orDay(in.RateType), tax.Money(rate), tax.Money(amount), orDay(in.BilledRateType), tax.Money(bRate), tax.FormatFixed(bq, tax.ScaleQty), tax.Money(ba), tax.Money(amount-ba))
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return problem(http.StatusConflict, "row_changed", "The delivery changed while it was being corrected. Nothing was changed; open the shift again.")
 		}
 		if err := bumpShift(q, tx, shift); err != nil {
 			return err
 		}
-		out = map[string]any{"id": id, "rate": tax.Money(rate), "billedRate": tax.Money(bRate), "billedQty": tax.FormatFixed(bq, tax.ScaleQty), "billedAmount": tax.Money(ba)}
-		q.audit(tx, "line_corrected", "mpump_line", id.String(), map[string]any{"reason": reason, "before": map[string]any{"rate": tax.Money(oldRate), "billedAmount": tax.Money(oldBilled), "billedQty": tax.FormatFixed(oldBilledQty, tax.ScaleQty)}, "after": out})
+		out = map[string]any{"id": id, "rate": tax.Money(rate), "billedRate": tax.Money(bRate), "billedQty": tax.FormatFixed(bq, tax.ScaleQty), "billedAmount": tax.Money(ba),
+			"version": version + 1, "round": round}
+		res, _ := json.Marshal(out)
+		if _, err := tx.Exec(q.ctx, `INSERT INTO mpump_line_corrections (company_id, branch_id, request_key, line_id, shift_id, round, actor, payload_hash, result)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, q.company, branch, key, id, shift, round, q.p.UserID, hash, res); err != nil {
+			return err
+		}
+		q.audit(tx, "line_corrected", "mpump_line", id.String(), map[string]any{"reason": reason, "requestKey": key, "round": round,
+			"before": map[string]any{"rate": tax.Money(oldRate), "billedAmount": tax.Money(oldBilled), "billedQty": tax.FormatFixed(oldBilledQty, tax.ScaleQty)}, "after": out})
+		out["replay"] = false
 		return nil
 	})
 	if err != nil {
@@ -317,9 +392,10 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, out)
 }
 
-// amendedJournalExists: the shift's close posted a shift journal that is still live.
-func amendedJournalExists(q *req, tx pgx.Tx, shift uuid.UUID) bool {
+// amendedJournalExists: the shift's close posted a shift journal that is still live. A failed read
+// is an error, never "no journal" (MP-20).
+func amendedJournalExists(q *req, tx pgx.Tx, shift uuid.UUID) (bool, error) {
 	var ok bool
-	_ = tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM mpump_postings WHERE shift_id = $1 AND kind = 'journal' AND reversed_at IS NULL)`, shift).Scan(&ok)
-	return ok
+	err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM mpump_postings WHERE shift_id = $1 AND kind = 'journal' AND reversed_at IS NULL)`, shift).Scan(&ok)
+	return ok, err
 }

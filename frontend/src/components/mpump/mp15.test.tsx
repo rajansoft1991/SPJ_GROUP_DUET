@@ -82,10 +82,11 @@ describe("MP-15 correction guard", () => {
     expect(await screen.findByText("Corrected in place")).toBeTruthy();
     await openDelivery(u);
     await u.click(await screen.findByRole("button", { name: "Correct rate" }));
-    for (const [k, v] of [["rate", "105"], ["billedRate", "105"], ["reason", "Rate was wrong"]] as const) { const el = screen.getByLabelText(`Corrected ${k}`); await u.clear(el); await u.type(el, v); }
+    for (const [k, v] of [["Corrected rate", "105"], ["Corrected billed rate", "105"], ["Correction reason", "Rate was wrong"]] as const) { const el = screen.getByLabelText(k); await u.clear(el); await u.type(el, v); }
     const box = document.querySelector("[data-delivery-correct='l1']") as HTMLElement;
     await u.click(within(box).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(server.calls.filter((c) => c.method === "POST" && c.path.endsWith("/lines/l1/correct"))).toHaveLength(1));
-    expect(server.calls.find((c) => c.path.endsWith("/lines/l1/correct"))?.body).toEqual({ rateType: "manual", rate: "105", billedRateType: "manual", billedRate: "105", billedQty: "98.000", reason: "Rate was wrong" });
+    expect(server.calls.find((c) => c.path.endsWith("/lines/l1/correct"))?.body).toEqual({ rateType: "manual", rate: "105", billedRateType: "manual", billedRate: "105", billedQty: "98.000", reason: "Rate was wrong",
+      version: 4, round: 1, requestKey: expect.any(String) });
   });
 });

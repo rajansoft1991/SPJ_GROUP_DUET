@@ -393,7 +393,8 @@
   "pump_shift_corrections": "inventory",
   "pump_shift_declared": "inventory",
   "pump_staff_roles": "inventory",
-  "pump_expense_items": "inventory"
+  "pump_expense_items": "inventory",
+  "mpump_line_corrections": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",

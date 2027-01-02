@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/google/uuid"
 	"strings"
 	"testing"
 	"time"
@@ -157,11 +158,45 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 	}
 	// The same delivery's rate corrected in one step (litres unchanged): this build cannot amend the
 	// posted invoice, so it is refused; a new billed quantity changes litres and is refused as such.
-	if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "amend_pending") {
+	correct := func(body map[string]any) (int, []byte) {
+		body["version"], body["round"], body["requestKey"] = version(), 1, uuid.NewString()
+		return w.call("POST", m.base+"/lines/"+d1+"/correct", body)
+	}
+	if st, b := correct(map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "amend_pending") {
 		t.Fatalf("a rate correction here: %d %s", st, b)
 	}
-	if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "billedQty": "90", "reason": "Billed 90 L"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
+	if st, b := correct(map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "billedQty": "90", "reason": "Billed 90 L"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
 		t.Fatalf("98 L to 90 L billed: %d %s", st, b)
+	}
+	// MP-18: the correction names its key, the shift version and the round; each refusal changes nothing.
+	rate := map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}
+	if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", rate); st != 422 || !strings.Contains(string(b), "requestKey") {
+		t.Fatalf("a correction with no key, version or round: %d %s", st, b)
+	}
+	for _, c := range []struct {
+		what           string
+		version, round int
+	}{{"an older version", version() - 1, 1}, {"another round", version(), 2}} {
+		body := map[string]any{"version": c.version, "round": c.round, "requestKey": uuid.NewString()}
+		for k, v := range rate {
+			body[k] = v
+		}
+		if st, b := w.call("POST", m.base+"/lines/"+d1+"/correct", body); st != 409 || !strings.Contains(string(b), "changed_meanwhile") {
+			t.Fatalf("a correction on %s: %d %s", c.what, st, b)
+		}
+	}
+	// A round whose postings were reversed (an older reopen, emulated on synthetic data) is not corrected line by line.
+	var keptJSON string
+	if err := w.pool.QueryRow(t.Context(), `SELECT reversed::text FROM mpump_corrections WHERE record_id = $1 AND round = 1`, sh).Scan(&keptJSON); err != nil {
+		t.Fatal(err)
+	}
+	w.run(`UPDATE mpump_corrections SET reversed = '{"invoices": []}' WHERE record_id = $1 AND round = 1`, sh)
+	if st, b := correct(map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "not_kept_round") {
+		t.Fatalf("a correction in a reversed round: %d %s", st, b)
+	}
+	w.run(`UPDATE mpump_corrections SET reversed = $2::jsonb WHERE record_id = $1 AND round = 1`, sh, keptJSON)
+	if n := w.count(`SELECT count(*) FROM mpump_line_corrections`); n != 0 {
+		t.Fatalf("a refused correction kept a request record: %d", n)
 	}
 	if lines() != before {
 		t.Fatalf("a refused change left lines: %d vs %d", lines(), before)
@@ -182,4 +217,8 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 		t.Fatalf("stock after the reclose: %d", got)
 	}
 	balanced("reclose")
+	// A closed shift's line is not corrected.
+	if st, b := correct(map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "not_in_correction") {
+		t.Fatalf("a correction on the reclosed shift: %d %s", st, b)
+	}
 }

@@ -31,7 +31,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Moving Pump package's version.
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // Code is the module's code in the modules table.
 const Code = "mpump"
