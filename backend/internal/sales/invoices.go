@@ -62,6 +62,7 @@ type invoiceInput struct {
 	Lines          []lineInput `json:"lines"`
 	Version        int         `json:"version"`
 	TaxTreatment   string      `json:"taxTreatment"`
+	ReverseCharge  *bool       `json:"reverseCharge"`
 }
 
 type parsedLine struct {
@@ -374,6 +375,11 @@ func (p *parsedInvoice) applyTaxTreatment() error {
 	want := strings.TrimSpace(p.in.TaxTreatment)
 	if want == "" {
 		want = "taxable"
+		if p.in.ReverseCharge != nil && *p.in.ReverseCharge {
+			want = "reverse_charge"
+		}
+	} else if p.in.ReverseCharge != nil && *p.in.ReverseCharge != (want == "reverse_charge") {
+		return invalid(map[string]string{"reverseCharge": "Reverse charge must match the tax treatment."})
 	}
 	switch want {
 	case "taxable", "exempt", "reverse_charge", "bill_of_supply", "mixed":

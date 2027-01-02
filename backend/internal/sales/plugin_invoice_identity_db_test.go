@@ -113,7 +113,37 @@ func TestPluginInvoiceReplayBindsBusinessType(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("invoices %d", n)
 	}
-	_ = posted
+	same := base
+	same.Reference, same.Notes = "changed ref", "changed note"
+	same.Lines = []sales.PluginLine{{ItemID: item, Description: "Changed words", Qty: 1000, Rate: 1000}}
+	if err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		replay, err = sales.PostPluginInvoice(ctx, tx, same)
+		return err
+	}); err != nil || !replay.Replay || replay.ID != posted.ID {
+		t.Fatalf("reference, notes and description are stored, not identity: %+v %v", replay, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE company_business_types SET is_primary = (business_type_id = $2) WHERE company_id = $1`, company, typB); err != nil {
+		t.Fatal(err)
+	}
+	named := base
+	if err := db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		replay, err = sales.PostPluginInvoice(ctx, tx, named)
+		return err
+	}); err != nil || !replay.Replay || replay.ID != posted.ID {
+		t.Fatalf("named type A after primary change: %+v %v", replay, err)
+	}
+	implicit := base
+	implicit.BusinessType = uuid.Nil
+	err = db.WithTx(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		replay, err = sales.PostPluginInvoice(ctx, tx, implicit)
+		return err
+	})
+	if !errors.As(err, &inv) || inv.Code != "idempotency_conflict" || replay.ID != uuid.Nil {
+		t.Fatalf("changed primary type retry: %+v %v", replay, err)
+	}
 }
 
 func TestPluginCancelReasonAndDate(t *testing.T) {

@@ -672,9 +672,16 @@ func replayPayment(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time
 		SELECT p.id, p.payment_no, (p.amount * 100)::bigint,
 		       (COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = p.id), 0) * 100)::bigint,
 		       p.kind, p.status, p.branch_id, p.party_id, p.account_id, p.payment_date
-		  FROM payments p WHERE p.company_id = $1 AND p.idempotency_key = $2`, in.Company, in.IdempotencyKey).
+		  FROM payments p WHERE p.company_id = $1 AND p.idempotency_key = $2 AND p.deleted_at IS NULL`, in.Company, in.IdempotencyKey).
 		Scan(&id, &number, &amount, &allocated, &storedKind, &status, &branch, &party, &account, &date)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var held bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payments WHERE company_id = $1 AND idempotency_key = $2)`, in.Company, in.IdempotencyKey).Scan(&held); err != nil {
+			return PostedPaymentMade{}, false, err
+		}
+		if held {
+			return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+		}
 		return PostedPaymentMade{}, false, nil
 	}
 	if err != nil {
@@ -713,9 +720,16 @@ func replayJournal(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time
 	var date time.Time
 	err := tx.QueryRow(ctx, `
 		SELECT id, entry_no, (total * 100)::bigint, status, COALESCE(voucher_type, ''), branch_id, entry_date FROM journal_entries
-		 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL`, in.Company, sourceID).
+		 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL AND deleted_at IS NULL`, in.Company, sourceID).
 		Scan(&id, &number, &amount, &status, &vtype, &branch, &date)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var held bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL)`, in.Company, sourceID).Scan(&held); err != nil {
+			return PostedPaymentMade{}, false, err
+		}
+		if held {
+			return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+		}
 		return PostedPaymentMade{}, false, nil
 	}
 	if err != nil {
@@ -759,14 +773,14 @@ func replayRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time)
 		var date time.Time
 		err := tx.QueryRow(ctx, `
 			SELECT id, entry_no, (total * 100)::bigint, refund_payment_id, status, COALESCE(voucher_type, ''), branch_id, entry_date FROM journal_entries
-			 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL`,
+			 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL AND deleted_at IS NULL`,
 			in.Company, refundSourceID(in.IdempotencyKey, n)).Scan(&id, &number, &amount, &receipt, &status, &vtype, &branch, &date)
 		if errors.Is(err, pgx.ErrNoRows) {
 			var later bool
 			if err := tx.QueryRow(ctx, `
 				SELECT EXISTS (
 					SELECT 1 FROM journal_entries
-					 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL
+					 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL AND deleted_at IS NULL
 				)`, in.Company, refundSourceID(in.IdempotencyKey, n+1)).Scan(&later); err != nil {
 				return PostedPaymentMade{}, false, err
 			}
@@ -809,6 +823,19 @@ func replayRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time)
 	}
 	if len(out.IDs) == 0 {
 		return PostedPaymentMade{}, false, nil
+	}
+	if len(out.IDs) == 1024 {
+		var extra bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM journal_entries
+				 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL AND deleted_at IS NULL
+			)`, in.Company, refundSourceID(in.IdempotencyKey, 1024)).Scan(&extra); err != nil {
+			return PostedPaymentMade{}, false, err
+		}
+		if extra {
+			return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+		}
 	}
 	if out.Allocated+out.OnAccount != in.Amount || !sameRefundSet(stored, in) {
 		return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")

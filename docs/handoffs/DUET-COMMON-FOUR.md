@@ -1,6 +1,6 @@
 # Duet Common work for four businesses
 
-Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Proposed-menu work is not on this branch.
+Cursor branch `cursor-duet-common-four-9bfb`. This correction merged main `0ffbc9f1` and keeps migrations 00113 to 00115. Proposed-menu work is not on this branch.
 
 ## Migration numbers
 
@@ -139,3 +139,34 @@ Release evidence on Common head `d1fbfa21`, 2 January 2027:
 - Frontend `npm test -- --run`: 67 files, 692 tests, passed.
 - Reservation: Common alone applied 00112 then 00116 to 00126 on `spj_reserve_common_first_test`. #138 alone applied 00112 to 00115 on `spj_reserve_test`. Cross-upgrade of those two databases was refused as recorded above.
 - Not run: a full backend `go test ./...` on this head, browser journeys, and any live database. Duet branches were not pushed. Release readiness is not claimed.
+
+## Correction pass, 3 January 2027
+
+Reviewed head `25ab1d47` conflicted with main `0ffbc9f1`. Main was merged without rewriting history. Item save keeps `alt_unit`, `alt_factor`, `gst_supply` and `expense_account_id`. Invoice item lookup reads HSN, unit, GST rate and GST supply together. Readiness probes 113 to 126 stay. `docs/API_ROUTES.md` and `docs/MODULES.md` were regenerated. A saved sales invoice draft can be sent back with `reverseCharge`. An omitted flag leaves the tax treatment unchanged. A sent flag must match the tax treatment.
+
+Payment approval requires the version the reviewer opened. A stale version returns 409 and posts nothing. Common UI sends that version. Missing version is refused.
+
+Legacy Payment Made replay, with no `operation_keys` row, compares branch, party, account, date, amount, kind and allocations. A deleted refund row is not a live posted set. A 1024-journal refund replays; a further row is a conflict. Modern replay still uses the stored operation result. Reference is part of the modern Payment Made identity. Narration is stored and is not part of that identity. Legacy replay does not compare reference or narration.
+
+Plug-in invoice identity includes the effective business type. Reference, notes and line description are stored and are not identity. A retry that names the original type still returns the first invoice after the company primary type changes. A retry that omits the type uses the current primary type and conflicts.
+
+Cancel of Payment Made and of a plug-in invoice trims the reason and requires 3 to 200 characters. A cancellation date after today, before the document date, or in a closed period is refused before reversal. An ordinary payment or journal is not cancelled as Payment Made. A forced failure on the last refund journal rolls the earlier cancellations back.
+
+Identity policy tests: `TestPaymentMadeLegacyReplayMatchesRequest`, `TestPaymentMadeReplayAllocationsRefundsAndOwnership`, `TestPluginInvoiceReplayBindsBusinessType`, `TestFinanceApproveChecksVersion`, `TestItemKeepsAlternateUnitSupplyAndExpense`, `TestOrderDraftChooseManufacturer`.
+
+Proof on this working tree, disposable database `spj_duet_corr_test` only:
+
+- `TEST_DATABASE_URL=.../spj_duet_corr_test SPJ_REQUIRE_DB_TESTS=1 go test ./cmd/api -count=1` passed in 471s.
+- `go test ./internal/finance ./internal/sales ./internal/inventory ./internal/archcheck ./internal/plugin -count=1` passed.
+- Browser stale-approval journey was not run on this pass.
+
+### Disposable combinations, not delivered
+
+Duet branches were not edited or pushed.
+
+- Fixed Pump `#126` `834eaa68` with this Common tree. Local-only patches: drop the duplicate `00113_plugin_registry_business.sql` file, skip the journal source CHECK rewrite when Common 00117 has already removed it, and mount business modules once. `TestPumpCorrectionMode` and `TestFixedPumpShift` passed. Correction Mode still refuses 10 L to 15 L with `C-AMEND-1`. `TestAmendPostedSaleInPlace` passed on the combination. Duet still has to call `sales.AmendSalesInvoice`. Legacy reversed-shift recovery stays guarded.
+- Moving Pump `#137` `c64cea9f` unchanged. `TestMovingPumpStage4` and `TestMovingPumpCorrectionKept` passed. Close sets the due date from credit days. The close path does not call `sales.PartyCreditHold`.
+- H&T `#133` `cbcafb15` unchanged. `SPJ_FINANCE_APPROVE_CONTRACT=1 TestFinanceApproveChecksVersion` failed: approve of reviewed version 1 after an edit to version 2 returned 200. `payment-detail.tsx` and `payment-form.tsx` still post approval with no body. `TestHandlingFlows`, `TestHandlingRake` and `TestHandlingContractRenewal` passed. Claim-amendment, TDS certificate and occupied-1410 tests named in the earlier handoff are not on this tip.
+- Warehouse CNF `#136` `940d5b60` unchanged. `TestCNFFocused`, `TestCNFNumberContinuity` and `TestCNFWarehouse` passed. `postFee` inserts `sales_invoices` itself and calls `billing_hold`, not `sales.PostPluginInvoice` or `sales.PartyCreditHold`.
+
+Release readiness is not claimed.
