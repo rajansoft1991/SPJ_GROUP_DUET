@@ -22,7 +22,7 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00125 | `00125_recovery_settlements.sql` | This branch. One identity for each other settlement of an employee recovery |
 | 00126 | `00126_tds_receivable.sql` | This branch. TDS receivable when code 1410 is already used |
 
-A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
+A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. This build skips 00113 to 00115. A later build can apply a skipped lower number only when that number is in the build. A database that already recorded #138 versions 113 to 115 was refused by this build with `migration history changed: version 113`. A database that already recorded this branch's version 116 was refused by the #138 build `a63c12c5` with `migration history changed: version 116`. Those two builds cannot upgrade each other's database until the files are reconciled. #140 was not imported into #138.
 
 Duet module migrations that rewrite `journal_entries_source_check` must stop doing that. After 00117 the allowed sources live in `journal_sources`. Insert the module source there, and skip the rewrite when the CHECK is already gone.
 
@@ -44,7 +44,7 @@ Rajan approved CNF voucher codes WR, GP, LC, PK and WA on 2 January 2027. They a
 Duet call sites still to wire on the Duet branches, proved only in disposable trees:
 
 - CNF `nextNo` calls `codes.IssueNumber` for WR, GP, LC, PK and WA, and continues the serial across old tagged numbers and new 16-character numbers. WO and WD stay on the tagged form.
-- CNF `postFee` calls `sales.PostPluginInvoice`, so a credit-blocked principal is refused.
+- CNF `postFee` calls `sales.PartyCreditHold` in the fee post. It still inserts the sales invoice itself and does not call `sales.PostPluginInvoice`. A credit-blocked principal was refused. The fee bill left no Common `operation_keys` row; the CNF request key is the module identity.
 - Moving Pump registers `modguard.RegisterCancel`, sets the due date from the customer's credit days, calls `sales.PartyCreditHold` on a credit bill, and cancels through `sales.CancelPluginInvoice` with the module skip. Billed-amount tax stays as it is. `sales.AmendSalesInvoice` keeps the posted invoice id and number. Correction Mode still reverses and recloses until Duet switches that workflow.
 - H&T `approveClaim` names the vendor as customer on the payable line and the transporter's `supplier_id` as supplier on the recoverable line. A missing supplier is left unnamed. Past journals are not rewritten.
 
@@ -123,3 +123,19 @@ Batch 3, H&T C08, on working tree from `8ef51b8c5064df7e12d9452c1e0af508fbf59089
 - Readiness upgrade and drift passed with 00126 named in `newestTables` as `function:tds_receivable_ready`.
 - Status: fixed in this commit. Duet still names claim parties on create. No H&T transporter party records were invented.
 - Backend CI on that head failed `TestRepositoryBoundaries` because Payment Made cancel reads `operation_keys`, and `TestModulesDocDiagram` because `docs/MODULES.md` was behind `ownership.json`. The reviewed read is listed and the diagram was regenerated.
+
+Batch 4, Warehouse CNF, disposable combination only, not committed. Common head `d1fbfa21` with `origin/duet-cnf` `bbe7b72c`, then the CNF-14 patch from that branch. Database `spj_duet_cnf_test`. Command: `TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/spj_duet_cnf_test?sslmode=disable go test ./cmd/api -run 'TestCNF' -count=1`. Existing `TestCNFWarehouse`, `TestCNFOneDataset`, `TestCNFFocused`, `TestCNFBillRace`, `TestCNFBookPhysical`, `TestCNFReviewedPost`, `TestCNFSaleOrder`, `TestCNFPostStatus` and `TestCNFCommonConsumer` passed in 27s. The merge kept Common for the 18 conflicting files. A duplicate business-module mount in the disposable router was removed there only.
+
+- `TestCNFCommonConsumer`: a credit-blocked principal returned 409 `party_credit_hold` and posted no invoice. After the block was cleared, the fee invoice reconciled subtotal, GST, round off and a whole-rupee total, with no stock move and no goods journal. The same lines through `sales.PostPluginInvoice` gave the same total. Common cancel of the fee invoice was refused. WR, GP, LC, PK and WA are in the registry; WO and WD are not. Two receipts were `DIBRWR` plus the financial year plus `000001` and `000002`. Eight concurrent receipts continued the series to `000010`. An issued number stayed.
+- Disposable `TestCNFBatch4Proof`, not committed: WR, GP, LC, PK and WA were 16 characters. Second branch PATN started at `000001`. The previous financial year started at `000001`. The first issued receipt number stayed. The fee invoice notes began `Warehouse (C&F) handling fee` and the SI number was 16 characters. A partial credit note reduced the fee invoice. A further note for the full line quantity returned 422. A receipt with TDS 2.00 settled the remaining fee once, and TDS receivable was `2.00`. The fee bill left no Common operation key.
+- Status: Common numbering and credit-hold contracts held in this disposable tree. Duet still has to keep `nextNo` and the credit-hold call on the CNF branch, and `postFee` still does not post through `sales.PostPluginInvoice`. This disposable prototype is not release readiness. Mixed zero-fee policy stays as Rajan kept it on 2 January 2027.
+
+Release evidence on Common head `d1fbfa21`, 2 January 2027:
+
+- `go test ./internal/archcheck -count=1` passed.
+- `TEST_DATABASE_URL=.../commononly_test go test -tags commononly -count=1 -run '^TestCommonOnlyBuild$' ./cmd/api/` passed.
+- Readiness passed with rebuilt `/tmp/duet-common-api` and `READY_DATABASE_URL=.../spj_ready_test`.
+- `env -u SPJ_VAR -u SPJ_BACKUP_DIR -u SPJ_OFFSITE_CONF bash deploy/production/tests/offsite-tests.sh` passed, 73 passed and 0 failed. An earlier run in this environment failed because inherited `SPJ_BACKUP_DIR` pointed at another backup directory. The script was not changed for that rerun.
+- Frontend `npm test -- --run`: 67 files, 692 tests, passed.
+- Reservation: Common alone applied 00112 then 00116 to 00126 on `spj_reserve_common_first_test`. #138 alone applied 00112 to 00115 on `spj_reserve_test`. Cross-upgrade of those two databases was refused as recorded above.
+- Not run: a full backend `go test ./...` on this head, browser journeys, and any live database. Duet branches were not pushed. Release readiness is not claimed.
