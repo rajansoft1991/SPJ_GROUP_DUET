@@ -124,7 +124,7 @@ describe("H&T payment recovery across tabs (HT-17)", () => {
     const b = { ...a, key: "bbbbbbbb-0000-4000-8000-00000000000b", sig: "other", paymentId: undefined };
     otherTab(k, b);
     answer({ id: "p1" });
-    await waitFor(() => expect(errs().some((e) => e.includes("replaced this one meanwhile"))).toBe(true));
+    await waitFor(() => expect(errs().some((e) => /set aside or replaced|replaced this one meanwhile/.test(e))).toBe(true));
     expect(JSON.parse(localStorage.getItem(k) ?? "null").key).toBe(b.key);
     expect(approves()).toHaveLength(0);
   });
@@ -153,7 +153,7 @@ describe("H&T final approval check (HT-18)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Gang"), "g1");
     await screen.findByRole("option", { name: "1100 · Cash" });
     await userEvent.click(await screen.findByRole("button", { name: "Approve this payment" }));
-    await waitFor(() => expect(errs().some((e) => e.includes("changed since it was shown"))).toBe(true));
+    await waitFor(() => expect(errs().some((e) => /changed since it was shown|changed in Finance after it was checked/.test(e))).toBe(true));
     expect(approves()).toHaveLength(0);
   });
 
@@ -170,7 +170,7 @@ describe("H&T final approval check (HT-18)", () => {
     server.replace("POST", /\/finance\/payments\/p1\/approve$/, () => { paymentStatus = "posted"; return { id: "p1", status: "posted" }; });
     vi.mocked(toast.error).mockClear();
     await userEvent.click(payBtn());
-    await waitFor(() => expect(errs().some((e) => e.includes("changed in Finance while it was being checked"))).toBe(true));
+    await waitFor(() => expect(errs().some((e) => /changed in Finance (while it was being checked|after it was checked)/.test(e))).toBe(true));
     expect(approves()).toHaveLength(1);
   });
 
