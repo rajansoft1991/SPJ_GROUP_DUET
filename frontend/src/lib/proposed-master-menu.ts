@@ -144,17 +144,12 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Pump Godown"),
     ]),
     group("Moving Pump Setup", [
-      leaf("Mobile Fuel Unit"),
-      leaf("Delivery Vehicle Mapping"),
-      leaf("Mobile Tank Configuration"),
-      leaf("Dispenser & Nozzle Mapping"),
-      leaf("Meter / Totalizer Configuration"),
-      leaf("Calibration"),
       leaf("Tanker Pump"),
       leaf("Tanker Tank"),
       leaf("Tanker Calibration"),
       leaf("Tanker Dispensers"),
       leaf("Tanker Nozzles"),
+      leaf("Storange Tanker"),
     ]),
     group("Fuel Tanker Setup", [
       leaf("Tanker Vehicle Mapping"),
