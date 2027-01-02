@@ -35,7 +35,21 @@ import { amountOf } from "./correction";
  * that attempt's answer settles it; a late answer for an attempt that was replaced changes nothing.
  * Every send checks the operator's EDIT right and the server's support again. Attempts live in this
  * page's memory only; after a hard reload a marker (key, version and round, never the figures) says
- * that an earlier answer was not received, and the server's version shows whether anything was saved.
+ * that an earlier answer was not received.
+ *
+ * FP-33: an attempt keeps the baseline it was made from (version, round, rows and figures) with its
+ * draft, in memory only. A form opened again, even on a newer version, shows that baseline's rows and
+ * compares the draft with them, so a refusal for a stale version keeps exactly the operator's edit for
+ * review on the newer figures. Attempts of another operator are dropped from memory when this one opens
+ * the form, so figures are never carried across operators or rounds.
+ *
+ * FP-34: what became of a save whose answer was lost is read from the server by its exact request key
+ * (correction-status): the record with that key proves it saved; a newer version without it proves it
+ * was not (a save carries its version); at the same version the outcome is not known yet, and the
+ * operator checks again or sets it aside (a later save at that version is then refused by the
+ * version check if the old one commits first). Only the marker of the same key is cleared. The form
+ * takes no press while the shift closes, its close status is unknown, or another part of it saves; the
+ * EDIT right is checked for the shift's own branch.
  */
 
 export type CorrectionShift = {
@@ -52,10 +66,11 @@ export type CorrectionShift = {
 };
 
 type Values = { ss: Record<string, { litres: string; rate: string }>; rc: Record<string, string>; ex: Record<string, string>; rd: Record<string, string>; al: Record<string, string>; cash: string };
-type Sent = { version: number; round: number; body: Record<string, unknown>; rows: Record<string, string[]>; values: Values; reason: string };
+type Base = { version: number; round: number; values: Values; shift: CorrectionShift };
+type Sent = { version: number; round: number; body: Record<string, unknown>; rows: Record<string, string[]>; values: Values; reason: string; base: Base };
 type Outcome = { kind: "saved" | "replay"; count: number };
 type Attempt = Sent & { state: "sending" | "unknown" };
-type Base = { version: number; round: number; values: Values; shift: CorrectionShift };
+type Status = { state: "checking" | "saved" | "not_saved" | "unknown"; key: string; version: number; now?: number };
 
 // Kept outside the form, by scope (company, branch, operator, shift, round), so that an answer lost
 // before a remount is still sent again as it was, and the outcome of a save survives the form starting
@@ -70,8 +85,11 @@ const MARK = "pump.correction-pending.";
 const mark = {
   set(scope: string, a: Sent) { try { sessionStorage.setItem(MARK + scope, JSON.stringify({ key: a.body.requestKey, version: a.version, round: a.round })); } catch { /* storage unavailable: memory still holds it */ } },
   get(scope: string): { key: string; version: number; round: number } | null { try { const v = sessionStorage.getItem(MARK + scope); return v ? JSON.parse(v) : null; } catch { return null; } },
-  clear(scope: string) { try { sessionStorage.removeItem(MARK + scope); } catch { /* nothing */ } },
+  /** Clears the marker only while it is still this save's (FP-34): a newer save's marker stays. */
+  clear(scope: string, key: unknown) { try { const v = sessionStorage.getItem(MARK + scope); if (v && JSON.parse(v).key === key) sessionStorage.removeItem(MARK + scope); } catch { /* nothing */ } },
 };
+// FP-33: an operator's kept attempts leave memory when another operator opens a correction form here.
+const keepOnly = (actor: string) => { if (!actor) return; for (const k of [...attempts.keys()]) if (k.split(":")[2] !== actor) attempts.delete(k); };
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 const milli = (s: string) => (/^-?\d+(\.\d{1,3})?$/.test(s.trim()) ? Math.round(Number(s.trim()) * 1000) : NaN);
@@ -173,28 +191,34 @@ export function correctionTotals(shift: CorrectionShift, v: Values) {
   };
 }
 
-export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
+export function CorrectionForm({ shift, onSaved, onDirty, onSaving, held = false }: {
   shift: CorrectionShift & { branchId?: string; correctionRound?: number }; onSaved: (saved: CorrectionShift) => void; onDirty?: (dirty: boolean) => void; onSaving?: (saving: boolean) => void;
+  /** The shift is closing, its close status is unknown, or another part of it is saving: nothing is sent. */
+  held?: boolean;
 }) {
-  const { call, refresh } = usePumpCall();
+  const { call, read, refresh } = usePumpCall();
   const { companyId, perms, me } = useCompany();
   const actor = me?.user?.id ?? "";
   const round = shift.correctionRound ?? 0;
   const scope = `${companyId}:${shift.branchId ?? ""}:${actor}:${shift.id}:${round}`;
   useSyncExternalStore(subscribe, () => tick, () => tick);
+  keepOnly(actor);
   const kept = attempts.get(scope) ?? null;
   // FP-31: the baseline is what the form was opened at; a newer shift never replaces it while the
-  // form holds changes.
-  const [base, setBase] = useState<Base>(() => ({ version: shift.version, round, values: postedValues(shift), shift }));
+  // form holds changes. FP-33: a kept attempt brings the baseline it was made from.
+  const [base, setBase] = useState<Base>(() => (kept && kept.round === round ? kept.base : { version: shift.version, round, values: postedValues(shift), shift }));
   const [values, setValues] = useState<Values>(kept?.values ?? base.values);
   const [reason, setReason] = useState(kept?.reason ?? "");
   const [failure, setFailure] = useState<{ message: string; fields: Record<string, string> } | null>(null);
   const [review, setReview] = useState<{ conflicts: string[]; dropped: string[] } | null>(null);
-  const [pending, setPending] = useState(() => mark.get(scope));
-  const [outcome] = useState<Outcome | null>(() => { const o = outcomes.get(scope) ?? null; outcomes.delete(scope); return o; });
+  // A marker for the attempt this page still holds in memory is that attempt, not a lost one.
+  const [pending, setPending] = useState(() => { const m = mark.get(scope); return m && kept && m.key === kept.body.requestKey ? null : m; });
+  const [status, setStatus] = useState<Status | null>(null);
+  const [first] = useState<Outcome | null>(() => { const o = outcomes.get(scope) ?? null; outcomes.delete(scope); return o; });
+  const outcome = first ?? outcomes.get(scope) ?? null; // also when the saved shift keeps this form mounted
   const attempt = kept && kept.round === round ? kept : null;
   const supported = !!shift.correctionSave?.supported;
-  const mayEdit = can(perms, "pump.shift", "EDIT");
+  const mayEdit = can(perms, "pump.shift", "EDIT", shift.branchId ?? null);
   const locked = !!shift.metersLocked;
   const was = base.values;
   const { changes } = correctionBody(was, values, reason, "");
@@ -215,7 +239,7 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
   const send = async (a: Sent) => {
     // A press while this attempt is already on its way sends nothing; so does one without the right
     // or where the server no longer supports the save.
-    if (sending.current || attempts.get(scope)?.state === "sending") return;
+    if (sending.current || attempts.get(scope)?.state === "sending" || held) return;
     if (!mayEdit || !shift.correctionSave?.supported) {
       setFailure({ message: !mayEdit ? "You no longer have the right to edit this shift. Nothing was sent." : (shift.correctionSave?.reason ?? "The server does not save this correction now. Nothing was sent."), fields: {} });
       return;
@@ -231,7 +255,7 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
       const saved = await call<CorrectionShift>(`shifts/${shift.id}`, "PUT", { version: a.version, correctionRound: a.round, corrections: a.body });
       if (!mine()) return; // replaced meanwhile: this late answer settles nothing
       attempts.delete(scope);
-      mark.clear(scope);
+      mark.clear(scope, a.body.requestKey);
       const result = saved.amended?.result as { amendments?: unknown[] } | undefined;
       outcomes.set(scope, { kind: saved.amended?.replay ? "replay" : "saved", count: Array.isArray(result?.amendments) ? result.amendments.length : 0 });
       changed();
@@ -245,9 +269,10 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
         changed();
         return;
       }
-      // Refused: nothing was saved. Show why, next to the row it names, and keep what was typed.
+      // Refused: nothing was saved. Show why, next to the row it names, and keep what was typed with
+      // the baseline it was made from (FP-33).
       attempts.delete(scope);
-      mark.clear(scope);
+      mark.clear(scope, a.body.requestKey);
       changed();
       const fields: Record<string, string> = {};
       for (const [k, m] of Object.entries(e.fields ?? {})) {
@@ -262,10 +287,10 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
   };
   const save = () => {
     // A second press before the first is answered sends nothing: the kept attempt is the guard.
-    if (!supported || stale || attempt || attempts.has(scope) || changes === 0 || !reason.trim()) return;
+    if (!supported || stale || held || attempt || attempts.has(scope) || changes === 0 || !reason.trim() || unresolved) return;
     const key = newKey();
     const sent = correctionBody(was, values, reason, key);
-    void send({ version: base.version, round: base.round, body: sent.body, rows: sent.rows, values, reason });
+    void send({ version: base.version, round: base.round, body: sent.body, rows: sent.rows, values, reason, base });
   };
   // FP-31: put the operator's changes on the newer figures, for them to check before saving.
   const reviewOnNewer = () => {
@@ -277,11 +302,49 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
     setFailure(null);
   };
   const discard = () => { const next = postedValues(shift); setBase({ version: shift.version, round, values: next, shift }); setValues(next); setReview(null); setFailure(null); };
-  // An unknown answer can be set aside only once the server shows a newer version than the one it
-  // was sent at: the version check then refuses it, so a new save cannot save it twice.
-  const forget = () => { if (attempt && shift.version > attempt.version) { attempts.delete(scope); mark.clear(scope); changed(); discard(); } };
+  // FP-34: what became of a save whose answer was lost, asked by its exact key. The version alone is
+  // no proof: the same version can be read before the save commits, and a newer one may be another
+  // operator's.
+  const checking = useRef(false);
+  const check = async (key: string, version: number, fromMarker: boolean) => {
+    if (checking.current || held || !mayEdit) return;
+    checking.current = true;
+    setStatus({ state: "checking", key, version });
+    try {
+      const r = await read<{ found: boolean; version: number }>(`shifts/${shift.id}/correction-status?requestKey=${encodeURIComponent(key)}`);
+      const held2 = attempts.get(scope);
+      if (!fromMarker && held2?.body.requestKey !== key) return; // set aside or replaced meanwhile
+      if (r.found) {
+        if (!fromMarker) attempts.delete(scope);
+        mark.clear(scope, key);
+        setStatus({ state: "saved", key, version, now: r.version });
+        if (!fromMarker) { outcomes.set(scope, { kind: "saved", count: 0 }); changed(); }
+        refresh();
+      } else if (r.version > version) {
+        if (!fromMarker) { attempts.delete(scope); changed(); }
+        mark.clear(scope, key);
+        setStatus({ state: "not_saved", key, version, now: r.version });
+        refresh();
+      } else {
+        setStatus({ state: "unknown", key, version, now: r.version });
+      }
+    } catch {
+      setStatus({ state: "unknown", key, version });
+    } finally {
+      checking.current = false;
+    }
+  };
+  const markerKey = !attempt && pending ? pending.key : null;
+  useEffect(() => {
+    if (!(markerKey && pending && mayEdit && supported)) return;
+    const t = setTimeout(() => void check(markerKey, pending.version, true), 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markerKey]);
+  const unresolved = !attempt && !!pending && status?.key === pending.key ? status.state === "unknown" || status.state === "checking" : !attempt && !!pending && mayEdit && supported;
+  const setAside = () => { if (pending) mark.clear(scope, pending.key); setPending(null); setStatus(null); };
   const err = (k: string) => failure?.fields[k];
-  const frozen = !supported || !mayEdit || attempt !== null || stale;
+  const frozen = !supported || !mayEdit || attempt !== null || stale || held;
   const row = (changed: boolean) => (changed ? "bg-amber-50 dark:bg-amber-950/30" : "");
   const currentVersion = shift.version;
   const view = base.shift; // the rows shown are the baseline's, so the figures and ids always match
@@ -300,7 +363,12 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
         {outcome.kind === "replay" ? "This correction had already been saved. The server answered the saved result and saved nothing twice." : `The posted vouchers were amended in place${outcome.count ? ` (${outcome.count})` : ""}. The shift shows the saved figures.`}</Alert></div>}
       {attempt?.state === "unknown" && <div data-correction-unknown=""><Alert tone="error" title="Answer not received">
         The server did not answer this save, so it may or may not have been saved. Send it again: it goes exactly as it was, and the server answers what it already saved instead of saving it twice.
-        <div className="mt-2"><Button size="sm" data-correction-resend="" onClick={() => void send(attempt)}>Send again</Button></div></Alert></div>}
+        <div className="mt-2 flex gap-2"><Button size="sm" data-correction-resend="" disabled={held || !mayEdit} onClick={() => void send(attempt)}>Send again</Button>
+          <Button size="sm" variant="ghost" data-correction-check="" disabled={held || !mayEdit} onClick={() => void check(String(attempt.body.requestKey), attempt.version, false)}>Check status</Button></div>
+        {status && status.key === attempt.body.requestKey && status.state === "unknown" && <p className="mt-1 text-xs" data-correction-status="unknown">The outcome is not known yet: the shift is still at version {attempt.version}, so the save may still be on its way. Check again, or send it again exactly as it was.</p>}</Alert></div>}
+      {held && <p className="text-xs text-muted-foreground" data-correction-held="">The shift is closing or another part of it is saving: the correction waits until the server answers.</p>}
+      {status && status.state === "not_saved" && !pending && <div data-correction-status="not_saved"><Alert tone="info" title="The earlier save was not saved">
+        The shift moved to version {status.now} without it, so it was not saved and can no longer be. Your changes are kept: review them on the newer figures or discard them.</Alert></div>}
       {failure && <div data-correction-refused=""><Alert tone="error" title="Not saved">{failure.message}</Alert></div>}
       {stale && dirty && !attempt && <div data-correction-stale=""><Alert tone="error" title="Saved by someone else meanwhile">
         This shift was saved after you started this correction (version {base.version} → {currentVersion}). Your changes are kept here and nothing was saved. Saving waits until you choose.
@@ -309,15 +377,19 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
       {review && (review.conflicts.length > 0 || review.dropped.length > 0) && <div data-correction-conflicts=""><Alert tone="info" title="Check these rows before saving">
         {review.conflicts.length > 0 && <>Changed in the newer save and by you; your figure is kept: {review.conflicts.join(", ")}. </>}
         {review.dropped.length > 0 && <>No longer on the shift, so your change to it is dropped: {review.dropped.join(", ")}.</>}</Alert></div>}
-      {attempt?.state === "unknown" && attempt.version < currentVersion && <div><Button size="sm" variant="ghost" data-correction-forget="" onClick={forget}>The shift was saved since: set this save aside</Button></div>}
-      {!attempt && pending && <div data-correction-pending=""><Alert tone="info" title="An earlier save was not answered">
-        Before the page reloaded, a correction was sent at version {pending.version} and no answer came. {currentVersion > pending.version ? `The shift is now at version ${currentVersion}, so a save went through; check the figures shown.` : "The shift is still at that version, so it was not saved."}
-        <div className="mt-2"><Button size="sm" variant="ghost" data-correction-pending-ok="" onClick={() => { mark.clear(scope); setPending(null); }}>Understood</Button></div></Alert></div>}
+      {!attempt && pending && <div data-correction-pending="" data-correction-status={status?.key === pending.key ? status.state : "checking"}><Alert tone="info" title="An earlier save was not answered">
+        Before the page reloaded, a correction was sent at version {pending.version} and no answer came. {status?.key !== pending.key || status.state === "checking" ? "Checking with the server what became of it." :
+          status.state === "saved" ? "It was saved: the shift shows the saved figures." :
+          status.state === "not_saved" ? `It was not saved: the shift is now at version ${status.now} without it.` :
+          "Its outcome is not known yet: the shift is still at that version, so it may still be on its way. Check again, or set it aside; a new save at that version is refused if the old one commits first."}
+        <div className="mt-2 flex gap-2">
+          {status?.key === pending.key && status.state === "unknown" && <Button size="sm" variant="ghost" data-correction-check-again="" disabled={held || !mayEdit} onClick={() => void check(pending.key, pending.version, true)}>Check again</Button>}
+          <Button size="sm" variant="ghost" data-correction-pending-ok="" onClick={setAside}>{status?.key === pending.key && (status.state === "saved" || status.state === "not_saved") ? "Understood" : "Set it aside"}</Button></div></Alert></div>}
       <fieldset disabled={frozen} aria-busy={attempt?.state === "sending"} className="m-0 min-w-0 space-y-3 border-0 p-0">
         {summary.length > 0 && <Table>
           <THead><tr><TH>Summary sale</TH><TH>Litres posted</TH><TH>Litres</TH><TH>Rate posted</TH><TH>Rate</TH><TH>Amount posted</TH><TH>Amount</TH></tr></THead>
           <tbody>{summary.map((r) => {
-            const id = r.invoiceId!, v = values.ss[id], w = was.ss[id];
+            const id = r.invoiceId!, w = was.ss[id] ?? { litres: r.litres, rate: r.rate ?? "" }, v = values.ss[id] ?? w;
             const changed = !same(v.litres, w.litres, milli) || !same(v.rate, w.rate, paiseOf);
             return <TR key={id} className={row(changed)} data-correction-row={`summarySales:${id}`}>
               <TD>{r.invoiceNo ?? "Invoice"}</TD><TD className="tabular-nums">{w.litres}</TD>
@@ -335,11 +407,11 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
           <tbody>
             {receipts.map((t) => { const id = t.receiptId!; const changed = !same(values.rc[id], was.rc[id], paiseOf); return <TR key={id} className={row(changed)} data-correction-row={`receipts:${id}`}>
               <TD>{t.receiptNo ?? "Receipt"} ({t.mop ?? t.mode})</TD><TD className="tabular-nums">{was.rc[id]}</TD>
-              <TD><Input aria-label={`Receipt ${t.receiptNo ?? id}`} inputMode="decimal" value={values.rc[id]} onChange={(e) => setValues({ ...values, rc: { ...values.rc, [id]: e.target.value } })} />
+              <TD><Input aria-label={`Receipt ${t.receiptNo ?? id}`} inputMode="decimal" value={values.rc[id] ?? ""} onChange={(e) => setValues({ ...values, rc: { ...values.rc, [id]: e.target.value } })} />
                 {(err(`receipts:${id}:amount`) || err(`receipts:${id}:receiptId`)) && <p className="text-xs text-red-600">{err(`receipts:${id}:amount`) ?? err(`receipts:${id}:receiptId`)}</p>}</TD></TR>; })}
             {expenses.map((l) => { const id = l.id!; const changed = !same(values.ex[id], was.ex[id], paiseOf); return <TR key={id} className={row(changed)} data-correction-row={`expenses:${id}`}>
               <TD>Expense: {l.expense ?? l.note}</TD><TD className="tabular-nums">{was.ex[id]}</TD>
-              <TD><Input aria-label={`Expense ${l.expense ?? l.note}`} inputMode="decimal" value={values.ex[id]} onChange={(e) => setValues({ ...values, ex: { ...values.ex, [id]: e.target.value } })} />
+              <TD><Input aria-label={`Expense ${l.expense ?? l.note}`} inputMode="decimal" value={values.ex[id] ?? ""} onChange={(e) => setValues({ ...values, ex: { ...values.ex, [id]: e.target.value } })} />
                 {(err(`expenses:${id}:amount`) || err(`expenses:${id}:id`)) && <p className="text-xs text-red-600">{err(`expenses:${id}:amount`) ?? err(`expenses:${id}:id`)}</p>}</TD></TR>; })}
           </tbody>
         </Table>}
@@ -348,11 +420,11 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
           <tbody>
             {view.readings.map((r) => { const id = r.nozzleId; const changed = !same(values.rd[id], was.rd[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`readings:${id}`}>
               <TD>Closing {r.nozzle} ({r.item})</TD><TD className="tabular-nums">{was.rd[id]}</TD>
-              <TD><Input aria-label={`Corrected closing ${r.nozzle}`} inputMode="decimal" disabled={locked} value={values.rd[id]} onChange={(e) => setValues({ ...values, rd: { ...values.rd, [id]: e.target.value } })} />
+              <TD><Input aria-label={`Corrected closing ${r.nozzle}`} inputMode="decimal" disabled={locked} value={values.rd[id] ?? ""} onChange={(e) => setValues({ ...values, rd: { ...values.rd, [id]: e.target.value } })} />
                 {(err(`readings:${id}:closing`) || err(`readings:${id}:nozzleId`)) && <p className="text-xs text-red-600">{err(`readings:${id}:closing`) ?? err(`readings:${id}:nozzleId`)}</p>}</TD></TR>; })}
             {view.allocations.map((a) => { const id = a.tankId; const changed = !same(values.al[id], was.al[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`allocations:${id}`}>
               <TD>Tank {view.readings.find((r) => r.tankId === id)?.item ?? ""} litres</TD><TD className="tabular-nums">{was.al[id]}</TD>
-              <TD><Input aria-label={`Corrected tank litres ${id}`} inputMode="decimal" disabled={locked} value={values.al[id]} onChange={(e) => setValues({ ...values, al: { ...values.al, [id]: e.target.value } })} />
+              <TD><Input aria-label={`Corrected tank litres ${id}`} inputMode="decimal" disabled={locked} value={values.al[id] ?? ""} onChange={(e) => setValues({ ...values, al: { ...values.al, [id]: e.target.value } })} />
                 {(err(`allocations:${id}:litres`) || err(`allocations:${id}:tankId`)) && <p className="text-xs text-red-600">{err(`allocations:${id}:litres`) ?? err(`allocations:${id}:tankId`)}</p>}</TD></TR>; })}
             <TR className={row(!same(values.cash, was.cash, paiseOf))} data-correction-row="countedCash"><TD>Counted cash</TD><TD className="tabular-nums">{was.cash}</TD>
               <TD><Input aria-label="Corrected counted cash" inputMode="decimal" value={values.cash} onChange={(e) => setValues({ ...values, cash: e.target.value })} />
@@ -371,7 +443,7 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
         </Field>
       </fieldset>
       {supported && <div className="flex items-center gap-2">
-        <Button data-correction-save="" loading={attempt?.state === "sending"} disabled={attempt !== null || stale || !mayEdit || changes === 0 || !reason.trim()} onClick={save}
+        <Button data-correction-save="" loading={attempt?.state === "sending"} disabled={attempt !== null || stale || held || unresolved || !mayEdit || changes === 0 || !reason.trim()} onClick={save}
           title={changes === 0 ? "Change a posted figure first" : !reason.trim() ? "Say why it is corrected" : undefined}>Save correction</Button>
         {attempt === null && changes > 0 && !stale && <Button variant="ghost" onClick={() => { setValues(was); setFailure(null); setReview(null); }}>Discard</Button>}
         <span className="text-xs text-muted-foreground">{changes} {changes === 1 ? "change" : "changes"}</span>
