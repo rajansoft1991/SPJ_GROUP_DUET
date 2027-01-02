@@ -191,8 +191,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Company Contract"),
       leaf("Admin Charges"),
       leaf("Demurrage Charges"),
-      leaf("Handling Rate Configuration"),
-      leaf("Transportation Rate Configuration"),
     ]),
   ]),
   group("Warehousing Masters", [
