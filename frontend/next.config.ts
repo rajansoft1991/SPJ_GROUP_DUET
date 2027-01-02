@@ -9,11 +9,15 @@ const API_URL = process.env.API_URL ?? "http://localhost:8080";
  * pages only when the module is in this list, so a Common-only build has none of its routes, code or
  * assets. The list reaches the app as NEXT_PUBLIC_SPJ_MODULES for the menu (src/lib/modules-build.ts).
  */
-const MODULES = (process.env.SPJ_MODULES ?? "pump").split(",").map((s) => s.trim()).filter(Boolean);
+const MODULES = (process.env.SPJ_MODULES ?? "pump,mpump").split(",").map((s) => s.trim()).filter(Boolean);
 
 const nextConfig: NextConfig = {
   pageExtensions: ["tsx", "ts", "jsx", "js", ...MODULES.map((m) => `mod-${m}.tsx`)],
-  env: { NEXT_PUBLIC_SPJ_MODULES: MODULES.join(","), NEXT_PUBLIC_SPJ_MODULE_PUMP: MODULES.includes("pump") ? "1" : "0" },
+  env: {
+    NEXT_PUBLIC_SPJ_MODULES: MODULES.join(","),
+    NEXT_PUBLIC_SPJ_MODULE_PUMP: MODULES.includes("pump") ? "1" : "0",
+    NEXT_PUBLIC_SPJ_MODULE_MPUMP: MODULES.includes("mpump") ? "1" : "0",
+  },
   // The server image (frontend/Dockerfile) sets NEXT_STANDALONE=1 to get a self-contained build.
   ...(process.env.NEXT_STANDALONE === "1" ? { output: "standalone" as const } : {}),
   cacheComponents: true,

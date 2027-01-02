@@ -1,0 +1,1067 @@
+diff --git a/backend/cmd/api/mpump_amend_inplace_db_test.go b/backend/cmd/api/mpump_amend_inplace_db_test.go
+new file mode 100644
+index 00000000..f95e53c0
+--- /dev/null
++++ b/backend/cmd/api/mpump_amend_inplace_db_test.go
+@@ -0,0 +1,163 @@
++//go:build !commononly
++
++package main
++
++import (
++	"encoding/json"
++
++	"github.com/google/uuid"
++	"strings"
++	"testing"
++	"time"
++)
++
++// TestMovingPumpAmendInPlace is MP-15 on the combination with Common's C-AMEND-1 (#140). Day 1: 1 L at
++// ₹100.10 to a 15-day customer, corrected to ₹100.40 (both round to ₹100): the same invoice id and
++// number now carry ₹100.40 on its line, one invoice amendment, journals balanced. Day 2: 10 L sold at
++// ₹110 and billed at ₹100 posts a ₹100 rate difference journal; correcting the billed rate to ₹110
++// would leave the posted journal with no lines, which Common refuses to amend, so the correction is
++// refused at once with nothing changed and the shift recloses as it is. Stock stays as first posted.
++func TestMovingPumpAmendInPlace(t *testing.T) {
++	m := newMPWorld(t)
++	w := m.w
++	m.setupMasters(t)
++	var acc string
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM accounts WHERE company_id = $1 ORDER BY code LIMIT 1`, w.co).Scan(&acc); err != nil {
++		t.Fatal(err)
++	}
++	q := "?branch=" + m.br
++	w.must(200, "POST", m.base+"/mops/standard"+q, nil)
++	cust := func(code, name string, days int) string {
++		return w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": "27",
++			"address": map[string]string{"line1": "Site", "city": "Mumbai", "postalCode": "400001"}, "creditDays": days}), "id")
++	}
++	credit, cash := cust("SITEI", "Synthetic 15-day site", 15), cust("CASHI", "Synthetic cash party", 30)
++	w.must(204, "PUT", m.base+"/branches/"+m.br+"/accounts", map[string]any{"fleetAccountId": acc, "ownCardAccountId": acc, "rateDiffAccountId": acc, "shortageAccountId": acc,
++		"excessAccountId": acc, "flushAccountId": acc, "tdsAccountId": acc, "customerId": cash, "cashAccountId": acc, "bankAccountId": acc})
++	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerA, "qty": "3000"})
++	stock := func() string {
++		var s string
++		w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&s)
++		return s
++	}
++	balanced := func(when string) {
++		t.Helper()
++		if n := w.count(`SELECT count(*) FROM (SELECT l.entry_id FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.company_id = '` + w.co.String() + `'
++			GROUP BY l.entry_id HAVING sum(l.debit) <> sum(l.credit)) x`); n != 0 {
++			t.Fatalf("%s: %d unbalanced journals", when, n)
++		}
++	}
++	type shiftRun struct{ day, sh string }
++	open := func(date string, eod int, opening string) shiftRun {
++		d := w.field(w.must(201, "POST", m.base+"/days", m.dayBody(date, eod)), "id")
++		w.must(204, "PUT", m.base+"/days/"+d+"/meters", map[string]any{"lines": []map[string]any{{"unitId": m.tankerA, "opening": opening}, {"unitId": m.tankerB, "opening": "500"}, {"unitId": m.fleetMeter, "opening": "0"}}})
++		return shiftRun{d, w.field(w.must(201, "POST", m.base+"/days/"+d+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")}
++	}
++	version := func(sh string) int {
++		var s struct{ Version int }
++		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
++		return s.Version
++	}
++	closeDay := func(r shiftRun) {
++		t.Helper()
++		w.must(200, "POST", m.base+"/shifts/"+r.sh+"/close", map[string]any{"version": version(r.sh)})
++		w.must(204, "POST", m.base+"/days/"+r.day+"/close", nil)
++	}
++	reopen := func(r shiftRun) {
++		w.must(204, "POST", m.base+"/days/"+r.day+"/reopen", map[string]any{"reason": "Synthetic correction"})
++		w.must(200, "POST", m.base+"/shifts/"+r.sh+"/reopen", map[string]any{"reason": "Synthetic correction"})
++	}
++	invoiceOf := func(sh string) (id, no, total, line, due string) {
++		if err := w.pool.QueryRow(t.Context(), `SELECT i.id::text, i.invoice_no, i.total::text, l.total::text, (i.due_date - i.invoice_date)::text FROM sales_invoices i
++			JOIN sales_invoice_lines l ON l.invoice_id = i.id JOIN mpump_postings p ON p.doc_id = i.id WHERE p.shift_id = $1`, sh).Scan(&id, &no, &total, &line, &due); err != nil {
++			t.Fatal(err)
++		}
++		return
++	}
++	ist := time.FixedZone("IST", 5*3600+1800)
++	day1 := time.Now().In(ist).AddDate(0, 0, -1).Format("2006-01-02")
++	day2 := time.Now().In(ist).Format("2006-01-02")
++	// Stock for day 1 (the world's opening stock is dated today).
++	adj := w.field(w.must(201, "POST", w.base+"/inventory/adjustments", map[string]any{"branchId": m.br, "date": day1, "reason": "opening",
++		"lines": []map[string]any{{"itemId": m.hsd, "quantity": "100", "rate": "85"}}}), "id")
++	var doc map[string]any
++	json.Unmarshal(w.must(200, "GET", w.base+"/inventory/adjustments/"+adj, nil), &doc)
++	w.must(200, "POST", w.base+"/inventory/adjustments/"+adj+"/approve", map[string]any{"version": doc["version"]})
++
++	// Day 1: 1 L at ₹100.10.
++	r1 := open(day1, 1, "1000")
++	w.must(200, "PUT", m.base+"/shifts/"+r1.sh+"/tankers", map[string]any{"version": version(r1.sh), "lines": []map[string]any{
++		{"unitId": m.tankerA, "closing": "1001", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
++	l1 := w.field(w.must(201, "POST", m.base+"/shifts/"+r1.sh+"/lines", map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1001", "category": "customer",
++		"partyId": credit, "vehicleNo": "XX01ZZ7001", "rateType": "manual", "rate": "100.10", "billedRateType": "manual", "billedRate": "100.10"}), "id")
++	closeDay(r1)
++	id1, no1, total1, line1, due1 := invoiceOf(r1.sh)
++	if total1 != "100.00" || line1 != "100.10" || due1 != "15" {
++		t.Fatalf("day 1 bill: %s %s %s", total1, line1, due1)
++	}
++	stock1 := stock()
++	reopen(r1)
++	w.must(200, "POST", m.base+"/lines/"+l1+"/correct", withOp(t, w, l1, map[string]any{"rateType": "manual", "rate": "100.40", "billedRateType": "manual", "billedRate": "100.40", "reason": "Rate was wrong"}))
++	// MP-20: a correction the reclose could not carry is refused when it is saved. Billing ₹100.00 for
++	// litres sold at ₹100.40 needs a rate difference journal the first close did not post.
++	if st, b := w.call("POST", m.base+"/lines/"+l1+"/correct", withOp(t, w, l1, map[string]any{"rateType": "manual", "rate": "100.40", "billedRateType": "manual", "billedRate": "100", "reason": "Billed rate was wrong"})); st != 409 || !strings.Contains(string(b), "journal the first close did not post") {
++		t.Fatalf("a correction adding a journal: %d %s", st, b)
++	}
++	closeDay(r1)
++	id, no, total, line, _ := invoiceOf(r1.sh)
++	if id != id1 || no != no1 || total != "100.00" || line != "100.40" {
++		t.Fatalf("day 1 after ₹100.10 to ₹100.40: %s %s %s %s (was %s %s)", id, no, total, line, id1, no1)
++	}
++	if n := w.count(`SELECT count(*) FROM voucher_amendments WHERE doc_id = '` + id1 + `'`); n != 1 {
++		t.Fatalf("invoice amendments for a rounding-equal change: %d", n)
++	}
++	if stock() != stock1 {
++		t.Fatalf("stock after a rate correction: %s, was %s", stock(), stock1)
++	}
++	balanced("day 1")
++
++	// Day 2: 10 L sold at ₹110, billed at ₹100: a ₹100 rate difference journal.
++	r2 := open(day2, 2, "1001")
++	w.must(200, "PUT", m.base+"/shifts/"+r2.sh+"/tankers", map[string]any{"version": version(r2.sh), "lines": []map[string]any{
++		{"unitId": m.tankerA, "closing": "1011", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
++	l2 := w.field(w.must(201, "POST", m.base+"/shifts/"+r2.sh+"/lines", map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1001", "closing": "1011", "category": "customer",
++		"partyId": credit, "vehicleNo": "XX01ZZ7002", "rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "100"}), "id")
++	closeDay(r2)
++	journalLines := func() int {
++		return w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.source = 'mpump.shift' AND j.source_id IN (SELECT doc_id FROM mpump_postings WHERE shift_id = '` + r2.sh + `' AND kind = 'journal')`)
++	}
++	if n := journalLines(); n == 0 {
++		t.Fatalf("day 2 posted no rate difference journal")
++	}
++	id2, no2, _, _, _ := invoiceOf(r2.sh)
++	stock2 := stock()
++	reopen(r2)
++	// The billed rate corrected to ₹110 would leave the posted journal with no lines, which Common
++	// cannot amend: refused at once with nothing changed, and the shift recloses as it is.
++	if st, b := w.call("POST", m.base+"/lines/"+l2+"/correct", withOp(t, w, l2, map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "reason": "Billed rate was wrong"})); st != 409 || !strings.Contains(string(b), "journal_amend_empty") {
++		t.Fatalf("a correction leaving no journal lines: %d %s", st, b)
++	}
++	if n := journalLines(); n == 0 {
++		t.Fatalf("the refused correction emptied the journal")
++	}
++	closeDay(r2)
++	if id, no, total, _, _ := invoiceOf(r2.sh); id != id2 || no != no2 || total != "1000.00" {
++		t.Fatalf("day 2 after the reclose: %s %s %s", id, no, total)
++	}
++	if stock() != stock2 {
++		t.Fatalf("stock after day 2: %s, was %s", stock(), stock2)
++	}
++	balanced("day 2")
++}
++
++// withOp adds what a line correction names (MP-18): the shift's version and correction round, read
++// now, and a new request key.
++func withOp(t *testing.T, w *billingWorld, line string, body map[string]any) map[string]any {
++	t.Helper()
++	var version, round int
++	if err := w.pool.QueryRow(t.Context(), `SELECT s.version, s.correction_round FROM mpump_shifts s JOIN mpump_lines l ON l.shift_id = s.id WHERE l.id = $1`, line).Scan(&version, &round); err != nil {
++		t.Fatal(err)
++	}
++	body["version"], body["round"], body["requestKey"] = version, round, uuid.NewString()
++	return body
++}
+diff --git a/backend/cmd/api/mpump_common_consumer_db_test.go b/backend/cmd/api/mpump_common_consumer_db_test.go
+new file mode 100644
+index 00000000..da328133
+--- /dev/null
++++ b/backend/cmd/api/mpump_common_consumer_db_test.go
+@@ -0,0 +1,181 @@
++//go:build !commononly
++
++package main
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/sales"
++)
++
++// TestMovingPumpCommonConsumer (MP-11, disposable combination of #126, #137 and Cursor's #140 only):
++// what Moving Pump's close posts, read through Common's own contracts. It records, on synthetic data,
++// where the module and #140 agree and which Common contract is still missing before the module can
++// post through sales.PostPluginInvoice.
++func TestMovingPumpCommonConsumer(t *testing.T) {
++	m := newMPWorld(t)
++	w := m.w
++	m.setupMasters(t)
++	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
++	var acc string
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM accounts WHERE company_id = $1 ORDER BY code LIMIT 1`, w.co).Scan(&acc); err != nil {
++		t.Fatal(err)
++	}
++	q := "?branch=" + m.br
++	w.must(200, "POST", m.base+"/mops/standard"+q, nil)
++	var ms struct{ Mops []struct{ ID, Name string } }
++	json.Unmarshal(w.must(200, "GET", m.base+"/money-masters"+q, nil), &ms)
++	mop := map[string]string{}
++	for _, x := range ms.Mops {
++		mop[x.Name] = x.ID
++	}
++	cust := func(code, name string) string {
++		return w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": "27",
++			"address": map[string]string{"line1": "Site", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 15}), "id")
++	}
++	credit, cash := cust("SITE4", "Synthetic credit site"), cust("CASH4", "Synthetic cash party")
++	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerA, "qty": "3000"})
++	day := w.field(w.must(201, "POST", m.base+"/days", m.dayBody(today, 1)), "id")
++	w.must(204, "PUT", m.base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"unitId": m.tankerA, "opening": "1000"}, {"unitId": m.tankerB, "opening": "500"}, {"unitId": m.fleetMeter, "opening": "0"}}})
++	sh := w.field(w.must(201, "POST", m.base+"/days/"+day+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")
++	version := func() int {
++		var s struct{ Version int }
++		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
++		return s.Version
++	}
++	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
++		{"unitId": m.tankerA, "closing": "1112", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
++	line := func(body map[string]any) string {
++		t.Helper()
++		return w.field(w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", body), "id")
++	}
++	// 100 L to the credit site at ₹100 actual, billed ₹110; a 5 L flush; 5 L to the cash party; 2 L to the driver.
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1100", "category": "customer", "partyId": credit, "vehicleNo": "XX01ZZ4001",
++		"rateType": "day", "billedRateType": "manual", "billedRate": "110"})
++	line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1100", "closing": "1105", "disposal": "flush"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1105", "closing": "1110", "category": "customer", "partyId": cash, "vehicleNo": "XX01ZZ4002", "rateType": "day", "billedRateType": "day"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1110", "closing": "1112", "category": "driver", "partyId": m.drvr, "vehicleNo": "XX01ZZ4003", "rateType": "day", "billedRateType": "day"})
++	type recDoc struct {
++		Blockers    []string
++		Missing     []string
++		Unaccounted string
++		Postings    []struct {
++			Round      int
++			Kind       string
++			DocNo      *string
++			ReversedAt *string
++		}
++		Corrections []struct{ Round int }
++	}
++	rec := func() recDoc {
++		var r recDoc
++		if err := json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh+"/reconciliation", nil), &r); err != nil {
++			t.Fatal(err)
++		}
++		return r
++	}
++	closeIt := func() (int, []byte) {
++		return w.call("POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()})
++	}
++	// Before the accounts are set, the close names them.
++	if r := rec(); len(r.Missing) == 0 || len(r.Blockers) == 0 {
++		t.Fatalf("reconciliation before accounts: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "money masters") {
++		t.Fatalf("close before accounts: %d %s", st, b)
++	}
++	w.must(204, "PUT", m.base+"/branches/"+m.br+"/accounts", map[string]any{"fleetAccountId": acc, "ownCardAccountId": acc, "rateDiffAccountId": acc, "shortageAccountId": acc,
++		"excessAccountId": acc, "flushAccountId": acc, "tdsAccountId": acc, "customerId": cash, "cashAccountId": acc, "bankAccountId": acc})
++	// The cash party's ₹500 is not accounted for yet (the driver's ₹200 moves to salary advances).
++	if r := rec(); r.Unaccounted != "500.00" {
++		t.Fatalf("unaccounted: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "₹500.00 of the Net Sale is not accounted for") {
++		t.Fatalf("close before the money: %d %s", st, b)
++	}
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": mop["Cash"], "amount": "400"})
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "dsm_shortage", "category": "driver", "partyId": m.drvr, "amount": "100"})
++	if r := rec(); r.Unaccounted != "0.00" || len(r.Blockers) != 0 {
++		t.Fatalf("reconciled: %+v", r)
++	}
++	// Common's credit hold (#140, C-HOLD-1): the credit site is blocked before the close.
++	w.run(`UPDATE customers SET credit_blocked = true, credit_block_reason = 'Synthetic block' WHERE id = '` + credit + `'`)
++	var hold string
++	if err := w.pool.QueryRow(t.Context(), `SELECT COALESCE(party_credit_hold($1, $2, $3::date, 11000, NULL, false), '')`, w.co, credit, today).Scan(&hold); err != nil || hold == "" {
++		t.Fatalf("Common holds the credit site: %q %v", hold, err)
++	}
++	// MP-14: the module's close asks party_credit_hold for each credit bill and refuses while held
++	// (TestMovingPumpCreditHoldAmend covers the override, retry and rollback).
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "party_credit_hold") {
++		t.Fatalf("close of a held credit site: %d %s", st, b)
++	}
++	w.run(`UPDATE customers SET credit_blocked = false WHERE id = '` + credit + `'`)
++	var closed struct{ Posted []string }
++	json.Unmarshal(w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()}), &closed)
++	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'posted' AND total = 11000 AND customer_id = '` + credit + `'`); n != 1 {
++		t.Fatalf("credit site invoice: %d", n)
++	}
++	// Agreement: the shift journal's source is in #140's registry; stock out is by actual litres.
++	if n := w.count(`SELECT count(*) FROM journal_entries e JOIN journal_sources s ON s.code = e.source WHERE e.source = 'mpump.shift' AND s.module = 'mpump'`); n != 1 {
++		t.Fatalf("mpump.shift journal through the source registry: %d", n)
++	}
++	var stock string
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&stock)
++	if stock != "5888" {
++		t.Fatalf("branch stock after close: %s", stock)
++	}
++	var supply string
++	w.pool.QueryRow(t.Context(), `SELECT gst_supply FROM items WHERE id = $1`, m.hsd).Scan(&supply)
++	t.Logf("fuel item GST class on #140: %s", supply)
++	var inv struct {
++		ID, BT, No string
++	}
++	if err := w.pool.QueryRow(t.Context(), `SELECT i.id::text, i.business_type_id::text, i.invoice_no FROM sales_invoices i JOIN mpump_postings p ON p.doc_id = i.id
++		WHERE p.shift_id = $1 AND i.customer_id = $2`, sh, credit).Scan(&inv.ID, &inv.BT, &inv.No); err != nil {
++		t.Fatal(err)
++	}
++	// Guarded cancel: Common's plug-in cancel refuses the Moving Pump bill (module cancel guard).
++	tx, err := w.pool.Begin(t.Context())
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := tx.Exec(t.Context(), `SELECT set_config('app.company_id', $1, true)`, w.co.String()); err != nil {
++		t.Fatal(err)
++	}
++	var user uuid.UUID
++	if err := w.pool.QueryRow(t.Context(), `SELECT id FROM users ORDER BY created_at LIMIT 1`).Scan(&user); err != nil {
++		t.Fatal(err)
++	}
++	err = sales.CancelPluginInvoice(t.Context(), tx, w.co, uuid.MustParse(inv.ID), user, "Wrong vehicle", time.Now(), false)
++	if err == nil || !strings.Contains(err.Error(), "Moving Pump shift 1") {
++		t.Fatalf("Common plug-in cancel of a Moving Pump bill: %v", err)
++	}
++	tx.Rollback(t.Context())
++	// Missing contract: PostPluginInvoice moves stock by the invoiced quantity. Rajan's rule 1 bills
++	// the billed quantity and moves stock by the actual litres. A 98 L bill for 100 L delivered moves 98.
++	postTx, err := w.pool.BeginTx(t.Context(), pgx.TxOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer postTx.Rollback(t.Context())
++	postTx.Exec(t.Context(), `SELECT set_config('app.company_id', $1, true)`, w.co.String())
++	w.run(`UPDATE customers SET credit_blocked = false WHERE id = '` + credit + `'`)
++	got, err := sales.PostPluginInvoice(t.Context(), postTx, sales.PluginInvoice{Company: w.co, Branch: w.br, BusinessType: uuid.MustParse(inv.BT),
++		Customer: uuid.MustParse(credit), User: user, Date: func() time.Time { d, _ := time.Parse("2006-01-02", today); return d }(), Notes: "Synthetic 98 L billed for 100 L delivered", IdempotencyKey: uuid.New(),
++		Lines: []sales.PluginLine{{ItemID: uuid.MustParse(m.hsd), Qty: 98000, Rate: 11000}}, TaxTreatment: "bill_of_supply"})
++	if err != nil {
++		t.Fatalf("PostPluginInvoice: %v", err)
++	}
++	var moved string
++	postTx.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE doc_id = $1`, got.ID).Scan(&moved)
++	if moved != "-98" {
++		t.Fatalf("stock moved by the plug-in invoice: %s", moved)
++	}
++	t.Logf("PostPluginInvoice %s total %d moved %s L: it cannot move the actual 100 L", got.Number, got.Total, moved)
++}
+diff --git a/backend/cmd/api/mpump_correction_kept_db_test.go b/backend/cmd/api/mpump_correction_kept_db_test.go
+index a564312c..0d1be8b0 100644
+--- a/backend/cmd/api/mpump_correction_kept_db_test.go
++++ b/backend/cmd/api/mpump_correction_kept_db_test.go
+@@ -6,6 +6,7 @@ import (
+ 	"encoding/json"
+ 	"github.com/google/uuid"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+ )
+@@ -139,8 +140,14 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
+ 		}
+ 	}
+ 	json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &v)
+-	if v.Status != "correction" || v.CorrectionSave == nil || v.CorrectionSave.Supported || !strings.Contains(v.CorrectionSave.Reason, "C-AMEND-1") {
+-		t.Fatalf("the guard: %+v", v)
++	// Integration build over Common (#140): the correction is supported and amends in place;
++	// TestMovingPumpAmendInPlace proves it. What follows is this branch's refusal without it.
++	if v.Status != "correction" || v.CorrectionSave == nil || !v.CorrectionSave.Supported {
++		t.Fatalf("the integration build offers the correction: %+v", v)
++	}
++	if v.CorrectionSave.Supported {
++		combinedLineCorrection(t, w, m.base, sh, d1, credit, first[credit].ID, first[credit].No, start, branchStock, version, balanced)
++		return
+ 	}
+ 	// A change of litres is refused at once, with nothing changed.
+ 	lines := func() int {
+@@ -222,3 +229,77 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
+ 		t.Fatalf("a correction on the reclosed shift: %d %s", st, b)
+ 	}
+ }
++
++// combinedLineCorrection is MP-18 and MP-20 on the combination with Common's C-AMEND-1 (#140), on the
++// shift above: 100 L actual, 98 L billed at ₹110 (₹10,780, due in 15 days). Two corrections made at
++// once on the same version: exactly one is saved, the other is changed_meanwhile. The saved one sent
++// again with its key answers the same result once; the same key with another payload is refused. The
++// reclose amends the same invoice to 98 L × ₹105 = ₹10,290, keeps its due date, moves no stock and
++// posts nothing new; the tanker's Net Sales − Delivered − Shortage + Excess stays 0.
++func combinedLineCorrection(t *testing.T, w *billingWorld, base, sh, d1, credit, invID, invNo string, start int64, branchStock func() string, version func() int, balanced func(string)) {
++	t.Helper()
++	v := version()
++	body := func(rate string) map[string]any {
++		return map[string]any{"rateType": "manual", "rate": rate, "billedRateType": "manual", "billedRate": rate, "reason": "Rate was wrong", "version": v, "round": 1, "requestKey": uuid.NewString()}
++	}
++	a, b := body("105"), body("104")
++	var wg sync.WaitGroup
++	codes := make([]int, 2)
++	for i, x := range []map[string]any{a, b} {
++		wg.Add(1)
++		go func() { defer wg.Done(); codes[i], _ = w.call("POST", base+"/lines/"+d1+"/correct", x) }()
++	}
++	wg.Wait()
++	if !((codes[0] == 200 && codes[1] == 409) || (codes[0] == 409 && codes[1] == 200)) {
++		t.Fatalf("two corrections at once: %v", codes)
++	}
++	won := a
++	if codes[1] == 200 {
++		won = b
++	}
++	if won["rate"] != "105" {
++		// Make the test's figures deterministic: correct the winner to ₹105 on the new version.
++		won = body("105")
++		won["version"] = version()
++		w.must(200, "POST", base+"/lines/"+d1+"/correct", won)
++	}
++	after := version()
++	st, res := w.call("POST", base+"/lines/"+d1+"/correct", won)
++	if st != 200 || !strings.Contains(string(res), `"replay":true`) || version() != after {
++		t.Fatalf("the same correction sent again: %d %s (version %d, was %d)", st, res, version(), after)
++	}
++	changed := map[string]any{}
++	for k, x := range won {
++		changed[k] = x
++	}
++	changed["rate"], changed["billedRate"] = "106", "106"
++	if st, res := w.call("POST", base+"/lines/"+d1+"/correct", changed); st != 409 || !strings.Contains(string(res), "request_conflict") {
++		t.Fatalf("the same key with another payload: %d %s", st, res)
++	}
++	var closed struct{ Posted []string }
++	json.Unmarshal(w.must(200, "POST", base+"/shifts/"+sh+"/close", map[string]any{"version": version()}), &closed)
++	var id, no, total, qty, due string
++	if err := w.pool.QueryRow(t.Context(), `SELECT i.id::text, i.invoice_no, i.total::text, trim_scale(l.quantity)::text, (i.due_date - i.invoice_date)::text FROM sales_invoices i
++		JOIN sales_invoice_lines l ON l.invoice_id = i.id WHERE i.customer_id = $1 AND i.status = 'posted'`, credit).Scan(&id, &no, &total, &qty, &due); err != nil {
++		t.Fatal(err)
++	}
++	if id != invID || no != invNo || total != "10290.00" || qty != "98" || due != "15" {
++		t.Fatalf("the reclosed bill: %s %s %s %s L due %s (was %s %s)", id, no, total, qty, due, invID, invNo)
++	}
++	if n := w.count(`SELECT count(*) FROM voucher_amendments WHERE doc_id = '` + invID + `'`); n != 1 {
++		t.Fatalf("invoice amendments: %d", n)
++	}
++	if got := mpFixed(t, branchStock(), 3); got != start-120000 {
++		t.Fatalf("stock after the reclose: %d", got)
++	}
++	var s struct {
++		Tankers []struct{ Code, Difference string }
++	}
++	json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh, nil), &s)
++	for _, tk := range s.Tankers {
++		if tk.Difference != "0.000" {
++			t.Fatalf("Net Sales − Delivered − Shortage + Excess for %s after the reclose: %s", tk.Code, tk.Difference)
++		}
++	}
++	balanced("combined reclose")
++}
+diff --git a/backend/cmd/api/mpump_credit_hold_amend_db_test.go b/backend/cmd/api/mpump_credit_hold_amend_db_test.go
+new file mode 100644
+index 00000000..ed48654b
+--- /dev/null
++++ b/backend/cmd/api/mpump_credit_hold_amend_db_test.go
+@@ -0,0 +1,257 @@
++//go:build !commononly
++
++package main
++
++import (
++	"encoding/json"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++// TestMovingPumpCreditHoldAmend is MP-14 on the disposable combination of #126, #137 and Cursor's #140.
++// The close asks Common's party credit decision for each credit bill in its own transaction: a held
++// credit site stops the whole close with nothing posted (no invoice, stock, unit move or posting
++// record), a retry is refused the same way, and a one-time override lets exactly that bill through and
++// is used by it. 100 L delivered and 98 L billed: the invoice is 98 L, stock leaves by 100 L once.
++// A correction keeps every posting; the reclose amends the same invoice and journal in place for a
++// billed-rate change (same number, stock unchanged, one amendment with the shift and round), a retry of
++// the reclose amends nothing again, and a correction that changes litres is refused with nothing changed.
++func TestMovingPumpCreditHoldAmend(t *testing.T) {
++	m := newMPWorld(t)
++	w := m.w
++	m.setupMasters(t)
++	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
++	var acc string
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM accounts WHERE company_id = $1 ORDER BY code LIMIT 1`, w.co).Scan(&acc); err != nil {
++		t.Fatal(err)
++	}
++	q := "?branch=" + m.br
++	w.must(200, "POST", m.base+"/mops/standard"+q, nil)
++	var ms struct{ Mops []struct{ ID, Name string } }
++	json.Unmarshal(w.must(200, "GET", m.base+"/money-masters"+q, nil), &ms)
++	mop := map[string]string{}
++	for _, x := range ms.Mops {
++		mop[x.Name] = x.ID
++	}
++	cust := func(code, name string) string {
++		return w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": "27",
++			"address": map[string]string{"line1": "Site", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 15}), "id")
++	}
++	credit, cash := cust("SITE4", "Synthetic credit site"), cust("CASH4", "Synthetic cash party")
++	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerA, "qty": "3000"})
++	day := w.field(w.must(201, "POST", m.base+"/days", m.dayBody(today, 1)), "id")
++	w.must(204, "PUT", m.base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"unitId": m.tankerA, "opening": "1000"}, {"unitId": m.tankerB, "opening": "500"}, {"unitId": m.fleetMeter, "opening": "0"}}})
++	sh := w.field(w.must(201, "POST", m.base+"/days/"+day+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")
++	version := func() int {
++		var s struct{ Version int }
++		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
++		return s.Version
++	}
++	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
++		{"unitId": m.tankerA, "closing": "1112", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
++	line := func(body map[string]any) string {
++		t.Helper()
++		return w.field(w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", body), "id")
++	}
++	// 100 L to the credit site at ₹100 actual, billed ₹110; a 5 L flush; 5 L to the cash party; 2 L to the driver.
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1100", "category": "customer", "partyId": credit, "vehicleNo": "XX01ZZ4001",
++		"rateType": "day", "billedRateType": "manual", "billedRate": "110", "billedQty": "98"})
++	line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1100", "closing": "1105", "disposal": "flush"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1105", "closing": "1110", "category": "customer", "partyId": cash, "vehicleNo": "XX01ZZ4002", "rateType": "day", "billedRateType": "day"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1110", "closing": "1112", "category": "driver", "partyId": m.drvr, "vehicleNo": "XX01ZZ4003", "rateType": "day", "billedRateType": "day"})
++	type recDoc struct {
++		Blockers    []string
++		Missing     []string
++		Unaccounted string
++		Postings    []struct {
++			Round      int
++			Kind       string
++			DocNo      *string
++			ReversedAt *string
++		}
++		Corrections []struct{ Round int }
++	}
++	rec := func() recDoc {
++		var r recDoc
++		if err := json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh+"/reconciliation", nil), &r); err != nil {
++			t.Fatal(err)
++		}
++		return r
++	}
++	closeIt := func() (int, []byte) {
++		return w.call("POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()})
++	}
++	// Before the accounts are set, the close names them.
++	if r := rec(); len(r.Missing) == 0 || len(r.Blockers) == 0 {
++		t.Fatalf("reconciliation before accounts: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "money masters") {
++		t.Fatalf("close before accounts: %d %s", st, b)
++	}
++	w.must(204, "PUT", m.base+"/branches/"+m.br+"/accounts", map[string]any{"fleetAccountId": acc, "ownCardAccountId": acc, "rateDiffAccountId": acc, "shortageAccountId": acc,
++		"excessAccountId": acc, "flushAccountId": acc, "tdsAccountId": acc, "customerId": cash, "cashAccountId": acc, "bankAccountId": acc})
++	// The cash party's ₹500 is not accounted for yet (the driver's ₹200 moves to salary advances).
++	if r := rec(); r.Unaccounted != "500.00" {
++		t.Fatalf("unaccounted: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "₹500.00 of the Net Sale is not accounted for") {
++		t.Fatalf("close before the money: %d %s", st, b)
++	}
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": mop["Cash"], "amount": "400"})
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "dsm_shortage", "category": "driver", "partyId": m.drvr, "amount": "100"})
++	if r := rec(); r.Unaccounted != "0.00" || len(r.Blockers) != 0 {
++		t.Fatalf("reconciled: %+v", r)
++	}
++	counts := func() string {
++		var s string
++		if err := w.pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM sales_invoices WHERE company_id = $1)::text || '|' || (SELECT count(*) FROM mpump_postings WHERE company_id = $1)::text || '|' ||
++			(SELECT count(*) FROM mpump_unit_moves WHERE company_id = $1 AND source = 'mpump_close')::text || '|' || (SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE company_id = $1) || '|' ||
++			(SELECT count(*) FROM journal_entries WHERE company_id = $1 AND source = 'mpump.shift')::text`, w.co).Scan(&s); err != nil {
++			t.Fatal(err)
++		}
++		return s
++	}
++	before := counts()
++	// A Common credit bill to the same customer, drafted before the block (MP-16 race below).
++	nowIST := time.Now().In(time.FixedZone("IST", 5*3600+1800))
++	rival := w.field(w.must(201, "POST", w.base+"/sales/invoices", map[string]any{"branchId": m.br, "customerId": credit, "invoiceDate": nowIST.Format("2006-01-02"), "dueDate": nowIST.AddDate(0, 0, 15).Format("2006-01-02"),
++		"lines": []map[string]any{{"itemId": m.hsd, "description": "Synthetic diesel", "hsn": "2710", "unit": "LTR", "quantity": "1", "rate": "100", "gstRate": "0"}}}), "id")
++	var rv struct{ Version int }
++	json.Unmarshal(w.must(200, "GET", w.base+"/sales/invoices/"+rival, nil), &rv)
++	before = counts() // the rival draft counts as a document
++	// The credit site is blocked: the close is refused and leaves nothing.
++	w.run(`UPDATE customers SET credit_blocked = true, credit_block_reason = 'Synthetic block' WHERE id = '` + credit + `'`)
++	for i := 0; i < 2; i++ {
++		if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "party_credit_hold") || !strings.Contains(string(b), "Synthetic credit site") {
++			t.Fatalf("close of a held credit site (try %d): %d %s", i+1, st, b)
++		}
++		if got := counts(); got != before {
++			t.Fatalf("a refused close left something: %s, before %s", got, before)
++		}
++	}
++	// MP-16: one one-time override, two closes competing for it at once (this shift's close and a
++	// Common credit bill to the same held customer): exactly one passes, the other posts nothing.
++	w.must(201, "POST", w.base+"/sales/customers/"+credit+"/credit-override", map[string]any{"reason": "Synthetic one-time approval"})
++	v0 := version()
++	var wg sync.WaitGroup
++	var mpSt, rivalSt int
++	var mpBody, rivalBody []byte
++	wg.Add(2)
++	go func() {
++		defer wg.Done()
++		mpSt, mpBody = w.call("POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": v0})
++	}()
++	go func() {
++		defer wg.Done()
++		rivalSt, rivalBody = w.call("POST", w.base+"/sales/invoices/"+rival+"/approve", map[string]any{"version": rv.Version})
++	}()
++	wg.Wait()
++	if (mpSt == 200) == (rivalSt == 200) {
++		t.Fatalf("one override, two closes: shift %d %s, rival %d %s", mpSt, mpBody, rivalSt, rivalBody)
++	}
++	if n := w.count(`SELECT count(*) FROM party_credit_overrides WHERE customer_id = '` + credit + `' AND used_at IS NOT NULL`); n != 1 {
++		t.Fatalf("overrides used: %d", n)
++	}
++	if mpSt != 200 {
++		// The shift lost the race: nothing of it was posted. A second override lets it close.
++		if got := strings.Split(counts(), "|"); got[1] != strings.Split(before, "|")[1] || got[2] != strings.Split(before, "|")[2] {
++			t.Fatalf("the refused close left postings: %v", got)
++		}
++		w.must(201, "POST", w.base+"/sales/customers/"+credit+"/credit-override", map[string]any{"reason": "Synthetic second approval"})
++		w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()})
++	} else if !strings.Contains(string(rivalBody), "credit") {
++		t.Fatalf("the rival bill was refused for another reason: %d %s", rivalSt, rivalBody)
++	}
++	t.Logf("one override, two closes: shift %d, rival bill %d", mpSt, rivalSt)
++	var inv, invNo string
++	if err := w.pool.QueryRow(t.Context(), `SELECT i.id::text, i.invoice_no FROM sales_invoices i JOIN mpump_postings p ON p.doc_id = i.id WHERE p.shift_id = $1 AND i.customer_id = $2`, sh, credit).Scan(&inv, &invNo); err != nil {
++		t.Fatal(err)
++	}
++	if n := w.count(`SELECT count(*) FROM party_credit_overrides WHERE customer_id = '` + credit + `' AND used_doc = '` + inv + `'`); n != 1 {
++		t.Fatalf("override used by the bill: %d", n)
++	}
++	if n := w.count(`SELECT count(*) FROM party_credit_overrides WHERE customer_id = '` + credit + `' AND used_at IS NULL`); n != 0 {
++		t.Fatalf("unused overrides left: %d", n)
++	}
++	// 98 L billed for 100 L delivered: invoice 98, stock out 100 exactly once.
++	var billedQty, invTotal string
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(quantity)::text, (SELECT total::text FROM sales_invoices WHERE id = $1) FROM sales_invoice_lines WHERE invoice_id = $1`, inv).Scan(&billedQty, &invTotal)
++	var out string
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(-sum(m.qty))::text FROM stock_moves m WHERE m.company_id = $1 AND (m.doc_id = $2 OR m.doc_id IN (SELECT doc_id FROM mpump_postings WHERE shift_id = $3 AND kind = 'adjustment' AND what LIKE '%litres apart%'))`, w.co, inv, sh).Scan(&out)
++	if billedQty != "98" || invTotal != "10780.00" || out != "100" {
++		t.Fatalf("98 billed for 100 delivered: billed %s total %s stock out %s", billedQty, invTotal, out)
++	}
++	var stock string
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&stock)
++	wantStock := "5888"
++	if rivalSt == 200 {
++		wantStock = "5887" // the rival Common bill sold 1 L
++	}
++	if stock != wantStock {
++		t.Fatalf("branch stock after close: %s, want %s", stock, wantStock)
++	}
++	afterClose := counts()
++	// Correction keeps every posting.
++	w.must(200, "POST", m.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Billed rate was wrong"})
++	if got := counts(); got != afterClose {
++		t.Fatalf("reopen changed postings: %s, was %s", got, afterClose)
++	}
++	if n := w.count(`SELECT count(*) FROM mpump_postings WHERE shift_id = '` + sh + `' AND reversed_at IS NOT NULL`); n != 0 {
++		t.Fatalf("reopen reversed %d postings", n)
++	}
++	// The billed rate 110 to 105, corrected on the same line (MP-15); the reclose amends the same
++	// invoice in place.
++	var lineID string
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM mpump_lines WHERE shift_id = $1 AND customer_id = $2 AND status = 'active'`, sh, credit).Scan(&lineID); err != nil {
++		t.Fatal(err)
++	}
++	// Cancelling the posted delivery would change litres: refused at once, nothing kept.
++	if st, b := w.call("POST", m.base+"/lines/"+lineID+"/cancel", map[string]any{"reason": "Billed rate was wrong"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
++		t.Fatalf("cancel of a posted delivery: %d %s", st, b)
++	}
++	w.must(200, "POST", m.base+"/lines/"+lineID+"/correct", withOp(t, w, lineID, map[string]any{"rateType": "day", "billedRateType": "manual", "billedRate": "105", "reason": "Billed rate was wrong"}))
++	if st, b := closeIt(); st != 200 {
++		t.Fatalf("reclose with the new rate: %d %s", st, b)
++	}
++	var no2, total2 string
++	w.pool.QueryRow(t.Context(), `SELECT invoice_no, total::text FROM sales_invoices WHERE id = $1`, inv).Scan(&no2, &total2)
++	if no2 != invNo || total2 != "10290.00" {
++		t.Fatalf("invoice after the in-place correction: %s %s", no2, total2)
++	}
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&stock)
++	if stock != wantStock {
++		t.Fatalf("branch stock after the correction: %s", stock)
++	}
++	if got := counts(); strings.Split(got, "|")[0] != strings.Split(afterClose, "|")[0] || strings.Split(got, "|")[2] != strings.Split(afterClose, "|")[2] {
++		t.Fatalf("documents or unit moves after the correction: %s, was %s", got, afterClose)
++	}
++	if n := w.count(`SELECT count(*) FROM voucher_amendments WHERE doc_id = '` + inv + `' AND shift_ref = '` + sh + `' AND round_ref = '1'`); n != 1 {
++		t.Fatalf("invoice amendments: %d", n)
++	}
++	if n := w.count(`SELECT count(*) FROM voucher_amendments WHERE doc_type = 'journal' AND shift_ref = '` + sh + `' AND round_ref = '1'`); n != 1 {
++		t.Fatalf("journal amendments: %d", n)
++	}
++	// A correction that changes litres is refused with nothing changed.
++	w.must(200, "POST", m.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Litres were wrong"})
++	beforeLitres := counts()
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM mpump_lines WHERE shift_id = $1 AND customer_id = $2 AND status = 'active'`, sh, credit).Scan(&lineID); err != nil {
++		t.Fatal(err)
++	}
++	// 98 L billed to 90 L: Common cannot amend posted stock, so it is refused at once with nothing
++	// changed, and the shift is not stranded: it recloses as it is.
++	if st, b := w.call("POST", m.base+"/lines/"+lineID+"/correct", withOp(t, w, lineID, map[string]any{"rateType": "day", "billedRateType": "manual", "billedRate": "105", "billedQty": "90", "reason": "Litres were wrong"})); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
++		t.Fatalf("98 L to 90 L: %d %s", st, b)
++	}
++	if got := counts(); got != beforeLitres {
++		t.Fatalf("a refused litre correction changed: %s, was %s", got, beforeLitres)
++	}
++	if st, b := closeIt(); st != 200 {
++		t.Fatalf("reclose after a refused litre correction: %d %s", st, b)
++	}
++	if got := counts(); strings.Split(got, "|")[0] != strings.Split(beforeLitres, "|")[0] {
++		t.Fatalf("documents after the reclose: %s, was %s", got, beforeLitres)
++	}
++	_ = time.Now
++}
+diff --git a/backend/internal/mpump/amend_round.go b/backend/internal/mpump/amend_round.go
+new file mode 100644
+index 00000000..57e214ca
+--- /dev/null
++++ b/backend/internal/mpump/amend_round.go
+@@ -0,0 +1,191 @@
++package mpump
++
++// MP-14 (integration with Cursor's #140, C-AMEND-1): Rajan's rule is that a wrong sale is corrected
++// in place. On this build a correction keeps what the shift posted (nothing is reversed) and the
++// reclose amends the same invoices and the same shift journal through Common, in the reclose's own
++// transaction. Common can amend a posted sales invoice, receipt and journal, but not a posted stock
++// adjustment or a unit's stock, so a correction that changes litres (a delivery, its billed or actual
++// quantity, a flush, shortage or excess) is refused with nothing changed until Common offers that
++// contract; rates, billed amounts and money are corrected in place.
++
++import (
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"time"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/ledger"
++	"spjerp/internal/sales"
++	"spjerp/internal/tax"
++)
++
++var mpAmendNS = uuid.MustParse("3f6b2f41-8a57-4e8e-9d55-0c1d8b7e2a10")
++
++// amendRound recloses a kept correction: same documents, amended in place.
++func amendRound(q *req, tx pgx.Tx, shift, branch uuid.UUID, date time.Time, round int, p *plan) ([]string, error) {
++	var raw []byte
++	var reason string
++	if err := tx.QueryRow(q.ctx, `SELECT reversed, reason FROM mpump_corrections WHERE level = 'shift' AND record_id = $1 AND round = $2 FOR UPDATE`, shift, round).Scan(&raw, &reason); err != nil {
++		return nil, err
++	}
++	var rec struct {
++		Kept      bool   `json:"kept"`
++		Signature string `json:"signature"`
++	}
++	_ = json.Unmarshal(raw, &rec)
++	sig, err := stockSignature(q, tx, shift, p)
++	if err != nil {
++		return nil, err
++	}
++	if sig != rec.Signature {
++		return nil, problem(http.StatusConflict, "stock_amend_missing", "This correction changes litres (a delivery, its billed or actual quantity, a flush, a shortage or an excess). "+
++			"The invoices and journal are corrected in place, but Common cannot yet amend a posted stock adjustment or a unit's stock, so nothing was changed. Correct rates and money only, or wait for that contract.")
++	}
++	meta := func(doc uuid.UUID, version int) ledger.AmendMeta {
++		return ledger.AmendMeta{Company: q.company, User: q.p.UserID, RequestKey: uuid.NewSHA1(mpAmendNS, []byte(fmt.Sprintf("%s|%d|%s", shift, round, doc))),
++			Reason: trimTo("Moving Pump shift correction: "+reason, 200), Shift: shift.String(), Round: fmt.Sprint(round), ExpectedVersion: version}
++	}
++	type kept struct {
++		kind   string
++		doc    uuid.UUID
++		source *uuid.UUID
++		amount int64
++	}
++	rows, err := tx.Query(q.ctx, `SELECT kind, doc_id, source_id, COALESCE((amount * 100)::bigint, 0) FROM mpump_postings WHERE shift_id = $1 AND reversed_at IS NULL ORDER BY created_at, id`, shift)
++	if err != nil {
++		return nil, err
++	}
++	docs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (kept, error) {
++		var k kept
++		return k, r.Scan(&k.kind, &k.doc, &k.source, &k.amount)
++	})
++	if err != nil {
++		return nil, err
++	}
++	keys, err := lineKeys(q, tx, shift)
++	if err != nil {
++		return nil, err
++	}
++	invoiceOf, adjValue := map[string]uuid.UUID{}, map[string]int64{}
++	var journal uuid.UUID
++	for _, k := range docs {
++		switch {
++		case k.kind == "invoice" && k.source != nil:
++			invoiceOf[keys[*k.source]] = k.doc
++		case k.kind == "adjustment" && k.source != nil:
++			adjValue[keys[*k.source]] = k.amount
++		case k.kind == "journal":
++			journal = k.doc
++		}
++	}
++	var amended []map[string]any
++	out := []string{}
++	for _, i := range p.invoices {
++		doc, ok := invoiceOf[keys[i.line]]
++		if !ok {
++			return nil, problem(http.StatusConflict, "stock_amend_missing", "A Net Sale of this shift has no kept invoice; nothing was changed.")
++		}
++		// MP-15: compare the posted line itself (litres and line amount), not the rounded total: 1 L at
++		// ₹100.10 and at ₹100.40 both round to ₹100 but are different bills.
++		var version int
++		var no string
++		var cur, curLine, curQty int64
++		if err := tx.QueryRow(q.ctx, `SELECT (i.total * 100)::bigint, i.version, COALESCE(i.invoice_no, ''), (l.total * 100)::bigint, (l.quantity * 1000)::bigint
++			FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id AND l.line_no = 1 WHERE i.id = $1`, doc).Scan(&cur, &version, &no, &curLine, &curQty); err != nil {
++			return nil, err
++		}
++		if curLine == i.billedAmt && curQty == i.billedQty {
++			continue
++		}
++		var gst int64
++		if err := tx.QueryRow(q.ctx, `SELECT (gst_rate * 100)::bigint FROM items WHERE id = $1`, i.item).Scan(&gst); err != nil {
++			return nil, err
++		}
++		taxable := tax.MulDiv(i.billedAmt, 10000, 1, 10000+gst) // fuel carries no GST: the pump price includes the OMC's VAT
++		rate := tax.MulDiv(taxable, 1000, 1, i.billedQty)
++		a, err := sales.AmendSalesInvoice(q.ctx, tx, doc, []sales.AmendLine{{ItemID: i.item, Qty: i.billedQty, Rate: rate}}, meta(doc, version))
++		if err != nil {
++			return nil, amendProblem(err)
++		}
++		// What Common stored must be the bill the shift makes, to the paisa, or nothing is kept.
++		var gotLine, gotQty int64
++		if err := tx.QueryRow(q.ctx, `SELECT (total * 100)::bigint, (quantity * 1000)::bigint FROM sales_invoice_lines WHERE invoice_id = $1 AND line_no = 1`, doc).Scan(&gotLine, &gotQty); err != nil {
++			return nil, err
++		}
++		if gotLine != i.billedAmt || gotQty != i.billedQty {
++			return nil, problem(http.StatusConflict, "invoice_amend_mismatch", fmt.Sprintf("Invoice %s would read %s for %s L where the shift bills %s for %s L (the billed amount is not litres × a rate in paise); nothing was changed. Give the billed rate, or an amount that litres × rate makes.",
++				no, tax.Money(gotLine), tax.FormatFixed(gotQty, tax.ScaleQty), tax.Money(i.billedAmt), tax.FormatFixed(i.billedQty, tax.ScaleQty)))
++		}
++		var amt int64
++		if err := tx.QueryRow(q.ctx, `SELECT (total * 100)::bigint FROM sales_invoices WHERE id = $1`, doc).Scan(&amt); err != nil {
++			return nil, err
++		}
++		if _, err := tx.Exec(q.ctx, `UPDATE mpump_postings SET amount = $2::numeric / 100 WHERE doc_id = $1 AND reversed_at IS NULL`, doc, amt); err != nil {
++			return nil, err
++		}
++		amended = append(amended, map[string]any{"kind": "invoice", "doc": doc, "number": no, "amendment": a.ID, "before": cur, "after": amt})
++		out = append(out, no)
++	}
++	// The shift journal rebuilt from the plan, with the kept adjustments' reclass, amended in place.
++	var reclass []ledger.JournalLine
++	for _, a := range p.adjs {
++		value := adjValue[keys[a.source]]
++		what := a.what
++		switch {
++		case value < 0:
++			reclass = append(reclass, ledger.JournalLine{Account: *a.acct.id, Branch: branch, Debit: -value, Narration: what},
++				ledger.JournalLine{Key: ledger.KeyStockDifferences, Branch: branch, Credit: -value, Narration: what})
++		case value > 0:
++			reclass = append(reclass, ledger.JournalLine{Key: ledger.KeyStockDifferences, Branch: branch, Debit: value, Narration: what},
++				ledger.JournalLine{Account: *a.acct.id, Branch: branch, Credit: value, Narration: what})
++		}
++	}
++	lines := append(p.journalLines(branch), reclass...)
++	if journal != uuid.Nil && len(lines) > 0 {
++		var entry uuid.UUID
++		var version int
++		if err := tx.QueryRow(q.ctx, `SELECT id, version FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL`, SourceShift, journal).Scan(&entry, &version); err != nil {
++			return nil, err
++		}
++		a, err := ledger.AmendJournal(q.ctx, tx, SourceShift, journal, lines, meta(entry, version))
++		if err != nil {
++			return nil, amendProblem(err)
++		}
++		if !a.Replay && string(a.Before) != string(a.After) {
++			amended = append(amended, map[string]any{"kind": "journal", "doc": entry, "amendment": a.ID})
++		}
++	} else if len(lines) > 0 {
++		return nil, problem(http.StatusConflict, "stock_amend_missing", "This correction adds a shift journal the first close did not post; nothing was changed.")
++	} else if journal != uuid.Nil {
++		// MP-15: the corrected shift needs no journal lines (no rate difference left) but its first close
++		// posted a journal: it is amended to no lines where Common allows that, or nothing is changed.
++		var entry uuid.UUID
++		var version int
++		if err := tx.QueryRow(q.ctx, `SELECT id, version FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL`, SourceShift, journal).Scan(&entry, &version); err != nil {
++			return nil, err
++		}
++		a, err := ledger.AmendJournal(q.ctx, tx, SourceShift, journal, []ledger.JournalLine{}, meta(entry, version))
++		if err != nil {
++			return nil, problem(http.StatusConflict, "journal_amend_empty", "After this correction the shift's journal has no lines left, and Common cannot amend a posted journal to no lines ("+amendProblem(err).Error()+"); nothing was changed. Keep a line that needs it, or correct the journal separately.")
++		}
++		amended = append(amended, map[string]any{"kind": "journal", "doc": entry, "amendment": a.ID, "emptied": true})
++	}
++	b, _ := json.Marshal(map[string]any{"amended": amended})
++	if _, err := tx.Exec(q.ctx, `UPDATE mpump_corrections SET reversed = reversed || $3::jsonb WHERE level = 'shift' AND record_id = $1 AND round = $2`, shift, round, b); err != nil {
++		return nil, err
++	}
++	q.audit(tx, "shift_amended", "mpump_shift", shift.String(), map[string]any{"round": round, "amended": amended})
++	return out, nil
++}
++
++func amendProblem(err error) error {
++	var ae *ledger.AmendError
++	if errors.As(err, &ae) {
++		return problem(http.StatusConflict, ae.Code, ae.Msg)
++	}
++	return err
++}
+diff --git a/backend/internal/mpump/close.go b/backend/internal/mpump/close.go
+index 4ea69ce3..58e5ab69 100644
+--- a/backend/internal/mpump/close.go
++++ b/backend/internal/mpump/close.go
+@@ -18,6 +18,7 @@ import (
+ 	"spjerp/internal/httpx"
+ 	"spjerp/internal/ledger"
+ 	"spjerp/internal/opscope"
++	"spjerp/internal/sales"
+ 	"spjerp/internal/stock"
+ 	"spjerp/internal/tax"
+ )
+@@ -233,6 +234,20 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
+ 		if len(rec.Blockers) > 0 {
+ 			return problem(http.StatusConflict, "not_reconciled", strings.Join(rec.Blockers, " "))
+ 		}
++		// MP-16 (integration): the credit customers' rows are locked first, in one order, as Common's
++		// own credit decision does, so a close and another credit bill for the same customer wait for
++		// each other rather than deadlock; the later one then sees the override already used.
++		var credit []uuid.UUID
++		for _, i := range p.invoices {
++			if i.credit {
++				credit = append(credit, i.customer)
++			}
++		}
++		if len(credit) > 0 {
++			if _, err := tx.Exec(q.ctx, `SELECT 1 FROM customers WHERE id = ANY($1) ORDER BY id FOR UPDATE`, credit); err != nil {
++				return err
++			}
++		}
+ 		// MP-15: a kept round recloses without reversing or posting afresh (recloseKept); a round
+ 		// opened before (its postings reversed) posts afresh.
+ 		var kept keptRecord
+@@ -473,6 +488,19 @@ func postInvoice(q *req, tx pgx.Tx, branch, typ uuid.UUID, state, branchName str
+ 	rate := tax.MulDiv(l.Taxable, 1000, 1, s.billedQty)
+ 	t := tax.ComputeTotals([]tax.Line{l})
+ 	id = uuid.Must(uuid.NewV7())
++	// MP-16 (integration with Common's C-HOLD-1, #140): a credit bill asks Common's party credit
++	// decision in the close's own transaction. A held customer stops the whole close, so nothing of it
++	// is posted; an unused override lets this one bill through and is used by it (the customer row is
++	// locked, so two closes cannot both use one override). The summary party is not credit.
++	if s.credit {
++		held, err := sales.PartyCreditHold(q.ctx, tx, q.company, s.customer, date, s.total, id, true)
++		if err != nil {
++			return uuid.Nil, "", err
++		}
++		if held != "" {
++			return uuid.Nil, "", problem(http.StatusConflict, "party_credit_hold", fmt.Sprintf("%s: %s The shift is not closed and nothing was posted. Give a one-time credit override for this customer, or change the delivery, and close again.", c.name, held))
++		}
++	}
+ 	if _, err := tx.Exec(q.ctx, `
+ 		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
+ 		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+diff --git a/backend/internal/mpump/correction_mode.go b/backend/internal/mpump/correction_mode.go
+index 09ab86db..47caa9a9 100644
+--- a/backend/internal/mpump/correction_mode.go
++++ b/backend/internal/mpump/correction_mode.go
+@@ -31,7 +31,7 @@ import (
+ )
+ 
+ // amendSupported: whether this build can amend a posted invoice and journal in place.
+-func amendSupported() bool { return false }
++func amendSupported() bool { return true } // integration with Common's C-AMEND-1 (#140)
+ 
+ // correctionSave tells the screen what a correction can change here, and why not.
+ type correctionSave struct {
+@@ -190,16 +190,26 @@ func checkKept(q *req, tx pgx.Tx, shift uuid.UUID) error {
+ 			"Common cannot yet amend a posted stock adjustment or a unit's stock, so nothing was changed. The shift keeps what it posted and can be reclosed as it is.")
+ 	}
+ 	if amendSupported() {
+-		// A posted shift journal cannot be amended to no lines (Common refuses an empty journal), so a
+-		// change that leaves the shift with none is refused now, while the shift can still reclose.
+-		has, err := amendedJournalExists(q, tx, shift)
+-		if err != nil {
++		// MP-20 (integration): the save is checked against exactly what the reclose will do. The
++		// reclose's amendment of the same invoices and journal (amendRound) runs on the final plan inside
++		// a savepoint and is rolled back: a change it would refuse (an invoice that cannot read the billed
++		// amount, a journal the first close did not post, a journal left with no lines, a reclass Common
++		// refuses) is refused now, with nothing kept, and a saved change can always reclose.
++		var dayDate time.Time
++		if err := tx.QueryRow(q.ctx, `SELECT d.day FROM mpump_shifts s JOIN mpump_days d ON d.id = s.day_id WHERE s.id = $1`, shift).Scan(&dayDate); err != nil {
+ 			return err
+ 		}
+-		if len(p.journalLines(branch)) == 0 && has {
+-			return problem(http.StatusConflict, "journal_amend_empty", "After this change the shift's posted journal would have no lines left, and Common cannot amend a posted journal to no lines. Nothing was changed; the shift can be reclosed as it is.")
++		if _, err := tx.Exec(q.ctx, `SAVEPOINT mpump_amend_check`); err != nil {
++			return err
+ 		}
+-		return nil
++		_, dry := amendRound(q, tx, shift, branch, dayDate, round, p)
++		if _, err := tx.Exec(q.ctx, `ROLLBACK TO SAVEPOINT mpump_amend_check`); err != nil {
++			return err
++		}
++		if _, err := tx.Exec(q.ctx, `RELEASE SAVEPOINT mpump_amend_check`); err != nil {
++			return err
++		}
++		return dry
+ 	}
+ 	post, err := postingSignature(q, tx, shift, branch, p)
+ 	if err != nil {
+@@ -214,14 +224,8 @@ func checkKept(q *req, tx pgx.Tx, shift uuid.UUID) error {
+ // recloseKept recloses a kept round. Here (no amendment contract) what the shift posts must be what it
+ // posted: checkKept refused every change that would differ, so nothing is posted again.
+ func recloseKept(q *req, tx pgx.Tx, shift, branch uuid.UUID, date time.Time, round int, p *plan, kept keptRecord) ([]string, error) {
+-	post, err := postingSignature(q, tx, shift, branch, p)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if post != kept.Posting {
+-		return nil, problem(http.StatusConflict, "amend_pending", "What this shift would post differs from what it posted, and this build cannot amend a posted voucher (C-AMEND-1). Nothing was changed.")
+-	}
+-	return []string{}, nil
++	// Integration with Common's C-AMEND-1 (#140): the same invoices and journal are amended in place.
++	return amendRound(q, tx, shift, branch, date, round, p)
+ }
+ 
+ // correctLine answers POST /mpump/lines/{lineID}/correct: in a kept correction round, a posted
+diff --git a/docs/MODULES.md b/docs/MODULES.md
+index 34e14b99..9e324079 100644
+--- a/docs/MODULES.md
++++ b/docs/MODULES.md
+@@ -299,9 +299,9 @@ flowchart TD
+ 
+ **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
+ 
+-- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
+-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_adjustments`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_day_corrections`, `pump_day_meters`, `pump_day_rates`, `pump_day_tanks`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_dispensers`, `pump_expense_items`, `pump_fleet_cards`, `pump_fleet_lines`, `pump_handover_requests`, `pump_loss_limits`, `pump_measure_checks`, `pump_mops`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_amend_requests`, `pump_shift_amendments`, `pump_shift_bills`, `pump_shift_corrections`, `pump_shift_declared`, `pump_shifts`, `pump_staff_roles`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
+-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
++- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/mpump`, `internal/pump`
++- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `mpump_branches`, `mpump_corrections`, `mpump_day_meters`, `mpump_day_rates`, `mpump_day_units`, `mpump_days`, `mpump_entries`, `mpump_expense_items`, `mpump_fleet_cards`, `mpump_line_corrections`, `mpump_lines`, `mpump_mops`, `mpump_postings`, `mpump_products`, `mpump_rates`, `mpump_shift_meters`, `mpump_shifts`, `mpump_staff_roles`, `mpump_unit_charts`, `mpump_unit_moves`, `mpump_units`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_adjustments`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_day_corrections`, `pump_day_meters`, `pump_day_rates`, `pump_day_tanks`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_dispensers`, `pump_expense_items`, `pump_fleet_cards`, `pump_fleet_lines`, `pump_handover_requests`, `pump_loss_limits`, `pump_measure_checks`, `pump_mops`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_amend_requests`, `pump_shift_amendments`, `pump_shift_bills`, `pump_shift_corrections`, `pump_shift_declared`, `pump_shifts`, `pump_staff_roles`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
++- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/mpump`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/mpump`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-mpump.test.ts`, `lib/menu-mpump.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
+ 
+ **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
+ 
+@@ -650,6 +650,9 @@ flowchart TD
+ | cmd/petrodemo | role_permissions | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+ | cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+ | cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| internal/mpump | sales_invoices | sales | Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): closing a Moving Pump shift posts each Net Sale as an approved sales invoice at billed quantity and rate, in the same transaction, numbered in the shared sales invoice series; a correction cancels it the way Common's own cancel does; the stock and ledger engines keep every posting rule. |
++| internal/mpump | sales_invoice_lines | sales | Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): the one line of each Net Sale invoice a shift close posts; the stock and ledger engines keep every posting rule. |
++| internal/mpump | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Moving Pump stage 4: the shift close numbers the Net Sale invoices and stock adjustments it posts. |
+ 
+ ### Writes whose table is chosen at run time
+ 

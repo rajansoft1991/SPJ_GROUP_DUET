@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const root = ".next";
-const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Petroleum masters", "Shift and day closing", "Sample yard", "yard/notes"];
+const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Petroleum masters", "Shift and day closing", "Sample yard", "yard/notes", "Moving Pump", "mpump/day-start"];
 const found = [];
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {
@@ -13,7 +13,7 @@ const walk = (dir) => {
     if (name === "cache") continue;
     const st = statSync(p);
     if (st.isDirectory()) {
-      if (/[\\/]app[\\/]c[\\/]\[companyId\][\\/](pump|yard)$/.test(p)) found.push(`route ${p}`);
+      if (/[\\/]app[\\/]c[\\/]\[companyId\][\\/](pump|yard|mpump)$/.test(p)) found.push(`route ${p}`);
       walk(p);
     } else if (!p.endsWith(".map") && st.size < 20_000_000) {
       const text = readFileSync(p, "utf8");

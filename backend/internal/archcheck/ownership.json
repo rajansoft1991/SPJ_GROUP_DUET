@@ -155,6 +155,7 @@
   "internal/orders": "trade-documents",
   "internal/pdfdoc": "shared-libraries",
   "internal/pos": "sales",
+  "internal/mpump": "inventory",
   "internal/pump": "inventory",
   "internal/purchase": "purchase",
   "internal/readiness": "operations",
@@ -368,11 +369,32 @@
   "pump_adjustments": "inventory",
   "pump_fleet_cards": "inventory",
   "pump_fleet_lines": "inventory",
+  "mpump_shifts": "inventory",
+  "mpump_shift_meters": "inventory",
+  "mpump_lines": "inventory",
+  "mpump_branches": "inventory",
+  "mpump_products": "inventory",
+  "mpump_units": "inventory",
+  "mpump_unit_charts": "inventory",
+  "mpump_staff_roles": "inventory",
+  "mpump_rates": "inventory",
+  "mpump_days": "inventory",
+  "mpump_day_rates": "inventory",
+  "mpump_day_units": "inventory",
+  "mpump_day_meters": "inventory",
+  "mpump_unit_moves": "inventory",
+  "mpump_mops": "inventory",
+  "mpump_expense_items": "inventory",
+  "mpump_fleet_cards": "inventory",
+  "mpump_entries": "inventory",
+  "mpump_postings": "inventory",
+  "mpump_corrections": "inventory",
   "pump_day_corrections": "inventory",
   "pump_shift_corrections": "inventory",
   "pump_shift_declared": "inventory",
   "pump_staff_roles": "inventory",
-  "pump_expense_items": "inventory"
+  "pump_expense_items": "inventory",
+  "mpump_line_corrections": "inventory"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -398,6 +420,7 @@
   "app/c/[companyId]/masters": "masters",
   "app/c/[companyId]/payroll": "hr",
   "app/c/[companyId]/pos": "sales",
+  "app/c/[companyId]/mpump": "inventory",
   "app/c/[companyId]/pump": "inventory",
   "app/c/[companyId]/purchase": "purchase",
   "app/c/[companyId]/purchase/debit-notes": "trade-documents",
@@ -447,6 +470,7 @@
   "components/orders": "trade-documents",
   "components/payroll": "hr",
   "components/pos": "sales",
+  "components/mpump": "inventory",
   "components/pump": "inventory",
   "components/purchase": "purchase",
   "components/receipts": "purchase",
@@ -520,6 +544,8 @@
   "lib/utils.ts": "client-shell",
   "proxy.ts": "identity",
   "test": "client-shell",
+  "lib/menu-mpump.test.ts": "inventory",
+  "lib/menu-mpump.ts": "inventory",
   "lib/menu-pump.ts": "inventory",
   "lib/modules-build.ts": "client-shell",
   "lib/modules-build.test.ts": "client-shell"
@@ -2110,6 +2136,21 @@
    "package": "internal/pump",
    "table": "sales_invoices",
    "reason": "Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "sales_invoices",
+   "reason": "Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): closing a Moving Pump shift posts each Net Sale as an approved sales invoice at billed quantity and rate, in the same transaction, numbered in the shared sales invoice series; a correction cancels it the way Common's own cancel does; the stock and ledger engines keep every posting rule."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "sales_invoice_lines",
+   "reason": "Moving Pump stage 4 (Rajan's yes to the six posting rules, 31 Dec 2026): the one line of each Net Sale invoice a shift close posts; the stock and ledger engines keep every posting rule."
+  },
+  {
+   "package": "internal/mpump",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Moving Pump stage 4: the shift close numbers the Net Sale invoices and stock adjustments it posts."
   },
   {
    "package": "internal/pump",

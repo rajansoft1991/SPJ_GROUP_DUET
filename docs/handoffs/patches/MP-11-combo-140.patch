@@ -1,0 +1,181 @@
+diff --git a/backend/cmd/api/mpump_common_consumer_db_test.go b/backend/cmd/api/mpump_common_consumer_db_test.go
+new file mode 100644
+index 00000000..d976d4e4
+--- /dev/null
++++ b/backend/cmd/api/mpump_common_consumer_db_test.go
+@@ -0,0 +1,175 @@
++package main
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/sales"
++)
++
++// TestMovingPumpCommonConsumer (MP-11, disposable combination of #126, #137 and Cursor's #140 only):
++// what Moving Pump's close posts, read through Common's own contracts. It records, on synthetic data,
++// where the module and #140 agree and which Common contract is still missing before the module can
++// post through sales.PostPluginInvoice.
++func TestMovingPumpCommonConsumer(t *testing.T) {
++	m := newMPWorld(t)
++	w := m.w
++	m.setupMasters(t)
++	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
++	var acc string
++	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM accounts WHERE company_id = $1 ORDER BY code LIMIT 1`, w.co).Scan(&acc); err != nil {
++		t.Fatal(err)
++	}
++	q := "?branch=" + m.br
++	w.must(200, "POST", m.base+"/mops/standard"+q, nil)
++	var ms struct{ Mops []struct{ ID, Name string } }
++	json.Unmarshal(w.must(200, "GET", m.base+"/money-masters"+q, nil), &ms)
++	mop := map[string]string{}
++	for _, x := range ms.Mops {
++		mop[x.Name] = x.ID
++	}
++	cust := func(code, name string) string {
++		return w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": "27",
++			"address": map[string]string{"line1": "Site", "city": "Mumbai", "postalCode": "400001"}, "creditDays": 15}), "id")
++	}
++	credit, cash := cust("SITE4", "Synthetic credit site"), cust("CASH4", "Synthetic cash party")
++	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerA, "qty": "3000"})
++	day := w.field(w.must(201, "POST", m.base+"/days", m.dayBody(today, 1)), "id")
++	w.must(204, "PUT", m.base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"unitId": m.tankerA, "opening": "1000"}, {"unitId": m.tankerB, "opening": "500"}, {"unitId": m.fleetMeter, "opening": "0"}}})
++	sh := w.field(w.must(201, "POST", m.base+"/days/"+day+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")
++	version := func() int {
++		var s struct{ Version int }
++		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
++		return s.Version
++	}
++	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
++		{"unitId": m.tankerA, "closing": "1112", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "500"}, {"unitId": m.fleetMeter, "closing": "0"}}})
++	line := func(body map[string]any) string {
++		t.Helper()
++		return w.field(w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", body), "id")
++	}
++	// 100 L to the credit site at ₹100 actual, billed ₹110; a 5 L flush; 5 L to the cash party; 2 L to the driver.
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1100", "category": "customer", "partyId": credit, "vehicleNo": "XX01ZZ4001",
++		"rateType": "day", "billedRateType": "manual", "billedRate": "110"})
++	line(map[string]any{"kind": "test", "unitId": m.tankerA, "opening": "1100", "closing": "1105", "disposal": "flush"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1105", "closing": "1110", "category": "customer", "partyId": cash, "vehicleNo": "XX01ZZ4002", "rateType": "day", "billedRateType": "day"})
++	line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1110", "closing": "1112", "category": "driver", "partyId": m.drvr, "vehicleNo": "XX01ZZ4003", "rateType": "day", "billedRateType": "day"})
++	type recDoc struct {
++		Blockers    []string
++		Missing     []string
++		Unaccounted string
++		Postings    []struct {
++			Round      int
++			Kind       string
++			DocNo      *string
++			ReversedAt *string
++		}
++		Corrections []struct{ Round int }
++	}
++	rec := func() recDoc {
++		var r recDoc
++		if err := json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh+"/reconciliation", nil), &r); err != nil {
++			t.Fatal(err)
++		}
++		return r
++	}
++	closeIt := func() (int, []byte) {
++		return w.call("POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()})
++	}
++	// Before the accounts are set, the close names them.
++	if r := rec(); len(r.Missing) == 0 || len(r.Blockers) == 0 {
++		t.Fatalf("reconciliation before accounts: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "money masters") {
++		t.Fatalf("close before accounts: %d %s", st, b)
++	}
++	w.must(204, "PUT", m.base+"/branches/"+m.br+"/accounts", map[string]any{"fleetAccountId": acc, "ownCardAccountId": acc, "rateDiffAccountId": acc, "shortageAccountId": acc,
++		"excessAccountId": acc, "flushAccountId": acc, "tdsAccountId": acc, "customerId": cash, "cashAccountId": acc, "bankAccountId": acc})
++	// The cash party's ₹500 is not accounted for yet (the driver's ₹200 moves to salary advances).
++	if r := rec(); r.Unaccounted != "500.00" {
++		t.Fatalf("unaccounted: %+v", r)
++	}
++	if st, b := closeIt(); st != 409 || !strings.Contains(string(b), "₹500.00 of the Net Sale is not accounted for") {
++		t.Fatalf("close before the money: %d %s", st, b)
++	}
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": mop["Cash"], "amount": "400"})
++	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "dsm_shortage", "category": "driver", "partyId": m.drvr, "amount": "100"})
++	if r := rec(); r.Unaccounted != "0.00" || len(r.Blockers) != 0 {
++		t.Fatalf("reconciled: %+v", r)
++	}
++	// Common's credit hold (#140, C-HOLD-1): the credit site is blocked before the close.
++	w.run(`UPDATE customers SET credit_blocked = true, credit_block_reason = 'Synthetic block' WHERE id = '` + credit + `'`)
++	var hold string
++	if err := w.pool.QueryRow(t.Context(), `SELECT COALESCE(party_credit_hold($1, $2, $3::date, 11000, NULL, false), '')`, w.co, credit, today).Scan(&hold); err != nil || hold == "" {
++		t.Fatalf("Common holds the credit site: %q %v", hold, err)
++	}
++	var closed struct{ Posted []string }
++	json.Unmarshal(w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()}), &closed)
++	// GAP (recorded, not hidden): the module's close does not ask party_credit_hold, so the held
++	// credit site's bill is posted. Common would refuse it through PostPluginInvoice.
++	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'posted' AND total = 11000 AND customer_id = '` + credit + `'`); n != 1 {
++		t.Fatalf("credit site invoice: %d", n)
++	}
++	// Agreement: the shift journal's source is in #140's registry; stock out is by actual litres.
++	if n := w.count(`SELECT count(*) FROM journal_entries e JOIN journal_sources s ON s.code = e.source WHERE e.source = 'mpump.shift' AND s.module = 'mpump'`); n != 1 {
++		t.Fatalf("mpump.shift journal through the source registry: %d", n)
++	}
++	var stock string
++	w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&stock)
++	if stock != "5888" {
++		t.Fatalf("branch stock after close: %s", stock)
++	}
++	var supply string
++	w.pool.QueryRow(t.Context(), `SELECT gst_supply FROM items WHERE id = $1`, m.hsd).Scan(&supply)
++	t.Logf("fuel item GST class on #140: %s", supply)
++	var inv struct {
++		ID, BT, No string
++	}
++	if err := w.pool.QueryRow(t.Context(), `SELECT i.id::text, i.business_type_id::text, i.invoice_no FROM sales_invoices i JOIN mpump_postings p ON p.doc_id = i.id
++		WHERE p.shift_id = $1 AND i.customer_id = $2`, sh, credit).Scan(&inv.ID, &inv.BT, &inv.No); err != nil {
++		t.Fatal(err)
++	}
++	// Guarded cancel: Common's plug-in cancel refuses the Moving Pump bill (module cancel guard).
++	tx, err := w.pool.Begin(t.Context())
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := tx.Exec(t.Context(), `SELECT set_config('app.company_id', $1, true)`, w.co.String()); err != nil {
++		t.Fatal(err)
++	}
++	var user uuid.UUID
++	if err := w.pool.QueryRow(t.Context(), `SELECT id FROM users ORDER BY created_at LIMIT 1`).Scan(&user); err != nil {
++		t.Fatal(err)
++	}
++	err = sales.CancelPluginInvoice(t.Context(), tx, w.co, uuid.MustParse(inv.ID), user, "Wrong vehicle", time.Now(), false)
++	if err == nil || !strings.Contains(err.Error(), "Moving Pump shift 1") {
++		t.Fatalf("Common plug-in cancel of a Moving Pump bill: %v", err)
++	}
++	tx.Rollback(t.Context())
++	// Missing contract: PostPluginInvoice moves stock by the invoiced quantity. Rajan's rule 1 bills
++	// the billed quantity and moves stock by the actual litres. A 98 L bill for 100 L delivered moves 98.
++	postTx, err := w.pool.BeginTx(t.Context(), pgx.TxOptions{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer postTx.Rollback(t.Context())
++	postTx.Exec(t.Context(), `SELECT set_config('app.company_id', $1, true)`, w.co.String())
++	w.run(`UPDATE customers SET credit_blocked = false WHERE id = '` + credit + `'`)
++	got, err := sales.PostPluginInvoice(t.Context(), postTx, sales.PluginInvoice{Company: w.co, Branch: w.br, BusinessType: uuid.MustParse(inv.BT),
++		Customer: uuid.MustParse(credit), User: user, Date: func() time.Time { d, _ := time.Parse("2006-01-02", today); return d }(), Notes: "Synthetic 98 L billed for 100 L delivered", IdempotencyKey: uuid.New(),
++		Lines: []sales.PluginLine{{ItemID: uuid.MustParse(m.hsd), Qty: 98000, Rate: 11000}}, TaxTreatment: "bill_of_supply"})
++	if err != nil {
++		t.Fatalf("PostPluginInvoice: %v", err)
++	}
++	var moved string
++	postTx.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE doc_id = $1`, got.ID).Scan(&moved)
++	if moved != "-98" {
++		t.Fatalf("stock moved by the plug-in invoice: %s", moved)
++	}
++	t.Logf("PostPluginInvoice %s total %d moved %s L: it cannot move the actual 100 L", got.Number, got.Total, moved)
++}
