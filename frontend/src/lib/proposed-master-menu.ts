@@ -167,9 +167,9 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Distribution Masters", [
     group("Distribution Setup", [
       leaf("Distribution Centre"),
-      leaf("Distribution Company Mapping"),
-      leaf("Manufacturer Configuration"),
-      leaf("Manufacturing Plant"),
+      leaf("Distribution Company"),
+      leaf("Distribution Manufacturer"),
+      leaf("Distribution Plant"),
     ]),
     group("Party Configuration", [
       leaf("Distribution Party / Dealer"),
