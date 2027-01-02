@@ -123,7 +123,7 @@ const itemBase =
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
-export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>> }) {
+export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels, hideSectionLabels = false }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>>; hideSectionLabels?: boolean }) {
   const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
@@ -174,7 +174,7 @@ export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSectio
 
       {navSections(menu).map((section) => (
         <div key={section.id} className="space-y-1" data-section={section.id}>
-          {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
+          {hideSectionLabels ? null : collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
           {section.groups.map((g) =>
             collapsed ? (
               <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />

@@ -10,7 +10,7 @@ import { areaOfPath, hidesCompanyYearSwitch } from "@/lib/menu";
 import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
-import { NavTree, SectionLabel } from "./nav-tree";
+import { NavTree } from "./nav-tree";
 import { AdministrationSettingMenu, AuditMenus, CommonMastersMenu, MasterDashboardBusinessMenus, OpeningVerificationMenu } from "./proposed-master-menu";
 import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
@@ -47,15 +47,13 @@ export function Sidebar() {
           collapsed={collapsed}
           afterHomes={showSetup ? (
             <nav aria-label="Administration Setting" className={cn(collapsed && "flex justify-center")}>
-              {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>Admin Section</SectionLabel>}
               <AdministrationSettingMenu collapsed={collapsed} />
               <OpeningVerificationMenu collapsed={collapsed} />
             </nav>
           ) : null}
-          sectionLabels={showSetup ? { modules: "Module Section" } : undefined}
+          hideSectionLabels={showSetup}
           afterSections={showSetup ? (
             <nav aria-label="Audit Section" className={cn(collapsed && "flex justify-center")}>
-              {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>Audit Section</SectionLabel>}
               <AuditMenus collapsed={collapsed} />
             </nav>
           ) : null}
@@ -125,15 +123,13 @@ export function MobileNav() {
             onNavigate={() => setMobileNavOpen(false)}
             afterHomes={showSetup ? (
               <nav aria-label="Administration Setting">
-                <SectionLabel>Admin Section</SectionLabel>
                 <AdministrationSettingMenu />
                 <OpeningVerificationMenu />
               </nav>
             ) : null}
-            sectionLabels={showSetup ? { modules: "Module Section" } : undefined}
+            hideSectionLabels={showSetup}
             afterSections={showSetup ? (
               <nav aria-label="Audit Section">
-                <SectionLabel>Audit Section</SectionLabel>
                 <AuditMenus />
               </nav>
             ) : null}

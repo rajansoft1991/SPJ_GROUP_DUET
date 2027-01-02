@@ -59,10 +59,8 @@ export function HorizontalMenu() {
         </DropdownMenu>
         {area === "admin" && (
           <>
-            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Admin Section</span>
             <AdministrationSettingMenuBar />
             <OpeningVerificationMenuBar />
-            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Module Section</span>
           </>
         )}
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
@@ -123,7 +121,6 @@ export function HorizontalMenu() {
         })}
         {area === "admin" && (
           <>
-            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Audit Section</span>
             <AuditMenusBar />
           </>
         )}
