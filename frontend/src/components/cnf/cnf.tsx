@@ -692,6 +692,24 @@ const attemptStore = {
    * (a storage read that succeeds and finds nothing) stays removed: a late answer never brings it back.
    * Where storage cannot be read, this page's memory is the record.
    */
+  /**
+   * CNF-22: the move into sending. It goes through only while the slot holds exactly what the
+   * operator acted on: nothing (a first Post) or that very not-posted attempt (a Retry, same key,
+   * token and operator). A replacement written meanwhile, by another tab or by this one, is never
+   * overwritten; the caller sends nothing then.
+   */
+  reserve: (k: string, expect: { key: string; token: string } | null, actor: string, next: BillAttempt): boolean => {
+    let cur: BillAttempt | null = null;
+    let readable = true;
+    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
+    if (!readable || memoryOnly.has(k)) cur = memoryAttempts.get(k) ?? null;
+    else if (cur === null) memoryAttempts.delete(k);
+    if (expect === null ? cur !== null : (!cur || cur.key !== expect.key || cur.token !== expect.token || cur.actor !== actor || cur.state !== "not_posted")) return false;
+    if (inflightAttempts.has(next.key)) return false;
+    inflightAttempts.add(next.key);
+    attemptStore.write(k, next);
+    return true;
+  },
   settle: (k: string, key: string, token: string, actor: string, next: BillAttempt | null): boolean => {
     let cur: BillAttempt | null = null;
     let readable = true;
@@ -772,7 +790,8 @@ export function CNFBillsView() {
   const bill = useMutation({
     mutationFn: (v: { params: string; token: string; shown: Preview; key: string; sk: string }) =>
       call<{ invoiceNo: string; total: string; invoiceStatus?: string }>("bills", "POST", { ...bodyOf(v.params), previewToken: v.token, requestKey: v.key }),
-    onMutate: (v) => { inflightAttempts.add(v.key); setConfirmed(null); attemptStore.write(v.sk, { key: v.key, token: v.token, state: "sending", taxable: v.shown.taxable, actor }); bumpAttempt((n) => n + 1); },
+    // CNF-22: the attempt is reserved (into sending) before the request is made, by start(); nothing is written here.
+    onMutate: () => { setConfirmed(null); bumpAttempt((n) => n + 1); },
     onSuccess: (r, v) => {
       inflightAttempts.delete(v.key);
       if (!settleOwn(v.sk, v.key, v.token, null)) { refresh(); return; } // a newer attempt owns these dates now
@@ -801,21 +820,35 @@ export function CNFBillsView() {
       preview.refetch();
     },
   });
-  // CNF-19: Retry rereads the attempt as stored now and sends it only if it is still this operator's
-  // not-posted attempt and the preview on screen is the one it was made from (same token). Where the
-  // entries changed since, the old request is not sent with the new preview: the attempt, which the
-  // server said posted nothing, is set aside and the changes are shown; a new Post is a deliberate step.
-  const retry = (p: Preview) => {
+  // CNF-22: a Post or Retry is sent only once its attempt is reserved into sending (see reserve): with
+  // the APPROVE right at the selected branch, on a preview read now, postable, with no change pending.
+  const mayPost = can(perms, "cnf.bill", "APPROVE", branch || null);
+  const start = (v: { params: string; token: string; shown: Preview; key: string; sk: string }, expect: { key: string; token: string } | null) => {
+    if (bill.isPending || !can(perms, "cnf.bill", "APPROVE", bodyOf(v.params).branchId || null)) return;
+    if (!attemptStore.reserve(v.sk, expect, actor, { key: v.key, token: v.token, state: "sending", taxable: v.shown.taxable, actor })) { bumpAttempt((n) => n + 1); return; }
+    bill.mutate(v);
+  };
+  const post = (p: Preview) => {
+    if (!freshEnough || preview.isFetching || !p.postable || preview.data?.token !== p.token) return;
+    start({ params, token: p.token, shown: p, key: crypto.randomUUID(), sk: attemptKey(params) }, null);
+  };
+  // CNF-19, CNF-21: Retry acts on the attempt it was drawn for (rendered): the same company, operator,
+  // branch, principal, dates, key, token and state as stored now. If another tab replaced it (a newer
+  // attempt B, even one with the same preview token), nothing is cleared or sent: the screen is drawn
+  // again. Only for that very attempt does a changed preview set it aside (the server said it posted
+  // nothing) and show the change; a new Post is a deliberate step.
+  const retry = (p: Preview, rendered: { sk: string; params: string; key: string; token: string; state: string }) => {
     if (bill.isPending) return;
     const sk = attemptKey(params);
     const cur = attemptStore.read(sk, actor);
-    if (!cur || cur.state !== "not_posted" || inflightAttempts.has(cur.key)) { bumpAttempt((n) => n + 1); return; }
+    if (sk !== rendered.sk || params !== rendered.params || !cur || cur.key !== rendered.key || cur.token !== rendered.token || cur.state !== rendered.state
+      || cur.state !== "not_posted" || inflightAttempts.has(cur.key)) { bumpAttempt((n) => n + 1); return; }
     if (p.token !== cur.token) {
       if (settleOwn(sk, cur.key, cur.token, null)) setChanged({ params, at: preview.dataUpdatedAt, text: ["the entries or fees changed since that Post, so it was not sent again"] });
       preview.refetch();
       return;
     }
-    bill.mutate({ params, token: cur.token, shown: p, key: cur.key, sk });
+    start({ params, token: cur.token, shown: p, key: cur.key, sk }, { key: cur.key, token: cur.token });
   };
   const held = attempt !== null && attempt.state !== "not_posted";
   const paramsRef = useRef(params);
@@ -855,14 +888,14 @@ export function CNFBillsView() {
                     <ul className="mt-1 list-disc pl-5" data-zero-sources="">{p.zeroSources.map((z) => <li key={z.id}>{z.kind === "receipt" ? "Receipt" : "Lifting certificate"} {z.no || "(no number)"}, {dmy(z.date)}, {z.quantity} MT</li>)}</ul></Alert>
                 : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
               {attempt?.state === "not_posted" && <Alert tone="info" title="Not posted"><span data-post-not-posted="">The server has no invoice from the last Post. Retry sends that same request, so it can post once at most; if the entries changed meanwhile, it is refused and the new preview is shown.</span>
-                {can(perms, "cnf.bill", "APPROVE") && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending}
-                  onClick={() => retry(p)}>Retry post</Button>}</Alert>}
+                {mayPost && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending}
+                  onClick={() => retry(p, { sk: attemptKey(params), params, key: attempt.key, token: attempt.token, state: attempt.state })}>Retry post</Button>}</Alert>}
               {confirmed && confirmed.params === params && <Alert tone="success" title="Posted"><span data-post-confirmed="">{confirmed.text}</span></Alert>}
               {shownChange && <Alert tone="error" title="Nothing was posted"><span data-preview-changed="">Since you reviewed this bill: {shownChange.text.join("; ")}. Check the preview below and post again.</span></Alert>}
               {shownChange && !freshEnough && <p className="mt-1 text-xs text-muted-foreground" data-preview-stale="">{preview.isError ? "The preview could not be read again, so Post waits until it loads." : "Reading the preview again…"}</p>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
-                {can(perms, "cnf.bill", "APPROVE") && p.postable && attempt === null && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching || !freshEnough || held}
-                  onClick={() => { if (!bill.isPending && freshEnough && attemptStore.read(attemptKey(params), actor) === null) bill.mutate({ params, token: p.token, shown: p, key: crypto.randomUUID(), sk: attemptKey(params) }); }}>Post fee invoice</Button>}</div>
+                {mayPost && p.postable && attempt === null && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching || !freshEnough || held}
+                  onClick={() => post(p)}>Post fee invoice</Button>}</div>
             </Card>
           )}
         </Loaded>
