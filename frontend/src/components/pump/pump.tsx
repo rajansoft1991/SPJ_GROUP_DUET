@@ -6,7 +6,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fuel, Lock } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
@@ -18,6 +18,7 @@ import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
 import { can } from "@/lib/permissions";
 import { CATEGORY_LABELS, CorrectionHistory, DeclaredTotalsCard, ExpensePick, PersonPick, RATE_TYPES, RateQtyFields, STATE_TONE, rateBody, type RateRow } from "./correction";
+import { CorrectionForm } from "./correctionform";
 
 /*
  * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates, the summary sale party), the Day
@@ -59,9 +60,9 @@ type Shift = {
     shiftsPlanned: number | null; supervisorId: string | null; supervisor: string | null; startAt: string | null; endAt: string | null; rates: { itemId: string; item: string; rate: string }[] };
   handovers?: Handover[];
   bills: { invoiceId: string; lineNo: number; itemId: string; docRef: string; litres: string }[];
-  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
+  resolutions: { itemId: string; kind: string; litres: string; rate: string | null; amount: string | null; reason: string; invoiceId?: string | null; invoiceNo?: string | null; proposedBy?: string | null; approvedBy?: string | null }[];
   allocations: { tankId: string; litres: string }[];
-  tenders: { mopId?: string | null; mop?: string | null; mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
+  tenders: { receiptId?: string | null; mopId?: string | null; mop?: string | null; mode: string; amount: string; reference: string | null; receiptNo?: string | null; salesman?: string | null }[];
   adjustments?: { kind: string; mopId?: string | null; mop?: string | null; amount: string; accountId: string; account: string; note: string | null }[];
   fleetLines?: FleetLine[];
   counterSales?: { itemId: string; item: string; qty: string; rate: string; amount: string; invoiceNo: string | null }[];
@@ -73,9 +74,11 @@ type Shift = {
   trip?: { driver: string; helper: string | null; kmStart: string; kmEnd: string | null } | null;
   rateChanges?: { rateId: string; itemId: string; item: string; rate: string; from: string }[];
   rateReadings?: { nozzleId: string; rateId: string; reading: string }[];
-  cashLines: { kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
+  cashLines: { id?: string; kind: string; amount: string; note: string; customerId?: string | null; employeeId?: string | null; accountId?: string | null; for?: string; receiptNo?: string | null; mode?: string; supplierId?: string | null;
     category?: string | null; mopId?: string | null; mop?: string | null; expenseId?: string | null; expense?: string | null }[];
   correctionRound?: number; state?: string; metersLocked?: boolean;
+  // FP-28: whether a correction of the posted entries can be saved here, and the outcome of one.
+  correctionSave?: { supported: boolean; reason?: string }; amended?: { replay: boolean; result: unknown } | null;
   // Reopened under an earlier version, which cancelled its postings: nothing of it is posted until it is recovered (FPR-03).
   recovery?: { cause: "legacy_reversed" | "unproven" | "inconsistent"; since?: string; message: string; reasons?: string[] } | null;
   dayStatus?: string;
@@ -825,7 +828,7 @@ export const toPaise = (v: string | null | undefined): number | null => {
   return m[1] ? -n : n;
 };
 
-function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }) {
+function CashHandovers({ shift, salesmen, onDirty, onSaving }: { shift: Shift; salesmen: string[]; onDirty?: (dirty: boolean) => void; onSaving?: (saving: boolean) => void }) {
   const { call, refresh } = usePumpCall();
   const { perms } = useCompany();
   const me = useMe();
@@ -837,11 +840,46 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
   const takes = (shift.status === "open" || (shift.status === "correction" && !shift.recovery)) && can(perms, "pump.shift", "EDIT");
   const [f, setF] = useState({ salesman: "", amount: "", counted: "", note: "", toUserId: "" });
   const [acc, setAcc] = useState<{ counted: string; note: string; employeeId: string; responsible: string } | null>(null);
+  // FP-23: each send carries the form as it was sent; its answer clears only the fields that still
+  // hold what was sent, so anything typed meanwhile stays, and a failed send keeps the form. One send
+  // at a time: a second press before the first answers sends nothing.
+  type HandoverSend = { path: string; body: Record<string, string>; sent?: typeof f; sentAcc?: NonNullable<typeof acc> };
+  const sending = useRef(false);
+  // FP-26: a salesman handover carries its request key. After an answer that was lost, pressing Take
+  // cash again with the same values resends the same key, so the server returns what it saved (or
+  // says a newer handover replaced it) and writes nothing twice. A correction names the handover on
+  // screen it replaces; if that changed meanwhile the server refuses and nothing is overwritten.
+  const unconfirmed = useRef<{ sig: string; key: string } | null>(null);
   const run = useMutation({
-    mutationFn: ({ path, body }: { path: string; body: Record<string, string> }) => call(path, "POST", body),
-    onSuccess: () => { toast.success("Handover recorded."); setF({ salesman: "", amount: "", counted: "", note: "", toUserId: "" }); setAcc(null); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: ({ path, body }: HandoverSend) => call(path, "POST", body),
+    onSuccess: (_r, v) => {
+      if (unconfirmed.current?.key === v.body.requestKey) unconfirmed.current = null;
+      toast.success("Handover recorded.");
+      if (v.sent) { const sent = v.sent; setF((cur) => Object.fromEntries(Object.entries(cur).map(([k, x]) => [k, x === sent[k as keyof typeof sent] ? "" : x])) as typeof cur); }
+      if (v.sentAcc) { const sent = v.sentAcc; setAcc((cur) => (cur && JSON.stringify(cur) === JSON.stringify(sent) ? null : cur)); }
+      refresh();
+    },
+    onError: (e, v) => {
+      toast.error(errorMessage(e));
+      if (e instanceof ApiError && e.status < 500) { if (unconfirmed.current?.key === v.body.requestKey) unconfirmed.current = null; refresh(); }
+    },
+    onSettled: () => { sending.current = false; },
   });
+  const send = (v: HandoverSend) => { if (sending.current || run.isPending) return; sending.current = true; run.mutate(v); };
+  const takeCash = () => {
+    const mine = rows.find((h) => h.stage === "salesman" && h.from.trim().toLowerCase() === f.salesman.trim().toLowerCase());
+    const body: Record<string, string> = { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note, replaces: mine?.id ?? "" };
+    const sig = JSON.stringify(body);
+    const key = unconfirmed.current?.sig === sig ? unconfirmed.current.key : crypto.randomUUID();
+    unconfirmed.current = { sig, key };
+    send({ path: `shifts/${shift.id}/cash-handovers`, body: { ...body, requestKey: key }, sent: { ...f } });
+  };
+  // FP-20: a handover typed and not yet taken is unsaved: it holds the shift's Save and Close until it
+  // is taken or discarded, and a handover on its way holds them too.
+  const blankHandover = { salesman: "", amount: "", counted: "", note: "", toUserId: "" };
+  const handoverDirty = Object.values(f).some((v) => v !== "") || (acc !== null && Object.values(acc).some((v) => v !== ""));
+  useEffect(() => { onDirty?.(handoverDirty); }, [handoverDirty, onDirty]);
+  useEffect(() => { onSaving?.(run.isPending); }, [run.isPending, onSaving]);
   const fe = fieldErrors(run.error);
   const rows = shift.handovers ?? [];
   const toDay = rows.find((h) => h.stage === "day");
@@ -874,7 +912,7 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
                   const pick = window.prompt(`Employee who answers for the shortage: ${list.map((e, i) => `${i + 1}. ${e.name}`).join("  ")}`);
                   const employeeId = list[Number(pick) - 1]?.id; if (!employeeId) return;
                   const note = window.prompt("Why this employee") ?? "";
-                  run.mutate({ path: `cash-handovers/${h.id}/responsible`, body: { employeeId, note } });
+                  send({ path: `cash-handovers/${h.id}/responsible`, body: { employeeId, note } });
                 }}>Name employee</Button>
               )}
               {resolves && (
@@ -888,7 +926,7 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
                     accountId = accounts[Number(pick) - 1]?.id ?? "";
                   }
                   const note = window.prompt("What was decided") ?? "";
-                  run.mutate({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
+                  send({ path: `cash-handovers/${h.id}/resolve`, body: { resolution: kind, accountId, note } });
                 }}>Resolve difference</Button>
               )}
             </div>
@@ -904,7 +942,8 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
           <Field label="You counted (₹)" htmlFor="ho-cnt" error={fe.counted}><Input id="ho-cnt" inputMode="decimal" value={f.counted} onChange={(e) => setF({ ...f, counted: e.target.value })} /></Field>
           <Field label="Why they differ" htmlFor="ho-note" error={fe.note}><Input id="ho-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
           <Button size="sm" loading={run.isPending} disabled={!f.salesman || !f.amount || !f.counted}
-            onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers`, body: { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note } })}>Take cash</Button>
+            onClick={takeCash}>Take cash</Button>
+          {handoverDirty && !run.isPending && <Button size="sm" variant="ghost" onClick={() => setF(blankHandover)}>Discard</Button>}
         </div>
       )}
       {handsOver && (
@@ -914,7 +953,8 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
           </Field>
           <Field label="Amount (₹)" htmlFor="ho-damt" error={fe.amount}><Input id="ho-damt" inputMode="decimal" value={f.amount} placeholder={shift.countedCash ?? ""} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Field>
           <Button size="sm" loading={run.isPending} disabled={!f.toUserId}
-            onClick={() => run.mutate({ path: `shifts/${shift.id}/cash-handovers/day`, body: { toUserId: f.toUserId, amount: f.amount || (shift.countedCash ?? "0") } })}>Hand over</Button>
+            onClick={() => send({ path: `shifts/${shift.id}/cash-handovers/day`, body: { toUserId: f.toUserId, amount: f.amount || (shift.countedCash ?? "0") }, sent: { ...f } })}>Hand over</Button>
+          {handoverDirty && !run.isPending && <Button size="sm" variant="ghost" onClick={() => setF(blankHandover)}>Discard</Button>}
         </div>
       )}
       {accepts && toDay && (acc === null ? (
@@ -932,9 +972,9 @@ function CashHandovers({ shift, salesmen }: { shift: Shift; salesmen: string[] }
             {!acc.employeeId && <Field label="Or the person's name (no payroll recovery)" htmlFor="ho-aresp"><Input id="ho-aresp" value={acc.responsible} onChange={(e) => setAcc({ ...acc, responsible: e.target.value })} /></Field>}
           </>}
           <Button size="sm" loading={run.isPending} disabled={toPaise(acc.counted) === null}
-            onClick={() => run.mutate({ path: `cash-handovers/${toDay.id}/accept`, body: accDiffers
+            onClick={() => send({ path: `cash-handovers/${toDay.id}/accept`, body: accDiffers
               ? { counted: acc.counted, note: acc.note, employeeId: acc.employeeId, responsible: acc.employeeId ? "" : acc.responsible }
-              : { counted: acc.counted, note: "", employeeId: "", responsible: "" } })}>Accept</Button>
+              : { counted: acc.counted, note: "", employeeId: "", responsible: "" }, sentAcc: { ...acc } })}>Accept</Button>
           <Button size="sm" variant="ghost" onClick={() => setAcc(null)}>Cancel</Button>
         </div>
       ))}
@@ -1021,7 +1061,8 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
   const [mounted, setMounted] = useState<number | null>(null);
   const version = q.data?.version;
   useEffect(() => {
-    if (version !== undefined && (mounted === null || (version !== mounted && !dirty.current))) setMounted(version);
+    // Only forward: an answer of an older version that lands after a save never takes the form back.
+    if (version !== undefined && (mounted === null || (version > mounted && !dirty.current))) setMounted(version);
   }, [version, mounted]);
   if (!allowed) return <NoAccess />;
   return (
@@ -1069,8 +1110,19 @@ function CloseButton({ action, className }: { action: CloseAction; className?: s
   return <Button className={className} data-close-shift="" loading={action.pending} disabled={action.blocked !== null} title={action.blocked ?? undefined} onClick={action.run}>{action.label}</Button>;
 }
 
+/** Closes whose outcome is not yet known, by shift id (FP-22): kept across a remount of the editor. */
+const unresolvedCloses = new Map<string, { sent: number; from: string }>();
+const closeNotes = new Map<string, string>();
+/**
+ * FP-25: the revision a read-back found, by shift id. The hold stays until the editor shows that
+ * revision (or a newer one), so a screen still showing the older, open revision offers no close.
+ * Each read-back has its own number; an answer to an older one changes nothing.
+ */
+const verifiedCloses = new Map<string, number>();
+const closeReads = new Map<string, number>();
+
 function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dirty: boolean) => void; onSaved?: (saved: Shift) => void }) {
-  const { call, refresh } = usePumpCall();
+  const { call, read, refresh, put } = usePumpCall();
   const { perms } = useCompany();
   // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
   // correct the same posted vouchers in place, which waits on Common's amendment (C-AMEND-1); Shift
@@ -1159,7 +1211,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
   const [childDirty, setChildDirty] = useState<Record<string, boolean>>({});
   const [childSaving, setChildSaving] = useState<Record<string, boolean>>({});
   const mainDirty = snapshot !== initial;
-  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals" };
+  const SECTION: Record<string, string> = { header: "Shift Details", declared: "Shift totals", handover: "Cash handover", correction: "the correction" };
   const dirtySections = Object.entries(childDirty).filter(([, d]) => d).map(([k]) => SECTION[k] ?? k);
   const dirty = mainDirty || dirtySections.length > 0;
   const markChild = (name: string) => (d: boolean) => setChildDirty((c) => (c[name] === d ? c : { ...c, [name]: d }));
@@ -1181,10 +1233,12 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
     onError: (e) => toast.error(errorMessage(e)),
   });
   const saving = save.isPending || Object.values(childSaving).some(Boolean);
+  // FP-19: an approval names the version the approver reviewed; the server refuses it if the
+  // figures changed since, and the approver reviews the new ones.
   const approve = useMutation({
-    mutationFn: () => call<Shift>(`shifts/${shift.id}/approve`, "POST"),
+    mutationFn: (version: number) => call<Shift>(`shifts/${shift.id}/approve`, "POST", { version }),
     onSuccess: () => { toast.success("Approved."); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
   const waiting = shift.check.problems.some((p) => p.includes("waits for approval"));
   const takeBack = useMutation({
@@ -1192,18 +1246,84 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
     onSuccess: (r) => { toast.success(`Shift taken back: ${r.invoices.length} invoice(s) and ${r.receipts.length} receipt(s) cancelled today. Open the next shift to correct it.`); refresh(); },
     onError: (e) => toast.error(errorMessage(e)),
   });
+  // FP-20, FP-22: a close with no clear answer (no reply, a 5xx) leaves its outcome unknown. Until a
+  // read of this very shift settles it, nothing else is sent: no save, approval or second close.
+  // Closed is only what that read shows (this shift, status closed), never inferred from a version;
+  // a failed read keeps it unknown, with Check status to read again. The unknown state is kept per
+  // shift, so switching away and back keeps it; a reply for another shift changes nothing here.
+  const [closeState, setCloseState] = useState<{ kind: "unknown" | "checking"; sent: number; from: string } | null>(() => {
+    const u = unresolvedCloses.get(shift.id);
+    return u ? { kind: "unknown", ...u } : null;
+  });
+  // The outcome stays readable when the editor starts again from the new version it caused.
+  const [closeNote, setCloseNoteState] = useState<string | null>(() => closeNotes.get(shift.id) ?? null);
+  const setCloseNote = (n: string | null) => { if (n) closeNotes.set(shift.id, n); else closeNotes.delete(shift.id); setCloseNoteState(n); };
+  const settleClose = (sent: number, from: string) => {
+    unresolvedCloses.set(shift.id, { sent, from });
+    setCloseState({ kind: "checking", sent, from });
+    const attempt = (closeReads.get(shift.id) ?? 0) + 1;
+    closeReads.set(shift.id, attempt);
+    read<Shift>(`shifts/${shift.id}`).then((now) => {
+      if (closeReads.get(shift.id) !== attempt) return; // a newer read-back owns the answer
+      if (now.id !== shift.id) throw new Error("another shift answered");
+      // FP-25: the verified revision goes into the shift's cache at once, and the hold stays until the
+      // editor shows it; a refresh that is slow or fails cannot leave the older, open revision closable.
+      verifiedCloses.set(shift.id, now.version);
+      put(`shifts/${shift.id}`, now);
+      unresolvedCloses.delete(shift.id);
+      setCloseState(null);
+      if (now.status === "closed") {
+        setCloseNote(null);
+        toast.success(`Shift ${shift.no} was ${from === "correction" ? "reclosed" : "closed"}; nothing more to do.`);
+      } else if (now.recovery) {
+        setCloseNote(`Shift ${shift.no} was not closed: it needs recovery. ${now.recovery.message}`);
+      } else if (now.status === from) {
+        setCloseNote(`Shift ${shift.no} was not closed; it is still ${from === "correction" ? "in correction" : "open"}. Your entries are kept; close it again when ready.`);
+      } else {
+        setCloseNote(`Shift ${shift.no} was not closed by you; it is ${now.status === "correction" ? "in correction" : now.status} now. Check it before closing again.`);
+      }
+      refresh();
+    }).catch(() => { if (closeReads.get(shift.id) === attempt) setCloseState({ kind: "unknown", sent, from }); });
+  };
+  const verified = verifiedCloses.get(shift.id);
+  const unconsumed = verified !== undefined && shift.version < verified;
+  useEffect(() => { if (verified !== undefined && shift.version >= verified) verifiedCloses.delete(shift.id); }, [verified, shift.version, shift.id]);
   const close = useMutation({
-    mutationFn: (version: number) => call(`shifts/${shift.id}/close`, "POST", { version }),
-    onSuccess: () => { toast.success(shift.status === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`); refresh(); },
-    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
+    mutationFn: (v: { version: number; from: string }) => call(`shifts/${shift.id}/close`, "POST", { version: v.version }),
+    onMutate: () => setCloseNote(null),
+    onSuccess: (_r, v) => {
+      unresolvedCloses.delete(shift.id);
+      toast.success(v.from === "correction" ? `Shift ${shift.no} reclosed; its posted vouchers stay as they were.` : `Shift ${shift.no} closed.`);
+      refresh();
+    },
+    onError: (e, v) => {
+      // A definite refusal (4xx) is the server's answer: its reason is shown and the form is kept.
+      if (e instanceof ApiError && e.status < 500) {
+        setCloseNote(e.code === "changed_meanwhile" || e.code === "version_conflict"
+          ? "Not closed: someone saved this shift after you opened it. Your entries are kept; open it again to review the saved figures, then close."
+          : `Not closed: ${errorMessage(e)}`);
+        refresh();
+        return;
+      }
+      settleClose(v.version, v.from);
+    },
   });
   // One close for both buttons (FPR-09): the same permission and checks, sent with the saved version
   // this form holds, and not sent at all while anything blocks it.
-  const blocked = closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
-    childDirty: dirtySections, saving: saving || close.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
-  const requestClose = () => { if (blocked === null && !close.isPending) close.mutate(base); };
-  const closeAction = { label: shift.status === "correction" ? "Reclose shift" : "Close shift", blocked, pending: close.isPending, run: requestClose,
-    shown: shift.status === "open" || shift.status === "correction" };
+  const busy = save.isPending || close.isPending || approve.isPending || closeState !== null || unconsumed;
+  const blocked = closeState?.kind === "checking" ? "Checking whether the last close went through…"
+    : unconsumed ? `This screen shows an older revision of shift ${shift.no} than the one just read back. ${dirty ? "Your unsaved entries are kept here; open the shift again to see it." : "Showing the newer revision…"}`
+    : closeState?.kind === "unknown" ? "Close status unknown: the last close got no clear answer and the shift could not be read back. Check status before anything else; nothing is sent until then."
+    : closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
+    childDirty: dirtySections, saving: saving || close.isPending || approve.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
+  // Approving writes off what was reviewed at this form's version: not while anything is unsaved,
+  // stale, saving, closing or needing recovery (FP-19, FP-20).
+  const approveBlocked = !can(perms, "pump.shift", "APPROVE") ? "Approving needs the approve right on shifts."
+    : shift.recovery ? `Recovery required: ${shift.recovery.message}` : busy || saving ? "Wait until the save or close finishes."
+    : dirty ? "Save your changes first, then approve what is saved." : stale || behind ? "Someone saved this shift after you opened it. Open it again and review the figures first." : null;
+  const requestClose = () => { if (blocked === null && !close.isPending && closeState === null) close.mutate({ version: base, from: shift.status }); };
+  const closeAction = { label: shift.status === "correction" ? "Reclose shift" : "Close shift", blocked, pending: close.isPending || closeState?.kind === "checking", run: requestClose,
+    shown: shift.status === "open" || shift.status === "correction" || closeState !== null };
   const reopen = useMutation({
     mutationFn: (reason: string) => call<Shift>(`shifts/${shift.id}/reopen`, "POST", { reason }),
     onSuccess: () => { toast.success("Shift reopened for correction: its posted vouchers stay as they are."); refresh(); },
@@ -1221,23 +1341,29 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
             const reason = window.prompt("What is to be corrected? The shift reopens with its posted invoices, receipts and journal kept as they are; Shift Details, declared reasons and handovers are corrected, and it closes again.");
             if (reason) reopen.mutate(reason);
           }}>Reopen for correction</Button>}
-          {shift.status === "closed" && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
+          {shift.status === "closed" && can(perms, "pump.day", "APPROVE") && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
-          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving}
+          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving || busy}
               title={dirtySections.length > 0 ? `Save or cancel ${dirtySections.join(" and ")} first` : undefined} onClick={() => save.mutate()}>Save</Button>}
             <CloseButton action={closeAction} /></>} />
       {closeAction.shown && blocked && <p className="text-xs text-muted-foreground print:hidden" data-close-blocked="">{blocked}</p>}
+      {closeState?.kind === "unknown" && <Button size="sm" variant="outline" className="print:hidden" data-check-close="" onClick={() => settleClose(closeState.sent, closeState.from)}>Check status</Button>}
+      {closeNote && <p className="text-sm print:hidden" data-close-note="">{closeNote}</p>}
       {stale && <Alert tone="error" title="Saved elsewhere since you opened it" data-stale="">Someone saved this shift after you opened it. Your unsaved entries are kept here; Save checks them against the newest version and is refused if they clash. Open the shift again before closing it.</Alert>}
       {dirty && !stale && <p className="text-xs text-muted-foreground print:hidden" data-unsaved="">Unsaved changes: save them before closing the shift.</p>}
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
-        {open && waiting && <Button size="sm" className="mt-2" loading={approve.isPending} onClick={() => approve.mutate()}>Approve variances, testing, meter changes and counter rates</Button>}</Alert>}
+        {open && waiting && can(perms, "pump.shift", "APPROVE") && <><Button size="sm" className="mt-2" loading={approve.isPending} disabled={approveBlocked !== null}
+          title={approveBlocked ?? undefined} onClick={() => { if (approveBlocked === null && !approve.isPending) approve.mutate(base); }}>Approve variances, testing, meter changes and counter rates</Button>
+          {approveBlocked && <p className="mt-1 text-xs" data-approve-blocked="">{approveBlocked}</p>}</>}</Alert>}
       {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
         {shift.recovery?.message ?? "This shift was reopened without its postings kept, so nothing of it is posted. Putting its postings back waits on the approved Common contract (C-AMEND-1)."}
         {(shift.recovery?.reasons ?? []).length > 0 && <ul className="mt-1 list-disc pl-5">{shift.recovery?.reasons?.map((r) => <li key={r}>{r}</li>)}</ul>}</Alert>}
-      {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
-        The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
-        Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
+      {correcting && !shift.recovery && <CorrectionForm shift={shift} onSaved={(saved) => onSaved?.(saved as Shift)} onDirty={markChild("correction")} onSaving={markSaving("correction")} />}
+      {/* FP-16: while the main Save runs, the entries, Shift Details and Shift totals take no input, so
+          nothing typed before the server answers is dropped when the form starts again from the saved shift. */}
+      {busy && <p className="text-xs text-muted-foreground print:hidden" data-saving-lock="">{save.isPending ? "Saving the shift" : close.isPending || closeState?.kind === "checking" ? "Closing the shift" : closeState ? "Close status unknown" : "Approving"}: editing waits until the server answers.</p>}
+      <fieldset disabled={busy} aria-busy={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
       {shift.header && <ShiftHeaderCard shift={shift} onSaved={sectionSaved} onSaving={markSaving("header")} onDirty={markChild("header")} />}
       <DeclaredTotalsCard shift={shift} recon={recon.data} onSaved={sectionSaved} onSaving={markSaving("declared")} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
@@ -1425,7 +1551,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
         </Card>
       )}
       <CashLines shift={shift} open={open} rows={cashLines} onChange={setCashLines} errors={Object.entries(fe).filter(([k]) => k.startsWith("cashLines")).map(([, v]) => v)} />
-      <CashHandovers shift={shift} salesmen={salesmen} />
+      <CashHandovers shift={shift} salesmen={salesmen} onDirty={markChild("handover")} onSaving={markSaving("handover")} />
       {shift.delivery && shift.status !== "open" && <TripCard shiftId={shift.id} />}
       {shift.status !== "open" && <Card className="overflow-x-auto p-3" data-testid="shift-vouchers"><h2 className="mb-1 font-medium">Source vouchers</h2><DayVouchers dayId={shift.dayId} shiftId={shift.id} /></Card>}
       <Card className="p-3">
@@ -1455,6 +1581,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
           {fe.cashCount && <p className="text-sm text-destructive">{fe.cashCount}</p>}
         </div>
       </Card>
+      </fieldset>
     </div>
   );
 }

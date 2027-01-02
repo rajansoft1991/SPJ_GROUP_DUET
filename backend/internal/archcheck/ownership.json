@@ -355,6 +355,7 @@
   "pump_order_amendments": "inventory",
   "pump_reading_handovers": "inventory",
   "pump_cash_handovers": "inventory",
+  "pump_handover_requests": "inventory",
   "plugin_branches": "organisation",
   "yard_notes": "operations",
   "migration_history_archive": "platform",
