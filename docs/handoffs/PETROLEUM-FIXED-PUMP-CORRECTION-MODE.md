@@ -433,3 +433,25 @@ At 25340e19: 10 passed, 1 failed, 1 skipped. Failed: INFRA-01 "Shell and compose
 while the remote copy is still present". `deploy/` on this branch is identical to main; main last
 passed it on 29 Dec 2026 and the test uses fixed December 2026 dates. Owner: Cursor (infrastructure);
 not changed here. Skipped: "Deploy, failure and rollback scenarios" (runs only on main).
+
+## 21. Round 2 review (review of 6dbcda71, 2 Jan 2027): FP-16 to FP-18
+
+Owner decision kept: Rajan, 1 Jan 2027 ("Nahi, khulne dein"): a shift that needs recovery does not
+stop another shift or day; it stays out of posted totals, settlement, handover and reclose, and its
+reason shows on every screen that names it (section 20, unchanged here).
+
+| Item | Reproduced on 6dbcda71 | Change | Proof |
+|---|---|---|---|
+| FP-16 typing during the main Save | Yes. A nozzle closing of 1100 was saved; `5` typed before the delayed PUT answered (11005) was dropped when the editor started again from the saved shift, with nothing shown. | `pump.tsx`: while the main Save runs, the entries, Shift Details and Shift totals sit in one disabled fieldset with a line "Saving the shift: editing waits until the server answers." (explicit lock for the request's length). A refused (409) or failed (500) save unlocks with every value kept. The shift view moves the editor only forward in version, so an older answer landing after the save never takes the form back. Shift Details and Shift totals already kept a change typed during their own save (checked, now covered). | `fp16.test.tsx` (5): the later entry cannot be typed while saving and closing stays blocked, the next Save names the answered version 3; 409 and 500 keep 1100 and block the close; a late older refetch does not take the form back (React Query already cancelled it here; kept as a guard); a Shift Details change typed during its own save stays unsaved, blocks the close, and its next save names version 3. The first test fails on 6dbcda71. |
+| FP-17 evidence inside a valid object | Yes. On 6dbcda71 these all read as a clean correction, or gave another reason: receipt ids of the wrong type, receipt ids holding a number, both receipt keys missing, allocations that are not a list, stock moves omitted, a duplicate invoice id, a recorded number changed under the same id, an invoice's amount or date changed in Common since the reopen (allocations `["garbage"]` only read as "allocations differ"). | `evidence.go`: every list in the record must be a list of distinct, non-empty text; a record that names neither ids nor numbers of invoices, receipts or the journal is incomplete; where both are recorded, ids are compared and then numbers, so a renumbered document is named; allocations must read "receipt>invoice:amount". The record now has a generation (`evidence: 2`) and `docs` (each invoice's and receipt's id, number, party, date and amount from Common); in generation 2 every list is required, and each document's party, date and amount are checked against Common. Older records (numbers only, or ids without stock moves) stay legitimate as written and are checked on what they hold; nothing is filled in for them. | `TestPumpEvidenceRecord` (DB): 12 broken records each read Recovery (inconsistent) with the reason, refuse the reclose and change no record, and read clean again when put right; a numbers-only legacy record stands, is still caught when its numbers are wrong, and is incomplete when it names no invoices; a zero-document correction records generation 2 with empty lists and recloses. |
+| FP-18 C-AMEND-1 | — | None. origin/main is still 5fe469e6 (29 Dec 2026) with no posted-voucher amendment, and no open Cursor PR adds one. **Blocked (Cursor).** Posted sale, money and meters stay protected in correction; no cancel-and-repost is used. C-PAY-1, C-HOLD-1 and bill-wise Payment Made: Cursor, still open. | — |
+
+CI on 6dbcda71: 10 passed, 1 failed, 1 skipped. Failed: INFRA-01 "Shell and compose checks"
+(job 164614393030), the offsite case "a locally rotated file keeps its remote confirmation while the
+remote copy is still present"; `deploy/` is untouched here. Skipped: "Deploy, failure and rollback
+scenarios" (main only). Owner: Cursor.
+
+Visual acceptance: NOT RUN here. No browser can open the local app in this environment and there is
+no reachable preview. The screen map of section 20 (12 functions) is the owner-PC checklist:
+`.\scripts\petro-demo.ps1`, then Pump days and shifts > a day > a shift, in the states Open, Closed,
+Correction, Reclosed and Recovery.
