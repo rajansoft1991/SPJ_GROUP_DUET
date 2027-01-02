@@ -254,3 +254,23 @@ Difference = Net - Delivered - Shortage + Excess is Duet's documented default, n
 
 Checks: Moving Pump DB tests 5/5, pump and route inventory suites, vitest 733/733, tsc, eslint.
 Browser walkthrough: BLOCKED here (no browser can open a local address).
+
+## Round 2 review (review of f7fbe67f, 2 Jan 2027): MP-06 and MP-07
+
+Kept: Tanker Detail stale-save protection, saved versus unsaved handling, stock rollback and the two
+correction cycle tests (all still pass).
+
+| Item | Reproduced on f7fbe67f | Change | Evidence |
+|---|---|---|---|
+| MP-06 hidden drafts, discard | Yes. The line form's Clear blanked some fields only, so a destination picked then changed, or a changed Shortage/Excess status, stayed as an unsaved draft holding the close; the money form had no discard at all (an abandoned MOP choice held the close); the blocker named the draft but could not open it. | Each tanker line form and money form has **Discard**: it drops exactly that draft and returns the form, dependent fields included, to its baseline (what the last confirmed Add left, or the defaults). It never cancels a saved line or entry and never touches another draft. The close blocker lists each draft with an **Open …** button that shows its tanker and tab, or its money voucher (the shift screen now holds the voucher tab and the money tab). | `mpdrafts.test.tsx`: transfer destination and shortage/excess discarded one at a time from the blocker; abandoned MOP choice discarded, the saved ₹300 entry kept, no request sent. |
+| MP-07 late answers after switching | Yes. After switching away and back before an Add answered, the same entry was shown ready to Add again; when the first answer came, the old form wrote its own stale values over the shared draft, so the newer ₹700 stayed on screen with Close enabled. A retry after a lost answer saved a second entry (server test: 201 twice). | Drafts, baselines, Adds on their way and cancels on their way are kept by the shift screen, keyed by shift, unit and tab (or shift and voucher), so nothing moves between tankers or shifts. An answer works on what the store holds now: only fields still holding what was sent are cleared, newer typing stays. While an Add is on its way its button reads "Adding…" and is disabled, also after switching back, and the close is held. Each logical Add sends one `Idempotency-Key`; a network or server failure leaves it "Not confirmed" with **Retry**, which resends the same values with the same key. The server (`addLine`, `addEntry`) uses Common's request-key store: the same key and body answers the first id (200) and saves nothing twice; the same key with another body is refused; no key saves as before. | `mpdrafts.test.tsx`: newer entry kept and close held after a late answer; A → B → A across two tankers with a delayed answer; lost answer retried with the same key and body, then an equal entry on purpose gets a new key. `TestMovingPumpIdempotentAdds` (DB): entry retry is one entry, mismatched body refused, invalid key refused, keyless and new-key equal entries saved, transfer retry moves stock once. |
+
+Open for the owner (unchanged): the Moving Pump reclose reverses and reposts (stage 4 workflow,
+Rajan's yes of 31 Dec 2026); whether the Fixed Pump same-voucher rule applies here is his decision,
+and in-place correction waits on Cursor's C-AMEND-1 either way. The difference sign convention
+(Difference = Net − Delivered − Shortage + Excess) is still Duet's default, not confirmed.
+
+Visual acceptance: NOT RUN here (no browser can open a local address; no reachable preview). On an
+owner PC: `.\scripts\petro-demo.ps1` with the Moving Pump module on, then Moving Pump > Daily Update >
+a day > a shift: Day Start, unit calibration, morning reading, MIS, Tanker Detail, the four tabs, the
+nine money vouchers and Shift Final Reconciliation.
