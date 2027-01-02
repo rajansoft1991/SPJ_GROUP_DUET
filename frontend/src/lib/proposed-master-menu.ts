@@ -100,8 +100,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
     ]),
     group("Opening Stock", [
       leaf("Company Opening Stock"),
-      leaf("Franchisee Opening Stock"),
-      leaf("Customer Opening Stock"),
       leaf("Warehouse Opening Stock"),
       leaf("Godown Opening Stock"),
     ]),
