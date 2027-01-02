@@ -67,6 +67,9 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
     ]),
     group("Duties And Taxes", [
       leaf("Duties And Taxes"),
+      link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
+      link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
+      link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
     ]),
     group("Accounting Masters", [
       leaf("Common Ledger"),

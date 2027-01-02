@@ -370,8 +370,11 @@ export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "
 /** Party masters opened from Setup › Common Masters › Party Masters. */
 export const PARTY_SETUP_KEYS = new Set(["sales.customers", "purchase.suppliers", "masters.parties", "masters.ledgers"]);
 
+/** Tax lists opened from Setup › Common Masters › Duties And Taxes. */
+export const TAX_SETUP_KEYS = new Set(["masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections"]);
+
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS]);
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS, ...TAX_SETUP_KEYS]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;
