@@ -329,3 +329,30 @@ regenerate `docs/API_ROUTES.md` and `docs/MODULES.md`. Checked on tree `24dd6d14
 three pump `upward-call` findings and `sales → organisation`, the same layer-map gap (owner Cursor).
 
 NOT RUN: browser walkthrough (the remote browser cannot reach a local server).
+
+## 21. Round 7 (2 Jan 2027): HT-17 and HT-18
+
+Reviewed head `82a3d371`; refs read first: this branch, `duet-d3` `4fb392f7` (merged in), #140
+`25ab1d47`. Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | What changed | Proof |
+|---|---|---|---|
+| HT-17 payment recovery across tabs | ON PR | `handling.tsx` `intentStore`: storage is the record every tab shares. A successful read that finds nothing drops this page's memory of the intent and its body (another tab finished or cleared it). Memory is used only where storage cannot be read, or for a key whose storage write failed. Bodies are kept in memory only, under the intent's own key. A write goes through only into an empty slot or the same intent (same key, same payment id once known); a clear only when the slot still holds the intent named by key and payment id. A late step for A that finds B stops with "replaced this one meanwhile" and approves nothing. | `ht17.test.tsx`: cleared in another tab does not return and the next Pay uses a new key; a late create answer for A leaves B in storage and approves nothing; storage refusing writes keeps the intent in memory and nothing is approved by itself. The first two fail on `82a3d371`. |
+| HT-18 one final check on every approval path | ON PR (the screen); BLOCKED (inside Finance's approval) | Paths traced: Pay new (make, then approve), Pay with a known payment id, Pay with its own draft (request key), Resume with a known id, Resume with its own draft, Resume that makes, and Approve this payment. All now end in `finalApprove`: Finance's copy read then must be a draft of this branch, supplier, account, amount, instrument and allocations; the amount must equal the allocations; `checkStillDue` reads the settlement again (supplier, account, instrument, no other draft over its bills, each bill still owes what it allocates after other drafts, this payment's own reservation left out); Finance is read again and that same version is approved; the approved copy is read back and a difference is reported. Approve this payment also refuses a Finance version other than the one shown. | `ht17.test.tsx`: a draft edited in Finance since it was shown is not approved; Pay on a payment made earlier is refused when Finance's copy changes during the check; an approved copy that differs is reported. `gangpay.test.tsx` and `ht11.test.tsx` updated with Finance's copy. |
+
+The dues rule is unchanged and counts withholding once: due = total − paid − credited − withheld,
+and a bill's payable is its due less other drafts' reservations (the payment's own excluded). On
+this branch purchase bills carry no TDS, so withheld is 0.00 (`handling_flows_db_test`). COMBINED
+ONLY (HT-16 patch): 1,000 less 220 paid (with 20 TDS under 194Q) less 100 credit gives due 680; an
+80 draft reservation leaves 600 payable; outstanding 680. Claims, partial notes and receipt TDS run
+through H&T in `TestHandlingCommonContracts` in the combination.
+
+BLOCKED (owner Cursor): Finance's `approvePayment` does not read or check the version it is sent
+(`finance/payments.go`, approve handler; it checks status, party, account, limits, period and
+allocations against the locked bills), and there is no in-process approval a module can call in its
+own transaction. So the checks above run just before the approval, with a read-back after it; the
+identity and revision check inside the approval transaction needs Finance to refuse a stale version
+(`409 stale`, as edit and allocate already do). Finance already refuses over-allocation against the
+locked bills, so two operators cannot both pay one bill (`handling_flows_db_test`, exactly one posted).
+
+Browser: NOT RUN.

@@ -2737,20 +2737,57 @@ type Settlement = { gang: string; supplierId: string; total: string; paid: strin
  */
 type PayIntent = { sig: string; key: string; paymentId?: string; actor: string };
 const memoryIntents = new Map<string, PayIntent>();
-// The intent's own body, in this page's memory only, so a retry resends exactly what was sent.
+// The intent's own body, in this page's memory only and under the intent's own key, so a retry
+// resends exactly what was sent and never another operation's body.
 const memoryBodies = new Map<string, PayBody>();
+// HT-17: keys whose storage write failed; only for these is this page's memory the record.
+const memoryOnly = new Set<string>();
 /** For tests: forget this page's memory of earlier payments, as a reload does. */
-export const resetGangPayMemory = () => { memoryIntents.clear(); memoryBodies.clear(); };
+export const resetGangPayMemory = () => { memoryIntents.clear(); memoryBodies.clear(); memoryOnly.clear(); };
+const bodyKey = (k: string, intentKey: string) => `${k}#${intentKey}`;
+/**
+ * HT-17: storage is the record every tab shares. A successful read that finds nothing means the intent
+ * was finished or cleared (perhaps in another tab): this page's memory of it, and its body, are dropped.
+ * Memory stands in only where storage cannot be read, or where this page could not write it. A write
+ * or a clear goes through only for the intent it names (its key), so a late step for A never
+ * replaces or erases B.
+ */
 const intentStore = {
-  read: (k: string, actor: string): PayIntent | null => {
-    let v: PayIntent | null = null;
-    try { v = JSON.parse(localStorage.getItem(k) ?? "null") as PayIntent | null; } catch { /* storage off */ }
-    v = v ?? memoryIntents.get(k) ?? null;
+  current(k: string): PayIntent | null {
+    let raw: string | null = null;
+    let readable = true;
+    try { raw = localStorage.getItem(k); } catch { readable = false; }
+    if (!readable || memoryOnly.has(k)) return memoryIntents.get(k) ?? null;
+    if (raw === null) {
+      const had = memoryIntents.get(k);
+      if (had) { memoryIntents.delete(k); memoryBodies.delete(bodyKey(k, had.key)); }
+      return null;
+    }
+    try { return JSON.parse(raw) as PayIntent; } catch { return null; }
+  },
+  read(k: string, actor: string): PayIntent | null {
+    const v = intentStore.current(k);
     // An intent stored by another operator (or before operators were recorded) is never resumed.
     return v && v.actor === actor && typeof v.sig === "string" && typeof v.key === "string" ? v : null;
   },
-  write: (k: string, v: PayIntent) => { memoryIntents.set(k, v); try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage off: the page's memory keeps it */ } },
-  clear: (k: string) => { memoryIntents.delete(k); memoryBodies.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+  /** Writes v where the slot is empty or already holds this very intent (same key); false otherwise. */
+  write(k: string, v: PayIntent): boolean {
+    const cur = intentStore.current(k);
+    if (cur && cur.key !== v.key) return false;
+    if (cur?.paymentId && v.paymentId && cur.paymentId !== v.paymentId) return false;
+    memoryIntents.set(k, v);
+    try { localStorage.setItem(k, JSON.stringify(v)); memoryOnly.delete(k); } catch { memoryOnly.add(k); }
+    return true;
+  },
+  /** Clears the slot only when it still holds the intent named by key (and payment id, where known). */
+  clear(k: string, key: string, paymentId?: string) {
+    const cur = intentStore.current(k);
+    if (cur && (cur.key !== key || (paymentId && cur.paymentId && cur.paymentId !== paymentId))) return;
+    memoryIntents.delete(k);
+    memoryBodies.delete(bodyKey(k, key));
+    memoryOnly.delete(k);
+    try { localStorage.removeItem(k); } catch { /* nothing kept */ }
+  },
 };
 async function fingerprint(body: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(JSON.stringify(body));
@@ -2865,18 +2902,42 @@ export function HandlingGangSettlementView() {
   const narration = (gangName: string, n: number) => `${gangName}: wages of ${n} rake bills, ${dmy(from)} to ${dmy(to)}`;
   // Make (or, with the same key and body, get back) the intent's payment, check Finance's copy of it
   // against the intent, and approve that payment only.
+  // HT-18: every approval from this screen goes through this one final check, against Finance's copy
+  // and the settlement read now: the payment is this operation's (its id), still a draft at the
+  // version read, for this branch, supplier, account, amount, instrument and allocations; the amount is
+  // what the allocations add up to; each bill still owes what it allocates after every other draft's
+  // reservation (this payment's own reservation only is left out); no other draft covers its bills.
+  // Finance is read again right before the approval, and that exact version is approved. Finance's
+  // approve does not yet check the version it is given (owner Cursor), so the approved payment is read
+  // back and any difference is reported at once.
+  const finalApprove = async (id: string, body: PayBody) => {
+    const doc = await financeDoc(id);
+    if (doc.status === "posted") return "posted" as const;
+    if (doc.status !== "draft") throw new PayStop("That payment is no longer a draft in Finance; nothing was approved.");
+    const diff = paymentDiffers(doc, body);
+    if (diff.length > 0) throw new PayStop(`Finance's payment differs in ${diff.join(", ")}; it was not approved. Check it in Finance.`);
+    if (doc.branch.id !== branch) throw new PayStop("That payment is for another branch; nothing was approved.");
+    if (paise(body.amount) !== body.allocations.reduce((t, a) => t + paise(a.amount), 0)) throw new PayStop("That payment's amount is not what its bills add up to; nothing was approved.");
+    await checkStillDue(body, { id });
+    const again = await financeDoc(id);
+    if (again.version !== doc.version || again.status !== "draft" || paymentDiffers(again, body).length > 0) throw new PayStop("That payment changed in Finance while it was being checked; nothing was approved. Check it again.");
+    await approveExact(id, doc.version);
+    const done = await financeDoc(id);
+    if (paymentDiffers(done, body).length > 0) throw new PayStop("The payment was approved, but Finance's approved copy differs from what was checked (it was edited at the same moment). Check it in Finance now.");
+    return "approved" as const;
+  };
+  // Make (or, with the same key and body, get back) the intent's payment, check Finance's copy of it
+  // against the intent, and approve that payment only.
   const makeAndApprove = async (intent: PayIntent, body: PayBody, gangName: string, touching: string[] = []) => {
     const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": intent.key },
       body: { kind: "payment", ...body, narration: narration(gangName, body.allocations.length) } });
-    intentStore.write(storeKey, { ...intent, paymentId: made.id });
+    if (!intentStore.write(storeKey, { ...intent, paymentId: made.id })) throw new PayStop("Another payment from this screen replaced this one meanwhile (another tab). Nothing was approved; check the drafts below.");
     // A draft over a ticked bill that is not this intent's own payment stops the approval.
     if (touching.some((id) => id !== made.id)) throw new PayStop("Another draft payment also covers a ticked bill, so nothing was approved. Check the drafts below or in Finance.");
     const doc = await financeDoc(made.id);
-    const diff = paymentDiffers(doc, body);
-    if (diff.length > 0) throw new PayStop(`Finance's payment differs in ${diff.join(", ")}; it was not approved. Check it in Finance.`);
-    if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new PayStop("That payment was cancelled in Finance; nothing was approved."); }
-    if (doc.status === "draft") await approveExact(doc.id, doc.version);
-    intentStore.clear(storeKey);
+    if (doc.status === "cancelled") { intentStore.clear(storeKey, intent.key, made.id); throw new PayStop("That payment was cancelled in Finance; nothing was approved."); }
+    await finalApprove(made.id, body);
+    intentStore.clear(storeKey, intent.key, made.id);
   };
   // Pay: make one payment for the bills ticked now and approve that payment only (HT-05, HT-07).
   const pay = useMutation({
@@ -2902,7 +2963,7 @@ export function HandlingGangSettlementView() {
         if (kept?.paymentId) {
           const doc = await financeDoc(kept.paymentId);
           if (doc.status === "posted" || doc.status === "cancelled") {
-            intentStore.clear(storeKey);
+            intentStore.clear(storeKey, kept.key, kept.paymentId);
             if (kept.sig === sig && doc.status === "posted") return { resumed: true };
             kept = null;
           }
@@ -2912,12 +2973,9 @@ export function HandlingGangSettlementView() {
           throw new PayStop("An earlier payment from this screen did not finish, and it is not the one ticked now. Nothing was paid. Use Resume previous payment to finish exactly that one, or check it under Draft payments or in Finance.");
         }
         if (kept?.paymentId) {
-          // The same payment as ticked now, made earlier: approve it once Finance's copy matches.
-          const doc = await financeDoc(kept.paymentId);
-          const diff = paymentDiffers(doc, body);
-          if (diff.length > 0) throw new PayStop(`The payment made earlier differs in ${diff.join(", ")}. It was not approved: check it in Finance.`);
-          await approveExact(doc.id, doc.version);
-          intentStore.clear(storeKey);
+          // The same payment as ticked now, made earlier: approved through the one final check.
+          await finalApprove(kept.paymentId, body);
+          intentStore.clear(storeKey, kept.key, kept.paymentId);
           return { resumed: true };
         }
         // HT-11: a draft already allocated to a ticked bill is never approved from Pay, unless it is this
@@ -2927,17 +2985,14 @@ export function HandlingGangSettlementView() {
         const own = kept ? touching.find((d) => isOwn(d, { key: kept.key })) : undefined;
         if (touching.some((d) => d !== own)) throw new PayStop("A draft payment already covers a ticked bill. Check it below and approve it there or in Finance; nothing was paid.");
         if (kept && own) {
-          const doc = await financeDoc(own.paymentId);
-          const diff = paymentDiffers(doc, body);
-          if (diff.length > 0 || doc.status !== "draft") throw new PayStop(`The payment made earlier differs${diff.length ? ` in ${diff.join(", ")}` : ""}. It was not approved: check it in Finance.`);
-          intentStore.write(storeKey, { ...kept, paymentId: doc.id });
-          await approveExact(doc.id, doc.version);
-          intentStore.clear(storeKey);
+          if (!intentStore.write(storeKey, { ...kept, paymentId: own.paymentId })) throw new PayStop("Another payment from this screen replaced this one meanwhile (another tab). Nothing was approved.");
+          await finalApprove(own.paymentId, body);
+          intentStore.clear(storeKey, kept.key, own.paymentId);
           return { resumed: true };
         }
         const intent: PayIntent = kept ?? { sig, key: crypto.randomUUID(), actor };
-        intentStore.write(storeKey, intent);
-        memoryBodies.set(storeKey, body);
+        if (!intentStore.write(storeKey, intent)) throw new PayStop("Another payment from this screen is in progress (another tab). Nothing was paid; check the drafts below.");
+        memoryBodies.set(bodyKey(storeKey, intent.key), body);
         await makeAndApprove(intent, body, fresh.gang, touching.map((d) => d.paymentId));
         return { resumed: !!kept };
       } finally {
@@ -2983,17 +3038,16 @@ export function HandlingGangSettlementView() {
       busy.current = true;
       try {
         const kept = intentStore.read(storeKey, actor);
-        const body = memoryBodies.get(storeKey);
+        const body = kept ? memoryBodies.get(bodyKey(storeKey, kept.key)) : undefined;
         if (!kept) throw new PayStop("There is no earlier payment from this screen to resume.");
         if (kept.paymentId) {
           const doc = await financeDoc(kept.paymentId);
-          if (doc.status === "posted") { intentStore.clear(storeKey); return "That earlier payment was already approved."; }
-          if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new PayStop("That earlier payment was cancelled in Finance; nothing was approved."); }
+          if (doc.status === "posted") { intentStore.clear(storeKey, kept.key, kept.paymentId); return "That earlier payment was already approved."; }
+          if (doc.status === "cancelled") { intentStore.clear(storeKey, kept.key, kept.paymentId); throw new PayStop("That earlier payment was cancelled in Finance; nothing was approved."); }
           if (!body || await fingerprint(body) !== kept.sig || paymentDiffers(doc, body).length > 0)
             throw new PayStop("That earlier payment cannot be checked from this page. It is listed under Draft payments: approve or cancel it there or in Finance.");
-          await checkStillDue(body, { id: doc.id });
-          await approveExact(doc.id, doc.version);
-          intentStore.clear(storeKey);
+          await finalApprove(doc.id, body);
+          intentStore.clear(storeKey, kept.key, kept.paymentId);
           return "The earlier payment is approved.";
         }
         if (!body || await fingerprint(body) !== kept.sig)
@@ -3004,11 +3058,9 @@ export function HandlingGangSettlementView() {
         // is sent (Finance returns the payment if that key made one meanwhile).
         const own = await checkStillDue(body, { key: kept.key });
         if (own) {
-          const doc = await financeDoc(own.paymentId);
-          if (paymentDiffers(doc, body).length > 0 || doc.status !== "draft") throw new PayStop("The payment this screen made earlier is not as it was prepared. It is listed under Draft payments: approve or cancel it there or in Finance.");
-          intentStore.write(storeKey, { ...kept, paymentId: doc.id });
-          await approveExact(doc.id, doc.version);
-          intentStore.clear(storeKey);
+          if (!intentStore.write(storeKey, { ...kept, paymentId: own.paymentId })) throw new PayStop("Another payment from this screen replaced this one meanwhile (another tab). Nothing was approved.");
+          await finalApprove(own.paymentId, body);
+          intentStore.clear(storeKey, kept.key, own.paymentId);
           return "The earlier payment is approved.";
         }
         await makeAndApprove(kept, body, gangName);
@@ -3021,7 +3073,7 @@ export function HandlingGangSettlementView() {
     onError: (e) => { toast.error(payMessage(e)); if (!(e instanceof BusyStop)) { refresh(); bump((n) => n + 1); } },
   });
   const earlier = actor ? intentStore.read(storeKey, actor) : null;
-  const earlierBody = earlier ? memoryBodies.get(storeKey) : undefined;
+  const earlierBody = earlier ? memoryBodies.get(bodyKey(storeKey, earlier.key)) : undefined;
   // Approve one draft shown in full: only if it is still there, at the same version, with the same
   // details and wholly within this list; a draft that vanished is never replaced (HT-05).
   const approveDraft = useMutation({
@@ -3039,9 +3091,11 @@ export function HandlingGangSettlementView() {
       if (!now.complete) throw new PayStop("That payment also covers bills not shown here. Approve it in Finance.");
       // HT-11: the same protection as Pay and Resume: its bills still owe what it allocates, and no
       // other draft covers them; this draft is itself by its payment id only.
-      await checkStillDue({ branchId: branch, partyId: now.partyId ?? "", accountId: now.accountId ?? "", date: now.date, amount: now.amount ?? "0", mode: now.mode ?? "cash",
-        instrumentNo: now.instrumentNo ?? "", instrumentDate: now.instrumentDate ?? "", reference: now.reference ?? "", allocations: (now.allocations ?? []).map((a) => ({ docId: a.docId, amount: a.amount })) }, { id: now.paymentId });
-      await approveExact(now.paymentId, now.version ?? 0);
+      // HT-18: the draft as shown is what must be approved; Finance's copy is held to it in the final check.
+      const body: PayBody = { branchId: branch, partyId: now.partyId ?? "", accountId: now.accountId ?? "", date: now.date, amount: now.amount ?? "0", mode: now.mode ?? "cash",
+        instrumentNo: now.instrumentNo ?? "", instrumentDate: now.instrumentDate ?? "", reference: now.reference ?? "", allocations: (now.allocations ?? []).map((a) => ({ docId: a.docId, amount: a.amount })) };
+      if ((await financeDoc(now.paymentId)).version !== now.version) throw new PayStop("That draft payment changed since it was shown. Check it again; nothing was approved.");
+      if (await finalApprove(now.paymentId, body) === "posted") throw new PayStop("That draft payment was already approved meanwhile. Nothing more was approved.");
       } finally {
         busy.current = false;
       }
@@ -3093,7 +3147,7 @@ export function HandlingGangSettlementView() {
                   })}</ul>}
                   <div className="flex gap-2">
                     <Button size="sm" variant="outline" loading={resume.isPending} disabled={frozen} onClick={() => { if (!busy.current) resume.mutate(d.gang); }}>Resume previous payment</Button>
-                    <Button size="sm" variant="ghost" disabled={frozen} onClick={() => { if (!busy.current) { intentStore.clear(storeKey); bump((n) => n + 1); } }}>Forget it</Button>
+                    <Button size="sm" variant="ghost" disabled={frozen} onClick={() => { if (!busy.current && earlier) { intentStore.clear(storeKey, earlier.key, earlier.paymentId); bump((n) => n + 1); } }}>Forget it</Button>
                   </div>
                 </div>
               )}

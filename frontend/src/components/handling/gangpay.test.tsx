@@ -25,6 +25,8 @@ const bill = (id: string, entryNo: string, due: string, extra: object = {}) => (
 const open = { gang: "G1 Synthetic gang", supplierId: "sg1", total: "1000.00", paid: "0.00", due: "1000.00", drafts: [], bills: [bill("l1", "LB-1", "600.00"), bill("l2", "LB-2", "400.00")] };
 
 let server: ReturnType<typeof installServer>;
+// The branch the settlement screen reads, as a Finance copy of a draft made there would carry it.
+const shownBranch = () => new URLSearchParams([...server.calls].reverse().find((c) => c.path.includes("gang-settlement"))?.path.split("?")[1] ?? "").get("branch") ?? "";
 let settlement: unknown;
 let paymentStatus = "draft";
 // Finance's copy of the payment: what the last create sent.
@@ -128,6 +130,8 @@ describe("H&T gang weekly settlement retry (HT-01)", () => {
     settlement = { ...open, drafts: [draft],
       bills: [bill("l1", "LB-1", "600.00", { pending: "600.00", payable: "0.00", payments: ["Draft, not approved 28/12/2026 Rs 600.00"] }),
         bill("l2", "LB-2", "400.00", { pending: "400.00", payable: "0.00", payments: ["Draft, not approved 28/12/2026 Rs 400.00"] })] };
+    server.replace("GET", /\/finance\/payments\/p1$/, () => ({ id: "p1", version: 4, status: "draft", branch: { id: shownBranch() }, party: { id: "sg1" }, account: { id: "cash1" }, date: "2026-12-28", amount: "1000.00",
+      mode: "cash", instrumentNo: "", instrumentDate: "", reference: "Gang settlement", allocations: [{ docId: "pb-l1", amount: "600.00" }, { docId: "pb-l2", amount: "400.00" }] }));
     show();
     await screen.findByRole("option", { name: "G1 · Synthetic gang" });
     await userEvent.selectOptions(screen.getByLabelText("Gang"), "g1");
