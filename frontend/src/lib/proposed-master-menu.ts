@@ -72,8 +72,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       leaf("Common Ledger"),
       leaf("Cash in Hand"),
       leaf("Bank Accounts"),
-      leaf("Virtual Payment Accounts"),
-      leaf("Transaction Modes / MOP"),
+      leaf("MOP Of Receipt"),
       leaf("Income Heads"),
       leaf("Expense Heads"),
     ]),
@@ -161,7 +160,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     ]),
     group("Pump Commercial Setup", [
       leaf("Operational Personnel"),
-      leaf("MOP of Receipt"),
+      leaf("MOP / MOR Mapping"),
       leaf("Fleet Card Master"),
       leaf("Pump Income"),
       leaf("Pump Expenses"),
