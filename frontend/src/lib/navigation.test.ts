@@ -118,6 +118,9 @@ describe("one table of pages", () => {
     expect(areaOfPath("dashboard")).toBe("operations");
     expect(areaOfPath("masters")).toBe("masters");
     expect(areaOfPath("masters/ref/countries")).toBe("admin");
+    expect(areaOfPath("masters/ref/hsn-sac")).toBe("admin");
+    expect(areaOfPath("masters/ref/tds-sections")).toBe("admin");
+    expect(areaOfPath("masters/ref/tcs-sections")).toBe("admin");
     expect(areaOfPath("masters/geography-import")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");

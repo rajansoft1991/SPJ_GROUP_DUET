@@ -106,6 +106,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Business Structure",
       "User Management",
       "User Permission",
+      "Accounting Group",
+      "Duties And Taxes",
       "Audit log",
       "Change History",
       "Database Backup",
@@ -127,8 +129,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "H&T Masters",
       "Warehousing Masters",
     ]);
-    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(28);
-    expect(proposedMenuLeaves()).toHaveLength(92);
+    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(37);
+    expect(proposedMenuLeaves()).toHaveLength(83);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",
       "H&T Warehousing Opening Balance",
@@ -145,19 +147,17 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Group ledgers",
     ]);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
-      "Accounting Group",
-      "Duties And Taxes",
       "Accounting Masters",
       "Inventory Master",
       "Party Masters",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Duties And Taxes")?.children?.map((g) => g.title)).toEqual([
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Duties And Taxes")?.children?.map((g) => g.title)).toEqual([
       "Duties And Taxes",
       "HSN & SAC Codes",
       "TDS Section",
       "TCS Section",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Accounting Group")?.children?.map((g) => g.title)).toEqual([
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Accounting Group")?.children?.map((g) => g.title)).toEqual([
       "Group Category",
       "Primary Group",
       "Sub-Group",
@@ -323,6 +323,22 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("button", { name: "User & Access Management" })).toBeNull();
     expect(within(admin).getByText("Change History")).toBeTruthy();
     expect(within(admin).getByText("Device Registration")).toBeTruthy();
+    expect(within(admin).getByRole("button", { name: "Accounting Group" })).toBeTruthy();
+    expect(within(admin).getByRole("button", { name: "Duties And Taxes" })).toBeTruthy();
+    await user.click(within(admin).getByRole("button", { name: "Accounting Group" }));
+    expect(within(admin).queryByText("Company Wise Permissions")).toBeNull();
+    expect(within(admin).getByText("Group Category")).toBeTruthy();
+    expect(within(admin).getByText("Primary Group")).toBeTruthy();
+    expect(within(admin).getByText("Sub-Group")).toBeTruthy();
+    expect(within(admin).getByText("Additional Group")).toBeTruthy();
+    expect(within(admin).getByText("Child Group")).toBeTruthy();
+    await user.click(within(admin).getByRole("button", { name: "Duties And Taxes" }));
+    expect(within(admin).queryByText("Group Category")).toBeNull();
+    expect(within(admin).getAllByText("Duties And Taxes").length).toBeGreaterThan(1);
+    expect(within(admin).getByRole("link", { name: "HSN & SAC Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/hsn-sac");
+    expect(within(admin).getByRole("link", { name: "TDS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tds-sections");
+    expect(within(admin).getByRole("link", { name: "TCS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tcs-sections");
+    expect(within(admin).getByRole("button", { name: "Accounting Group" }).getAttribute("aria-expanded")).toBe("false");
     expect(within(admin).queryByRole("button", { name: "System Configuration" })).toBeNull();
     expect(within(admin).queryByText("Work Modules")).toBeNull();
     expect(within(admin).queryByText("Own Franchisee")).toBeNull();
@@ -338,8 +354,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Administration Setting" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
-    expect(within(nav).getByRole("button", { name: "Accounting Group" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Duties And Taxes" })).toBeTruthy();
+    expect(within(nav).queryByRole("button", { name: "Accounting Group" })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Duties And Taxes" })).toBeNull();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
     expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
@@ -354,25 +370,11 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Transporters")).toBeNull();
     expect(within(nav).queryByText("Franchisees")).toBeNull();
     expect(within(nav).queryByText("Other Parties")).toBeNull();
-    await user.click(within(nav).getByRole("button", { name: "Accounting Group" }));
-    expect(within(nav).getByText("Group Category")).toBeTruthy();
-    expect(within(nav).getByText("Primary Group")).toBeTruthy();
-    expect(within(nav).getByText("Sub-Group")).toBeTruthy();
-    expect(within(nav).getByText("Additional Group")).toBeTruthy();
-    expect(within(nav).getByText("Child Group")).toBeTruthy();
-    await user.click(within(nav).getByRole("button", { name: "Duties And Taxes" }));
-    expect(within(nav).queryByText("Group Category")).toBeNull();
-    expect(within(nav).getAllByText("Duties And Taxes").length).toBeGreaterThan(1);
-    expect(within(nav).getByRole("link", { name: "HSN & SAC Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/hsn-sac");
-    expect(within(nav).getByRole("link", { name: "TDS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tds-sections");
-    expect(within(nav).getByRole("link", { name: "TCS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tcs-sections");
-    expect(within(nav).getByRole("button", { name: "Accounting Group" }).getAttribute("aria-expanded")).toBe("false");
     await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
     expect(within(nav).getByText("Common Ledger")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Bank" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/banks");
     expect(within(nav).getByRole("link", { name: "Bank Ifsc Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/bank-branches");
     expect(within(nav).getByRole("link", { name: "MOP Of Receipt" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/payment-modes");
-    expect(within(nav).getByRole("button", { name: "Duties And Taxes" }).getAttribute("aria-expanded")).toBe("false");
     await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
     expect(within(nav).queryByText("Common Ledger")).toBeNull();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");

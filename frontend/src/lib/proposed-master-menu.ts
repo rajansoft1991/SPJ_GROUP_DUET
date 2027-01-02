@@ -50,6 +50,19 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Business Wise Permissions"),
     leaf("Module Wise Permissions"),
   ]),
+  group("Accounting Group", [
+    leaf("Group Category"),
+    leaf("Primary Group"),
+    leaf("Sub-Group"),
+    leaf("Additional Group"),
+    leaf("Child Group"),
+  ]),
+  group("Duties And Taxes", [
+    leaf("Duties And Taxes"),
+    link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
+    link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
+    link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
+  ]),
   link("Audit log", "admin/audit", "admin.audit"),
   leaf("Change History"),
   link("Database Backup", "admin/backups", "admin.backups"),
@@ -58,19 +71,6 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
 
 export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Common Masters", [
-    group("Accounting Group", [
-      leaf("Group Category"),
-      leaf("Primary Group"),
-      leaf("Sub-Group"),
-      leaf("Additional Group"),
-      leaf("Child Group"),
-    ]),
-    group("Duties And Taxes", [
-      leaf("Duties And Taxes"),
-      link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
-      link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
-      link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
-    ]),
     group("Accounting Masters", [
       leaf("Common Ledger"),
       leaf("Cash in Hand"),
