@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-627 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+628 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -27,7 +27,7 @@ is a hint, not proof.
 | c/manufacturing | 16 | 0 | 16 |
 | c/masters | 113 | 0 | 94 |
 | c/me | 1 | 1 | 1 |
-| c/payroll | 15 | 0 | 15 |
+| c/payroll | 16 | 0 | 16 |
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
@@ -386,6 +386,7 @@ is a hint, not proof.
 | GET | `/c/{companyID}/payroll/payslips` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/payslips.tsx |
 | GET | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}` | mfa-ready | company | yes | not yet | components/masters/geography-import.tsx, components/payroll/payslip-print.tsx |
 | POST | `/c/{companyID}/payroll/payslips/{runID}/{employeeID}/print` | mfa-ready | company | yes | not yet | components/payroll/payslip-print.tsx |
+| GET | `/c/{companyID}/payroll/recoveries/{employeeID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx |
 | GET | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
 | POST | `/c/{companyID}/payroll/runs` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/payroll/runs.tsx |
 | DELETE | `/c/{companyID}/payroll/runs/{runID}` | mfa-ready | company | yes | not yet | components/notes/list.tsx, components/orders/list.tsx, components/documents/import-dialog.tsx, components/payroll/run-detail.tsx |

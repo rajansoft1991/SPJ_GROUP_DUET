@@ -248,6 +248,7 @@ export type Payslip = {
   pt: string;
   tds: string;
   otherDeductions: string;
+  recoveryDeduction: string;
   totalDeductions: string;
   net: string;
   pfEmployer: string;

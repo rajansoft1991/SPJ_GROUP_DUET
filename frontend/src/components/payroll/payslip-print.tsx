@@ -95,6 +95,7 @@ function PaperPayslip({ d }: { d: PayslipResponse }) {
     [s.ptStateName ? `Professional tax (${s.ptStateName})` : "Professional tax", s.pt],
     ["Income tax (TDS)", s.tds],
     ["Other deductions", s.otherDeductions],
+    ["Shortage recovery", s.recoveryDeduction],
   ];
   const rows = Math.max(earnings.length, deductions.length);
   const td = "border border-neutral-300 px-2 py-1";

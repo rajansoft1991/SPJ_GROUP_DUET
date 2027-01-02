@@ -256,7 +256,10 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, status, map[string]any{"id": id, "employees": count})
 }
 
-type adjustment struct{ other, deduction int64 }
+type adjustment struct {
+	other, deduction, recovery int64
+	recoverySet                bool
+}
 
 // computeSlips works out the payslip of every employee of the branch employed in the month.
 func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map[uuid.UUID]adjustment) ([]slipRow, error) {
@@ -310,6 +313,26 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		a := adj[s.employee]
 		st2.State = state
 		s.Slip = Compute(st, st2, period, days[s.employee], a.other, a.deduction, ytd[s.employee])
+		open, err := openRecovery(q.ctx, tx, q.company, s.employee)
+		if err != nil {
+			return nil, err
+		}
+		want := a.recovery
+		if !a.recoverySet {
+			want = open
+		}
+		if want > open {
+			want = open
+		}
+		if want > s.Net {
+			want = max(s.Net, 0)
+		}
+		if want < 0 {
+			want = 0
+		}
+		s.Recovery = want
+		s.Deductions += want
+		s.Net -= want
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -381,14 +404,14 @@ func generate(q *req, tx pgx.Tx, runID, branch uuid.UUID, period time.Time, adj 
 		m := tax.Money
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payslips (run_id, employee_id, company_id, branch_id, employee, days_in_month, employed_days, lop_days, paid_days,
-			  basic, hra, special, other_earnings, gross, pf_employee, esi_employee, pt, tds, other_deductions, total_deductions, net,
+			  basic, hra, special, other_earnings, gross, pf_employee, esi_employee, pt, tds, other_deductions, recovery_deduction, total_deductions, net,
 			  pf_employer, esi_employer, pt_state, tax_calc)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
 			  $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19::numeric, $20::numeric,
-			  $21::numeric, $22::numeric, $23::numeric, $24, $25)`,
+			  $21::numeric, $22::numeric, $23::numeric, $24::numeric, $25, $26)`,
 			runID, s.employee, q.company, branch, mustJSON(s.snapshot), s.DaysInMonth, tax.FormatFixed(s.EmployedDays, 1),
 			tax.FormatFixed(s.LOPDays, 1), tax.FormatFixed(s.PaidDays, 1), m(s.Basic), m(s.HRA), m(s.Special), m(s.Other), m(s.Gross),
-			m(s.PFEmployee), m(s.ESIEmployee), m(s.PT), m(s.TDS), m(s.OtherDed), m(s.Deductions), m(s.Net),
+			m(s.PFEmployee), m(s.ESIEmployee), m(s.PT), m(s.TDS), m(s.OtherDed), m(s.Recovery), m(s.Deductions), m(s.Net),
 			m(s.PFEmployer), m(s.ESIEmployer), s.PTState, taxCalcJSON(s.Slip)); err != nil {
 			return 0, err
 		}
@@ -401,7 +424,7 @@ func generate(q *req, tx pgx.Tx, runID, branch uuid.UUID, period time.Time, adj 
 
 // storedAdjustments reads what was typed into the run's payslips.
 func storedAdjustments(q *req, tx pgx.Tx, runID uuid.UUID) (map[uuid.UUID]adjustment, error) {
-	rows, err := tx.Query(q.ctx, `SELECT employee_id, (other_earnings * 100)::bigint, (other_deductions * 100)::bigint
+	rows, err := tx.Query(q.ctx, `SELECT employee_id, (other_earnings * 100)::bigint, (other_deductions * 100)::bigint, (recovery_deduction * 100)::bigint
 		FROM payslips WHERE run_id = $1`, runID)
 	if err != nil {
 		return nil, err
@@ -411,9 +434,10 @@ func storedAdjustments(q *req, tx pgx.Tx, runID uuid.UUID) (map[uuid.UUID]adjust
 	for rows.Next() {
 		var id uuid.UUID
 		var a adjustment
-		if err := rows.Scan(&id, &a.other, &a.deduction); err != nil {
+		if err := rows.Scan(&id, &a.other, &a.deduction, &a.recovery); err != nil {
 			return nil, err
 		}
+		a.recoverySet = true
 		out[id] = a
 	}
 	return out, rows.Err()
@@ -436,6 +460,7 @@ type payslip struct {
 	PT           string            `json:"pt"`
 	TDS          string            `json:"tds"`
 	OtherDed     string            `json:"otherDeductions"`
+	Recovery     string            `json:"recoveryDeduction"`
 	Deductions   string            `json:"totalDeductions"`
 	Net          string            `json:"net"`
 	PFEmployer   string            `json:"pfEmployer"`
@@ -448,13 +473,13 @@ type payslip struct {
 
 const slipCols = `p.employee_id, p.employee, p.days_in_month, p.employed_days::text, p.lop_days::text, p.paid_days::text,
 	p.basic::text, p.hra::text, p.special::text, p.other_earnings::text, p.gross::text, p.pf_employee::text, p.esi_employee::text,
-	p.pt::text, p.tds::text, p.other_deductions::text, p.total_deductions::text, p.net::text, p.pf_employer::text,
+	p.pt::text, p.tds::text, p.other_deductions::text, p.recovery_deduction::text, p.total_deductions::text, p.net::text, p.pf_employer::text,
 	p.esi_employer::text, p.print_count, p.pt_state, p.tax_calc`
 
 func scanSlip(row pgx.CollectableRow) (payslip, error) {
 	var s payslip
 	err := row.Scan(&s.EmployeeID, &s.Employee, &s.DaysInMonth, &s.EmployedDays, &s.LOPDays, &s.PaidDays, &s.Basic, &s.HRA,
-		&s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Deductions, &s.Net,
+		&s.Special, &s.Other, &s.Gross, &s.PFEmployee, &s.ESIEmployee, &s.PT, &s.TDS, &s.OtherDed, &s.Recovery, &s.Deductions, &s.Net,
 		&s.PFEmployer, &s.ESIEmployer, &s.PrintCount, &s.PTState, &s.TaxCalc)
 	s.PTStateName = tax.StateName(s.PTState)
 	for _, d := range []*string{&s.EmployedDays, &s.LOPDays, &s.PaidDays} {
@@ -508,6 +533,7 @@ type runUpdate struct {
 		EmployeeID      uuid.UUID `json:"employeeId"`
 		OtherEarnings   tax.Dec   `json:"otherEarnings"`
 		OtherDeductions tax.Dec   `json:"otherDeductions"`
+		Recovery        *tax.Dec  `json:"recoveryDeduction"`
 	} `json:"adjustments"`
 }
 
@@ -526,10 +552,15 @@ func (h *Handler) updateRun(w http.ResponseWriter, r *http.Request) {
 	bad := map[string]string{}
 	adj := map[uuid.UUID]adjustment{}
 	for i, a := range in.Adjustments {
-		adj[a.EmployeeID] = adjustment{
+		next := adjustment{
 			other:     money(a.OtherEarnings, fmt.Sprintf("adjustments.%d.otherEarnings", i), bad),
 			deduction: money(a.OtherDeductions, fmt.Sprintf("adjustments.%d.otherDeductions", i), bad),
 		}
+		if a.Recovery != nil {
+			next.recovery = money(*a.Recovery, fmt.Sprintf("adjustments.%d.recoveryDeduction", i), bad)
+			next.recoverySet = true
+		}
+		adj[a.EmployeeID] = next
 	}
 	in.Notes = strings.TrimSpace(in.Notes)
 	if httpx.CharCount(in.Notes) > 500 {
@@ -737,6 +768,9 @@ func (h *Handler) approveRun(w http.ResponseWriter, r *http.Request) {
 			version = version + 1 WHERE id = $1`, id, number, q.p.UserID); err != nil {
 			return err
 		}
+		if err := ApplyRecoveries(q.ctx, tx, q.company, id); err != nil {
+			return err
+		}
 		if err := ledger.PayrollRun(q.ctx, tx, id, q.p.UserID); err != nil {
 			return err
 		}
@@ -779,6 +813,9 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 			return forbidden("You may not cancel payroll at this branch.")
 		}
 		if err := opscope.CheckReady(q.ctx, tx, q.company, x.branch, "This branch"); err != nil {
+			return err
+		}
+		if err := ReverseRecoveries(q.ctx, tx, id); err != nil {
 			return err
 		}
 		if err := ledger.Reverse(q.ctx, tx, ledger.SourcePayroll, id, q.p.UserID, in.Reason); err != nil {
@@ -836,12 +873,12 @@ func (h *Handler) exportRun(w http.ResponseWriter, r *http.Request) {
 	var buf bytes.Buffer
 	c := tax.NewCSVWriter(&buf)
 	_ = c.Write([]string{"Code", "Name", "Designation", "Paid days", "Basic", "HRA", "Special allowance", "Other earnings", "Gross",
-		"PF", "ESI", "Professional tax", "TDS", "Other deductions", "Total deductions", "Net pay", "Employer PF", "Employer ESI",
+		"PF", "ESI", "Professional tax", "TDS", "Other deductions", "Shortage recovery", "Total deductions", "Net pay", "Employer PF", "Employer ESI",
 		"Bank", "Account number", "IFSC", "PAN", "UAN"})
 	for _, s := range slips {
 		e := s.Employee
 		row := []string{e["code"], e["name"], e["designation"], s.PaidDays, s.Basic, s.HRA, s.Special, s.Other, s.Gross, s.PFEmployee,
-			s.ESIEmployee, s.PT, s.TDS, s.OtherDed, s.Deductions, s.Net, s.PFEmployer, s.ESIEmployer, e["bankName"], e["bankAccount"],
+			s.ESIEmployee, s.PT, s.TDS, s.OtherDed, s.Recovery, s.Deductions, s.Net, s.PFEmployer, s.ESIEmployer, e["bankName"], e["bankAccount"],
 			e["ifsc"], e["pan"], e["uan"]}
 		for i := range row {
 			row[i] = tax.SafeCell(row[i])

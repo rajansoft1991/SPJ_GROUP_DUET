@@ -732,7 +732,7 @@ func PayrollRun(ctx context.Context, tx pgx.Tx, runID, userID uuid.UUID) error {
 		       (COALESCE(sum(p.gross), 0) * 100)::bigint, (COALESCE(sum(p.pf_employee), 0) * 100)::bigint,
 		       (COALESCE(sum(p.pf_employer), 0) * 100)::bigint, (COALESCE(sum(p.esi_employee), 0) * 100)::bigint,
 		       (COALESCE(sum(p.esi_employer), 0) * 100)::bigint, (COALESCE(sum(p.pt), 0) * 100)::bigint,
-		       (COALESCE(sum(p.tds), 0) * 100)::bigint, (COALESCE(sum(p.other_deductions), 0) * 100)::bigint,
+		       (COALESCE(sum(p.tds), 0) * 100)::bigint, (COALESCE(sum(p.other_deductions + p.recovery_deduction), 0) * 100)::bigint,
 		       (COALESCE(sum(p.net), 0) * 100)::bigint
 		  FROM payroll_runs r LEFT JOIN payslips p ON p.run_id = r.id
 		 WHERE r.id = $1

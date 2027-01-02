@@ -112,6 +112,7 @@ type Slip struct {
 	TDS          int64
 	Tax          *TaxCalc // how TDS was worked out, under a regime
 	OtherDed     int64    // other deductions typed into the draft
+	Recovery     int64    // approved shortage recovery taken by this payslip
 	Deductions   int64
 	Net          int64
 	PFEmployer   int64
