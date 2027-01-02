@@ -124,8 +124,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     group("Transportation", [
       leaf("Registered Transporter"),
       leaf("Truck / Vehicle"),
-      leaf("Driver Assignment"),
-      leaf("Distance / Route"),
+      leaf("Distance Mapping"),
     ]),
     group("Labour Management", [
       leaf("Labour Group"),
