@@ -83,7 +83,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       link("Packing sizes", "masters/packing-sizes", "masters.packing-sizes"),
       link("Products", "masters/products", "masters.products"),
       link("Items", "inventory/items", "inventory.items"),
-      link("Godowns", "inventory/godowns", "inventory.godowns"),
     ]),
     group("Party Masters", [
       link("Customers", "sales/customers", "sales.customers"),
@@ -121,7 +120,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
 /** Specific business masters, shown one group at a time on Admin Dashboard. */
 export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Shared Logistics Masters", [
-    group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), leaf("Godown"), leaf("Vendor Centre")]),
+    group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), link("Godowns", "inventory/godowns", "inventory.godowns"), leaf("Vendor Centre")]),
     group("Logistic Management", [
       leaf("Registered Transporter"),
       leaf("Local Transporter"),

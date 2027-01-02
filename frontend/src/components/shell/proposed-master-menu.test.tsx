@@ -6,7 +6,7 @@ import { DESTINATIONS } from "@/lib/menu";
 import type { PermissionsResponse } from "@/lib/types";
 import { perms, world } from "@/test/world";
 import { CompanyContext, type CompanyContextValue } from "./context";
-import { AdministrationSettingMenu, ProposedMasterMenu } from "./proposed-master-menu";
+import { AdministrationSettingMenu, BusinessMasterMenus, ProposedMasterMenu } from "./proposed-master-menu";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/c/c-sdfa/dashboard",
@@ -57,7 +57,6 @@ const INVENTORY_LINKS = [
   ["Packing sizes", "/c/c-sdfa/masters/packing-sizes"],
   ["Products", "/c/c-sdfa/masters/products"],
   ["Items", "/c/c-sdfa/inventory/items"],
-  ["Godowns", "/c/c-sdfa/inventory/godowns"],
 ] as const;
 
 const GEO_LINKS = [
@@ -87,6 +86,9 @@ function renderMenus(groupAdmin: boolean) {
       </nav>
       <nav aria-label="Setup">
         <ProposedMasterMenu />
+      </nav>
+      <nav aria-label="Business masters">
+        <BusinessMasterMenus />
       </nav>
     </CompanyContext.Provider>,
   );
@@ -126,7 +128,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(28);
-    expect(proposedMenuLeaves()).toHaveLength(93);
+    expect(proposedMenuLeaves()).toHaveLength(92);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Party Masters")?.children?.map((g) => g.title)).toEqual([
       "Customers",
       "Suppliers",
@@ -165,7 +167,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.find((g) => g.title === "Storage Locations")?.children?.map((g) => g.title)).toEqual([
       "Rack Point",
       "Warehouse",
-      "Godown",
+      "Godowns",
       "Vendor Centre",
     ]);
     expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.find((g) => g.title === "Logistic Management")?.children?.map((g) => g.title)).toEqual([
@@ -261,7 +263,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(52);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...[...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title), "Change History"]));
     expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...[...AUDIT_LINKS, ...INVENTORY_LINKS, ...PARTY_LINKS].map(([title]) => title), "Transporter"]));
-    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties", "Suppliers / Vendors", "Company / Manufacturer", "Transporters", "Moving Pump / Fuel On Call Setup", "Petrol Pump / Retail Outlet", "Tanks", "Tank Calibration Chart", "Pump Godown Mapping", "Pump Setup", "Mobile Fuel Unit", "Delivery Vehicle Mapping", "Mobile Tank Configuration", "Dispenser & Nozzle Mapping", "Meter / Totalizer Configuration", "Tanker Vehicle Mapping", "Pump Manager Assignment", "Shift Supervisor Assignment", "DSM Assignment", "Driver / Operator Assignment", "Product Rate Master", "MOP of Receipt Configuration", "Pump Income Mapping", "Pump Expenses Mapping", "Expense Particulars", "Credit Customer Settings", "Credit Vendor Settings", "Petroleum Commercial Settings", "Pump Comercial Setup", "Vehicle / Truck", "Driver Assignment", "Distance / Route", "Labour Rate Agreements", "Distribution Company Mapping", "Manufacturer Configuration", "Manufacturing Plant", "Distribution Party / Dealer", "WMFMS Party", "Company Vendor Mapping", "Other Vendor Mapping", "Transportation", "Logistic Setup", "Product Distribution Mapping", "Territory / Area Mapping", "Party Configuration", "Rack Point Setup", "Rack Point Warehouse Mapping", "Rack Point Godown Mapping", "Warehouse Business Mapping", "Vendor Centre Mapping", "Vehicle Assignment", "Distance Chart", "Labour Configuration", "Labour Group Mapping", "Labour Method Mapping", "Labour Charges Configuration", "Handling Rate Configuration", "Transportation Rate Configuration", "Transport Configuration", "H&T Transporter", "Operational Configuration", "Loading Charges", "Unloading Charges", "Labour Rate Mapping", "Gate Pass Configuration", "Reserved Storage Rate", "Over & Above Storage Rate", "Warehousing Party Settings", "Warehousing Customer", "Warehousing Vendor", "Virtual Payment Accounts", "Transaction Modes / MOP", "MOP of Receipt", "Income Heads", "Expense Heads"]) {
+    expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toContain("Godowns");
+    for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties", "Suppliers / Vendors", "Company / Manufacturer", "Transporters", "Moving Pump / Fuel On Call Setup", "Petrol Pump / Retail Outlet", "Tanks", "Tank Calibration Chart", "Pump Godown Mapping", "Pump Setup", "Mobile Fuel Unit", "Delivery Vehicle Mapping", "Mobile Tank Configuration", "Dispenser & Nozzle Mapping", "Meter / Totalizer Configuration", "Tanker Vehicle Mapping", "Pump Manager Assignment", "Shift Supervisor Assignment", "DSM Assignment", "Driver / Operator Assignment", "Product Rate Master", "MOP of Receipt Configuration", "Pump Income Mapping", "Pump Expenses Mapping", "Expense Particulars", "Credit Customer Settings", "Credit Vendor Settings", "Petroleum Commercial Settings", "Pump Comercial Setup", "Vehicle / Truck", "Driver Assignment", "Distance / Route", "Labour Rate Agreements", "Distribution Company Mapping", "Manufacturer Configuration", "Manufacturing Plant", "Distribution Party / Dealer", "WMFMS Party", "Company Vendor Mapping", "Other Vendor Mapping", "Transportation", "Logistic Setup", "Product Distribution Mapping", "Territory / Area Mapping", "Party Configuration", "Rack Point Setup", "Rack Point Warehouse Mapping", "Rack Point Godown Mapping", "Warehouse Business Mapping", "Vendor Centre Mapping", "Vehicle Assignment", "Distance Chart", "Labour Configuration", "Labour Group Mapping", "Labour Method Mapping", "Labour Charges Configuration", "Handling Rate Configuration", "Transportation Rate Configuration", "Transport Configuration", "H&T Transporter", "Operational Configuration", "Loading Charges", "Unloading Charges", "Labour Rate Mapping", "Gate Pass Configuration", "Reserved Storage Rate", "Over & Above Storage Rate", "Warehousing Party Settings", "Warehousing Customer", "Warehousing Vendor", "Virtual Payment Accounts", "Transaction Modes / MOP", "MOP of Receipt", "Income Heads", "Expense Heads", "Godown"]) {
       expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
 
@@ -358,6 +361,12 @@ describe("Administration Setting and Proposed Master Menu", () => {
     for (const [title, href] of INVENTORY_LINKS) {
       expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
+    expect(within(nav).queryByRole("link", { name: "Godowns" })).toBeNull();
+    const logistics = screen.getByRole("navigation", { name: "Business masters" });
+    await user.click(within(logistics).getByRole("button", { name: "Shared Logistics Masters" }));
+    await user.click(within(logistics).getByRole("button", { name: "Storage Locations" }));
+    expect(within(logistics).getByRole("link", { name: "Godowns" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/godowns");
+    expect(within(logistics).queryByText("Godown")).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Human Resource Masters" })).toBeNull();
     expect(within(nav).queryByText("Employee Business Assignment")).toBeNull();
     expect(within(nav).queryByText("Employee Branch Assignment")).toBeNull();
