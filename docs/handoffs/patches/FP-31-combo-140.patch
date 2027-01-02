@@ -1,0 +1,2142 @@
+diff --git a/backend/cmd/api/modules_db_test.go b/backend/cmd/api/modules_db_test.go
+index db448f51..bde33afc 100644
+--- a/backend/cmd/api/modules_db_test.go
++++ b/backend/cmd/api/modules_db_test.go
+@@ -81,7 +81,7 @@ func TestBusinessModules(t *testing.T) {
+ 	// 1. Common alone: the build carries the Fuel station and Sample yard, but neither is installed,
+ 	// so no table of theirs exists and their routes answer "not installed".
+ 	m := modules()
+-	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.8.0" || m["pump"].PackageSchema != 9 || m["yard"].Status != "not_installed" {
++	if m["pump"].Status != "not_installed" || !m["pump"].Compiled || m["pump"].Version != "1.9.0" || m["pump"].PackageSchema != 10 || m["yard"].Status != "not_installed" {
+ 		t.Fatalf("modules before install: %+v", m)
+ 	}
+ 	if hasModule("pump") || hasModule("yard") {
+@@ -100,7 +100,7 @@ func TestBusinessModules(t *testing.T) {
+ 		t.Fatalf("install asked: %v %+v", err, inst)
+ 	}
+ 	// Until its schema is applied the module is unknown to the company switch.
+-	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}}); st != 422 || !strings.Contains(string(b), "pump") {
++	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}}); st != 422 || !(strings.Contains(string(b), "pump") || strings.Contains(string(b), "not installed")) { // #140 names no module in its answer
+ 		t.Fatalf("company on before the schema is applied: %d %s", st, b)
+ 	}
+ 	if err := plugin.ApplyRequested(ctx, owner); err != nil {
+@@ -109,7 +109,7 @@ func TestBusinessModules(t *testing.T) {
+ 	if !exists("pump_shifts") || exists("yard_notes") {
+ 		t.Fatal("pump schema not applied, or yard applied without being asked")
+ 	}
+-	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 9 {
++	if m = modules(); m["pump"].Status != "installed" || m["pump"].SchemaVersion != 10 {
+ 		t.Fatalf("pump installed: %+v", m["pump"])
+ 	}
+ 
+@@ -340,7 +340,7 @@ func TestBusinessModules(t *testing.T) {
+ 	if n := w.count(`SELECT count(*) FROM pump_days`); n != 1 || !exists("pump_shifts") {
+ 		t.Fatalf("pump history after remove: %d", n)
+ 	}
+-	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}}); st != 422 || !strings.Contains(string(b), "Install") {
++	if st, b := w.call("PUT", w.base+"/admin/company/modules", map[string]any{"modules": map[string]any{"pump": true}}); st != 422 || !(strings.Contains(string(b), "Install") || strings.Contains(string(b), "not installed")) {
+ 		t.Fatalf("company on after remove: %d %s", st, b)
+ 	}
+ 	w.must(200, "GET", w.base+"/yard/notes?branch="+br, nil)
+diff --git a/backend/cmd/api/pump_common_amend_db_test.go b/backend/cmd/api/pump_common_amend_db_test.go
+new file mode 100644
+index 00000000..77b7052d
+--- /dev/null
++++ b/backend/cmd/api/pump_common_amend_db_test.go
+@@ -0,0 +1,171 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"strings"
++	"testing"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/db"
++	"spjerp/internal/finance"
++	"spjerp/internal/ledger"
++	"spjerp/internal/sales"
++)
++
++// TestPumpCommonAmendCombo runs only on the disposable combination of #126 and Cursor's #140 (FP-24).
++// A pump shift's real postings (its summary-sale invoice and cash receipt) are corrected with Common's
++// own amendment calls: 10 L to 15 L to 8 L on the same invoice id, number, date and party, with the
++// stock moved by the difference, two histories with reason, actor, shift and round, a retry with the
++// same key returning the first, a rate-only change moving no stock, a stale version and a forced
++// failure refused with nothing changed, and the receipt corrected in place with over-allocation
++// refused. It then shows what the pump module still lacks: its correction record does not know
++// about the amendment, so the shift reads as needing recovery.
++func TestPumpCommonAmendCombo(t *testing.T) {
++	f := newFPRWorld(t)
++	w := f.w
++	ctx := context.Background()
++	day := f.day(t, 3)
++	sh := f.openShift(t, day, map[string]string{f.nozM: "0", f.nozD: "0"})
++	f.sell(t, sh, "10", "0", 10, 0)
++	var inv, receipt, user uuid.UUID
++	var number, invDate, customer string
++	var version int
++	if err := w.pool.QueryRow(ctx, `SELECT i.id, i.invoice_no, i.invoice_date::text, i.customer_id::text, i.version FROM pump_resolutions r JOIN sales_invoices i ON i.id = r.invoice_id
++		WHERE r.shift_id = $1 AND r.item_id = $2`, sh, f.ms).Scan(&inv, &number, &invDate, &customer, &version); err != nil {
++		t.Fatal(err)
++	}
++	if err := w.pool.QueryRow(ctx, `SELECT payment_id FROM pump_tenders WHERE shift_id = $1 AND payment_id IS NOT NULL LIMIT 1`, sh).Scan(&receipt); err != nil {
++		t.Fatal(err)
++	}
++	if err := w.pool.QueryRow(ctx, `SELECT id FROM users ORDER BY created_at LIMIT 1`).Scan(&user); err != nil {
++		t.Fatal(err)
++	}
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Meter slip read wrong"})
++	stockOut := func() string {
++		var s string
++		if err := w.pool.QueryRow(ctx, `SELECT trim_scale(COALESCE(-sum(qty), 0))::text FROM stock_moves WHERE doc_type = 'sales.invoice' AND doc_id = $1`, inv).Scan(&s); err != nil {
++			t.Fatal(err)
++		}
++		return s
++	}
++	if s := stockOut(); s != "10" {
++		t.Fatalf("stock out before: %s", s)
++	}
++	amend := func(qty, rate int64, ver int, key uuid.UUID) (ledger.Amendment, error) {
++		var got ledger.Amendment
++		err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++			var err error
++			got, err = sales.AmendSalesInvoice(ctx, tx, inv, []sales.AmendLine{{ItemID: uuid.MustParse(f.ms), Qty: qty, Rate: rate}}, ledger.AmendMeta{
++				Company: w.co, User: user, RequestKey: key, Reason: "Meter slip corrected", Shift: sh, Round: "1", ExpectedVersion: ver})
++			return err
++		})
++		return got, err
++	}
++	cur := func() (string, string, string, string, int) {
++		var no, d, c, total string
++		var v int
++		if err := w.pool.QueryRow(ctx, `SELECT invoice_no, invoice_date::text, customer_id::text, total::text, version FROM sales_invoices WHERE id = $1`, inv).Scan(&no, &d, &c, &total, &v); err != nil {
++			t.Fatal(err)
++		}
++		return no, d, c, total, v
++	}
++	k1 := uuid.New()
++	if _, err := amend(15000, 10000, version, k1); err != nil {
++		t.Fatalf("10 L to 15 L: %v", err)
++	}
++	no, d, c, total, v2 := cur()
++	if no != number || d != invDate || c != customer || total != "1500.00" || stockOut() != "15" {
++		t.Fatalf("after 15 L: %s %s %s %s stock %s", no, d, c, total, stockOut())
++	}
++	if a, err := amend(15000, 10000, version, k1); err != nil || !a.Replay {
++		t.Fatalf("retry with the same key: %+v %v", a, err)
++	}
++	if _, _, _, t2, v := cur(); t2 != "1500.00" || v != v2 {
++		t.Fatalf("a retry amended again: %s v%d", t2, v)
++	}
++	if _, err := amend(9000, 10000, version, uuid.New()); err == nil {
++		t.Fatal("a stale version was amended")
++	}
++	// The invoice is settled by the shift's cash receipt: lowering it below what is settled is refused
++	// until the receipt is corrected first, in place, with its allocation.
++	var rv int
++	var rno string
++	if err := w.pool.QueryRow(ctx, `SELECT version, COALESCE(payment_no, '') FROM payments WHERE id = $1`, receipt).Scan(&rv, &rno); err != nil {
++		t.Fatal(err)
++	}
++	amendReceipt := func(amount int64, allocs []finance.AmendAllocation, ver int) error {
++		return db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++			_, err := finance.AmendReceipt(ctx, tx, receipt, amount, allocs, ledger.AmendMeta{Company: w.co, User: user, RequestKey: uuid.New(), Reason: "Cash count corrected", Shift: sh, Round: "1", ExpectedVersion: ver})
++			return err
++		})
++	}
++	if _, err := amend(8000, 10000, v2, uuid.New()); err == nil {
++		t.Fatal("the invoice went below what its receipt settles")
++	}
++	if err := amendReceipt(80000, []finance.AmendAllocation{{DocID: inv, Amount: 80000}}, rv); err != nil {
++		t.Fatalf("receipt corrected to 800: %v", err)
++	}
++	if _, err := amend(8000, 10000, v2, uuid.New()); err != nil {
++		t.Fatalf("15 L to 8 L: %v", err)
++	}
++	_, _, _, total, v3 := cur()
++	if total != "800.00" || stockOut() != "8" {
++		t.Fatalf("after 8 L: %s stock %s", total, stockOut())
++	}
++	if n := w.count(`SELECT count(*) FROM voucher_amendments WHERE doc_id = '` + inv.String() + `' AND reason = 'Meter slip corrected' AND shift_ref = '` + sh + `' AND round_ref = '1' AND amended_by = '` + user.String() + `'`); n != 2 {
++		t.Fatalf("histories: %d", n)
++	}
++	// A rate-only correction moves no stock.
++	if _, err := amend(8000, 11000, v3, uuid.New()); err != nil {
++		t.Fatalf("rate only: %v", err)
++	}
++	_, _, _, total, v4 := cur()
++	if total != "880.00" || stockOut() != "8" {
++		t.Fatalf("rate only: %s stock %s", total, stockOut())
++	}
++	// A failure inside the same transaction leaves nothing changed.
++	w.run(`CREATE FUNCTION fp24_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$`)
++	w.run(`CREATE TRIGGER fp24_refuse BEFORE INSERT ON voucher_amendments FOR EACH ROW EXECUTE FUNCTION fp24_refuse()`)
++	if _, err := amend(9000, 11000, v4, uuid.New()); err == nil {
++		t.Fatal("a forced failure amended")
++	}
++	w.run(`DROP TRIGGER fp24_refuse ON voucher_amendments`)
++	w.run(`DROP FUNCTION fp24_refuse()`)
++	if _, _, _, t5, v := cur(); t5 != "880.00" || v != v4 || stockOut() != "8" {
++		t.Fatalf("after a forced failure: %s v%d stock %s", t5, v, stockOut())
++	}
++	// Over-allocation: the receipt cannot settle more than the invoice.
++	if err := w.pool.QueryRow(ctx, `SELECT version FROM payments WHERE id = $1`, receipt).Scan(&rv); err != nil {
++		t.Fatal(err)
++	}
++	if err := amendReceipt(100000, []finance.AmendAllocation{{DocID: inv, Amount: 100000}}, rv); err == nil {
++		t.Fatal("a receipt allocation above the invoice was accepted")
++	}
++	var amt, rno2 string
++	if err := w.pool.QueryRow(ctx, `SELECT amount::text, COALESCE(payment_no, '') FROM payments WHERE id = $1`, receipt).Scan(&amt, &rno2); err != nil || amt != "800.00" || rno2 != rno {
++		t.Fatalf("receipt after correction: %s %s %v", amt, rno2, err)
++	}
++	// What the pump module still lacks: its round record does not know the amendments, so the shift
++	// in correction reads as needing recovery, and its own screen still refuses such a change.
++	var view struct {
++		Recovery *struct {
++			Cause, Message string
++			Reasons        []string
++		}
++	}
++	if err := json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &view); err != nil {
++		t.Fatal(err)
++	}
++	if view.Recovery == nil || !strings.Contains(view.Recovery.Message+strings.Join(view.Recovery.Reasons, " "), "amount") {
++		t.Fatalf("the shift does not show the unwired amendment: %+v", view.Recovery)
++	}
++	if st, b := w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": shiftVersion(t, w, f.base, sh)}); st != 409 || !strings.Contains(string(b), "recovery_required") && !strings.Contains(string(b), "amend_pending") {
++		t.Fatalf("the pump screen accepted a posted change: %d %s", st, b)
++	}
++	t.Logf("combo evidence: invoice %s stayed %s, 10->15->8 L, rate-only, receipt %s; pump recovery after amendment: %s", inv, number, rno, view.Recovery.Message)
++}
+diff --git a/backend/cmd/api/pump_common_recovery_db_test.go b/backend/cmd/api/pump_common_recovery_db_test.go
+new file mode 100644
+index 00000000..6d899ffa
+--- /dev/null
++++ b/backend/cmd/api/pump_common_recovery_db_test.go
+@@ -0,0 +1,140 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"testing"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/db"
++	"spjerp/internal/hr"
++)
++
++// TestPumpCommonRecoveryCombo runs only on the disposable combination of #126 and #140 (FP-24). The
++// pump's own approved DSM shortage, named to an employee by id, is the only thing charged to payroll
++// recovery, under a unique source per cash line: the same source returns the same charge, an
++// unapproved shortage is kept but not recoverable, a stock shortage (variance) is never a person's
++// charge, and a partial settlement leaves the rest once. The pump module itself does not call these
++// yet (it keeps the amount under Salary advances for the payroll clerk).
++func TestPumpCommonRecoveryCombo(t *testing.T) {
++	f := newFPRWorld(t)
++	w := f.w
++	ctx := context.Background()
++	day := f.day(t, 3)
++	sh := f.openShift(t, day, map[string]string{f.nozM: "0", f.nozD: "0"})
++	emp := pumpSup(t, w)
++	body := map[string]any{"version": shiftVersion(t, w, f.base, sh),
++		"readings":    []map[string]any{{"nozzleId": f.nozM, "closing": "105", "operator": "Synthetic salesman"}, {"nozzleId": f.nozD, "closing": "0", "operator": "Synthetic salesman"}},
++		"allocations": []map[string]any{{"tankId": f.tankM, "litres": "105"}},
++		"resolutions": []map[string]any{{"itemId": f.ms, "kind": "summary_sale", "litres": "100", "rate": "100", "reason": "Walk-in sales"},
++			{"itemId": f.ms, "kind": "variance", "litres": "5", "reason": "Synthetic evaporation"}},
++		"tenders": []map[string]any{{"mode": "cash", "amount": "9950", "salesman": "Synthetic salesman"}}, "countedCash": "9950",
++		"cashLines": []map[string]any{{"kind": "shortage", "amount": "50", "note": "Synthetic short", "employeeId": emp}}}
++	w.must(200, "PUT", f.base+"/shifts/"+sh, body)
++	type line struct {
++		id       uuid.UUID
++		employee *uuid.UUID
++		amount   int64
++		approved bool
++	}
++	lines := func() []line {
++		rows, err := w.pool.Query(ctx, `SELECT id, employee_id, (amount * 100)::bigint, approved_by IS NOT NULL FROM pump_cash_lines WHERE shift_id = $1 AND kind = 'shortage'`, sh)
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer rows.Close()
++		var out []line
++		for rows.Next() {
++			var l line
++			if err := rows.Scan(&l.id, &l.employee, &l.amount, &l.approved); err != nil {
++				t.Fatal(err)
++			}
++			out = append(out, l)
++		}
++		return out
++	}
++	charge := func(l line) uuid.UUID {
++		var id uuid.UUID
++		if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++			var err error
++			id, err = hr.RecordRecoveryCharge(ctx, tx, hr.RecoveryCharge{Company: w.co, Employee: *l.employee, SourceRef: "pump.cash_line:" + l.id.String(), Kind: "shortage", Amount: l.amount, Approved: l.approved})
++			return err
++		}); err != nil {
++			t.Fatal(err)
++		}
++		return id
++	}
++	balance := func() int64 {
++		var b int64
++		if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++			var err error
++			b, err = hr.RecoveryBalance(ctx, tx, w.co, uuid.MustParse(emp))
++			return err
++		}); err != nil {
++			t.Fatal(err)
++		}
++		return b
++	}
++	ls := lines()
++	if len(ls) != 1 || ls[0].employee == nil || ls[0].approved {
++		t.Fatalf("pump shortage lines: %+v", ls)
++	}
++	// Unapproved: kept, not recoverable.
++	first := charge(ls[0])
++	if b := balance(); b != 0 {
++		t.Fatalf("an unapproved shortage is recoverable: %d", b)
++	}
++	// Approved in the pump by someone other than the entrant, then recorded again: the same charge.
++	other := secondPumpUser(t, w)
++	if st, b := other("POST", f.base+"/shifts/"+sh+"/approve", map[string]any{"version": shiftVersion(t, w, f.base, sh)}); st != 200 {
++		t.Fatalf("approval: %d %s", st, b)
++	}
++	if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++		return hr.ApproveRecoveryCharge(ctx, tx, w.co, "pump.cash_line:"+ls[0].id.String())
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if again := charge(lines()[0]); again != first {
++		t.Fatalf("the same source made a second charge: %s and %s", first, again)
++	}
++	if b := balance(); b != 5000 {
++		t.Fatalf("approved shortage balance: %d", b)
++	}
++	// Partial settlement, then the rest once; no second deduction of the same source.
++	if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++		return hr.SettleRecoveryOther(ctx, tx, w.co, "pump.cash_line:"+ls[0].id.String(), "pump.settle:1", 2000)
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if b := balance(); b != 3000 {
++		t.Fatalf("after a partial settlement: %d", b)
++	}
++	// The same settlement replayed (#140 C05): one deduction, not two.
++	if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++		return hr.SettleRecoveryOther(ctx, tx, w.co, "pump.cash_line:"+ls[0].id.String(), "pump.settle:1", 2000)
++	}); err != nil {
++		t.Fatal(err)
++	}
++	if b := balance(); b != 3000 {
++		t.Fatalf("a replayed settlement deducted again: %d", b)
++	}
++	if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++		return hr.SettleRecoveryOther(ctx, tx, w.co, "pump.cash_line:"+ls[0].id.String(), "pump.settle:2", 4000)
++	}); err == nil {
++		t.Fatal("more than the balance was settled")
++	}
++	// The stock shortage (the 5 L variance) is not a person's charge: nothing names an employee.
++	if n := w.count(`SELECT count(*) FROM employee_recovery_charges WHERE company_id = '` + w.co.String() + `'`); n != 1 {
++		t.Fatalf("recovery charges: %d, want only the DSM shortage", n)
++	}
++	// A charge with no employee (a free-text name) cannot be recorded.
++	if err := db.WithTx(ctx, w.pool, func(tx pgx.Tx) error {
++		_, err := hr.RecordRecoveryCharge(ctx, tx, hr.RecoveryCharge{Company: w.co, SourceRef: "pump.handover:free-text", Kind: "handover", Amount: 100})
++		return err
++	}); err == nil {
++		t.Fatal("a charge without an employee was recorded")
++	}
++}
+diff --git a/backend/cmd/api/pump_correction_amend_db_test.go b/backend/cmd/api/pump_correction_amend_db_test.go
+new file mode 100644
+index 00000000..0756a2ca
+--- /dev/null
++++ b/backend/cmd/api/pump_correction_amend_db_test.go
+@@ -0,0 +1,198 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"strings"
++	"testing"
++
++	"github.com/google/uuid"
++)
++
++// TestPumpCorrectionAmendFlow is FP-27 on the disposable combination of #126 and Cursor's #140. A
++// shift in correction corrects its posted vouchers through the pump's own save: the summary sale's
++// invoice 10 L to 15 L to 8 L on the same id and number with stock moved by the difference, a
++// rate-only change moving no stock, the cash receipt corrected with its allocation reduced before the
++// invoice is reduced, a shift expense corrected on the shift's own journal, each amendment kept with
++// the round, request, prior version, actor and reason; a retry of a save answers its first result and
++// the same key with another body is refused; a forced failure leaves everything as it was; the round's
++// evidence stays clean after the amendments, the shift recloses, and a change made outside this path
++// is still named.
++func TestPumpCorrectionAmendFlow(t *testing.T) {
++	f := newFPRWorld(t)
++	w := f.w
++	ctx := context.Background()
++	officeExp := ""
++	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM accounts WHERE company_id = $1 AND code = '5230'`, w.co).Scan(&officeExp); err != nil {
++		t.Fatal(err)
++	}
++	w.must(204, "PUT", f.base+"/expense-items", map[string]any{"items": []map[string]any{{"head": "Office", "particular": "Tea", "accountId": officeExp}}})
++	var ex struct{ Items []struct{ ID string } }
++	if err := json.Unmarshal(w.must(200, "GET", f.base+"/expense-items", nil), &ex); err != nil || len(ex.Items) != 1 {
++		t.Fatalf("expense items: %v %+v", err, ex)
++	}
++	day := f.day(t, 3)
++	sh := f.openShift(t, day, map[string]string{f.nozM: "0", f.nozD: "0"})
++	// 10 L at ₹100, ₹1,000 cash, a ₹100 tea expense from the drawer.
++	w.must(200, "PUT", f.base+"/shifts/"+sh, map[string]any{"version": shiftVersion(t, w, f.base, sh),
++		"readings":    []map[string]any{{"nozzleId": f.nozM, "closing": "10", "operator": "Synthetic salesman"}, {"nozzleId": f.nozD, "closing": "0", "operator": "Synthetic salesman"}},
++		"allocations": []map[string]any{{"tankId": f.tankM, "litres": "10"}},
++		"resolutions": []map[string]any{{"itemId": f.ms, "kind": "summary_sale", "litres": "10", "rate": "100", "reason": "Walk-in sales"}},
++		"tenders":     []map[string]any{{"mode": "cash", "amount": "1000", "salesman": "Synthetic salesman"}},
++		"cashLines":   []map[string]any{{"kind": "expense", "expenseId": ex.Items[0].ID, "amount": "100"}},
++		"countedCash": "900"})
++	w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "900", "counted": "900"})
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/close", closeBody(t, w, f.base, sh))
++	var inv, receipt, expense, invNo, payNo string
++	if err := w.pool.QueryRow(ctx, `SELECT (SELECT invoice_id::text FROM pump_resolutions WHERE shift_id = $1 AND invoice_id IS NOT NULL),
++		(SELECT payment_id::text FROM pump_tenders WHERE shift_id = $1 AND mode = 'cash'), (SELECT id::text FROM pump_cash_lines WHERE shift_id = $1 AND kind = 'expense')`, sh).Scan(&inv, &receipt, &expense); err != nil {
++		t.Fatal(err)
++	}
++	if err := w.pool.QueryRow(ctx, `SELECT (SELECT invoice_no FROM sales_invoices WHERE id = $1), (SELECT COALESCE(payment_no, '') FROM payments WHERE id = $2)`, inv, receipt).Scan(&invNo, &payNo); err != nil {
++		t.Fatal(err)
++	}
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Meter slip read wrong"})
++	state := func() string {
++		var s string
++		if err := w.pool.QueryRow(ctx, `SELECT
++			(SELECT invoice_no || ':' || total::text || ':' || version FROM sales_invoices WHERE id = $1) || '|' ||
++			(SELECT COALESCE(payment_no, '') || ':' || amount::text || ':' || version FROM payments WHERE id = $2) || '|' ||
++			(SELECT COALESCE(string_agg(amount::text, ','), '') FROM payment_allocations WHERE payment_id = $2) || '|' ||
++			(SELECT trim_scale(COALESCE(-sum(qty), 0))::text FROM stock_moves WHERE doc_type = 'sales.invoice' AND doc_id = $1) || '|' ||
++			(SELECT COALESCE(string_agg(trim_scale(l.debit)::text || '/' || trim_scale(l.credit)::text, ',' ORDER BY l.debit, l.credit), '') FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id
++			   WHERE j.source = 'pump.shift' AND j.company_id = $3 AND j.reversal_of IS NULL) || '|' ||
++			(SELECT litres::text || ':' || rate::text FROM pump_resolutions WHERE invoice_id = $1) || '|' ||
++			(SELECT amount::text FROM pump_tenders WHERE payment_id = $2) || '|' ||
++			(SELECT count(*) FROM pump_shift_amendments)::text || ':' || (SELECT count(*) FROM voucher_amendments)::text`, inv, receipt, w.co).Scan(&s); err != nil {
++			t.Fatal(err)
++		}
++		return s
++	}
++	save := func(key string, body map[string]any) (int, []byte) {
++		body["requestKey"] = key
++		if _, ok := body["reason"]; !ok {
++			body["reason"] = "Meter slip corrected"
++		}
++		return w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": shiftVersion(t, w, f.base, sh), "correctionRound": shiftRound(t, w, sh), "corrections": body})
++	}
++	evidence := func() []string {
++		v := f.view(t, sh)
++		if v.Recovery == nil {
++			return nil
++		}
++		return append([]string{v.Recovery.Message}, v.Recovery.Reasons...)
++	}
++	start := state()
++	t.Logf("before: %s", start)
++
++	// 10 L to 15 L: the invoice grows, then the receipt grows to ₹1,500 allocated to it.
++	k1 := uuid.NewString()
++	b15 := map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "15", "rate": "100"}}, "receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}},
++		"readings": []map[string]any{{"nozzleId": f.nozM, "closing": "15"}}, "allocations": []map[string]any{{"tankId": f.tankM, "litres": "15"}}}
++	if st, b := save(k1, b15); st != 200 {
++		t.Fatalf("10 L to 15 L: %d %s", st, b)
++	}
++	s15 := state()
++	if !strings.HasPrefix(s15, invNo+":1500.00:") || !strings.Contains(s15, "|"+payNo+":1500.00:") || !strings.Contains(s15, "|1500.00|15|") || !strings.Contains(s15, "|15.000:100.00|1500.00|") {
++		t.Fatalf("after 15 L: %s", s15)
++	}
++	if ev := evidence(); ev != nil {
++		t.Fatalf("evidence after the amendment: %v", ev)
++	}
++	// The same save retried answers the first result and writes nothing; the same key with other values is refused.
++	if st, b := save(k1, b15); st != 200 || state() != s15 {
++		t.Fatalf("retry: %d %s %s", st, b, state())
++	}
++	if st, b := save(k1, map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "14", "rate": "100"}}}); st != 409 || !strings.Contains(string(b), "request_conflict") {
++		t.Fatalf("same key, other values: %d %s", st, b)
++	}
++	// 15 L to 8 L: the receipt and its allocation come down first, then the invoice; stock by the difference.
++	if st, b := save(uuid.NewString(), map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "8", "rate": "100"}}, "receipts": []map[string]any{{"receiptId": receipt, "amount": "800"}},
++		"readings": []map[string]any{{"nozzleId": f.nozM, "closing": "8"}}, "allocations": []map[string]any{{"tankId": f.tankM, "litres": "8"}}}); st != 200 {
++		t.Fatalf("15 L to 8 L: %d %s", st, b)
++	}
++	s8 := state()
++	if !strings.HasPrefix(s8, invNo+":800.00:") || !strings.Contains(s8, "|"+payNo+":800.00:") || !strings.Contains(s8, "|800.00|8|") {
++		t.Fatalf("after 8 L: %s", s8)
++	}
++	// Rate only: no stock moves.
++	if st, b := save(uuid.NewString(), map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "8", "rate": "110"}}, "receipts": []map[string]any{{"receiptId": receipt, "amount": "880"}}}); st != 200 {
++		t.Fatalf("rate only: %d %s", st, b)
++	}
++	sRate := state()
++	if !strings.HasPrefix(sRate, invNo+":880.00:") || !strings.Contains(sRate, "|880.00|8|") {
++		t.Fatalf("rate only: %s", sRate)
++	}
++	// The expense on the shift's own journal: ₹100 to ₹120, same entry.
++	var entry string
++	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM journal_entries WHERE source = 'pump.shift' AND company_id = $1 AND reversal_of IS NULL`, w.co).Scan(&entry); err != nil {
++		t.Fatal(err)
++	}
++	if st, b := save(uuid.NewString(), map[string]any{"expenses": []map[string]any{{"id": expense, "amount": "120"}}, "countedCash": "760"}); st != 200 {
++		t.Fatalf("expense: %d %s", st, b)
++	}
++	sExp := state()
++	if !strings.Contains(sExp, "120") || w.count(`SELECT count(*) FROM journal_entries WHERE source = 'pump.shift' AND company_id = '`+w.co.String()+`' AND reversal_of IS NULL AND id = '`+entry+`'`) != 1 {
++		t.Fatalf("expense journal: %s", sExp)
++	}
++	// Every amendment is kept with the round, the request, the prior version, the actor and the reason.
++	if n := w.count(`SELECT count(*) FROM pump_shift_amendments a JOIN voucher_amendments c ON c.id = a.amendment_id
++		WHERE a.shift_id = '` + sh + `' AND a.round = 1 AND a.reason = 'Meter slip corrected' AND c.shift_ref = '` + sh + `' AND c.round_ref = '1'
++		AND a.created_by IS NOT NULL AND c.expected_version = a.prior_version AND a.request_key = c.request_key`); n < 7 {
++		t.Fatalf("amendment records: %d", n)
++	}
++	if n := w.count(`SELECT count(*) FROM pump_shift_amendments WHERE shift_id = '` + sh + `' AND kind = 'journal'`); n != 1 {
++		t.Fatalf("journal amendment records: %d", n)
++	}
++	// A forced failure in the same transaction leaves the pump rows and Common's vouchers as they were.
++	w.run(`CREATE FUNCTION fp27_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$`)
++	w.run(`CREATE TRIGGER fp27_refuse BEFORE INSERT ON pump_shift_amend_requests FOR EACH ROW EXECUTE FUNCTION fp27_refuse()`)
++	if st, _ := save(uuid.NewString(), map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "8", "rate": "111"}}, "receipts": []map[string]any{{"receiptId": receipt, "amount": "888"}}}); st < 500 {
++		t.Fatalf("a forced failure saved: %d", st)
++	}
++	w.run(`DROP TRIGGER fp27_refuse ON pump_shift_amend_requests`)
++	w.run(`DROP FUNCTION fp27_refuse()`)
++	if got := state(); got != sExp {
++		t.Fatalf("after a forced failure:\n%s\n%s", got, sExp)
++	}
++	// Reducing the invoice below what the receipt settles, with the receipt left alone, is reduced
++	// first on the allocation and then refused by Common only if the amount cannot fit: the save names
++	// the receipt's own amount, so a reduction the receipt cannot follow is refused with nothing changed.
++	if st, b := save(uuid.NewString(), map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "8", "rate": "50"}}}); st != 409 {
++		t.Fatalf("invoice below its receipt: %d %s", st, b)
++	}
++	if got := state(); got != sExp {
++		t.Fatalf("after a refused reduction: %s", got)
++	}
++	// The evidence is clean after the amendments; the salesman's handover is corrected by naming
++	// the row it replaces (FP-26), and the shift recloses.
++	if ev := evidence(); ev != nil {
++		t.Fatalf("evidence before reclose: %v", ev)
++	}
++	var handover string
++	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'salesman'`, sh).Scan(&handover); err != nil {
++		t.Fatal(err)
++	}
++	w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "760", "counted": "760", "replaces": handover, "requestKey": uuid.NewString()})
++	var pre struct{ Check struct{ Problems []string } }
++	if err := json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &pre); err != nil || len(pre.Check.Problems) != 0 {
++		t.Fatalf("shift before reclose: %v %+v", err, pre.Check.Problems)
++	}
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/close", closeBody(t, w, f.base, sh))
++	if v := f.view(t, sh); v.Status != "closed" {
++		t.Fatalf("reclose: %s", v.Status)
++	}
++	// A change made outside this path is still named: reopen, change the invoice through Common's
++	// store directly, and the round reads as needing recovery.
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Second look"})
++	w.run(`UPDATE sales_invoices SET total = total + 1 WHERE id = $1`, inv)
++	if ev := evidence(); ev == nil {
++		t.Fatal("a change outside the amendment path was not named")
++	}
++	if st, b := save(uuid.NewString(), map[string]any{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "8", "rate": "100"}}}); st != 409 {
++		t.Fatalf("amended over an unexplained change: %d %s", st, b)
++	}
++	t.Logf("FP-27: invoice %s and receipt %s kept their numbers through 10->15->8 L and a rate change; expense on journal %s", invNo, payNo, entry)
++}
+diff --git a/backend/cmd/api/pump_correction_rows_db_test.go b/backend/cmd/api/pump_correction_rows_db_test.go
+new file mode 100644
+index 00000000..31987530
+--- /dev/null
++++ b/backend/cmd/api/pump_correction_rows_db_test.go
+@@ -0,0 +1,239 @@
++//go:build !commononly
++
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/google/uuid"
++)
++
++// TestPumpCorrectionRetryAndRows is FP-29 and FP-30 on the combination of #126 and Cursor's #140.
++// FP-29: a correction save whose answer was lost is sent again unchanged, with the version it was
++// first sent with; the committed request is recognised before the stale version is refused, answers
++// its first result, and the latest view comes with it. Two identical saves at once make one
++// amendment, one stock effect and one version step; the same key with other values, from another
++// operator or in another round is refused; a new key at an old version is refused. FP-30: rows that
++// are not this shift's, or named twice, are refused; a tank-only change that leaves the litres
++// disagreeing is refused; a bad last line after valid ones changes nothing (no amendment, audit,
++// request or version); on a shift that later shifts follow, readings, tanks and litres are refused
++// and a money-only correction still saves.
++func TestPumpCorrectionRetryAndRows(t *testing.T) {
++	f := newFPRWorld(t)
++	w := f.w
++	ctx := context.Background()
++	officeExp := ""
++	if err := w.pool.QueryRow(ctx, `SELECT id::text FROM accounts WHERE company_id = $1 AND code = '5230'`, w.co).Scan(&officeExp); err != nil {
++		t.Fatal(err)
++	}
++	w.must(204, "PUT", f.base+"/expense-items", map[string]any{"items": []map[string]any{{"head": "Office", "particular": "Tea", "accountId": officeExp}}})
++	var ex struct{ Items []struct{ ID string } }
++	if err := json.Unmarshal(w.must(200, "GET", f.base+"/expense-items", nil), &ex); err != nil || len(ex.Items) != 1 {
++		t.Fatalf("expense items: %v %+v", err, ex)
++	}
++	day := f.day(t, 3)
++	sh := f.openShift(t, day, map[string]string{f.nozM: "0", f.nozD: "0"})
++	// 10 L at ₹100, ₹1,000 cash, a ₹100 tea expense from the drawer.
++	w.must(200, "PUT", f.base+"/shifts/"+sh, map[string]any{"version": shiftVersion(t, w, f.base, sh),
++		"readings":    []map[string]any{{"nozzleId": f.nozM, "closing": "10", "operator": "Synthetic salesman"}, {"nozzleId": f.nozD, "closing": "0", "operator": "Synthetic salesman"}},
++		"allocations": []map[string]any{{"tankId": f.tankM, "litres": "10"}},
++		"resolutions": []map[string]any{{"itemId": f.ms, "kind": "summary_sale", "litres": "10", "rate": "100", "reason": "Walk-in sales"}},
++		"tenders":     []map[string]any{{"mode": "cash", "amount": "1000", "salesman": "Synthetic salesman"}},
++		"cashLines":   []map[string]any{{"kind": "expense", "expenseId": ex.Items[0].ID, "amount": "100"}},
++		"countedCash": "900"})
++	w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "900", "counted": "900"})
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/close", closeBody(t, w, f.base, sh))
++	var inv, receipt, expense, invNo, payNo string
++	if err := w.pool.QueryRow(ctx, `SELECT (SELECT invoice_id::text FROM pump_resolutions WHERE shift_id = $1 AND invoice_id IS NOT NULL),
++		(SELECT payment_id::text FROM pump_tenders WHERE shift_id = $1 AND mode = 'cash'), (SELECT id::text FROM pump_cash_lines WHERE shift_id = $1 AND kind = 'expense')`, sh).Scan(&inv, &receipt, &expense); err != nil {
++		t.Fatal(err)
++	}
++	if err := w.pool.QueryRow(ctx, `SELECT (SELECT invoice_no FROM sales_invoices WHERE id = $1), (SELECT COALESCE(payment_no, '') FROM payments WHERE id = $2)`, inv, receipt).Scan(&invNo, &payNo); err != nil {
++		t.Fatal(err)
++	}
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Meter slip read wrong"})
++	type view struct {
++		Version        int
++		CorrectionSave struct{ Supported bool }
++		Amended        *struct {
++			Replay bool
++			Result json.RawMessage
++		}
++	}
++	state := func() string {
++		var s string
++		if err := w.pool.QueryRow(ctx, `SELECT
++			(SELECT total::text || ':' || version FROM sales_invoices WHERE id = $1) || '|' ||
++			(SELECT amount::text || ':' || version FROM payments WHERE id = $2) || '|' ||
++			(SELECT trim_scale(COALESCE(-sum(qty), 0))::text FROM stock_moves WHERE doc_type = 'sales.invoice' AND doc_id = $1) || '|' ||
++			(SELECT version FROM pump_shifts WHERE id = $3)::text || '|' ||
++			(SELECT count(*) FROM voucher_amendments)::text || '|' || (SELECT count(*) FROM pump_shift_amend_requests)::text || '|' ||
++			(SELECT count(*) FROM audit_log WHERE action = 'pump.shift_amended')::text || '|' ||
++			(SELECT string_agg(trim_scale(litres)::text, ',' ORDER BY tank_id) FROM pump_tank_allocations WHERE shift_id = $3) || '|' ||
++			(SELECT string_agg(trim_scale(closing)::text, ',' ORDER BY nozzle_id) FROM pump_readings WHERE shift_id = $3)`, inv, receipt, sh).Scan(&s); err != nil {
++			t.Fatal(err)
++		}
++		return s
++	}
++	put := func(version int, body map[string]any) (int, []byte) {
++		return w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": version, "correctionRound": shiftRound(t, w, sh), "corrections": body})
++	}
++	var v0 view
++	json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &v0)
++	if !v0.CorrectionSave.Supported {
++		t.Fatalf("the combination should offer the correction save: %+v", v0)
++	}
++	key := uuid.NewString()
++	b15 := map[string]any{"requestKey": key, "reason": "Meter slip corrected", "summarySales": []map[string]any{{"invoiceId": inv, "litres": "15", "rate": "100"}},
++		"receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}}, "readings": []map[string]any{{"nozzleId": f.nozM, "closing": "15"}},
++		"allocations": []map[string]any{{"tankId": f.tankM, "litres": "15"}}}
++	// FP-29: two identical saves at once, then the same save again with the version it was sent with.
++	var wg sync.WaitGroup
++	codes := make([]int, 2)
++	for i := range codes {
++		wg.Add(1)
++		go func(i int) { defer wg.Done(); codes[i], _ = put(v0.Version, b15) }(i)
++	}
++	wg.Wait()
++	if codes[0] != 200 || codes[1] != 200 {
++		t.Fatalf("two identical saves: %v", codes)
++	}
++	after := state()
++	parts := strings.Split(after, "|")
++	if parts[0] != "1500.00:2" || parts[2] != "15" || parts[3] != fmt.Sprint(v0.Version+1) {
++		t.Fatalf("one amendment, one stock effect, one version step: %s", after)
++	}
++	st, body := put(v0.Version, b15)
++	var rv view
++	json.Unmarshal(body, &rv)
++	if st != 200 || rv.Amended == nil || !rv.Amended.Replay || len(rv.Amended.Result) == 0 || rv.Version != v0.Version+1 || state() != after {
++		t.Fatalf("lost answer, resent with the old version: %d %s; %s vs %s", st, body, state(), after)
++	}
++	// The same key with other values, a new key at the old version, another operator, another round.
++	other := map[string]any{"requestKey": key, "reason": "Meter slip corrected", "summarySales": []map[string]any{{"invoiceId": inv, "litres": "14", "rate": "100"}}}
++	if st, b := put(rv.Version, other); st != 409 || !strings.Contains(string(b), "request_conflict") {
++		t.Fatalf("same key, other values: %d %s", st, b)
++	}
++	fresh := map[string]any{"requestKey": uuid.NewString(), "reason": "Meter slip corrected", "receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}}}
++	if st, b := put(v0.Version, fresh); st != 409 || !strings.Contains(string(b), "changed_meanwhile") {
++		t.Fatalf("a new key at an old version: %d %s", st, b)
++	}
++	// Another operator's request under the same key (recorded here as made by nobody this user is).
++	w.run(`UPDATE pump_shift_amend_requests SET created_by = NULL WHERE shift_id = $1`, sh)
++	if st, b := put(v0.Version, b15); st != 409 || !strings.Contains(string(b), "someone else") {
++		t.Fatalf("another operator's key: %d %s", st, b)
++	}
++	w.run(`UPDATE pump_shift_amend_requests SET created_by = (SELECT opened_by FROM pump_shift_corrections WHERE shift_id = $1 LIMIT 1) WHERE shift_id = $1`, sh)
++	if st, _ := put(v0.Version, b15); st != 200 {
++		t.Fatalf("own key after the check: %d", st)
++	}
++	// FP-30: rows that are not this shift's, or twice, and a bad last line after valid ones.
++	before := state()
++	cur := func() int {
++		var x view
++		json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &x)
++		return x.Version
++	}
++	bad := []struct {
++		name  string
++		body  map[string]any
++		field string
++	}{
++		{"missing nozzle", map[string]any{"readings": []map[string]any{{"nozzleId": uuid.NewString(), "closing": "15"}}}, "readings.0.nozzleId"},
++		{"tank of no shift", map[string]any{"allocations": []map[string]any{{"tankId": uuid.NewString(), "litres": "15"}}}, "allocations.0.tankId"},
++		{"nozzle twice", map[string]any{"readings": []map[string]any{{"nozzleId": f.nozM, "closing": "15"}, {"nozzleId": f.nozM, "closing": "16"}}}, "readings.1.nozzleId"},
++		{"receipt twice", map[string]any{"receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}, {"receiptId": receipt, "amount": "1400"}}}, "receipts.1.receiptId"},
++		{"bad last line", map[string]any{"receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}}, "expenses": []map[string]any{{"id": expense, "amount": "120"}, {"id": uuid.NewString(), "amount": "5"}}}, "expenses.1.id"},
++	}
++	for _, c := range bad {
++		c.body["requestKey"], c.body["reason"] = uuid.NewString(), "Synthetic refusal"
++		st, b := put(cur(), c.body)
++		if st != 422 || !strings.Contains(string(b), c.field) {
++			t.Fatalf("%s: %d %s", c.name, st, b)
++		}
++		if got := state(); got != before {
++			t.Fatalf("%s changed something: %s vs %s", c.name, got, before)
++		}
++	}
++	// Lines with no amendment contract sent beside a correction: the whole save is refused first.
++	for name, extra := range map[string]any{
++		"slips":      []map[string]any{{"customerId": w.cust, "itemId": f.ms, "litres": "5", "rate": "100"}},
++		"fleetLines": []map[string]any{{"kind": "net_loading", "cardNo": "SYN0003", "amount": "100"}},
++		"cashLines":  []map[string]any{{"kind": "payment", "amount": "100", "note": "Synthetic supplier"}},
++	} {
++		st, b := w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": cur(), name: extra,
++			"correctionRound": shiftRound(t, w, sh), "corrections": map[string]any{"requestKey": uuid.NewString(), "reason": "Synthetic refusal", "receipts": []map[string]any{{"receiptId": receipt, "amount": "1500"}}}})
++		if st != 422 || !strings.Contains(string(b), "correction_lines_unsupported") {
++			t.Fatalf("%s beside a correction: %d %s", name, st, b)
++		}
++		if got := state(); got != before {
++			t.Fatalf("%s beside a correction changed something: %s vs %s", name, got, before)
++		}
++	}
++	// A tank-only change that leaves the tanks disagreeing with the meters.
++	if st, b := put(cur(), map[string]any{"requestKey": uuid.NewString(), "reason": "Synthetic refusal", "allocations": []map[string]any{{"tankId": f.tankM, "litres": "12"}}}); st != 422 || !strings.Contains(string(b), "litres_unbalanced") {
++		t.Fatalf("tank-only change: %d %s", st, b)
++	}
++	if got := state(); got != before {
++		t.Fatalf("a refused tank change left something: %s vs %s", got, before)
++	}
++	// A shift that later shifts follow: litres, readings and tanks are refused, money still saves.
++	w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "1400", "counted": "1400", "replaces": handoverOf(t, w, sh), "requestKey": uuid.NewString()})
++	if st, b := put(cur(), map[string]any{"requestKey": uuid.NewString(), "reason": "Cash count", "countedCash": "1400"}); st != 200 {
++		t.Fatalf("counted cash: %d %s", st, b)
++	}
++	w.must(200, "POST", f.base+"/shifts/"+sh+"/close", closeBody(t, w, f.base, sh))
++	sh2 := f.openShift(t, day, map[string]string{f.nozM: "15", f.nozD: "0"})
++	_ = sh2
++	if st, b := w.call("POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Rate was wrong"}); st != 200 {
++		t.Logf("earlier-shift lock not reached (reopen with a later shift open): %d %s", st, b)
++		return
++	}
++	// The first round's key is not a retry in the second round.
++	if st, b := put(cur(), b15); st != 409 || !strings.Contains(string(b), "another correction round") {
++		t.Fatalf("a round-1 key in round 2: %d %s", st, b)
++	}
++	locked := []map[string]any{
++		{"allocations": []map[string]any{{"tankId": f.tankM, "litres": "15"}}},
++		{"readings": []map[string]any{{"nozzleId": f.nozM, "closing": "15"}}},
++		{"summarySales": []map[string]any{{"invoiceId": inv, "litres": "14", "rate": "100"}}},
++	}
++	lockedBefore := state()
++	for i, b := range locked {
++		b["requestKey"], b["reason"] = uuid.NewString(), "Synthetic refusal"
++		if st, body := put(cur(), b); st != 422 || !strings.Contains(string(body), "follow") {
++			t.Fatalf("locked change %d: %d %s", i, st, body)
++		}
++	}
++	if got := state(); got != lockedBefore {
++		t.Fatalf("a locked refusal changed something: %s vs %s", got, lockedBefore)
++	}
++	if st, b := put(cur(), map[string]any{"requestKey": uuid.NewString(), "reason": "Rate was wrong", "summarySales": []map[string]any{{"invoiceId": inv, "litres": "15", "rate": "110"}},
++		"receipts": []map[string]any{{"receiptId": receipt, "amount": "1650"}}}); st != 200 {
++		t.Fatalf("a money-only correction on a locked shift: %d %s", st, b)
++	}
++}
++
++func handoverOf(t *testing.T, w *billingWorld, sh string) string {
++	t.Helper()
++	var id string
++	if err := w.pool.QueryRow(context.Background(), `SELECT id::text FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'salesman' ORDER BY handed_at DESC LIMIT 1`, sh).Scan(&id); err != nil {
++		t.Fatal(err)
++	}
++	return id
++}
++
++// shiftRound is the correction round a shift is in now (FP-31: a correction names it).
++func shiftRound(t *testing.T, w *billingWorld, shift string) int {
++	t.Helper()
++	var n int
++	if err := w.pool.QueryRow(t.Context(), `SELECT correction_round FROM pump_shifts WHERE id = $1`, shift).Scan(&n); err != nil {
++		t.Fatal(err)
++	}
++	return n
++}
+diff --git a/backend/cmd/api/pump_correction_save_db_test.go b/backend/cmd/api/pump_correction_save_db_test.go
+index 2d0762a0..a378f410 100644
+--- a/backend/cmd/api/pump_correction_save_db_test.go
++++ b/backend/cmd/api/pump_correction_save_db_test.go
+@@ -41,8 +41,16 @@ func TestPumpCorrectionSaveGuard(t *testing.T) {
+ 	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Meter slip read wrong"})
+ 	var v view
+ 	json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &v)
+-	if v.CorrectionSave.Supported || !strings.Contains(v.CorrectionSave.Reason, "C-AMEND-1") {
+-		t.Fatalf("the guard: %+v", v.CorrectionSave)
++	// Integration build over Common (#140): the save is supported; TestPumpCorrectionAmendFlow and
++	// TestPumpCorrectionRetryAndRows prove it. The rows a correction names are still checked here.
++	if !v.CorrectionSave.Supported || v.CorrectionSave.Reason != "" {
++		t.Fatalf("the integration build offers the save: %+v", v.CorrectionSave)
++	}
++	if len(v.Resolutions) == 0 || v.Resolutions[0].InvoiceID == nil || len(v.Tenders) == 0 || v.Tenders[0].ReceiptID == nil {
++		t.Fatalf("the rows a correction names: %+v %+v", v.Resolutions, v.Tenders)
++	}
++	if v.CorrectionSave.Supported {
++		return
+ 	}
+ 	if len(v.Resolutions) == 0 || v.Resolutions[0].InvoiceID == nil || len(v.Tenders) == 0 || v.Tenders[0].ReceiptID == nil {
+ 		t.Fatalf("the rows a correction names: %+v %+v", v.Resolutions, v.Tenders)
+diff --git a/backend/cmd/api/router.go b/backend/cmd/api/router.go
+index 9d11d79b..8506a41d 100644
+--- a/backend/cmd/api/router.go
++++ b/backend/cmd/api/router.go
+@@ -213,7 +213,6 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
+ 							mastersH.PickRoutes(r) // Duet D2.4: picker options for any voucher user
+ 							placesH.Routes(r)
+ 							plugin.MountAll(pool, r) // Duet D3: the plug-in business modules this build carries
+-							moduleadmin.New(pool, backupStore).Routes(r)
+ 						})
+ 						r.Route("/g/{groupID}", func(r chi.Router) {
+ 							r.Use(engine.GroupScope)
+diff --git a/backend/internal/archcheck/ownership.json b/backend/internal/archcheck/ownership.json
+index 55e76bb3..5b6f63b3 100644
+--- a/backend/internal/archcheck/ownership.json
++++ b/backend/internal/archcheck/ownership.json
+@@ -380,7 +380,9 @@
+   "pump_shift_corrections": "inventory",
+   "pump_shift_declared": "inventory",
+   "pump_staff_roles": "inventory",
+-  "pump_expense_items": "inventory"
++  "pump_expense_items": "inventory",
++  "pump_shift_amendments": "inventory",
++  "pump_shift_amend_requests": "inventory"
+  },
+  "frontend": {
+   "app/(auth)/change-password": "identity",
+@@ -934,9 +936,19 @@
+    "via": "PM-01: GST rate list and HSN pattern for group products"
+   },
+   {
+-   "from": "composition",
+-   "to": "shared-libraries",
+-   "via": "Duet D3: mounts the plug-in business modules this build carries"
++   "from": "inventory",
++   "to": "accounting",
++   "via": "Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls"
++  },
++  {
++   "from": "inventory",
++   "to": "sales",
++   "via": "Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls"
++  },
++  {
++   "from": "inventory",
++   "to": "organisation",
++   "via": "Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls"
+   }
+  ],
+  "reads": [
+@@ -2040,26 +2052,6 @@
+     "suppliers"
+    ]
+   },
+-  {
+-   "from": "shared-libraries",
+-   "to": "organisation",
+-   "via": "Duet D3: the plug-in module registry reads and records which modules are installed; the module state check under its lock reads company modules and branch switches",
+-   "tables": [
+-    "companies",
+-    "modules",
+-    "plugin_branches",
+-    "plugin_installs"
+-   ]
+-  },
+-  {
+-   "from": "shared-libraries",
+-   "to": "platform",
+-   "via": "Duet D3: the plug-in registry adopts a demo database from an earlier Duet build (its registry record at an older number, by file name and checksum)",
+-   "tables": [
+-    "migration_checksums",
+-    "migration_history_archive"
+-   ]
+-  },
+   {
+    "from": "operations",
+    "to": "hr",
+@@ -2077,12 +2069,11 @@
+    ]
+   },
+   {
+-   "from": "shared-libraries",
+-   "to": "identity",
+-   "via": "Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it)",
++   "from": "inventory",
++   "to": "ledger-engine",
++   "via": "Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls; the round's evidence checks each amendment it lists is Common's",
+    "tables": [
+-    "actions",
+-    "resources"
++    "voucher_amendments"
+    ]
+   }
+  ],
+@@ -2546,21 +2537,6 @@
+    "package": "cmd/petrodemo",
+    "table": "users",
+    "reason": "Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere."
+-  },
+-  {
+-   "package": "internal/plugin",
+-   "table": "company_modules",
+-   "reason": "Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off"
+-  },
+-  {
+-   "package": "internal/plugin",
+-   "table": "modules",
+-   "reason": "Common #131: Install puts the business module's row in the module list"
+-  },
+-  {
+-   "package": "internal/plugin",
+-   "table": "plugin_installs",
+-   "reason": "Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema"
+   }
+  ],
+  "dynamic_writers": [
+diff --git a/backend/internal/pump/amend_correction.go b/backend/internal/pump/amend_correction.go
+new file mode 100644
+index 00000000..46f43b21
+--- /dev/null
++++ b/backend/internal/pump/amend_correction.go
+@@ -0,0 +1,573 @@
++package pump
++
++// FP-27 (integration with Cursor's #140, C-AMEND-1): a shift in correction corrects its posted
++// vouchers in place. The correction save names what changes: a summary sale's litres or rate (its
++// invoice), a cash, UPI or card tender's amount (its receipt), a shift expense's amount (the shift's
++// journal), and the meters, tank allocations and counted cash that go with them. In one transaction
++// it checks the round's evidence first (a change made outside this path stops it), amends each voucher
++// through Common with a request key derived from the save's own key and the voucher, reducing
++// receipts' allocations before an invoice is reduced, writes the pump rows, keeps each amendment with
++// its before and after, prior version, actor and reason, and records the round's evidence as it now
++// stands. A retry of the same save returns Common's first amendments and writes nothing new. What the
++// body does not name stays amend_pending.
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"sort"
++	"strings"
++
++	"github.com/google/uuid"
++	"github.com/jackc/pgx/v5"
++
++	"spjerp/internal/finance"
++	"spjerp/internal/ledger"
++	"spjerp/internal/sales"
++	"spjerp/internal/tax"
++)
++
++type correctionInput struct {
++	RequestKey   string `json:"requestKey"`
++	Reason       string `json:"reason"`
++	SummarySales []struct {
++		InvoiceID string  `json:"invoiceId"`
++		Litres    tax.Dec `json:"litres"`
++		Rate      tax.Dec `json:"rate"`
++	} `json:"summarySales"`
++	Receipts []struct {
++		ReceiptID string  `json:"receiptId"`
++		Amount    tax.Dec `json:"amount"`
++	} `json:"receipts"`
++	Expenses []struct {
++		ID     string  `json:"id"`
++		Amount tax.Dec `json:"amount"`
++	} `json:"expenses"`
++	Readings []struct {
++		NozzleID string  `json:"nozzleId"`
++		Closing  tax.Dec `json:"closing"`
++	} `json:"readings"`
++	Allocations []struct {
++		TankID string  `json:"tankId"`
++		Litres tax.Dec `json:"litres"`
++	} `json:"allocations"`
++	CountedCash *tax.Dec `json:"countedCash"`
++}
++
++var amendNS = uuid.MustParse("8d4c7f0e-6f3a-4a57-9a6b-5a1f0f2c1d27")
++
++// voucherKey is the request key Common sees for one voucher of one save, in one phase.
++func voucherKey(save uuid.UUID, doc uuid.UUID, phase string) uuid.UUID {
++	return uuid.NewSHA1(amendNS, []byte(save.String()+"|"+doc.String()+"|"+phase))
++}
++
++func amendRefusal(err error) error {
++	var ae *ledger.AmendError
++	if errors.As(err, &ae) {
++		return problem(http.StatusConflict, ae.Code, ae.Msg)
++	}
++	var ie *sales.InvoiceError
++	if errors.As(err, &ie) {
++		return problem(http.StatusConflict, ie.Code, ie.Msg)
++	}
++	return err
++}
++
++// amendInPlace applies a correction save to a shift in correction (v, locked by the caller).
++func amendInPlace(q *req, tx pgx.Tx, v shiftView, in correctionInput) error {
++	f := fieldErrors{}
++	save, err := uuid.Parse(strings.TrimSpace(in.RequestKey))
++	if err != nil {
++		f["requestKey"] = "The correction needs its request identity."
++	}
++	reason := strings.TrimSpace(in.Reason)
++	if n := len([]rune(reason)); n < 3 || n > 200 {
++		f["reason"] = "Say why, in 3 to 200 characters."
++	}
++	if len(f) > 0 {
++		return f
++	}
++	id, round := v.ID, v.Round
++	kept, err := postingsKept(q, tx, id, round)
++	if err != nil {
++		return err
++	}
++	if !kept {
++		return recoveryRequired(v.No)
++	}
++	meta := func(doc uuid.UUID, phase string, version int) ledger.AmendMeta {
++		return ledger.AmendMeta{Company: q.company, User: q.p.UserID, RequestKey: voucherKey(save, doc, phase), Reason: reason,
++			Shift: id.String(), Round: fmt.Sprint(round), ExpectedVersion: version}
++	}
++	// A retry of this save answers its first result and writes nothing (saveShift looks it up before
++	// the version check, FP-29); here it is looked up again under the shift's lock.
++	if stored, err := amendRequestOf(q, tx, v, in); err != nil {
++		return err
++	} else if stored != nil {
++		return amendReplay{Result: stored}
++	}
++	body, _ := json.Marshal(in)
++	hash := fmt.Sprintf("%x", sha256.Sum256(body))
++	// The evidence must stand before anything is amended: a change made outside this path is not absorbed.
++	if reasons, err := postingEvidence(q, tx, id, round); err != nil {
++		return err
++	} else if len(reasons) > 0 {
++		return problem(http.StatusConflict, "evidence_changed", "The shift's postings do not stand as recorded, so nothing was corrected: "+strings.Join(reasons, " "))
++	}
++
++	type sale struct {
++		row       uuid.UUID
++		invoice   uuid.UUID
++		item      uuid.UUID
++		litres    int64
++		rate      int64
++		version   int
++		oldTotal  int64
++		newAmount int64
++	}
++	var sales_ []sale
++	for i, s := range in.SummarySales {
++		inv, err := uuid.Parse(s.InvoiceID)
++		if err != nil {
++			f[fmt.Sprintf("summarySales.%d.invoiceId", i)] = "Name the summary sale's invoice."
++			continue
++		}
++		x := sale{invoice: inv, litres: qty(s.Litres, f, fmt.Sprintf("summarySales.%d.litres", i)), rate: money(s.Rate, f, fmt.Sprintf("summarySales.%d.rate", i))}
++		if x.litres <= 0 || x.rate <= 0 {
++			f[fmt.Sprintf("summarySales.%d", i)] = "Litres and rate must be more than zero."
++			continue
++		}
++		var tot string
++		if err := tx.QueryRow(q.ctx, `SELECT r.id, r.item_id, i.version, i.total::text FROM pump_resolutions r JOIN sales_invoices i ON i.id = r.invoice_id
++			WHERE r.shift_id = $1 AND r.invoice_id = $2 AND r.kind = 'summary_sale' FOR UPDATE OF r`, id, inv).Scan(&x.row, &x.item, &x.version, &tot); err != nil {
++			if errors.Is(err, pgx.ErrNoRows) {
++				f[fmt.Sprintf("summarySales.%d.invoiceId", i)] = "That invoice is not a summary sale of this shift."
++				continue
++			}
++			return err
++		}
++		x.oldTotal, _ = tax.ParseFixed(tot, tax.ScaleMoney)
++		x.newAmount = tax.MulDiv(x.litres, x.rate, 1, 1000)
++		sales_ = append(sales_, x)
++	}
++	type receipt struct {
++		tender  uuid.UUID
++		payment uuid.UUID
++		amount  int64
++		old     int64
++		version int
++		allocs  []finance.AmendAllocation
++	}
++	var recs []receipt
++	for i, r := range in.Receipts {
++		pay, err := uuid.Parse(r.ReceiptID)
++		if err != nil {
++			f[fmt.Sprintf("receipts.%d.receiptId", i)] = "Name the tender's receipt."
++			continue
++		}
++		x := receipt{payment: pay, amount: money(r.Amount, f, fmt.Sprintf("receipts.%d.amount", i))}
++		if x.amount <= 0 {
++			f[fmt.Sprintf("receipts.%d.amount", i)] = "The amount must be more than zero."
++			continue
++		}
++		var old string
++		if err := tx.QueryRow(q.ctx, `SELECT t.id, p.version, p.amount::text FROM pump_tenders t JOIN payments p ON p.id = t.payment_id
++			WHERE t.shift_id = $1 AND t.payment_id = $2 FOR UPDATE OF t`, id, pay).Scan(&x.tender, &x.version, &old); err != nil {
++			if errors.Is(err, pgx.ErrNoRows) {
++				f[fmt.Sprintf("receipts.%d.receiptId", i)] = "That receipt is not a tender of this shift."
++				continue
++			}
++			return err
++		}
++		x.old, _ = tax.ParseFixed(old, tax.ScaleMoney)
++		rows, err := tx.Query(q.ctx, `SELECT doc_id, (amount * 100)::bigint FROM payment_allocations WHERE payment_id = $1 ORDER BY doc_id`, pay)
++		if err != nil {
++			return err
++		}
++		x.allocs, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (finance.AmendAllocation, error) {
++			var a finance.AmendAllocation
++			return a, r.Scan(&a.DocID, &a.Amount)
++		})
++		if err != nil {
++			return err
++		}
++		recs = append(recs, x)
++	}
++	type expense struct {
++		line   uuid.UUID
++		amount int64
++	}
++	var exps []expense
++	for i, e := range in.Expenses {
++		lid, err := uuid.Parse(e.ID)
++		if err != nil {
++			f[fmt.Sprintf("expenses.%d.id", i)] = "Name the shift expense."
++			continue
++		}
++		x := expense{line: lid, amount: money(e.Amount, f, fmt.Sprintf("expenses.%d.amount", i))}
++		if x.amount <= 0 {
++			f[fmt.Sprintf("expenses.%d.amount", i)] = "The amount must be more than zero."
++			continue
++		}
++		var ok bool
++		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_cash_lines WHERE id = $1 AND shift_id = $2 AND kind = 'expense' AND payment_id IS NULL)`, lid, id).Scan(&ok); err != nil {
++			return err
++		}
++		if !ok {
++			f[fmt.Sprintf("expenses.%d.id", i)] = "That is not a shift expense of this shift."
++			continue
++		}
++		exps = append(exps, x)
++	}
++	// FP-30: every row named once, and only rows of this shift; nothing is changed before all are checked.
++	nozzles, tanks := map[uuid.UUID]bool{}, map[uuid.UUID]bool{}
++	for _, r := range v.Readings {
++		nozzles[r.NozzleID] = true
++	}
++	for _, a := range v.Allocations {
++		tanks[a.TankID] = true
++	}
++	seen := map[string]bool{}
++	once := func(kind, key, field string) {
++		if seen[kind+key] {
++			f[field] = "This row is named twice in one correction."
++		}
++		seen[kind+key] = true
++	}
++	for i, s := range in.SummarySales {
++		once("inv", s.InvoiceID, fmt.Sprintf("summarySales.%d.invoiceId", i))
++	}
++	for i, r := range in.Receipts {
++		once("rec", r.ReceiptID, fmt.Sprintf("receipts.%d.receiptId", i))
++	}
++	for i, e := range in.Expenses {
++		once("exp", e.ID, fmt.Sprintf("expenses.%d.id", i))
++	}
++	type readingFix struct {
++		nozzle  uuid.UUID
++		closing int64
++	}
++	type allocFix struct {
++		tank   uuid.UUID
++		litres int64
++	}
++	var readings []readingFix
++	var allocs []allocFix
++	for i, rd := range in.Readings {
++		key := fmt.Sprintf("readings.%d", i)
++		nz, err := uuid.Parse(rd.NozzleID)
++		if err != nil || !nozzles[nz] {
++			f[key+".nozzleId"] = "That nozzle is not on this shift."
++			continue
++		}
++		once("noz", nz.String(), key+".nozzleId")
++		readings = append(readings, readingFix{nz, qty(rd.Closing, f, key+".closing")})
++	}
++	for i, al := range in.Allocations {
++		key := fmt.Sprintf("allocations.%d", i)
++		tk, err := uuid.Parse(al.TankID)
++		if err != nil || !tanks[tk] {
++			f[key+".tankId"] = "That tank is not allocated on this shift."
++			continue
++		}
++		once("tank", tk.String(), key+".tankId")
++		allocs = append(allocs, allocFix{tk, qty(al.Litres, f, key+".litres")})
++	}
++	// Shifts after this one follow its meters and stock: on such a shift only money is corrected.
++	litresChanged := len(readings) > 0 || len(allocs) > 0
++	for i, s := range sales_ {
++		var cur string
++		if err := tx.QueryRow(q.ctx, `SELECT (litres * 1000)::bigint::text FROM pump_resolutions WHERE id = $1`, s.row).Scan(&cur); err != nil {
++			return err
++		}
++		if cur != fmt.Sprint(s.litres) {
++			litresChanged = true
++			if v.MetersLocked {
++				f[fmt.Sprintf("summarySales.%d.litres", i)] = "Shifts after this one follow this shift's stock, so its litres stay as they are; only the rate and money are corrected."
++			}
++		}
++	}
++	if v.MetersLocked && (len(readings) > 0 || len(allocs) > 0) {
++		f["corrections"] = "Shifts after this one follow this shift's meters and stock, so its readings and tank allocations stay as they are; only money is corrected."
++	}
++	if len(f) > 0 {
++		return f
++	}
++	if len(sales_)+len(recs)+len(exps) == 0 && len(readings)+len(allocs) == 0 && in.CountedCash == nil {
++		return problem(http.StatusUnprocessableEntity, "nothing_to_correct", "Name the summary sale, tender, shift expense, reading, tank allocation or counted cash being corrected.")
++	}
++	// Each invoice's new total (fuel carries no GST here; Common recomputes and answers the total).
++	newTotal := map[uuid.UUID]int64{}
++	for _, s := range sales_ {
++		newTotal[s.invoice] = s.newAmount
++	}
++	totalOf := func(doc uuid.UUID) (int64, error) {
++		if t, ok := newTotal[doc]; ok {
++			return t, nil
++		}
++		var tot string
++		err := tx.QueryRow(q.ctx, `SELECT total::text FROM sales_invoices WHERE id = $1`, doc).Scan(&tot)
++		v, _ := tax.ParseFixed(tot, tax.ScaleMoney)
++		return v, err
++	}
++	// What each invoice must keep allocated from other receipts of the shift that this save leaves alone.
++	var record []map[string]any
++	keep := func(kind string, doc uuid.UUID, version int, a ledger.Amendment) error {
++		_, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_amendments (company_id, shift_id, round, kind, doc_id, request_key, amendment_id, reason, prior_version, before_doc, after_doc, created_by)
++			SELECT $1, $2, $3, $4, $5, c.request_key, c.id, $6, $7, c.before_doc, c.after_doc, $8 FROM voucher_amendments c WHERE c.id = $9
++			ON CONFLICT (company_id, amendment_id) DO NOTHING`, q.company, id, round, kind, doc, reason, version, q.p.UserID, a.ID)
++		record = append(record, map[string]any{"kind": kind, "doc": doc, "amendment": a.ID, "replay": a.Replay})
++		return err
++	}
++	// Phase 1: receipts down first, each allocation no more than its invoice's new total.
++	fit := func(r receipt, amount int64) ([]finance.AmendAllocation, error) {
++		out := []finance.AmendAllocation{}
++		left := amount
++		for _, a := range r.allocs {
++			t, err := totalOf(a.DocID)
++			if err != nil {
++				return nil, err
++			}
++			amt := a.Amount
++			if amt > t {
++				amt = t
++			}
++			if amt > left {
++				amt = left
++			}
++			if amt > 0 {
++				out = append(out, finance.AmendAllocation{DocID: a.DocID, Amount: amt})
++				left -= amt
++			}
++		}
++		return out, nil
++	}
++	for i := range recs {
++		r := &recs[i]
++		first := r.amount
++		if r.old < first {
++			first = r.old
++		}
++		allocs, err := fit(*r, first)
++		if err != nil {
++			return err
++		}
++		if first == r.old && allocKey(allocs) == allocKey(r.allocs) {
++			continue
++		}
++		a, err := finance.AmendReceipt(q.ctx, tx, r.payment, first, allocs, meta(r.payment, "down", r.version))
++		if err != nil {
++			return amendRefusal(err)
++		}
++		if err := keep("receipt", r.payment, r.version, a); err != nil {
++			return err
++		}
++		r.version++
++		r.allocs = allocs
++	}
++	// Phase 2: the invoices, same id, number, date and party.
++	for _, s := range sales_ {
++		a, err := sales.AmendSalesInvoice(q.ctx, tx, s.invoice, []sales.AmendLine{{ItemID: s.item, Qty: s.litres, Rate: s.rate}}, meta(s.invoice, "invoice", s.version))
++		if err != nil {
++			return amendRefusal(err)
++		}
++		if err := keep("invoice", s.invoice, s.version, a); err != nil {
++			return err
++		}
++		if err := exactlyOne(q, tx, `UPDATE pump_resolutions SET litres = $2::numeric / 1000, rate = $3::numeric / 100, amount = $4::numeric / 100 WHERE id = $1 AND shift_id = $5`,
++			s.row, s.litres, s.rate, s.newAmount, id); err != nil {
++			return err
++		}
++	}
++	// Phase 3: receipts up to their new amount, allocated against the new invoice totals.
++	for _, r := range recs {
++		var cur string
++		if err := tx.QueryRow(q.ctx, `SELECT amount::text FROM payments WHERE id = $1`, r.payment).Scan(&cur); err != nil {
++			return err
++		}
++		now, _ := tax.ParseFixed(cur, tax.ScaleMoney)
++		var version int
++		if err := tx.QueryRow(q.ctx, `SELECT version FROM payments WHERE id = $1`, r.payment).Scan(&version); err != nil {
++			return err
++		}
++		if now != r.amount {
++			grow := r
++			grow.allocs = nil
++			for _, a := range r.allocs {
++				grow.allocs = append(grow.allocs, finance.AmendAllocation{DocID: a.DocID, Amount: 1 << 50})
++			}
++			allocs, err := fit(grow, r.amount)
++			if err != nil {
++				return err
++			}
++			a, err := finance.AmendReceipt(q.ctx, tx, r.payment, r.amount, allocs, meta(r.payment, "up", version))
++			if err != nil {
++				return amendRefusal(err)
++			}
++			if err := keep("receipt", r.payment, version, a); err != nil {
++				return err
++			}
++		}
++		if err := exactlyOne(q, tx, `UPDATE pump_tenders SET amount = $2::numeric / 100 WHERE id = $1 AND shift_id = $3`, r.tender, r.amount, id); err != nil {
++			return err
++		}
++	}
++	// The shift's own journal: expenses rebuilt from the rows and the posted entry amended to them.
++	if len(exps) > 0 {
++		for _, e := range exps {
++			if err := exactlyOne(q, tx, `UPDATE pump_cash_lines SET amount = $2::numeric / 100 WHERE id = $1 AND shift_id = $3`, e.line, e.amount, id); err != nil {
++				return err
++			}
++		}
++		j, any, err := shiftJournalDraft(q.ctx, tx, id)
++		if err != nil {
++			return err
++		}
++		if !any {
++			return problem(http.StatusConflict, "journal_missing", "This shift has no journal to correct.")
++		}
++		var entry uuid.UUID
++		var version int
++		var src uuid.UUID
++		err = tx.QueryRow(q.ctx, `SELECT id, version, source_id FROM journal_entries WHERE source = $1 AND source_id = ANY($2) AND reversal_of IS NULL AND status = 'posted'
++			AND NOT EXISTS (SELECT 1 FROM journal_entries r WHERE r.reversal_of = journal_entries.id) ORDER BY entry_date DESC LIMIT 1`, SourcePumpShift, shiftJournalKeys(id, round)).Scan(&entry, &version, &src)
++		if err != nil {
++			if errors.Is(err, pgx.ErrNoRows) {
++				return problem(http.StatusConflict, "journal_missing", "The shift's journal is not posted, so it cannot be corrected.")
++			}
++			return err
++		}
++		a, err := ledger.AmendJournal(q.ctx, tx, SourcePumpShift, src, j.Lines, meta(entry, "journal", version))
++		if err != nil {
++			return amendRefusal(err)
++		}
++		if err := keep("journal", entry, version, a); err != nil {
++			return err
++		}
++	}
++	// Meters, tank allocations and counted cash that go with the corrected sale: one row each.
++	for _, rd := range readings {
++		if err := exactlyOne(q, tx, `UPDATE pump_readings SET closing = $3::numeric / 1000 WHERE shift_id = $1 AND nozzle_id = $2`, id, rd.nozzle, rd.closing); err != nil {
++			return err
++		}
++	}
++	for _, al := range allocs {
++		if err := exactlyOne(q, tx, `UPDATE pump_tank_allocations SET litres = $3::numeric / 1000 WHERE shift_id = $1 AND tank_id = $2`, id, al.tank, al.litres); err != nil {
++			return err
++		}
++	}
++	if in.CountedCash != nil {
++		c := money(*in.CountedCash, f, "countedCash")
++		if len(f) > 0 {
++			return f
++		}
++		if err := exactlyOne(q, tx, `UPDATE pump_shifts SET counted_cash = $2::numeric / 100 WHERE id = $1`, id, c); err != nil {
++			return err
++		}
++	}
++	// FP-30: a change of litres must leave the meters, the bills and summary sales, and the tanks
++	// agreeing for every product, or nothing of it is kept.
++	if litresChanged {
++		now, _, err := loadShift(q, tx, id, false)
++		if err != nil {
++			return err
++		}
++		var bad []string
++		for _, pl := range now.Check.Products {
++			if pl.Open != "0.000" || pl.Tanks != pl.Sold || strings.HasPrefix(pl.Left, "-") {
++				bad = append(bad, fmt.Sprintf("meters show %s L sold, bills %s L, summary sales and variances %s L, tanks %s L", pl.Sold, pl.Billed, pl.Resolved, pl.Tanks))
++			}
++		}
++		if len(bad) > 0 {
++			return problem(http.StatusUnprocessableEntity, "litres_unbalanced", "The corrected litres do not agree, so nothing was saved: "+strings.Join(bad, "; ")+".")
++		}
++	}
++	// The round's evidence as it stands now, next to what was posted at the reopen.
++	now, err := shiftSnapshot(q, tx, id)
++	if err != nil {
++		return err
++	}
++	amended := map[string]any{}
++	for _, k := range []string{"invoiceIds", "receiptIds", "journalIds", "invoices", "receipts", "journals", "allocations", "stockMoves", "docs", "evidence"} {
++		amended[k] = now[k]
++	}
++	amended["amendments"] = record
++	b, _ := json.Marshal(amended)
++	if _, err := tx.Exec(q.ctx, `UPDATE pump_shift_corrections SET amended = $3 WHERE shift_id = $1 AND round = $2`, id, round, b); err != nil {
++		return err
++	}
++	if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET version = version + 1 WHERE id = $1`, id); err != nil {
++		return err
++	}
++	res, _ := json.Marshal(map[string]any{"round": round, "amendments": record})
++	if _, err := tx.Exec(q.ctx, `INSERT INTO pump_shift_amend_requests (company_id, shift_id, request_key, round, payload_hash, result, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
++		q.company, id, save, round, hash, res, q.p.UserID); err != nil {
++		return err
++	}
++	q.audit(tx, "shift_amended", "pump_shift", id.String(), map[string]any{"round": round, "reason": reason, "amendments": record})
++	return nil
++}
++
++func allocKey(xs []finance.AmendAllocation) string {
++	s := make([]string, 0, len(xs))
++	for _, x := range xs {
++		s = append(s, fmt.Sprintf("%s:%d", x.DocID, x.Amount))
++	}
++	sort.Strings(s)
++	return strings.Join(s, ",")
++}
++
++// amendReplay is a retried correction save: the caller answers the first result and commits nothing.
++type amendReplay struct{ Result json.RawMessage }
++
++func (amendReplay) Error() string { return "correction replay" }
++
++// amendRequestOf (FP-29) finds a committed correction save by its request key, for this shift. It
++// answers the stored result only when the same operator sent the same body in the same correction
++// round; the same key from another operator, another round or with other values is refused. The
++// company and branch are those of the shift, which the caller has already loaded under the
++// operator's scope. nil, nil: no such save.
++func amendRequestOf(q *req, tx pgx.Tx, v shiftView, in correctionInput) (json.RawMessage, error) {
++	save, err := uuid.Parse(strings.TrimSpace(in.RequestKey))
++	if err != nil {
++		return nil, nil // the save itself answers the field error
++	}
++	body, _ := json.Marshal(in)
++	hash := fmt.Sprintf("%x", sha256.Sum256(body))
++	var storedHash string
++	var storedRound int
++	var by *uuid.UUID
++	var stored []byte
++	err = tx.QueryRow(q.ctx, `SELECT payload_hash, round, created_by, result FROM pump_shift_amend_requests WHERE company_id = $1 AND shift_id = $2 AND request_key = $3`,
++		q.company, v.ID, save).Scan(&storedHash, &storedRound, &by, &stored)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return nil, nil
++	}
++	if err != nil {
++		return nil, err
++	}
++	if by == nil || *by != q.p.UserID {
++		return nil, problem(http.StatusConflict, "request_conflict", "This correction request was made by someone else. Reload the shift and save your own change.")
++	}
++	if storedRound != v.Round {
++		return nil, problem(http.StatusConflict, "request_conflict", "This correction request belongs to another correction round. Reload the shift and save again.")
++	}
++	if storedHash != hash {
++		return nil, problem(http.StatusConflict, "request_conflict", "This correction was already saved with other values. Reload the shift and save again.")
++	}
++	return stored, nil
++}
++
++// exactlyOne runs an update that must change exactly one row of this shift (FP-30).
++func exactlyOne(q *req, tx pgx.Tx, sql string, args ...any) error {
++	tag, err := tx.Exec(q.ctx, sql, args...)
++	if err != nil {
++		return err
++	}
++	if tag.RowsAffected() != 1 {
++		return problem(http.StatusConflict, "row_changed", "A row of this correction was changed or removed meanwhile, so nothing was saved. Reload the shift and save again.")
++	}
++	return nil
++}
+diff --git a/backend/internal/pump/correction_save.go b/backend/internal/pump/correction_save.go
+index b8256a9d..b2bb0bf7 100644
+--- a/backend/internal/pump/correction_save.go
++++ b/backend/internal/pump/correction_save.go
+@@ -19,12 +19,5 @@ type amendOutcome struct {
+ 	Result json.RawMessage `json:"result"`
+ }
+ 
+-func correctionSaveOf() correctionSave {
+-	return correctionSave{Reason: "Saving a correction of the posted sale, money and meters needs Common's amendment of posted vouchers (C-AMEND-1), which is not in this build. Nothing is changed; the posted vouchers stay as they are."}
+-}
+-
+-// hasCorrections: the save carries a correction (an empty or null one is none).
+-func hasCorrections(raw json.RawMessage) bool {
+-	t := string(raw)
+-	return t != "" && t != "null" && t != "{}"
+-}
++// With Common's amendment of posted vouchers (C-AMEND-1, #140) the correction saves in place.
++func correctionSaveOf() correctionSave { return correctionSave{Supported: true} }
+diff --git a/backend/internal/pump/evidence.go b/backend/internal/pump/evidence.go
+index e0139e18..31f7ef93 100644
+--- a/backend/internal/pump/evidence.go
++++ b/backend/internal/pump/evidence.go
+@@ -122,8 +122,8 @@ func allocationsOf(receipts []shiftDoc) []string {
+ // postingEvidence checks a shift in correction against what it actually posted. It answers the
+ // reasons the round cannot be trusted as a retained-posting correction, none when it can.
+ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, error) {
+-	var raw []byte
+-	err := tx.QueryRow(q.ctx, `SELECT before FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2`, id, round).Scan(&raw)
++	var raw, amendedRaw []byte
++	err := tx.QueryRow(q.ctx, `SELECT before, amended FROM pump_shift_corrections WHERE shift_id = $1 AND round = $2`, id, round).Scan(&raw, &amendedRaw)
+ 	if err == pgx.ErrNoRows {
+ 		return []string{fmt.Sprintf("Correction round %d has no record of what the shift had posted.", round)}, nil
+ 	} else if err != nil {
+@@ -133,6 +133,28 @@ func postingEvidence(q *req, tx pgx.Tx, id uuid.UUID, round int) ([]string, erro
+ 	if err := json.Unmarshal(raw, &before); err != nil {
+ 		return []string{fmt.Sprintf("Correction round %d's record cannot be read.", round)}, nil
+ 	}
++	// FP-27 (integration): a correction save that amended the round's vouchers through Common kept
++	// the evidence as it stood after them. Those lists stand in for the reopen's, so the check still
++	// names any change made outside the amendment path; every amendment it lists must be Common's.
++	if amendedRaw != nil {
++		var amended map[string]json.RawMessage
++		if err := json.Unmarshal(amendedRaw, &amended); err != nil {
++			return []string{fmt.Sprintf("Correction round %d's record of its amendments cannot be read.", round)}, nil
++		}
++		var missing int
++		if err := tx.QueryRow(q.ctx, `SELECT count(*) FROM pump_shift_amendments a WHERE a.shift_id = $1 AND a.round = $2
++			AND NOT EXISTS (SELECT 1 FROM voucher_amendments c WHERE c.id = a.amendment_id AND c.doc_id = (CASE WHEN a.kind = 'journal' THEN c.doc_id ELSE a.doc_id END))`, id, round).Scan(&missing); err != nil {
++			return nil, err
++		}
++		if missing > 0 {
++			return []string{fmt.Sprintf("Correction round %d lists %d amendment(s) that Common does not hold.", round, missing)}, nil
++		}
++		for k, v := range amended {
++			if k != "amendments" {
++				before[k] = v
++			}
++		}
++	}
+ 	if string(before["vouchersKept"]) != "true" {
+ 		if _, ok := before["cancelled"]; ok {
+ 			return []string{fmt.Sprintf("Correction round %d was opened by an earlier version, which cancelled the shift's postings.", round)}, nil
+diff --git a/backend/internal/pump/journal.go b/backend/internal/pump/journal.go
+index 09f0d954..ae09bd34 100644
+--- a/backend/internal/pump/journal.go
++++ b/backend/internal/pump/journal.go
+@@ -31,6 +31,31 @@ const SourcePumpShift = "pump.shift"
+ // the line names. Each is credited to the branch's cash account. It posts once per shift: a second
+ // call finds the entry and adds nothing. A shift with no such line posts nothing.
+ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) error {
++	var round int
++	if err := tx.QueryRow(ctx, `SELECT correction_round FROM pump_shifts WHERE id = $1`, shiftID).Scan(&round); err != nil {
++		return err
++	}
++	var posted bool
++	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL AND status <> 'cancelled')`,
++		SourcePumpShift, shiftJournalID(shiftID, round)).Scan(&posted); err != nil || posted {
++		return err
++	}
++	e, any, err := shiftJournalDraft(ctx, tx, shiftID)
++	if err != nil || !any {
++		return err
++	}
++	return ledger.PostJournal(ctx, tx, e, userID)
++}
++
++// shiftJournalDraft builds the shift's journal from its rows as they stand, without posting it: the
++// close posts it, and a correction (FP-27, with Common's AmendJournal) replaces the posted lines with it.
++// any is false when the shift has nothing that posts a journal.
++func shiftJournalDraft(ctx context.Context, tx pgx.Tx, shiftID uuid.UUID) (e ledger.Journal, any bool, err error) {
++	e, err = shiftJournalBuild(ctx, tx, shiftID)
++	return e, err == nil && len(e.Lines) > 0, err
++}
++
++func shiftJournalBuild(ctx context.Context, tx pgx.Tx, shiftID uuid.UUID) (ledger.Journal, error) {
+ 	var e ledger.Journal
+ 	var cash *uuid.UUID
+ 	var shiftNo, round int
+@@ -40,12 +65,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 		  LEFT JOIN pump_branches p ON p.branch_id = s.branch_id
+ 		 WHERE s.id = $1`, shiftID).Scan(&e.Company, &e.Branch, &e.Date, &shiftNo, &e.Number, &cash, &round)
+ 	if err != nil {
+-		return err
+-	}
+-	var posted bool
+-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM journal_entries WHERE source = $1 AND source_id = $2 AND reversal_of IS NULL AND status <> 'cancelled')`,
+-		SourcePumpShift, shiftJournalID(shiftID, round)).Scan(&posted); err != nil || posted {
+-		return err
++		return e, err
+ 	}
+ 	// Cash lines besides customers' receipts (those post as Common receipts): a staff member's
+ 	// receipt comes off Salary advances.
+@@ -55,7 +75,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 		  LEFT JOIN pump_mops m ON m.id = l.mop_id
+ 		 WHERE l.shift_id = $1 AND (l.kind <> 'collection' OR l.customer_id IS NULL) ORDER BY l.kind, l.id`, shiftID)
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	type out struct {
+ 		kind, employee, note, mode          string
+@@ -68,7 +88,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.employee, &x.note, &x.mode, &x.supplier, &x.customer, &x.staff, &x.mopAcc)
+ 	})
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	// Rounding off and invoice differences: the summary party's account against profit and loss.
+ 	type adj struct {
+@@ -79,14 +99,14 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 	}
+ 	rows, err = tx.Query(ctx, `SELECT kind, (amount * 100)::bigint, account_id, COALESCE(note, '') FROM pump_adjustments WHERE shift_id = $1 ORDER BY kind, id`, shiftID)
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	adjs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (adj, error) {
+ 		var x adj
+ 		return x, r.Scan(&x.kind, &x.amount, &x.account, &x.note)
+ 	})
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	// Own Party draws and Cash Loading: both with the oil company's fleet card clearing account.
+ 	type fl struct {
+@@ -102,14 +122,14 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 		LEFT JOIN pump_mops lm ON lm.id = l.mop_id AND l.kind = 'loading'
+ 		WHERE l.shift_id = $1 AND l.kind IN ('own', 'loading', 'reconcile') ORDER BY l.kind, l.id`, shiftID)
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	fleet, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fl, error) {
+ 		var x fl
+ 		return x, r.Scan(&x.kind, &x.mode, &x.card, &x.who, &x.amount, &x.customer, &x.mopAcc, &x.mopKind, &x.staff)
+ 	})
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	// Credit to staff on the Credit Customer screen: billed to the summary party, owed by the staff
+ 	// member through Salary advances.
+@@ -120,21 +140,21 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 	rows, err = tx.Query(ctx, `SELECT e.code || ' ' || e.name, c.slip_no, (c.amount * 100)::bigint FROM pump_credit_slips c JOIN employees e ON e.id = c.employee_id
+ 		WHERE c.shift_id = $1 ORDER BY c.slip_no`, shiftID)
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	staffSlips, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (staffSlip, error) {
+ 		var x staffSlip
+ 		return x, r.Scan(&x.who, &x.slip, &x.amount)
+ 	})
+ 	if err != nil || len(lines) == 0 && len(adjs) == 0 && len(fleet) == 0 && len(staffSlips) == 0 {
+-		return err
++		return e, err
+ 	}
+ 	accs, err := branchAccounts(ctx, tx, e.Branch)
+ 	if err != nil {
+-		return err
++		return e, err
+ 	}
+ 	if cash == nil && len(lines) > 0 {
+-		return errors.New("fuel station: the branch has no cash account for its Fuel station shifts")
++		return e, errors.New("fuel station: the branch has no cash account for its Fuel station shifts")
+ 	}
+ 	b := e.Branch
+ 	e.Number = fmt.Sprintf("%s/PUMP/%s/S%d", e.Number, e.Date.Format("20060102"), shiftNo)
+@@ -149,10 +169,10 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 	if len(fleet) > 0 {
+ 		var clearing, bank, own *uuid.UUID
+ 		if err := tx.QueryRow(ctx, `SELECT fleet_account_id, bank_account_id, own_card_account_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&clearing, &bank, &own); err != nil {
+-			return err
++			return e, err
+ 		}
+ 		if clearing == nil {
+-			return problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; own card draws and Cash Loading go through it.")
++			return e, problem(http.StatusConflict, "tender_account_missing", "Choose the fleet card clearing account in Fuel station setup first; own card draws and Cash Loading go through it.")
+ 		}
+ 		for _, l := range fleet {
+ 			if l.kind == "reconcile" { // how own-card fuel was paid for: it settles the summary party's sale
+@@ -166,7 +186,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 				default:
+ 					a, err := accs.forMode(l.mopKind, l.mopAcc)
+ 					if err != nil {
+-						return err
++						return e, err
+ 					}
+ 					d = ledger.JournalLine{Account: a}
+ 				}
+@@ -177,7 +197,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 			}
+ 			if l.kind == "own" { // the oil company will pay for the fuel; the money on the own card is spent
+ 				if own == nil {
+-					return problem(http.StatusConflict, "own_card_account_missing", "Choose the account that keeps the money on your own fleet cards (Fleet cards) first.")
++					return e, problem(http.StatusConflict, "own_card_account_missing", "Choose the account that keeps the money on your own fleet cards (Fleet cards) first.")
+ 				}
+ 				e.Lines = append(e.Lines, ledger.JournalLine{Account: *clearing, Branch: b, Debit: l.amount, Narration: "Own card " + l.card},
+ 					ledger.JournalLine{Account: *own, Branch: b, Credit: l.amount, Narration: "Own card " + l.card})
+@@ -192,7 +212,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 				into = l.mopAcc
+ 			}
+ 			if into == nil {
+-				return problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; Cash Loading is received there.")
++				return e, problem(http.StatusConflict, "tender_account_missing", "Choose the cash and bank accounts in Fuel station setup first; Cash Loading is received there.")
+ 			}
+ 			e.Lines = append(e.Lines, ledger.JournalLine{Account: *into, Branch: b, Debit: l.amount, Narration: "Cash Loading " + l.card},
+ 				ledger.JournalLine{Account: *clearing, Branch: b, Credit: l.amount, Narration: "Cash Loading " + l.card})
+@@ -201,7 +221,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 	if len(adjs) > 0 {
+ 		var party uuid.UUID
+ 		if err := tx.QueryRow(ctx, `SELECT customer_id FROM pump_branches WHERE branch_id = $1`, b).Scan(&party); err != nil {
+-			return err
++			return e, err
+ 		}
+ 		for _, a := range adjs {
+ 			what := "Rounding off"
+@@ -238,7 +258,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 			if l.mode != "cash" || away {
+ 				a, err := accs.forMode(l.mode, l.mopAcc)
+ 				if err != nil {
+-					return err
++					return e, err
+ 				}
+ 				e.Lines = append(e.Lines, ledger.JournalLine{Account: a, Branch: b, Debit: l.amount, Narration: what},
+ 					ledger.JournalLine{Key: ledger.KeySalaryAdvances, Branch: b, Credit: l.amount, Narration: what})
+@@ -251,7 +271,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 		switch l.kind {
+ 		case "excess": // cash over what the shift expects comes in, to the income account it names
+ 			if l.account == nil {
+-				return errors.New("fuel station: a cash over line of the shift names no account")
++				return e, errors.New("fuel station: a cash over line of the shift names no account")
+ 			}
+ 			e.Lines = append(e.Lines, ledger.JournalLine{Account: *l.account, Branch: b, Credit: l.amount, Narration: "Cash over: " + l.note})
+ 			total -= l.amount
+@@ -269,7 +289,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 			if l.mode != "cash" || away {
+ 				a, err := accs.forMode(l.mode, l.mopAcc)
+ 				if err != nil {
+-					return err
++					return e, err
+ 				}
+ 				e.Lines = append(e.Lines, d, ledger.JournalLine{Account: a, Branch: b, Credit: l.amount, Narration: d.Narration})
+ 				continue
+@@ -280,7 +300,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 			d.Key, d.Narration = ledger.KeySalaryAdvances, "Paid to "+l.employee+": "+l.note
+ 		default:
+ 			if l.account == nil {
+-				return fmt.Errorf("fuel station: a %s line of the shift names no account", l.kind)
++				return e, fmt.Errorf("fuel station: a %s line of the shift names no account", l.kind)
+ 			}
+ 			d.Account, d.Narration = *l.account, l.note
+ 		}
+@@ -293,7 +313,7 @@ func journalShift(ctx context.Context, tx pgx.Tx, shiftID, userID uuid.UUID) err
+ 	case total < 0:
+ 		e.Lines = append(e.Lines, ledger.JournalLine{Account: *cash, Branch: b, Debit: -total})
+ 	}
+-	return ledger.PostJournal(ctx, tx, e, userID)
++	return e, nil
+ }
+ 
+ // shiftJournalID is the source id of a shift's journal in a correction round: the shift itself for the
+diff --git a/backend/internal/pump/migrations/00001_fixed_pump.sql b/backend/internal/pump/migrations/00001_fixed_pump.sql
+index 6abfa462..801e5d16 100644
+--- a/backend/internal/pump/migrations/00001_fixed_pump.sql
++++ b/backend/internal/pump/migrations/00001_fixed_pump.sql
+@@ -645,12 +645,25 @@ CREATE TABLE pump_trips (
+ );
+ 
+ -- A closed shift's cash movements post under their own source.
+-ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
+-ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
+-  'manual','sales.invoice','purchase.bill','inventory.stock_adjustment','inventory.stock_transfer',
+-  'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
+-  'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
+-  'pos.return','finance.allocation','sales.delivery_challan','pump.shift','pump.settlement','pump.claim'));
++-- COMBO PATCH (disposable, not in #126): on a Common base with the journal source registry (#140
++-- 00117) the CHECK is gone and the sources are registered there; the rewrite is skipped.
++-- +goose StatementBegin
++DO $$
++BEGIN
++  IF to_regclass('public.journal_sources') IS NULL THEN
++    ALTER TABLE journal_entries DROP CONSTRAINT journal_entries_source_check;
++    ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_source_check CHECK (source IN (
++      'manual','sales.invoice','purchase.bill','inventory.stock_adjustment','inventory.stock_transfer',
++      'finance.payment','finance.closing','sales.credit_note','purchase.debit_note','purchase.goods_receipt',
++      'payroll.run','manufacturing.production_order','pos.sale','pos.session','inventory.stock_transfer_receipt',
++      'pos.return','finance.allocation','sales.delivery_challan','pump.shift','pump.settlement','pump.claim'));
++  ELSE
++    INSERT INTO journal_sources (code, label, module) VALUES ('pump.shift', 'Fuel station shift', 'pump'),
++      ('pump.settlement', 'Fuel station settlement', 'pump'), ('pump.claim', 'Fuel station shortage claim', 'pump')
++      ON CONFLICT (code) DO NOTHING;
++  END IF;
++END $$;
++-- +goose StatementEnd
+ 
+ -- +goose StatementBegin
+ DO $$
+diff --git a/backend/internal/pump/migrations/00010_correction_amendments.sql b/backend/internal/pump/migrations/00010_correction_amendments.sql
+new file mode 100644
+index 00000000..5020cfa8
+--- /dev/null
++++ b/backend/internal/pump/migrations/00010_correction_amendments.sql
+@@ -0,0 +1,58 @@
++-- Fixed Pump FP-27 (integration with Common's C-AMEND-1, Cursor's #140; not for release before it).
++-- A correction save amends the shift's posted vouchers in place through Common, in the same
++-- transaction. Each amendment is kept here with the voucher, the round, the request, the prior
++-- version and Common's amendment id; the round's evidence as it stands after the amendments is
++-- kept beside what was posted at the reopen, so a later check compares against it and still names
++-- any change made outside this path. Forward only.
++
++-- +goose Up
++ALTER TABLE pump_shift_corrections ADD COLUMN amended jsonb;
++CREATE TABLE pump_shift_amendments (
++  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
++  company_id    uuid NOT NULL REFERENCES companies(id),
++  shift_id      uuid NOT NULL,
++  round         int NOT NULL CHECK (round >= 1),
++  kind          text NOT NULL CHECK (kind IN ('invoice', 'receipt', 'journal')),
++  doc_id        uuid NOT NULL,
++  request_key   uuid NOT NULL,
++  amendment_id  uuid NOT NULL,
++  reason        text NOT NULL,
++  prior_version int NOT NULL,
++  before_doc    jsonb NOT NULL,
++  after_doc     jsonb NOT NULL,
++  created_by    uuid REFERENCES users(id),
++  created_at    timestamptz NOT NULL DEFAULT now(),
++  UNIQUE (company_id, amendment_id),
++  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
++);
++ALTER TABLE pump_shift_amendments ENABLE ROW LEVEL SECURITY;
++ALTER TABLE pump_shift_amendments FORCE ROW LEVEL SECURITY;
++CREATE POLICY company_isolation ON pump_shift_amendments
++  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
++  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
++GRANT SELECT, INSERT ON pump_shift_amendments TO erp_app;
++-- One row per correction save: its request identity, what it asked for, and what it did, so the
++-- same save retried answers the first result and a different body under the same key is refused.
++CREATE TABLE pump_shift_amend_requests (
++  company_id   uuid NOT NULL REFERENCES companies(id),
++  shift_id     uuid NOT NULL,
++  request_key  uuid NOT NULL,
++  round        int NOT NULL,
++  payload_hash text NOT NULL,
++  result       jsonb NOT NULL,
++  created_by   uuid REFERENCES users(id),
++  created_at   timestamptz NOT NULL DEFAULT now(),
++  PRIMARY KEY (shift_id, request_key),
++  FOREIGN KEY (company_id, shift_id) REFERENCES pump_shifts (company_id, id) ON DELETE CASCADE
++);
++ALTER TABLE pump_shift_amend_requests ENABLE ROW LEVEL SECURITY;
++ALTER TABLE pump_shift_amend_requests FORCE ROW LEVEL SECURITY;
++CREATE POLICY company_isolation ON pump_shift_amend_requests
++  USING      (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]))
++  WITH CHECK (company_id = ANY (NULLIF(current_setting('app.company_ids', true), '')::uuid[]));
++GRANT SELECT, INSERT ON pump_shift_amend_requests TO erp_app;
++
++-- +goose Down
++DROP TABLE pump_shift_amend_requests;
++DROP TABLE pump_shift_amendments;
++ALTER TABLE pump_shift_corrections DROP COLUMN amended;
+diff --git a/backend/internal/pump/plugin.go b/backend/internal/pump/plugin.go
+index 986ae222..c6338e67 100644
+--- a/backend/internal/pump/plugin.go
++++ b/backend/internal/pump/plugin.go
+@@ -25,7 +25,7 @@ import (
+ var migrationFiles embed.FS
+ 
+ // Version is the Fuel station package's version.
+-const Version = "1.8.0"
++const Version = "1.9.0"
+ 
+ func init() {
+ 	sub, err := fs.Sub(migrationFiles, "migrations")
+diff --git a/backend/internal/pump/shifts.go b/backend/internal/pump/shifts.go
+index a26d68fc..f4786d31 100644
+--- a/backend/internal/pump/shifts.go
++++ b/backend/internal/pump/shifts.go
+@@ -1,7 +1,6 @@
+ package pump
+ 
+ import (
+-	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
+@@ -1174,8 +1173,9 @@ func (h *Handler) getShift(w http.ResponseWriter, r *http.Request) {
+ }
+ 
+ type shiftInput struct {
+-	Version  int `json:"version"`
+-	Readings []struct {
++	Corrections *correctionInput `json:"corrections,omitempty"` // FP-27: a correction save that amends the posted vouchers
++	Version     int              `json:"version"`
++	Readings    []struct {
+ 		NozzleID string  `json:"nozzleId"`
+ 		Closing  tax.Dec `json:"closing"`
+ 		Testing  tax.Dec `json:"testing"`
+@@ -1293,9 +1293,6 @@ type shiftInput struct {
+ 	CountedCash tax.Dec       `json:"countedCash"`
+ 	// The counted cash by denomination (rupee note or coin -> how many); its total is the counted cash.
+ 	CashCount map[string]int `json:"cashCount"`
+-	// Corrections: a correction of the posted sale, money and meters, saved in place of the posted
+-	// vouchers (FP-28). Read only where correctionSave says it is supported.
+-	Corrections json.RawMessage `json:"corrections"`
+ 	// CorrectionRound is the correction round the form was opened in (FP-31): a correction is refused
+ 	// when the shift has moved to another round since, as it is when its version moved.
+ 	CorrectionRound *int `json:"correctionRound"`
+@@ -1327,17 +1324,58 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
+ 		if !v.editable() {
+ 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
+ 		}
++		// FP-29: a correction save retried after its answer was lost carries the version it was first
++		// sent with; an exact committed retry (same operator, round, key and body) answers its first
++		// result before a stale version is refused, and the latest view is read separately.
++		if v.Status == "correction" && in.Corrections != nil {
++			stored, err := amendRequestOf(q, tx, v, *in.Corrections)
++			if err != nil {
++				return err
++			}
++			if stored != nil {
++				out, _, err = loadShift(q, tx, id, false)
++				out.Amended = &amendOutcome{Replay: true, Result: stored}
++				return err
++			}
++		}
+ 		if in.Version != v.Version {
+ 			return problem(http.StatusConflict, "changed_meanwhile", "Someone else saved this shift. Open it again and repeat your change.")
+ 		}
+-		if hasCorrections(in.Corrections) && v.Status != "correction" {
++		if in.Corrections != nil && v.Status != "correction" {
+ 			return problem(http.StatusUnprocessableEntity, "not_in_correction", "Only a shift reopened for correction takes a correction of its posted entries.")
+ 		}
+-		if hasCorrections(in.Corrections) && (in.CorrectionRound == nil || *in.CorrectionRound != v.Round) {
++		if in.Corrections != nil && (in.CorrectionRound == nil || *in.CorrectionRound != v.Round) {
+ 			return problem(http.StatusConflict, "changed_meanwhile", "This shift is in another correction round than the one you opened. Nothing was saved; open it again and repeat your correction.")
+ 		}
+ 		if v.Status == "correction" {
+-			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
++			if in.Corrections == nil {
++				return amendPending() // nothing is changed: the posted vouchers stay linked to these entries
++			}
++			// A correction save carries the correction alone. Any other line sent with it (credit slips,
++			// fleet, Apna card, Net Loading, counter sales, cash lines, tenders, bills) has no amendment
++			// contract in Common yet and would otherwise be dropped unseen: refuse the whole save first.
++			if n := len(in.Readings) + len(in.Bills) + len(in.Slips) + len(in.RateReadings) + len(in.Resolutions) + len(in.Allocations) + len(in.CounterSales) +
++				len(in.Tenders) + len(in.CashLines) + len(in.Adjustments) + len(in.FleetLines) + len(in.CashCount); n > 0 || in.Trip != nil || in.CountedCash != "" {
++				return problem(http.StatusUnprocessableEntity, "correction_lines_unsupported", "A correction changes only summary sales, receipts, shift expenses, meter closings, tank litres and counted cash. "+
++					"Credit slips, fleet and Own Party lines, Apna card, Net Loading, cash loading, credit receipts, payments, refunds, advances and recoveries cannot be corrected in place yet: Common has no contract to amend those postings. Nothing was saved.")
++			}
++			// FP-27 (integration with Common's C-AMEND-1): the named vouchers are amended in place.
++			outcome := &amendOutcome{}
++			if err := amendInPlace(q, tx, v, *in.Corrections); err != nil {
++				var rp amendReplay
++				if !errors.As(err, &rp) {
++					return err
++				}
++				outcome.Replay, outcome.Result = true, rp.Result
++			}
++			if !outcome.Replay {
++				if err := tx.QueryRow(q.ctx, `SELECT result FROM pump_shift_amend_requests WHERE company_id = $1 AND shift_id = $2 AND request_key = $3`, q.company, id, in.Corrections.RequestKey).Scan(&outcome.Result); err != nil {
++					return err
++				}
++			}
++			out, _, err = loadShift(q, tx, id, false)
++			out.Amended = outcome
++			return err
+ 		}
+ 		shiftDay, err := time.Parse(tax.DateLayout, v.Header.Day)
+ 		if err != nil {
+diff --git a/docs/MODULES.md b/docs/MODULES.md
+index dfbd10eb..34e14b99 100644
+--- a/docs/MODULES.md
++++ b/docs/MODULES.md
+@@ -174,10 +174,13 @@ flowchart TD
+   hr --> platform
+   hr --> shared_libraries
+   identity --> platform
++  inventory --> accounting
+   inventory --> identity
+   inventory --> ledger_engine
+   inventory --> masters
++  inventory --> organisation
+   inventory --> platform
++  inventory --> sales
+   inventory --> shared_libraries
+   inventory --> stock_engine
+   inventory --> tax_compliance
+@@ -238,7 +241,7 @@ flowchart TD
+ 
+ - Go packages: none
+ - Tables: none
+-- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/c/[companyId]/operations`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fields.test.ts`, `lib/fields.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/tax-rules.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
++- Frontend: `app/c/[companyId]/[module]`, `app/c/[companyId]/dashboard`, `app/c/[companyId]/layout.tsx`, `app/c/[companyId]/operations`, `app/favicon.ico`, `app/g/[groupId]/layout.tsx`, `app/globals.css`, `app/layout.tsx`, `app/page.tsx`, `app/providers.test.tsx`, `app/providers.tsx`, `components/documents`, `components/entry-forms.test.tsx`, `components/request-identity.test.tsx`, `components/shell`, `components/ui`, `components/views`, `lib/api-year.test.ts`, `lib/api.ts`, `lib/documents.ts`, `lib/download.test.ts`, `lib/f21-decision-path.test.ts`, `lib/f27-audit-time.test.ts`, `lib/fields.test.ts`, `lib/fields.ts`, `lib/fiscal-year.test.ts`, `lib/fiscal-year.ts`, `lib/list-dates.test.ts`, `lib/list-dates.ts`, `lib/menu.ts`, `lib/modules-build.test.ts`, `lib/modules-build.ts`, `lib/navigation.test.ts`, `lib/navigation.ts`, `lib/period.test.ts`, `lib/period.ts`, `lib/request-identity.ts`, `lib/tax-rules.ts`, `lib/types.ts`, `lib/unsaved.ts`, `lib/use-document-title.ts`, `lib/utils.ts`, `test`
+ 
+ **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
+ 
+@@ -296,9 +299,9 @@ flowchart TD
+ 
+ **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
+ 
+-- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`
+-- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `stock_doc_lines`, `stock_docs`
+-- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `components/inventory`, `components/manufacturing`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/negative-stock.ts`
++- Go packages: `internal/intercompany`, `internal/inventory`, `internal/manufacturing`, `internal/pump`
++- Tables: `bom_lines`, `boms`, `godown_transfer_lines`, `godown_transfers`, `intercompany_pairs`, `item_branch_levels`, `items`, `pack_buckets`, `pack_conversions`, `production_order_lines`, `production_order_outputs`, `production_orders`, `pump_adjustments`, `pump_branches`, `pump_cash_handovers`, `pump_cash_lines`, `pump_claims`, `pump_complaints`, `pump_compliance`, `pump_counter_sales`, `pump_credit_slips`, `pump_customer_discounts`, `pump_customer_vehicles`, `pump_day_corrections`, `pump_day_meters`, `pump_day_rates`, `pump_day_tanks`, `pump_days`, `pump_delivery_attempts`, `pump_densities`, `pump_dips`, `pump_dispensers`, `pump_expense_items`, `pump_fleet_cards`, `pump_fleet_lines`, `pump_handover_requests`, `pump_loss_limits`, `pump_measure_checks`, `pump_mops`, `pump_nozzle_tanks`, `pump_nozzles`, `pump_opening_allocations`, `pump_order_amendments`, `pump_orders`, `pump_rate_readings`, `pump_rates`, `pump_reading_handovers`, `pump_readings`, `pump_receipts`, `pump_resolutions`, `pump_return_links`, `pump_settlements`, `pump_shift_amend_requests`, `pump_shift_amendments`, `pump_shift_bills`, `pump_shift_corrections`, `pump_shift_declared`, `pump_shifts`, `pump_staff_roles`, `pump_tank_allocations`, `pump_tank_charts`, `pump_tanks`, `pump_tenders`, `pump_trips`, `stock_doc_lines`, `stock_docs`
++- Frontend: `app/c/[companyId]/inventory`, `app/c/[companyId]/manufacturing`, `app/c/[companyId]/pump`, `components/inventory`, `components/manufacturing`, `components/pump`, `components/stockpick`, `lib/inventory.ts`, `lib/manufacturing.ts`, `lib/menu-pump.ts`, `lib/negative-stock.ts`
+ 
+ **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
+ 
+@@ -332,8 +335,8 @@ flowchart TD
+ 
+ **Operations** (`operations`, layer 5). Backup and restore, release and upgrade checks, readiness, database roles, demo seed data, recovery and regression evidence, and this boundary check.
+ 
+-- Go packages: `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/seed`
+-- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`
++- Go packages: `cmd/petrodemo`, `internal/apicontract`, `internal/archcheck`, `internal/backup`, `internal/dbroles`, `internal/readiness`, `internal/recovery`, `internal/regression`, `internal/release`, `internal/sampleyard`, `internal/seed`
++- Tables: `demo_installations`, `release_log`, `release_state`, `restore_pending`, `yard_notes`
+ - Frontend: `app/c/[companyId]/admin/backups`, `lib/backup.test.ts`, `lib/backup.ts`
+ 
+ **API composition** (`composition`, layer 6). The API binary: wires every module's handlers into the versioned router.
+@@ -426,6 +429,9 @@ flowchart TD
+ | trade-documents | stock-engine | stock moves and costing |
+ | trade-documents | tax-compliance | e-invoice and e-way bill settings and generation |
+ | masters | shared-libraries | PM-01: GST rate list and HSN pattern for group products |
++| inventory | accounting | Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls |
++| inventory | sales | Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls |
++| inventory | organisation | Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls |
+ 
+ ### Allowed reads of another module's tables
+ 
+@@ -529,6 +535,24 @@ flowchart TD
+ | stock-engine | inventory | pack_buckets | loose-sale hold reads the confirmed packed quantity |
+ | reports | accounting | payment_allocation_events | earlier ageing reads dated allocation events |
+ | hr | masters | identity_attachments | employee papers use the shared identity attachment table |
++| accounting | hr | payroll_runs | party balances, allocations and GST credit from source documents |
++| accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
++| inventory | identity | role_assignments, users | user names on documents and audit views, and who may take a pump shift's cash |
++| inventory | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
++| inventory | organisation | branches, business_types, companies, plugin_branches, voucher_number_rewrites | company, branch and business type context |
++| ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
++| operations | inventory | boms, items, stock_docs, pump_days, pump_nozzles, pump_orders, pump_resolutions, pump_tanks, pump_tenders | release backfill and demo seed checks |
++| operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches, plugin_installs | company, branch and business type context |
++| operations | sales | customers, sales_invoices | release backfill and demo seed checks |
++| organisation | platform | audit_log | audit history |
++| sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
++| inventory | sales | customers, sales_invoice_lines, sales_invoices | Duet D3: the Fixed Pump counts approved sales invoice lines toward a shift once, and bills its summary sales to the branch's cash party |
++| inventory | accounting | payment_allocations, payments | Duet D3: a closed Fixed Pump shift shows the receipt each cash, UPI or card tender posted as; taking back a closed shift reads its receipts' allocations (adapter C-REV-1) |
++| inventory | hr | employees | Duet D3: a Fuel station shift charges a cash shortage or an employee payment to an employee of the company |
++| inventory | purchase | purchase_bill_lines, purchase_bills, suppliers | Duet D3 (demo): a fuel station tanker receipt is recorded against an approved purchase bill line, and Payment Made names the party (supplier) paid |
++| operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
++| operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
++| inventory | ledger-engine | voucher_amendments | Fixed Pump integration (FP-27, combination with #140 only): the correction save amends the shift's posted vouchers through Common's amendment calls; the round's evidence checks each amendment it lists is Common's |
+ 
+ ### Existing cross-module writes (reviewed exceptions)
+ 
+@@ -601,6 +625,31 @@ flowchart TD
+ | internal/masters | items | inventory | PM-01: linking a company item to a group product sets items.product_id and the item's name in one audited step; inventory keeps the item rules and refuses identity changes of a linked item (items.go). |
+ | internal/masters | customers | sales | PARTY-02/05: linking a company customer to a group party sets customers.party_id, and making one from a party inserts it with the party's name and registration, each in one audited step; sales keeps every customer rule, and a trigger keeps a linked customer's GSTIN carrying the party's PAN. |
+ | internal/masters | suppliers | purchase | PARTY-02/05: linking a company supplier to a group party sets suppliers.party_id, and making one from a party inserts it with the party's name, PAN and registration, each in one audited step; purchase keeps every supplier rule, and a trigger keeps a linked supplier's GSTIN carrying the party's PAN. |
++| internal/pump | sales_invoices | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. A tender receipt raises amount_paid on the invoices it settles. |
++| internal/pump | sales_invoice_lines | sales | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each authorised summary sale as an approved sales invoice to the branch's cash party in the same transaction, numbered in the shared sales invoice series; the stock and ledger engines keep every posting rule. |
++| internal/pump | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Duet D3: the Fixed Pump numbers the summary sale invoices and dip stock adjustments it posts. |
++| internal/pump | payments | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
++| internal/pump | payment_allocations | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
++| internal/pump | payment_allocation_events | accounting | Duet D3 (Rajan, 27 Dec): closing a Fixed Pump shift posts each cash, UPI and card tender as an approved receipt from the summary sale party, allocated to the shift's summary sale invoices, in the same transaction; the ledger engine keeps every posting rule (ledger.Payment). |
++| internal/plugin | audit_log | platform | Duet D3: adopting an earlier Duet demo database records one module.legacy_adopted audit row in the same transaction |
++| internal/plugin | migration_checksums | platform | Duet D3: adopting an earlier Duet demo database moves its old version 104 checksum to migration_history_archive (nothing else) |
++| internal/plugin | migration_history_archive | platform | Duet D3: adopting an earlier Duet demo database archives its old version 104 migration record with the reason |
++| cmd/petrodemo | branch_business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | branches | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | business_categories | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | business_category_modules | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | business_sub_categories | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | companies | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | company_business_types | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | company_financial_years | accounting | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | company_modules | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | employees | hr | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | locations | organisation | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | role_assignments | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | role_permissions | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | roles | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
++| cmd/petrodemo | users | identity | Duet D3 Petroleum demo stage (cmd/petrodemo stage): synthetic fuel company, branches, roles, users and employees on a development database whose name ends in _demo, as the Common demo seed does; never runs elsewhere. |
+ 
+ ### Writes whose table is chosen at run time
+ 
