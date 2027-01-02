@@ -130,7 +130,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Labour Group"),
       leaf("Labour Method"),
       leaf("Labour Charges"),
-      leaf("Labour Rate Agreements"),
     ]),
   ]),
   group("Petroleum Masters", [
