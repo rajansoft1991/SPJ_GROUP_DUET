@@ -4,7 +4,7 @@
  * grants access, changes the working context, the address or an open page.
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
-import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, GEOGRAPHY_MENU_KEYS, INVENTORY_SETUP_KEYS, MENU, NAV_SECTIONS, PARTY_SETUP_KEYS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, TAX_SETUP_KEYS, BANK_SETUP_KEYS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, GEOGRAPHY_MENU_KEYS, INVENTORY_SETUP_KEYS, MENU, NAV_SECTIONS, PARTY_SETUP_KEYS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, TAX_SETUP_KEYS, BANK_SETUP_KEYS, ACCOUNT_SETUP_KEYS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -182,7 +182,7 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
   for (const x of DESTINATIONS) {
     if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: "Organization Structure" });
-    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "inventory.godowns" ? "Storage Locations" : INVENTORY_SETUP_KEYS.has(x.key) ? "Inventory Master" : PARTY_SETUP_KEYS.has(x.key) ? "Party Masters" : TAX_SETUP_KEYS.has(x.key) ? "Duties And Taxes" : BANK_SETUP_KEYS.has(x.key) ? "Accounting Masters" : x.key === "admin.recycle-bin" ? "Setup" : x.key === "admin.users" || x.key === "admin.roles" ? "User Management" : x.key === "admin.audit" || x.key === "admin.backups" ? "Administration Setting" : "Business Structure" });
+    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "inventory.godowns" ? "Storage Locations" : INVENTORY_SETUP_KEYS.has(x.key) ? "Inventory Master" : PARTY_SETUP_KEYS.has(x.key) ? "Party Masters" : TAX_SETUP_KEYS.has(x.key) ? "Duties And Taxes" : BANK_SETUP_KEYS.has(x.key) || ACCOUNT_SETUP_KEYS.has(x.key) ? "Accounting Masters" : x.key === "admin.recycle-bin" ? "Setup" : x.key === "admin.users" || x.key === "admin.roles" ? "User Management" : x.key === "admin.audit" || x.key === "admin.backups" ? "Administration Setting" : "Business Structure" });
   }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {

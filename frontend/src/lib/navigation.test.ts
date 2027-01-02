@@ -37,7 +37,7 @@ const LEGACY = [
   "Reference lists:masters/geography-import,masters/ref/adjustment-reasons,masters/ref/brands",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
+  "Finance:finance/journals,finance/day-book,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:masters/ref/departments,masters/ref/designations,hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
@@ -124,7 +124,9 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/geography-import")).toBe("masters");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
-    expect(masters).toEqual(expect.arrayContaining(["finance.accounts", "hr.employees", "masters.ref.departments", "masters.ref.designations"]));
+    expect(masters).not.toContain("finance.accounts");
+    expect(masters).not.toContain("finance.cost-centres");
+    expect(masters).toEqual(expect.arrayContaining(["hr.employees", "masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")!.items.map((i) => i.key)).not.toEqual(expect.arrayContaining(["masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
@@ -179,7 +181,7 @@ describe("one table of pages", () => {
     ]);
     expect(b.find((g) => g.title === "HR & payroll")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["hr.attendance", "hr.leave", "masters.ref.departments", "masters.ref.designations"]));
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
-      ["manufacturing.boms", "finance.accounts", "finance.cost-centres"],
+      ["manufacturing.boms"],
     );
     expect(b.map((g) => g.title)).not.toContain("Party Masters");
     expect(b.find((g) => g.title === "Reports")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["sales.einvoices", "sales.ewaybills"]));

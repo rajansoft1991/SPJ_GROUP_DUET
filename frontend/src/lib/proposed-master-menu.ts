@@ -72,6 +72,8 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
 export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Common Masters", [
     group("Accounting Masters", [
+      link("Chart of Accounts", "finance/accounts", "finance.accounts"),
+      link("Cost Center", "finance/cost-centres", "finance.cost-centres"),
       leaf("Common Ledger"),
       leaf("Cash in Hand"),
       link("Bank", "masters/ref/banks", "masters.ref.banks"),

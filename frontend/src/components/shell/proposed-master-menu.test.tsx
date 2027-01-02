@@ -76,7 +76,7 @@ function renderMenus(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase", "finance"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"], "finance.account": ["VIEW"], "finance.cost_centre": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -130,7 +130,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(37);
-    expect(proposedMenuLeaves()).toHaveLength(83);
+    expect(proposedMenuLeaves()).toHaveLength(85);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",
       "H&T Warehousing Opening Balance",
@@ -165,6 +165,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Child Group",
     ]);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Accounting Masters")?.children?.map((g) => g.title)).toEqual([
+      "Chart of Accounts",
+      "Cost Center",
       "Common Ledger",
       "Cash in Hand",
       "Bank",
@@ -371,6 +373,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Franchisees")).toBeNull();
     expect(within(nav).queryByText("Other Parties")).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
+    expect(within(nav).getByRole("link", { name: "Chart of Accounts" }).getAttribute("href")).toBe("/c/c-sdfa/finance/accounts");
+    expect(within(nav).getByRole("link", { name: "Cost Center" }).getAttribute("href")).toBe("/c/c-sdfa/finance/cost-centres");
     expect(within(nav).getByText("Common Ledger")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Bank" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/banks");
     expect(within(nav).getByRole("link", { name: "Bank Ifsc Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/bank-branches");
