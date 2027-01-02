@@ -274,3 +274,25 @@ Visual acceptance: NOT RUN here (no browser can open a local address; no reachab
 owner PC: `.\scripts\petro-demo.ps1` with the Moving Pump module on, then Moving Pump > Daily Update >
 a day > a shift: Day Start, unit calibration, morning reading, MIS, Tanker Detail, the four tabs, the
 nine money vouchers and Shift Final Reconciliation.
+
+## Round 3 review (review of 52e87af3, 2 Jan 2027): MP-08 and MP-09
+
+| Item | Reproduced on 52e87af3 | Change | Proof |
+|---|---|---|---|
+| MP-08 stale close after a balanced replacement | Yes. Adding or cancelling a tanker line did not move the shift's version (`an added line moved the version 2 to 2`), so a close sent from a reconciliation read before a shortage was replaced still matched the version and posted. The reconciliation answered no revision. | `backend/internal/mpump/lines.go`: `addLine` (line 379) and `cancelLine` (line 488) call `bumpShift` (line 395) inside the transaction that holds the shift row lock (`shiftOf` with lock), once per change; a replayed add (same Idempotency-Key) returns before it, so it moves nothing. `close.go` `shiftReconciliation` (line 176) reads the version `FOR SHARE` before the figures, so no line or entry lands between them, and answers it as `version`. Close still compares the sent version under `FOR UPDATE` (line 205) before any stock, invoice or journal. `money.tsx` `MpShiftClose`: Close is disabled while the reconciliation and the shift answer different revisions (line 407, both are read again until they match) and the close names the reconciliation's revision. | `TestMovingPumpStaleClose` (DB): add +1, replay +0, cancel +1; reconciliation version equals the shift's each time; A's close from the reviewed revision is 409 `version_conflict`, no invoice, journal, stock move or stock doc, shift still open; a close at the current revision posts once, a second is refused. Fails on 52e87af3. `mpretry.test.tsx` (MP-08): no close while revisions differ; then one close with version 3. |
+| MP-09 Retry and late answers | Yes. Retry kept the alert's button live while its request was on its way (two presses, two requests); `confirm` and `fail` acted on whatever was pending for the form, so a late answer to an older send could clear or mark a newer one; a cancel with no answer released the close at once, whatever the server had saved. | `shared.tsx`: `useDraft.submit` (line 158) claims the form synchronously (`inflight`, held by the shift's store) and refuses a second send while one is on its way; each send has its own `attempt`, and `confirm`/`fail` change the form only for the send still pending; `retry` (line 167) resends the same values with the same key as a new attempt. A lost cancel (`settleCancel`, line 125) stays held (Close waits) while the line or entry is read back from the server, then says "was cancelled; nothing more to do", "still active; cancel it again if it is wrong", or that it could not be read. | `mpretry.test.tsx` (MP-09, 4): two quick Retry presses send one request and the close waits for it; a late error or success of the first send leaves the retry pending; a lost entry cancel keeps Close disabled during the read-back and reports cancelled or active. All fail on 52e87af3. |
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC launch: `.\scripts\petro-demo.ps1`
+with the Moving Pump module on (synthetic branch, tankers, fleet meter, supervisor), then Moving Pump >
+Daily Update > a day > its shift. Journeys: (1) user
+A opens Final Reconciliation; user B replaces the shortage line; A presses Close: refused, the screen
+reads the new revision; (2) stop the server, press Add then Retry twice: one request when the server
+is back; (3) stop the server during an entry Cancel: Close waits, then the saved status is reported.
+
+Checks at this head: backend `go test ./cmd/api ./internal/mpump` pass; vitest 751 pass (80 files);
+tsc, eslint and `next build --webpack` pass. Existing component fixtures now give the reconciliation's
+`version` (the server always sends it); no assertion was removed or loosened.
+
+Compatibility with the latest #126: a disposable checkout of this branch (3433f6a7 plus this handoff)
+merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and Moving Pump DB
+tests, tsc and the pump and Moving Pump component tests (64) pass. Nothing of #126 is copied here.
