@@ -309,7 +309,7 @@ flowchart TD
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
 
 - Go packages: `internal/purchase`, `internal/receipts`
-- Tables: `goods_receipt_lines`, `goods_receipts`, `purchase_bill_lines`, `purchase_bills`, `suppliers`
+- Tables: `company_tax_settings`, `goods_receipt_lines`, `goods_receipts`, `purchase_bill_lines`, `purchase_bills`, `suppliers`
 - Frontend: `app/c/[companyId]/purchase`, `components/purchase`, `components/receipts`, `lib/purchase.ts`, `lib/receipts.ts`
 
 **Reports** (`reports`, layer 4). Read-only financial, GST, sales, purchase and inventory reports.
@@ -444,7 +444,7 @@ flowchart TD
 | platform | accounting | fiscal_closings, payments | F36 read-only baseline: payment and closing source links |
 | platform | trade-documents | notes | F36 read-only baseline: note source links |
 | platform | hr | payroll_runs | F36 read-only baseline: payroll source links |
-| accounting | hr | payroll_runs | party balances, allocations and GST credit from source documents |
+| accounting | hr | employees, payroll_runs | an employee advance checks the employee; payroll balances |
 | accounting | identity | role_assignments, users | user names on documents and audit views, and the users who may operate a bank account |
 | accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |
 | accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |

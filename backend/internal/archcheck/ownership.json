@@ -191,6 +191,7 @@
   "companies": "organisation",
   "company_business_types": "organisation",
   "company_financial_years": "accounting",
+  "company_tax_settings": "purchase",
   "company_groups": "organisation",
   "company_modules": "organisation",
   "company_number_series": "accounting",
@@ -988,8 +989,9 @@
   {
    "from": "accounting",
    "to": "hr",
-   "via": "party balances, allocations and GST credit from source documents",
+   "via": "an employee advance checks the employee; payroll balances",
    "tables": [
+    "employees",
     "payroll_runs"
    ]
   },

@@ -890,6 +890,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		if err := purchaseBillingHold(q, tx, s.branch); err != nil {
 			return err
 		}
+		if err := checkBillWithholding(q.ctx, tx, q.company, id); err != nil {
+			return conflict("withholding", err.Error())
+		}
 		var startMonth int
 		var branchCode string
 		if err := tx.QueryRow(q.ctx, `SELECT c.fiscal_year_start, b.code FROM companies c JOIN branches b ON b.company_id = c.id

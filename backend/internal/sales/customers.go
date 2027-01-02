@@ -304,12 +304,12 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	addr, _ := json.Marshal(in.Address)
 	err := h.tx(q, resCustomer, authz.Edit, func(tx pgx.Tx) error {
-		var oldName, oldGSTIN, oldState, oldEmail, oldPhone string
+		var oldName, oldGSTIN, oldState, oldEmail, oldPhone, oldLimit, oldReason string
 		var oldAddr []byte
 		var oldCredit int
-		var wasActive, active bool
-		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(gstin, ''), state_code, address, COALESCE(email, ''), COALESCE(phone, ''), credit_days, is_active FROM customers WHERE id = $1 FOR UPDATE`, cid).
-			Scan(&oldName, &oldGSTIN, &oldState, &oldAddr, &oldEmail, &oldPhone, &oldCredit, &wasActive); err != nil {
+		var oldBlocked, wasActive, active bool
+		if err := tx.QueryRow(q.ctx, `SELECT name, COALESCE(gstin, ''), state_code, address, COALESCE(email, ''), COALESCE(phone, ''), credit_days, COALESCE(credit_limit::text, ''), credit_blocked, COALESCE(credit_block_reason, ''), is_active FROM customers WHERE id = $1 FOR UPDATE`, cid).
+			Scan(&oldName, &oldGSTIN, &oldState, &oldAddr, &oldEmail, &oldPhone, &oldCredit, &oldLimit, &oldBlocked, &oldReason, &wasActive); err != nil {
 			return err
 		}
 		active = wasActive
@@ -323,8 +323,8 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 		}
 		var saved address
 		_ = json.Unmarshal(oldAddr, &saved)
-		if oldName == in.Name && oldGSTIN == in.GSTIN && oldState == in.StateCode && saved == in.Address && oldEmail == in.Email && oldPhone == in.Phone && oldCredit == in.CreditDays && wasActive == active {
-			// Credit limit and block are saved even when the other fields are unchanged.
+		if oldName == in.Name && oldGSTIN == in.GSTIN && oldState == in.StateCode && saved == in.Address && oldEmail == in.Email && oldPhone == in.Phone && oldCredit == in.CreditDays && wasActive == active && sameCreditLimit(oldLimit, in.CreditLimit) && oldBlocked == in.CreditBlocked && oldReason == strings.TrimSpace(in.CreditBlockReason) {
+			return nil
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE customers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
@@ -441,4 +441,14 @@ func anyOf(q *req, actions ...authz.Action) authz.Action {
 func linkedGSTIN(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.ConstraintName == "account_party_pan"
+}
+
+func sameCreditLimit(saved, entered string) bool {
+	saved, entered = strings.TrimSpace(saved), strings.TrimSpace(entered)
+	if saved == "" || entered == "" {
+		return saved == entered
+	}
+	a, errA := tax.ParseFixed(saved, 2)
+	b, errB := tax.ParseFixed(entered, 2)
+	return errA == nil && errB == nil && a == b
 }

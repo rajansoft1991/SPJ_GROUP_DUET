@@ -15,6 +15,8 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00118 | `00118_party_credit_hold.sql` | This branch. Party credit hold, limit, 60-day overdue and one-bill override |
 | 00119 | `00119_voucher_amendments.sql` | This branch. In-place correction history for a posted invoice, receipt or journal |
 | 00120 | `00120_employee_recovery.sql` | This branch. Approved employee shortage recovery, separate from typed other deductions |
+| 00121 | `00121_petroleum_tax.sql` | This branch. Nil, exempt and non-GST kept apart; purchase-bill withholding |
+| 00122 | `00122_item_gst_supply.sql` | This branch. A saved 0% item with no class stays nil-rated |
 
 A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
 
@@ -26,6 +28,9 @@ Duet module migrations that rewrite `journal_entries_source_check` must stop doi
 - `sales.AmendSalesInvoice`, `finance.AmendReceipt` and `ledger.AmendJournal`. Same id, number, date and party. Pass company, user, request key, reason, expected version, and the pump shift and round. A repeated request key returns the first amendment.
 - `hr.RecordRecoveryCharge`, `hr.ApproveRecoveryCharge`, `hr.SettleRecoveryOther`, `hr.RecoveryBalance` and `hr.StatementRecovery`. Charge by employee id and a unique source reference. Kinds are `shortage` and `handover`. The same source returns the charge already stored. An unapproved charge is kept and is not recovered. Payroll takes a separate `recoveryDeduction`; typed other deductions stay as they are.
 - `finance.EligiblePaymentMade`, `finance.PostPaymentMade` and `finance.CancelPaymentMade`. Kinds are `supplier_payment` (purchase bills), `customer_refund` (unallocated receipt advances, one RF voucher per receipt), `employee_advance` (no bill documents; allocations are refused) and `customer_receipt` (the existing Credit Receipt path). A repeated request key returns the document already posted. Cancel each returned journal id of a refund.
+- Item `gstSupply`: `taxable`, `nil`, `exempt` or `non_gst`. A rate of 0 with no class stays nil-rated. Mark fuel items `non_gst`. Do not treat every 0% line as non-GST.
+- `purchase.SetGoodsPurchaseBuyer` and `purchase.RecordBillWithholding`. Withholding on a draft bill is refused unless the company is marked as a goods-purchase buyer, and refused when the seller already collected tax. The rate is entered. A payment that settles a bill already withheld cannot deduct the same tax again. Nothing is sent to a tax portal.
+- E-invoice uses the existing sales-invoice service. A registered customer invoice with only a taxable delivery charge can be prepared. A wholly nil, exempt or non-GST invoice is not an e-invoice. Non-GST fuel and a taxable delivery charge are not put on one e-invoice.
 - `ledger.PostJournal`, `ledger.RegisterSource`, `ledger.RecordSource`
 - `modguard.CheckCancel` on sales invoice, payment, purchase bill, goods receipt and stock document cancel
 - `plugin.ApplyRequested` and release adoption
@@ -47,6 +52,9 @@ Disposable database `spj_duet_common_test` only.
 - `TestAmendReceiptInPlace`: same receipt number, amount and allocation corrected, over-allocation refused
 - `TestEmployeeShortageRecovery`: two employees, unapproved handover not recovered, other settlement, retry of the same source, partial payroll recovery, typed other deduction unchanged, cancel restores the balance
 - `TestPaymentMadeBillWise`: supplier bills settle in part and together, the rest stays on account, party mismatch and overpayment are refused, two operators cannot settle one bill twice, retry and cancel are safe, Credit Receipt still settles an invoice, a customer refund uses an RF against a receipt advance, an employee advance refuses bill allocation
+- `TestGSTRSections`, `TestEInvoiceSupplyClass` and `TestPetroleumTaxHandoffs`: Table 8 keeps nil, exempt and non-GST apart; GSTR-3B 3.1(e) takes non-GST; bill withholding needs the buyer setting, posts TDS payable, and a later payment cannot withhold the same bill again
+- `TestR21GUpgradeFrom58`: a filed GST period still upgrades; the class backfill does not change the filed figures
+- A customer save that changes nothing leaves `updated_at` as it was; a credit limit or block change still saves
 
 ## Numbering inventory (C-NUM-3)
 
@@ -56,4 +64,4 @@ INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 20
 
 Party credit call sites: sales invoice draft and approve, sales order, `sales.PostPluginInvoice`, and `party_credit_hold` for a Duet module. POS cash sales are not checked.
 
-Not finished in this checkpoint: Petroleum tax checks, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run. Legacy reversed-shift recovery stays an owner decision where the original voucher cannot be proved. Moving Pump keeps its current reversal and fresh posting until the owner directs otherwise. A name, an unapproved difference or a stock shortage is not charged as employee recovery.
+Not finished in this checkpoint: H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run. VAT on fuel stays an owner item. Legacy reversed-shift recovery stays an owner decision where the original voucher cannot be proved. Moving Pump keeps its current reversal and fresh posting until the owner directs otherwise. A name, an unapproved difference or a stock shortage is not charged as employee recovery.

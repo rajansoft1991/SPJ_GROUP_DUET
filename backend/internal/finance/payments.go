@@ -234,7 +234,7 @@ func docsQuery(docType string) string {
 		          FROM sales_invoices WHERE deleted_at IS NULL`
 	}
 	return `SELECT id, COALESCE(bill_no, ''), to_char(bill_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), supplier_invoice_no,
-	               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited) * 100)::bigint, supplier_id, branch_id, status
+	               total::text, amount_paid::text, (total * 100)::bigint, ((amount_paid + amount_credited + tds_amount) * 100)::bigint, supplier_id, branch_id, status
 	          FROM purchase_bills WHERE deleted_at IS NULL`
 }
 
@@ -713,6 +713,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 			if _, err := book.TDS(section, s.date); err != nil {
 				return conflict("tax_reference", err.Error())
 			}
+			if err := refuseBillWithholdingAgain(q, tx, id); err != nil {
+				return err
+			}
 		}
 		var accName string
 		var accActive, branchActive bool
@@ -1042,6 +1045,17 @@ func (h *Handler) allocatePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if bad := checkAllocations(p, docs, already); len(bad) > 0 {
 			return invalid(bad)
+		}
+		if s.kind == "payment" {
+			var section string
+			if err := tx.QueryRow(q.ctx, `SELECT COALESCE(tds_section, '') FROM payments WHERE id = $1`, id).Scan(&section); err != nil {
+				return err
+			}
+			if section != "" {
+				if err := refuseBillWithholdingAgain(q, tx, id); err != nil {
+					return err
+				}
+			}
 		}
 		if err := settle(q, tx, s.docType, old, -1); err != nil {
 			return err

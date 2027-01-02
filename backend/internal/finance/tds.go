@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"spjerp/internal/authz"
@@ -234,6 +235,21 @@ func tdsPeriod(r *http.Request) (time.Time, time.Time, map[string]string) {
 		bad["to"] = "Choose at most a year."
 	}
 	return from, to, bad
+}
+
+// refuseBillWithholdingAgain stops a payment deducting tax that the bill already withheld.
+func refuseBillWithholdingAgain(q *req, tx pgx.Tx, payment uuid.UUID) error {
+	var n int
+	if err := tx.QueryRow(q.ctx, `
+		SELECT count(*) FROM payment_allocations a
+		  JOIN purchase_bills b ON b.id = a.doc_id
+		 WHERE a.payment_id = $1 AND a.doc_type = 'purchase.bill' AND b.tds_amount > 0`, payment).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return conflict("tds_already_withheld", "Tax was already withheld when this bill was credited. Do not deduct it again on the payment.")
+	}
+	return nil
 }
 
 func (h *Handler) getTDS(w http.ResponseWriter, r *http.Request) {

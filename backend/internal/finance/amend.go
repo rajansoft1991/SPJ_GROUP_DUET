@@ -88,7 +88,7 @@ func AmendReceipt(ctx context.Context, tx pgx.Tx, id uuid.UUID, amount int64, al
 		var st string
 		q := `SELECT status, customer_id, ((total - amount_paid - amount_credited) * 100)::bigint FROM sales_invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`
 		if docType == "purchase.bill" {
-			q = `SELECT status, supplier_id, ((total - amount_paid - amount_credited) * 100)::bigint FROM purchase_bills WHERE id = $1 AND company_id = $2 FOR UPDATE`
+			q = `SELECT status, supplier_id, ((total - amount_paid - amount_credited - tds_amount) * 100)::bigint FROM purchase_bills WHERE id = $1 AND company_id = $2 FOR UPDATE`
 		}
 		if err := tx.QueryRow(ctx, q, a.DocID, meta.Company).Scan(&st, &docParty, &open); err != nil {
 			return ledger.Amendment{}, err

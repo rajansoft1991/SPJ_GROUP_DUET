@@ -24,6 +24,34 @@ func sample() *Doc {
 	}
 }
 
+func TestEInvoiceSupplyClass(t *testing.T) {
+	fuel := sample()
+	fuel.Lines[0].GSTSupply = "non_gst"
+	fuel.Lines[0].GSTRate, fuel.Lines[0].CGST, fuel.Lines[0].SGST = "0.00", "0.00", "0.00"
+	if _, probs := Build(fuel); len(probs) == 0 {
+		t.Fatal("a wholly non-GST invoice was treated as an e-invoice")
+	}
+	mixed := sample()
+	mixed.Lines = append(mixed.Lines, Line{Description: "Fuel", HSN: "2710", Quantity: "1.000", Unit: "LTR", Rate: "100.00",
+		Taxable: "100.00", GSTRate: "0.00", CGST: "0.00", SGST: "0.00", IGST: "0.00", Total: "100.00", GSTSupply: "non_gst"})
+	_, probs := Build(mixed)
+	found := false
+	for _, p := range probs {
+		if strings.Contains(p.Message, "separately") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("mixed non-GST and taxable lines: %v", probs)
+	}
+	delivery := sample()
+	delivery.Lines[0].Description = "Delivery"
+	delivery.Lines[0].GSTSupply = "taxable"
+	if _, probs := Build(delivery); len(probs) > 0 {
+		t.Fatalf("registered taxable delivery: %v", probs)
+	}
+}
+
 func TestBuild(t *testing.T) {
 	p, probs := Build(sample())
 	if len(probs) > 0 {

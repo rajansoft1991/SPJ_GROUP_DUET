@@ -653,9 +653,13 @@ func (h *Handler) openDocuments(w http.ResponseWriter, r *http.Request) {
 		for id := range mine {
 			ids = append(ids, id)
 		}
+		open := `total > amount_paid + amount_credited`
+		if kind == "payment" {
+			open = `total > amount_paid + amount_credited + tds_amount`
+		}
 		rows, err := tx.Query(q.ctx, docsQuery(p.docType)+`
 			   AND status = 'posted' AND branch_id = $2 AND `+map[string]string{"receipt": "customer_id", "payment": "supplier_id"}[kind]+` = $1
-			   AND (total > amount_paid + amount_credited OR id = ANY($3))
+			   AND (`+open+` OR id = ANY($3))
 			 ORDER BY due_date, 2 LIMIT 500`, party, branch, ids)
 		if err != nil {
 			return err

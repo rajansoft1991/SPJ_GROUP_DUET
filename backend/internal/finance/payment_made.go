@@ -710,10 +710,10 @@ func loadMadeAllocations(ctx context.Context, tx pgx.Tx, id uuid.UUID) ([]alloca
 
 func openPurchaseBills(ctx context.Context, tx pgx.Tx, company, branch, party uuid.UUID) ([]EligibleMadeDoc, error) {
 	return openMadeDocs(ctx, tx, `
-		SELECT id, COALESCE(bill_no, ''), to_char(bill_date, 'YYYY-MM-DD'), ((total - amount_paid - amount_credited) * 100)::bigint
+		SELECT id, COALESCE(bill_no, ''), to_char(bill_date, 'YYYY-MM-DD'), ((total - amount_paid - amount_credited - tds_amount) * 100)::bigint
 		  FROM purchase_bills
 		 WHERE company_id = $1 AND branch_id = $2 AND supplier_id = $3 AND status = 'posted' AND deleted_at IS NULL
-		   AND total > amount_paid + amount_credited
+		   AND total > amount_paid + amount_credited + tds_amount
 		 ORDER BY due_date, bill_no`, company, branch, party)
 }
 

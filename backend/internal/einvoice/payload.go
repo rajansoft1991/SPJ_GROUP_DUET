@@ -79,6 +79,7 @@ type Line struct {
 	SGST        string
 	IGST        string
 	Total       string
+	GSTSupply   string
 }
 
 // Payload is the portal's e-invoice JSON, schema 1.1. Field names are the portal's.
@@ -261,6 +262,23 @@ func Build(d *Doc) (*Payload, []Problem) {
 	}
 	if len(d.Lines) == 0 {
 		add("lines", "The document has no lines.")
+	}
+	taxable, outside := false, false
+	for _, l := range d.Lines {
+		switch l.GSTSupply {
+		case "non_gst":
+			outside = true
+		case "nil", "exempt":
+		default:
+			if fixed(l.GSTRate, tax.ScalePct) > 0 || fixed(l.CGST, tax.ScaleMoney)+fixed(l.SGST, tax.ScaleMoney)+fixed(l.IGST, tax.ScaleMoney) > 0 {
+				taxable = true
+			}
+		}
+	}
+	if outside && taxable {
+		add("lines", "A non-GST supply is invoiced separately from a taxable supply. Issue the taxable delivery charge on its own invoice.")
+	} else if !taxable && len(d.Lines) > 0 {
+		add("lines", "This supply has no taxable GST line, so e-invoicing does not apply.")
 	}
 	if len(d.Lines) > 1000 {
 		add("lines", "The portal takes at most 1000 lines per document.")

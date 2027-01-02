@@ -793,11 +793,11 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 	var supplier, invNo string
 	var rc bool
 	var taxDate time.Time
-	var cgst, sgst, igst, roundOff, total, goods, other, received int64
+	var cgst, sgst, igst, roundOff, total, goods, other, received, tds int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.bill_no, d.bill_date, d.supplier_invoice_date, d.supplier_id, COALESCE(d.supplier->>'name', ''), d.supplier_invoice_no,
 		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint,
-		       (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       (d.round_off * 100)::bigint, (d.total * 100)::bigint, (d.tds_amount * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'goods'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'goods'), 0) * 100)::bigint,
 		       (COALESCE(sum(round(l.quantity * g.rate, 2)), 0) * 100)::bigint
@@ -807,7 +807,7 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 		  LEFT JOIN goods_receipt_lines g ON g.receipt_id = d.receipt_id AND g.line_no = l.receipt_line_no
 		 WHERE d.id = $1
 		 GROUP BY d.id`, billID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &goods, &other, &received)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &taxDate, &supplierID, &supplier, &invNo, &rc, &cgst, &sgst, &igst, &roundOff, &total, &tds, &goods, &other, &received)
 	if err != nil {
 		return err
 	}
@@ -824,7 +824,11 @@ func PurchaseBill(ctx context.Context, tx pgx.Tx, billID, userID uuid.UUID) erro
 		dr(KeyInputSGST, b, sgst),
 		dr(inIGST(taxDate), b, igst),
 		dr(KeyRoundOff, b, roundOff),
-		cr(KeyPayables, b, total).party("supplier", supplierID, supplier),
+		cr(KeyPayables, b, total-tds).party("supplier", supplierID, supplier),
+	}
+	if tds > 0 {
+		e.lines = append(e.lines, cr(KeyTDSPayable, b, tds).party("supplier", supplierID, supplier))
+		e.narration += fmt.Sprintf(", tax %s withheld", tax.Rupees(tds))
 	}
 	if rc {
 		e.narration += ", reverse charge"
