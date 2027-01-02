@@ -65,7 +65,10 @@ func scanHandovers(rows pgx.Rows) ([]handoverRow, error) {
 }
 
 // salesmanHandover records a salesman's cash taken by the shift manager (the person saving it), with
-// the manager's count. Saving it again for the same salesman replaces it while the shift is open.
+// the manager's count. FP-26: a correction for the same salesman names the handover it replaces
+// (replaces), and is refused if that is no longer the one on record, or if a difference on it was
+// resolved or posted. A request key makes a lost answer safe to retry: the same key returns what it
+// saved, or says a newer handover replaced it, and writes nothing again.
 func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
 	if err != nil {
@@ -77,6 +80,9 @@ func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 		Amount   tax.Dec `json:"amount"`  // what the salesman handed over
 		Counted  tax.Dec `json:"counted"` // what the shift manager counted
 		Note     string  `json:"note"`    // why they differ
+		// FP-26
+		RequestKey string `json:"requestKey"` // this submit's identity
+		Replaces   string `json:"replaces"`   // the handover on screen being corrected; empty for the salesman's first
 	}
 	if !httpx.Decode(w, r, &in) {
 		return
@@ -89,11 +95,30 @@ func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 	} else if _, bad := f["counted"]; !bad && counted != amount && len([]rune(note)) < 3 {
 		f["note"] = "The count differs from what was handed over; say why."
 	}
+	var reqKey, replaces *uuid.UUID
+	if k := strings.TrimSpace(in.RequestKey); k != "" {
+		if u, err := uuid.Parse(k); err != nil {
+			f["requestKey"] = "The request identity is not valid."
+		} else {
+			reqKey = &u
+		}
+	}
+	if k := strings.TrimSpace(in.Replaces); k != "" {
+		if u, err := uuid.Parse(k); err != nil {
+			f["replaces"] = "The handover being corrected is not valid."
+		} else {
+			replaces = &u
+		}
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
 	}
 	q := begin(r)
+	var out struct {
+		ID     uuid.UUID `json:"id"`
+		Replay bool      `json:"replay"`
+	}
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
 		var branch uuid.UUID
 		var status string
@@ -102,6 +127,32 @@ func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 		}
 		if !q.branchAllowed(ResShift, authz.Edit, branch) {
 			return errNoAccess
+		}
+		// An exact retry: what that request saved, or word that it was replaced since. Nothing is written.
+		if reqKey != nil {
+			var was struct {
+				handover       uuid.UUID
+				salesman, note string
+				amount, count  int64
+			}
+			err := tx.QueryRow(q.ctx, `SELECT handover_id, salesman, (amount * 100)::bigint, (counted * 100)::bigint, COALESCE(note, '')
+				FROM pump_handover_requests WHERE shift_id = $1 AND request_key = $2`, id, *reqKey).Scan(&was.handover, &was.salesman, &was.amount, &was.count, &was.note)
+			if err == nil {
+				if !strings.EqualFold(strings.TrimSpace(was.salesman), strings.TrimSpace(in.Salesman)) || was.amount != amount || was.count != counted || was.note != note {
+					return problem(http.StatusConflict, "request_conflict", "This request was already used for another handover; nothing was saved.")
+				}
+				var live bool
+				if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM pump_cash_handovers WHERE id = $1)`, was.handover).Scan(&live); err != nil {
+					return err
+				}
+				if !live {
+					return problem(http.StatusConflict, "handover_replaced", "This handover was saved, and a newer handover for "+was.salesman+" has replaced it since. Nothing was saved again; open the shift to see the current one.")
+				}
+				out.ID, out.Replay = was.handover, true
+				return nil
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "A salesman hands cash over while the shift is open.")
@@ -114,21 +165,56 @@ func (h *Handler) salesmanHandover(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE shift_id = $1 AND stage = 'salesman' AND lower(from_name) = lower($2)`, id, name); err != nil {
+		// A deliberate correction replaces exactly the handover on screen, and only while nothing stands on it.
+		var current *uuid.UUID
+		var settled bool
+		var cur uuid.UUID
+		err = tx.QueryRow(q.ctx, `SELECT id, (resolved_at IS NOT NULL OR resolution IS NOT NULL) FROM pump_cash_handovers
+			WHERE shift_id = $1 AND stage = 'salesman' AND lower(from_name) = lower($2) FOR UPDATE`, id, name).Scan(&cur, &settled)
+		if err == nil {
+			current = &cur
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO pump_cash_handovers (company_id, shift_id, stage, from_name, to_user, amount, counted, accepted_at, note)
-			VALUES ($1, $2, 'salesman', $3, $4, $5::numeric / 100, $6::numeric / 100, now(), NULLIF($7, ''))`, q.company, id, name, q.p.UserID, amount, counted, note); err != nil {
+		switch {
+		case current != nil && (replaces == nil || *replaces != *current):
+			return problem(http.StatusConflict, "handover_changed", name+"'s handover on record is not the one on your screen (it was saved or corrected meanwhile). Nothing was saved; open the shift again and correct the current one.")
+		case current == nil && replaces != nil:
+			return problem(http.StatusConflict, "handover_changed", name+"'s handover on your screen is no longer on record. Nothing was saved; open the shift again.")
+		case current != nil && settled:
+			return problem(http.StatusConflict, "handover_settled", "The difference on "+name+"'s handover was already resolved, so it cannot be replaced here.")
+		}
+		if current != nil {
+			if _, err := tx.Exec(q.ctx, `DELETE FROM pump_cash_handovers WHERE id = $1`, *current); err != nil {
+				return err
+			}
+		}
+		if err := tx.QueryRow(q.ctx, `INSERT INTO pump_cash_handovers (company_id, shift_id, stage, from_name, to_user, amount, counted, accepted_at, note)
+			VALUES ($1, $2, 'salesman', $3, $4, $5::numeric / 100, $6::numeric / 100, now(), NULLIF($7, '')) RETURNING id`, q.company, id, name, q.p.UserID, amount, counted, note).Scan(&out.ID); err != nil {
 			return err
 		}
-		q.audit(tx, "cash_handed_over", "pump_shift", id.String(), map[string]any{"salesman": name, "amount": tax.Money(amount), "counted": tax.Money(counted), "note": note})
+		if reqKey != nil {
+			if _, err := tx.Exec(q.ctx, `INSERT INTO pump_handover_requests (company_id, shift_id, request_key, handover_id, salesman, amount, counted, note, created_by)
+				VALUES ($1, $2, $3, $4, $5, $6::numeric / 100, $7::numeric / 100, NULLIF($8, ''), $9)`, q.company, id, *reqKey, out.ID, name, amount, counted, note, q.p.UserID); err != nil {
+				return err
+			}
+		}
+		detail := map[string]any{"salesman": name, "amount": tax.Money(amount), "counted": tax.Money(counted), "note": note}
+		if current != nil {
+			detail["replaced"] = current.String()
+		}
+		q.audit(tx, "cash_handed_over", "pump_shift", id.String(), detail)
 		return nil
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if out.Replay {
+		httpx.JSON(w, http.StatusOK, out)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, out)
 }
 
 // dayHandover hands a closed shift's cash from the shift manager (the person saving it) to the day

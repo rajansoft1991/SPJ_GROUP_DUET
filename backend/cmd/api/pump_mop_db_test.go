@@ -149,7 +149,7 @@ func TestPumpSalesMOP(t *testing.T) {
 	}
 	body["tenders"] = []map[string]any{{"mopId": id["Cash"], "amount": "4995"}, {"mopId": id["PhonePe Received"], "amount": "1100"}, {"mopId": id["Cash Reliance Office"], "amount": "2000"}}
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "4995", "counted": "4995"})
+	w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "4995", "counted": "4995"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	// A one-shift day: the shift runs with the day, start to end.
 	if n := w.count(`SELECT count(*) FROM pump_shifts s JOIN pump_days d ON d.id = s.day_id WHERE s.id = '` + sh + `' AND s.start_at = d.start_at AND s.end_at = d.end_at`); n != 1 {

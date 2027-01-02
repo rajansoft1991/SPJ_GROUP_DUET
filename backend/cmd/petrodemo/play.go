@@ -158,7 +158,7 @@ func flow2(ctx context.Context, w *world, s, d, a *client) {
 	s.must(204, "POST", pump+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "10500", "counted": "10500"}, nil)
 	s.must(200, "GET", pump+"/shifts/"+sh, nil, &v)
 	fmt.Printf("  waiting: %s\n", strings.Join(v.Check.Problems, " | "))
-	d.must(200, "POST", pump+"/shifts/"+sh+"/approve", nil, nil)
+	d.must(200, "POST", pump+"/shifts/"+sh+"/approve", map[string]any{"version": v.Version}, nil)
 	s.must(200, "GET", pump+"/shifts/"+sh, nil, &v)
 	want(len(v.Check.Problems) == 0, "the shift reconciles: %v", v.Check.Problems)
 	expect("cash ₹1,000 + ₹50,000 + ₹500 - ₹30,000 - ₹50 = ₹21,450 counted; tenders ₹69,100 = summary sales; nothing left to resolve")

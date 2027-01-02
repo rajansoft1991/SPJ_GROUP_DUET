@@ -82,7 +82,7 @@ func TestPumpLegacyReopenUpgrade(t *testing.T) {
 		"allocations": []map[string]any{{"tankId": tank, "litres": "100"}},
 		"tenders":     []map[string]any{{"mode": "cash", "amount": "8900", "salesman": "Synthetic salesman"}, {"mode": "upi", "amount": "100", "reference": "UPI 1", "salesman": "Synthetic salesman"}},
 		"countedCash": "8900", "resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in sales"}}})
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "8900", "counted": "8900"})
+	w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "8900", "counted": "8900"})
 	load()
 	if len(v.Check.Problems) != 0 {
 		t.Fatalf("shift before close: %+v", v.Check.Problems)
