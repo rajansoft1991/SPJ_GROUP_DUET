@@ -276,8 +276,8 @@ func TestFixedPumpShift(t *testing.T) {
 	if st, b := w.call("POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Someone else", "amount": "1", "counted": "1"}); st != 422 || !strings.Contains(string(b), "salesman given") {
 		t.Fatalf("handover from an unknown salesman: %d %s", st, b)
 	}
-	w.must(204, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "synthetic salesman a", "amount": "6000", "counted": "5950", "note": "₹50 short, charged to the salesman"})
-	w.must(204, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "5500", "counted": "5500"})
+	w.must(201, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "synthetic salesman a", "amount": "6000", "counted": "5950", "note": "₹50 short, charged to the salesman"})
+	w.must(201, "POST", base+"/shifts/"+shift+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "5500", "counted": "5500"})
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -668,7 +668,7 @@ func TestFixedPumpShift(t *testing.T) {
 	delete(rd0, "handovers")
 	body2["version"] = v.Version
 	save(shift2, body2)
-	w.must(204, "POST", base+"/shifts/"+shift2+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "6900", "counted": "6900"})
+	w.must(201, "POST", base+"/shifts/"+shift2+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman B", "amount": "6900", "counted": "6900"})
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift2, nil), &v); err != nil || len(v.Handovers) != 1 {
 		t.Fatalf("shift handovers: %v %+v", err, v.Handovers)
 	}

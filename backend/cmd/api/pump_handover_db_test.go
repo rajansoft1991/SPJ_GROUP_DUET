@@ -80,7 +80,7 @@ func TestPumpHandoverEligibility(t *testing.T) {
 			"allocations": []map[string]any{{"tankId": tank, "litres": litres}},
 			"tenders":     []map[string]any{{"mode": "cash", "amount": amt, "salesman": "Synthetic salesman"}, {"mode": "upi", "amount": "100", "reference": "UPI " + sh[:4], "salesman": "Synthetic salesman"}},
 			"countedCash": amt, "resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": litres, "rate": "90", "reason": "Walk-in sales"}}})
-		w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": amt, "counted": amt})
+		w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": amt, "counted": amt})
 	}
 	open := func(openings map[string]string) string {
 		body := map[string]any{"openingCash": "0", "supervisorId": pumpSup(t, w)}

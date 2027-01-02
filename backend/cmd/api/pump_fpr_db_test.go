@@ -109,7 +109,7 @@ func (f *fprWorld) sell(t *testing.T, sh string, closeM, closeD string, litresM,
 	}
 	w.must(200, "PUT", f.base+"/shifts/"+sh, body)
 	if litresM+litresD > 0 {
-		w.must(204, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": cash, "counted": cash})
+		w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": cash, "counted": cash})
 	}
 	var v struct{ Check struct{ Problems []string } }
 	if err := json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &v); err != nil || len(v.Check.Problems) != 0 {
@@ -158,7 +158,7 @@ func TestPumpCloseVersion(t *testing.T) {
 		"readings":    []map[string]any{{"nozzleId": f.nozM, "closing": "10", "operator": "Synthetic salesman"}, {"nozzleId": f.nozD, "closing": "0", "operator": "Synthetic salesman"}},
 		"allocations": []map[string]any{{"tankId": f.tankM, "litres": "10"}}, "resolutions": []map[string]any{{"itemId": f.ms, "kind": "summary_sale", "litres": "10", "rate": "100", "reason": "Walk-in"}},
 		"tenders": []map[string]any{{"mode": "cash", "amount": "1000", "salesman": "Synthetic salesman"}}, "countedCash": "1000"})
-	w.must(204, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "1000", "counted": "1000"})
+	w.must(201, "POST", f.base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "1000", "counted": "1000"})
 	cur := shiftVersion(t, w, f.base, sh)
 	if st, b := w.call("POST", f.base+"/shifts/"+sh+"/close", nil); st != 409 || !strings.Contains(string(b), "version_required") {
 		t.Fatalf("close with no version: %d %s", st, b)

@@ -83,7 +83,7 @@ func TestPumpShiftTimes(t *testing.T) {
 		w.must(200, "PUT", base+"/shifts/"+sh, map[string]any{"version": v.Version, "readings": []map[string]any{{"nozzleId": noz, "closing": closing, "operator": "Synthetic salesman"}},
 			"allocations": []map[string]any{{"tankId": tank, "litres": litres}}, "tenders": []map[string]any{{"mode": "cash", "amount": amt, "salesman": "Synthetic salesman"}},
 			"countedCash": amt, "resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": litres, "rate": "90", "reason": "Walk-in sales"}}})
-		w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": amt, "counted": amt})
+		w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": amt, "counted": amt})
 	}
 	header := func(sh, supervisor, start, end string) (int, []byte) {
 		return w.call("PUT", base+"/shifts/"+sh+"/header", map[string]any{"version": shiftVersion(t, w, base, sh), "supervisorId": supervisor, "startTime": start, "endTime": end})

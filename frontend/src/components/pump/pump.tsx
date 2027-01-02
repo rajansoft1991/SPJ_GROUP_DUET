@@ -842,18 +842,35 @@ function CashHandovers({ shift, salesmen, onDirty, onSaving }: { shift: Shift; s
   // at a time: a second press before the first answers sends nothing.
   type HandoverSend = { path: string; body: Record<string, string>; sent?: typeof f; sentAcc?: NonNullable<typeof acc> };
   const sending = useRef(false);
+  // FP-26: a salesman handover carries its request key. After an answer that was lost, pressing Take
+  // cash again with the same values resends the same key, so the server returns what it saved (or
+  // says a newer handover replaced it) and writes nothing twice. A correction names the handover on
+  // screen it replaces; if that changed meanwhile the server refuses and nothing is overwritten.
+  const unconfirmed = useRef<{ sig: string; key: string } | null>(null);
   const run = useMutation({
     mutationFn: ({ path, body }: HandoverSend) => call(path, "POST", body),
     onSuccess: (_r, v) => {
+      if (unconfirmed.current?.key === v.body.requestKey) unconfirmed.current = null;
       toast.success("Handover recorded.");
       if (v.sent) { const sent = v.sent; setF((cur) => Object.fromEntries(Object.entries(cur).map(([k, x]) => [k, x === sent[k as keyof typeof sent] ? "" : x])) as typeof cur); }
       if (v.sentAcc) { const sent = v.sentAcc; setAcc((cur) => (cur && JSON.stringify(cur) === JSON.stringify(sent) ? null : cur)); }
       refresh();
     },
-    onError: (e) => toast.error(errorMessage(e)),
+    onError: (e, v) => {
+      toast.error(errorMessage(e));
+      if (e instanceof ApiError && e.status < 500) { if (unconfirmed.current?.key === v.body.requestKey) unconfirmed.current = null; refresh(); }
+    },
     onSettled: () => { sending.current = false; },
   });
   const send = (v: HandoverSend) => { if (sending.current || run.isPending) return; sending.current = true; run.mutate(v); };
+  const takeCash = () => {
+    const mine = rows.find((h) => h.stage === "salesman" && h.from.trim().toLowerCase() === f.salesman.trim().toLowerCase());
+    const body: Record<string, string> = { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note, replaces: mine?.id ?? "" };
+    const sig = JSON.stringify(body);
+    const key = unconfirmed.current?.sig === sig ? unconfirmed.current.key : crypto.randomUUID();
+    unconfirmed.current = { sig, key };
+    send({ path: `shifts/${shift.id}/cash-handovers`, body: { ...body, requestKey: key }, sent: { ...f } });
+  };
   // FP-20: a handover typed and not yet taken is unsaved: it holds the shift's Save and Close until it
   // is taken or discarded, and a handover on its way holds them too.
   const blankHandover = { salesman: "", amount: "", counted: "", note: "", toUserId: "" };
@@ -922,7 +939,7 @@ function CashHandovers({ shift, salesmen, onDirty, onSaving }: { shift: Shift; s
           <Field label="You counted (₹)" htmlFor="ho-cnt" error={fe.counted}><Input id="ho-cnt" inputMode="decimal" value={f.counted} onChange={(e) => setF({ ...f, counted: e.target.value })} /></Field>
           <Field label="Why they differ" htmlFor="ho-note" error={fe.note}><Input id="ho-note" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></Field>
           <Button size="sm" loading={run.isPending} disabled={!f.salesman || !f.amount || !f.counted}
-            onClick={() => send({ path: `shifts/${shift.id}/cash-handovers`, body: { salesman: f.salesman, amount: f.amount, counted: f.counted, note: f.note }, sent: { ...f } })}>Take cash</Button>
+            onClick={takeCash}>Take cash</Button>
           {handoverDirty && !run.isPending && <Button size="sm" variant="ghost" onClick={() => setF(blankHandover)}>Discard</Button>}
         </div>
       )}
@@ -1093,9 +1110,16 @@ function CloseButton({ action, className }: { action: CloseAction; className?: s
 /** Closes whose outcome is not yet known, by shift id (FP-22): kept across a remount of the editor. */
 const unresolvedCloses = new Map<string, { sent: number; from: string }>();
 const closeNotes = new Map<string, string>();
+/**
+ * FP-25: the revision a read-back found, by shift id. The hold stays until the editor shows that
+ * revision (or a newer one), so a screen still showing the older, open revision offers no close.
+ * Each read-back has its own number; an answer to an older one changes nothing.
+ */
+const verifiedCloses = new Map<string, number>();
+const closeReads = new Map<string, number>();
 
 function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dirty: boolean) => void; onSaved?: (saved: Shift) => void }) {
-  const { call, read, refresh } = usePumpCall();
+  const { call, read, refresh, put } = usePumpCall();
   const { perms } = useCompany();
   // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
   // correct the same posted vouchers in place, which waits on Common's amendment (C-AMEND-1); Shift
@@ -1234,8 +1258,15 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
   const settleClose = (sent: number, from: string) => {
     unresolvedCloses.set(shift.id, { sent, from });
     setCloseState({ kind: "checking", sent, from });
+    const attempt = (closeReads.get(shift.id) ?? 0) + 1;
+    closeReads.set(shift.id, attempt);
     read<Shift>(`shifts/${shift.id}`).then((now) => {
+      if (closeReads.get(shift.id) !== attempt) return; // a newer read-back owns the answer
       if (now.id !== shift.id) throw new Error("another shift answered");
+      // FP-25: the verified revision goes into the shift's cache at once, and the hold stays until the
+      // editor shows it; a refresh that is slow or fails cannot leave the older, open revision closable.
+      verifiedCloses.set(shift.id, now.version);
+      put(`shifts/${shift.id}`, now);
       unresolvedCloses.delete(shift.id);
       setCloseState(null);
       if (now.status === "closed") {
@@ -1249,8 +1280,11 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
         setCloseNote(`Shift ${shift.no} was not closed by you; it is ${now.status === "correction" ? "in correction" : now.status} now. Check it before closing again.`);
       }
       refresh();
-    }).catch(() => setCloseState({ kind: "unknown", sent, from }));
+    }).catch(() => { if (closeReads.get(shift.id) === attempt) setCloseState({ kind: "unknown", sent, from }); });
   };
+  const verified = verifiedCloses.get(shift.id);
+  const unconsumed = verified !== undefined && shift.version < verified;
+  useEffect(() => { if (verified !== undefined && shift.version >= verified) verifiedCloses.delete(shift.id); }, [verified, shift.version, shift.id]);
   const close = useMutation({
     mutationFn: (v: { version: number; from: string }) => call(`shifts/${shift.id}/close`, "POST", { version: v.version }),
     onMutate: () => setCloseNote(null),
@@ -1273,8 +1307,9 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
   });
   // One close for both buttons (FPR-09): the same permission and checks, sent with the saved version
   // this form holds, and not sent at all while anything blocks it.
-  const busy = save.isPending || close.isPending || approve.isPending || closeState !== null;
+  const busy = save.isPending || close.isPending || approve.isPending || closeState !== null || unconsumed;
   const blocked = closeState?.kind === "checking" ? "Checking whether the last close went through…"
+    : unconsumed ? `This screen shows an older revision of shift ${shift.no} than the one just read back. ${dirty ? "Your unsaved entries are kept here; open the shift again to see it." : "Showing the newer revision…"}`
     : closeState?.kind === "unknown" ? "Close status unknown: the last close got no clear answer and the shift could not be read back. Check status before anything else; nothing is sent until then."
     : closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
     childDirty: dirtySections, saving: saving || close.isPending || approve.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
