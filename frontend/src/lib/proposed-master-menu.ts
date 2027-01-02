@@ -199,8 +199,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     group("Warehousing Party Settings", [leaf("Warehousing Customer"), leaf("Warehousing Vendor")]),
     group("Storage Contract Settings", [
       leaf("Warehousing Contract"),
-      leaf("Reserved Storage Rate"),
-      leaf("Over & Above Storage Rate"),
       leaf("Storage Capacity Configuration"),
     ]),
   ]),
