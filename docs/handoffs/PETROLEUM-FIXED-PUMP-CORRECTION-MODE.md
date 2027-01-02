@@ -755,3 +755,29 @@ before the version and round are checked) and passes the round in the combinatio
 COMBINED ONLY: `TestPump*`, `TestBusinessModules`, `TestModules*` pass (85 s).
 
 Browser: NOT RUN (the remote browser cannot reach a local app here).
+
+## 27. Round 8 review (2 Jan 2027, FP-33 and FP-34, reviewed head 4fb392f7)
+
+Refs read first: `duet-d3` `4fb392f7` (no commits since), `demo` `4acfc140`, #140 `25ab1d47`, main
+`0ffbc9f1`. Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| FP-33 a lost save keeps its baseline | ON PR | `correctionform.tsx`: an attempt carries the baseline it was made from (version, round, rows, figures) beside its draft, in page memory only. A form opened again, also on a newer version, starts from that baseline and renders its rows, so a stale refusal keeps exactly the operator's edit and the review on the newer figures keeps what the other operator saved. Rows missing from a draft no longer crash the row renderer. Another operator's attempts leave memory when this one opens the form; a marker for the attempt still in memory is not taken as a lost one. | `fp33.test.tsx` (FP-33, 4): v7 rate 105 lost, B saves expense 65 and adds invoice i2 as v8, reopened on v8 the draft shows 105 and 40 against v7, Send again goes with the same key and body, the stale refusal blocks Save, review keeps 65 and sends only the rate at version 8; added and removed receipts, expenses and meter rows on v8 neither break the form nor enter the save; a replay after reopening shows Already saved; another operator and a later round start clean. |
+| FP-34 outcome by request key | ON PR (form and endpoint); COMBINED ONLY (found) | `GET /pump/shifts/{id}/correction-status?requestKey=` (EDIT on the shift's branch; the sender's own record only) reads `pump_shift_amend_requests` where it exists. Found proves the save committed; a newer version without it proves it did not (a save carries its version); the same version is not known yet. The form asks it after a hard reload and on Check status, blocks Save while the outcome is unknown, offers Check again or Set it aside, and clears only the marker of the same key. It takes no input while the shift recloses, its close status is unknown or another part saves (the parent passes `held`); Reclose stays blocked while a save is unanswered. EDIT is checked for the shift's branch. | `fp33.test.tsx` (FP-34, 7); `fp31.test.tsx` hard-reload test now asks by key. `TestPumpCorrectionSaveGuard`: not found with the shift's version and round, malformed key 422. 10 of the 11 new tests fail on `4fb392f7`. Combination: `TestPumpCorrectionAmendFlow` asks the status of the saved key (found) and of an unknown key (not found, current version). |
+
+Kept: the standalone `amend_pending` guard, Day Start, Shift Update and the twelve child menus as
+in section 26 (their tests are unchanged and pass), and the refusal of unsupported lines beside a
+correction in the combination (Credit Customer, Fleet Sale Customer, Fleet Sale Own Party, Apna Card
+Reconcile, DSM Shortage, Credit Receipt, Payment Made, Net Loading and Cash Loading), each waiting on
+its own Common amendment as listed in section 26. Nothing is reposted as a correction.
+
+### Integration patch `docs/handoffs/patches/FP-33-combo-140.patch` (supersedes FP-31)
+
+Apply order as for FP-31: #140 `25ab1d47`, merge #126 head (take #140's side in Common-owned
+conflicts, keep both sides' keys in `ownership.json`), `git apply`, then regenerate the module diagram
+and the route inventory. Checked with `git apply --check` on that merge. Over FP-31 it keeps the
+status endpoint beside the supported save and adds its checks to the amendment flow test. COMBINED
+ONLY: `TestPump*`, `TestBusinessModules`, `TestModules*` pass (90 s).
+
+Browser with two tabs and branch rights: NOT RUN (the remote browser cannot reach a local app here).
