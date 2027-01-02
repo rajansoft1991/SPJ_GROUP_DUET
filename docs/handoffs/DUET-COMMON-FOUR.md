@@ -18,6 +18,7 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00121 | `00121_petroleum_tax.sql` | This branch. Nil, exempt and non-GST kept apart; purchase-bill withholding |
 | 00122 | `00122_item_gst_supply.sql` | This branch. A saved 0% item with no class stays nil-rated |
 | 00123 | `00123_handling_common.sql` | This branch. Service expense mapping, sales tax treatment, receipt withholding |
+| 00124 | `00124_operation_keys.sql` | This branch. Retry identity for a posted invoice, Payment Made or correction |
 
 A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
 
@@ -82,5 +83,18 @@ H&T Common contracts: `ledger.PostJournal` keeps a customer or supplier on the l
 Warehouse CNF consumer check, disposable tree only, not committed: existing `TestCNF*` tests passed against this Common branch, including the 100 MT preview at 10 a tonne that becomes stale after another 20 MT. After disposable wiring, the fee bill posted through `sales.PostPluginInvoice` to the principal's customer with one sales journal, an SI number, no company stock move and no CNF goods journal. A warehouse receipt number used the 16-character WR series. A direct Common cancel of that fee invoice was refused because CNF registers the cancel guard. A partial credit note reduced the fee invoice; a further note above the remaining value was refused. A receipt recorded tax the customer withheld and settled the remaining fee once. A credit-blocked principal customer stopped the next fee bill. On 2 January 2027 Rajan kept the mixed zero-fee policy: a mixed bill links zero-fee sources, and those linked sources cannot be cancelled.
 
 H&T disposable wiring: `TestHandlingFlows` posted a transit claim whose payable line named the vendor customer and whose recoverable line named the transporter supplier. Existing H&T rake, flow, popup, scope and transit tests passed in that tree.
+
+## Correction pass, 2 January 2027
+
+Reviewed head `6da7b50ec797a277e8ab32cf1cf6384151116f2e`. Findings were reproduced against the Go services and a disposable PostgreSQL database, not SQLite.
+
+Batch 0, shared financial safety, is in this commit:
+
+- C01: `ledger.PriorAmendment` and `operation_keys` bind a retry to the original document, party, branch and payload. A different document under the same key returns `idempotency_conflict` and no snapshot. A genuine retry still returns the first result after the version changes. Cancelled and draft records are refused. `sales.PluginInvoiceStatus` and `finance.PaymentMadeStatus` are the safe lookups.
+- C02: `finance.AmendReceipt` locks the payment and documents, checks branch, refunds and withholding, and writes allocation events at the payment date.
+- C03: Payment Made cancel checks the owning kind, voucher type and live refunds. `sales.CancelPluginInvoice` refuses an active e-way bill even when the owning workflow skips the module guard.
+- C04: one line classifier writes `taxable`, `nil`, `exempt`, `non_gst`, `reverse_charge` or `bill_of_supply`. Mixed stays on the header. Amendment keeps the stored line history and reverse-charge journal. A credit-limit increase is checked on the extra exposure only.
+
+Proof database: `spj_duet_corr_test`. Tests: `TestCorrectionSafetySales`, `TestCorrectionSafetyReceipt`, plus `TestAmendPostedSaleInPlace`, `TestAmendReceiptInPlace`, `TestPluginInvoicePostsOnceAndCancels` and `TestPaymentMadeBillWise`.
 
 VAT on fuel was already decided by Rajan on 27 December 2026: the OMC deposits VAT, fuel is billed at the VAT-inclusive pump price with GST 0 and no dealer VAT ledger. On 2 January 2027 Rajan left legacy reversed-shift recovery undecided for now: where the original voucher cannot be proved, do not auto-recover or reissue. A name, an unapproved difference or a stock shortage is not charged as employee recovery. Duet branches were not pushed.

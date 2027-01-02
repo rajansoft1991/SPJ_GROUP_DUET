@@ -44,22 +44,50 @@ func (e *AmendError) Error() string { return e.Msg }
 func amendRefuse(code, msg string) error { return &AmendError{Code: code, Msg: msg} }
 
 // PriorAmendment returns the amendment already stored for this request key.
-func PriorAmendment(ctx context.Context, tx pgx.Tx, company, key uuid.UUID) (Amendment, bool, error) {
+// The stored document and payload must match. A different document under the same
+// key is a conflict and returns no snapshot of the earlier correction.
+func PriorAmendment(ctx context.Context, tx pgx.Tx, meta AmendMeta, docType string, docID uuid.UUID, payload any) (Amendment, bool, error) {
+	if meta.Company == uuid.Nil || meta.RequestKey == uuid.Nil {
+		return Amendment{}, false, amendRefuse("validation", "The correction needs a company, a user and a request identity.")
+	}
+	if err := LockRequest(ctx, tx, meta.Company, meta.RequestKey); err != nil {
+		return Amendment{}, false, err
+	}
 	var a Amendment
-	err := tx.QueryRow(ctx, `SELECT id, before_doc, after_doc FROM voucher_amendments WHERE company_id = $1 AND request_key = $2`, company, key).
-		Scan(&a.ID, &a.Before, &a.After)
+	var storedType string
+	var storedDoc uuid.UUID
+	var hash *string
+	var version int
+	err := tx.QueryRow(ctx, `
+		SELECT id, doc_type, doc_id, payload_hash, expected_version, before_doc, after_doc
+		  FROM voucher_amendments WHERE company_id = $1 AND request_key = $2`, meta.Company, meta.RequestKey).
+		Scan(&a.ID, &storedType, &storedDoc, &hash, &version, &a.Before, &a.After)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Amendment{}, false, nil
 	}
 	if err != nil {
 		return Amendment{}, false, err
 	}
+	want := RequestHash(amendPayload{DocType: docType, DocID: docID, Version: meta.ExpectedVersion, Reason: meta.Reason, Shift: meta.Shift, Round: meta.Round, Body: payload})
+	if storedType != docType || storedDoc != docID || version != meta.ExpectedVersion || (hash != nil && *hash != "" && *hash != want) {
+		return Amendment{}, false, amendRefuse("idempotency_conflict", "This request identity already belongs to a different correction.")
+	}
 	a.Replay = true
 	return a, true, nil
 }
 
+type amendPayload struct {
+	DocType string
+	DocID   uuid.UUID
+	Version int
+	Reason  string
+	Shift   string
+	Round   string
+	Body    any
+}
+
 // RecordAmendment stores the before and after figures of one correction.
-func RecordAmendment(ctx context.Context, tx pgx.Tx, meta AmendMeta, docType string, docID uuid.UUID, before, after any) (Amendment, error) {
+func RecordAmendment(ctx context.Context, tx pgx.Tx, meta AmendMeta, docType string, docID uuid.UUID, before, after, payload any) (Amendment, error) {
 	if err := checkMeta(meta); err != nil {
 		return Amendment{}, err
 	}
@@ -75,10 +103,11 @@ func RecordAmendment(ctx context.Context, tx pgx.Tx, meta AmendMeta, docType str
 	if err != nil {
 		return Amendment{}, err
 	}
+	hash := RequestHash(amendPayload{DocType: docType, DocID: docID, Version: meta.ExpectedVersion, Reason: meta.Reason, Shift: meta.Shift, Round: meta.Round, Body: payload})
 	_, err = tx.Exec(ctx, `
-		INSERT INTO voucher_amendments (id, company_id, doc_type, doc_id, request_key, expected_version, reason, shift_ref, round_ref, before_doc, after_doc, amended_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12)`,
-		id, meta.Company, docType, docID, meta.RequestKey, meta.ExpectedVersion, strings.TrimSpace(meta.Reason), strings.TrimSpace(meta.Shift), strings.TrimSpace(meta.Round), b, a, meta.User)
+		INSERT INTO voucher_amendments (id, company_id, doc_type, doc_id, request_key, expected_version, reason, shift_ref, round_ref, before_doc, after_doc, amended_by, payload_hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12, $13)`,
+		id, meta.Company, docType, docID, meta.RequestKey, meta.ExpectedVersion, strings.TrimSpace(meta.Reason), strings.TrimSpace(meta.Shift), strings.TrimSpace(meta.Round), b, a, meta.User, hash)
 	if err != nil {
 		return Amendment{}, err
 	}
@@ -98,9 +127,6 @@ func checkMeta(meta AmendMeta) error {
 
 // AmendJournal replaces the lines of a posted journal in place. The entry id, number and date stay.
 func AmendJournal(ctx context.Context, tx pgx.Tx, source string, sourceID uuid.UUID, lines []JournalLine, meta AmendMeta) (Amendment, error) {
-	if prior, ok, err := PriorAmendment(ctx, tx, meta.Company, meta.RequestKey); err != nil || ok {
-		return prior, err
-	}
 	if err := checkMeta(meta); err != nil {
 		return Amendment{}, err
 	}
@@ -119,6 +145,12 @@ func AmendJournal(ctx context.Context, tx pgx.Tx, source string, sourceID uuid.U
 	}
 	if err != nil {
 		return Amendment{}, err
+	}
+	if prior, ok, err := PriorAmendment(ctx, tx, meta, "journal", entryID, lines); err != nil || ok {
+		return prior, err
+	}
+	if status == "cancelled" {
+		return Amendment{}, amendRefuse("cancelled", "A cancelled journal cannot be corrected.")
 	}
 	if status != "posted" {
 		return Amendment{}, amendRefuse("not_posted", "Only a posted journal can be corrected.")
@@ -147,7 +179,7 @@ func AmendJournal(ctx context.Context, tx pgx.Tx, source string, sourceID uuid.U
 	if err != nil {
 		return Amendment{}, err
 	}
-	return RecordAmendment(ctx, tx, meta, "journal", entryID, before, after)
+	return RecordAmendment(ctx, tx, meta, "journal", entryID, before, after, lines)
 }
 
 // ReplaceSalesInvoiceJournal rewrites the posted sales-invoice journal from the invoice as it stands.
@@ -172,10 +204,11 @@ func salesInvoiceEntry(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (ent
 	var e entry
 	var customerID uuid.UUID
 	var customer string
+	var reverse bool
 	var cgst, sgst, igst, roundOff, total, goods, services, cost, delivered int64
 	err := tx.QueryRow(ctx, `
 		SELECT d.company_id, d.branch_id, d.invoice_no, d.invoice_date, d.customer_id, COALESCE(d.customer->>'name', ''),
-		       (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
+		       d.reverse_charge, (d.cgst * 100)::bigint, (d.sgst * 100)::bigint, (d.igst * 100)::bigint, (d.round_off * 100)::bigint, (d.total * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind IS DISTINCT FROM 'service'), 0) * 100)::bigint,
 		       (COALESCE(sum(l.taxable) FILTER (WHERE i.kind = 'service'), 0) * 100)::bigint,
 		       (SELECT (COALESCE(-sum(m.value), 0) * 100)::bigint FROM stock_moves m
@@ -187,13 +220,17 @@ func salesInvoiceEntry(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (ent
 		  LEFT JOIN items i ON i.id = l.item_id
 		 WHERE d.id = $1
 		 GROUP BY d.id`, invoiceID).
-		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost, &delivered)
+		Scan(&e.company, &e.branch, &e.number, &e.date, &customerID, &customer, &reverse, &cgst, &sgst, &igst, &roundOff, &total, &goods, &services, &cost, &delivered)
 	if err != nil {
 		return entry{}, err
 	}
 	b := e.branch
 	e.source, e.sourceID = SourceSales, invoiceID
 	e.narration = fmt.Sprintf("Sales invoice %s to %s", e.number, customer)
+	if reverse {
+		e.narration += ", reverse charge"
+		cgst, sgst, igst = 0, 0, 0
+	}
 	e.lines = []line{
 		dr(KeyReceivables, b, total).party("customer", customerID, customer),
 		cr(KeySalesGoods, b, goods),

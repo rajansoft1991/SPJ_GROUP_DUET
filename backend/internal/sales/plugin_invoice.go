@@ -47,7 +47,16 @@ type PostedInvoice struct {
 	ID     uuid.UUID
 	Number string
 	Total  int64
+	Status string
 	Replay bool
+}
+
+// InvoiceStatus is the safe status of one plug-in invoice for a business caller.
+type InvoiceStatus struct {
+	ID     uuid.UUID
+	Number string
+	Status string
+	Total  int64
 }
 
 // InvoiceError is a refusal the module can show. The transaction is left for the caller to roll back.
@@ -60,6 +69,14 @@ func (e *InvoiceError) Error() string { return e.Msg }
 
 func refuse(code, msg string) error { return &InvoiceError{Code: code, Msg: msg} }
 
+func wrapAmend(err error) error {
+	var a *ledger.AmendError
+	if errors.As(err, &a) {
+		return refuse(a.Code, a.Msg)
+	}
+	return err
+}
+
 // PostPluginInvoice creates, numbers and posts one sales invoice in the caller's transaction.
 // A repeated idempotency key returns the invoice already posted and writes nothing more.
 // Service lines do not move stock. Goods lines use the same stock and ledger engines as a
@@ -71,25 +88,25 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	if len(in.Lines) == 0 {
 		return PostedInvoice{}, refuse("validation", "The invoice needs at least one line.")
 	}
-	var existing uuid.UUID
-	var number *string
-	var totalText string
-	err := tx.QueryRow(ctx, `SELECT id, invoice_no, total::text FROM sales_invoices WHERE idempotency_key = $1 AND company_id = $2`, in.IdempotencyKey, in.Company).Scan(&existing, &number, &totalText)
-	if err == nil {
-		total, _ := tax.ParseFixed(totalText, tax.ScaleMoney)
-		got := ""
-		if number != nil {
-			got = *number
-		}
-		return PostedInvoice{ID: existing, Number: got, Total: total, Replay: true}, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return PostedInvoice{}, err
-	}
-
 	day := in.Date
 	if day.IsZero() {
 		day = tax.Today()
+	}
+	treatment := strings.TrimSpace(in.TaxTreatment)
+	if treatment == "" {
+		treatment = "taxable"
+	}
+	payload := pluginPayload{Branch: in.Branch, Customer: in.Customer, Date: day.Format("2006-01-02"), Treatment: treatment, Lines: pluginLineKeys(in.Lines)}
+	hash := ledger.RequestHash(payload)
+	if prior, ok, err := ledger.PriorOperation(ctx, tx, in.Company, in.IdempotencyKey, ledger.Operation{
+		Name: "sales.plugin_invoice", Branch: in.Branch, Party: in.Customer, Hash: hash,
+	}); err != nil {
+		return PostedInvoice{}, wrapAmend(err)
+	} else if ok {
+		return replayPluginInvoice(ctx, tx, in, prior.Target)
+	}
+	if existing, ok, err := lookupPluginKey(ctx, tx, in); err != nil || ok {
+		return existing, err
 	}
 	if day.After(tax.Today()) {
 		return PostedInvoice{}, refuse("future_date", "An invoice dated in the future cannot be approved yet.")
@@ -144,11 +161,12 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	intra := pos == branchState
 
 	type built struct {
-		line PluginLine
-		hsn  string
-		unit string
-		gst  int64
-		amt  tax.Line
+		line   PluginLine
+		hsn    string
+		unit   string
+		gst    int64
+		supply string
+		amt    tax.Line
 	}
 	var lines []built
 	var taxLines []tax.Line
@@ -157,13 +175,13 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 		if l.ItemID == uuid.Nil || l.Qty <= 0 || l.Rate < 0 {
 			return PostedInvoice{}, refuse("validation", "Each line needs an item, a quantity and a rate.")
 		}
-		var hsn, unit, kind string
+		var hsn, unit, kind, supply string
 		var gst int64
 		var active bool
 		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(hsn_code, ''), unit, kind, (gst_rate * 100)::bigint, is_active
+			SELECT COALESCE(hsn_code, ''), unit, kind, (gst_rate * 100)::bigint, is_active, gst_supply
 			  FROM items WHERE id = $1 AND company_id = $2`, l.ItemID, in.Company).
-			Scan(&hsn, &unit, &kind, &gst, &active); err != nil {
+			Scan(&hsn, &unit, &kind, &gst, &active, &supply); err != nil {
 			return PostedInvoice{}, err
 		}
 		if !active {
@@ -177,7 +195,7 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 			desc = kind
 		}
 		amt := tax.ComputeLineOn(day, l.Qty, l.Rate, 0, gst, intra)
-		lines = append(lines, built{line: PluginLine{ItemID: l.ItemID, Description: desc, Qty: l.Qty, Rate: l.Rate}, hsn: hsn, unit: unit, gst: gst, amt: amt})
+		lines = append(lines, built{line: PluginLine{ItemID: l.ItemID, Description: desc, Qty: l.Qty, Rate: l.Rate}, hsn: hsn, unit: unit, gst: gst, supply: supply, amt: amt})
 		taxLines = append(taxLines, amt)
 		items = append(items, l.ItemID)
 	}
@@ -187,10 +205,6 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	}
 	if hold != nil {
 		return PostedInvoice{}, refuse("billing_held", *hold)
-	}
-	treatment := strings.TrimSpace(in.TaxTreatment)
-	if treatment == "" {
-		treatment = "taxable"
 	}
 	reverse := treatment == "reverse_charge"
 	if treatment == "bill_of_supply" || treatment == "exempt" {
@@ -242,7 +256,8 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 			        $12::numeric, $13::numeric, $14::numeric, $15::numeric, $16)`,
 			id, i+1, in.Company, l.line.ItemID, l.line.Description, l.hsn, tax.FormatFixed(l.line.Qty, tax.ScaleQty), l.unit, tax.Money(l.line.Rate),
 			tax.Money(l.amt.Taxable), tax.FormatFixed(l.gst, tax.ScalePct),
-			tax.Money(l.amt.CGST), tax.Money(l.amt.SGST), tax.Money(l.amt.IGST), tax.Money(lineTotal(l.amt, reverse || treatment == "bill_of_supply" || treatment == "exempt")), treatment); err != nil {
+			tax.Money(l.amt.CGST), tax.Money(l.amt.SGST), tax.Money(l.amt.IGST), tax.Money(lineTotal(l.amt, reverse || treatment == "bill_of_supply" || treatment == "exempt")),
+			ClassifyLineTreatment(treatment, reverse, l.gst, l.supply)); err != nil {
 			return PostedInvoice{}, err
 		}
 	}
@@ -280,7 +295,13 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	if err := ledger.SalesInvoice(ctx, tx, id, in.User); err != nil {
 		return PostedInvoice{}, err
 	}
-	return PostedInvoice{ID: id, Number: issued, Total: totals.Total}, nil
+	result, _ := json.Marshal(map[string]any{"id": id, "number": issued, "total": totals.Total, "status": "posted"})
+	if err := ledger.RecordOperation(ctx, tx, in.Company, in.IdempotencyKey, ledger.Operation{
+		Name: "sales.plugin_invoice", Target: id, Branch: in.Branch, Party: in.Customer, Hash: hash, Result: result,
+	}); err != nil {
+		return PostedInvoice{}, err
+	}
+	return PostedInvoice{ID: id, Number: issued, Total: totals.Total, Status: "posted"}, nil
 }
 
 // CancelPluginInvoice cancels a posted sales invoice inside the caller's transaction, on the
@@ -315,6 +336,11 @@ func CancelPluginInvoice(ctx context.Context, tx pgx.Tx, company, id, user uuid.
 	} else if irn != "" {
 		return refuse("einvoice_active", "This invoice has an e-invoice on the GST portal.")
 	}
+	if ewb, err := einvoice.ActiveEWB(ctx, tx, einvoice.DocInvoice, id); err != nil {
+		return err
+	} else if ewb != "" {
+		return refuse("ewaybill_active", "This invoice has e-way bill "+ewb+". Cancel the e-way bill first.")
+	}
 	if paid, err := ledger.Settled(ctx, tx, id); err != nil {
 		return err
 	} else if len(paid) > 0 {
@@ -342,6 +368,142 @@ func CancelPluginInvoice(ctx context.Context, tx pgx.Tx, company, id, user uuid.
 		return err
 	}
 	return ledger.ReverseOn(ctx, tx, ledger.SourceSales, id, user, reason, &effective)
+}
+
+// PluginInvoiceStatus returns the stored status of one invoice in this company.
+func PluginInvoiceStatus(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) (InvoiceStatus, error) {
+	var out InvoiceStatus
+	var number *string
+	var totalText string
+	err := tx.QueryRow(ctx, `SELECT id, invoice_no, status, total::text FROM sales_invoices WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL`, id, company).
+		Scan(&out.ID, &number, &out.Status, &totalText)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return InvoiceStatus{}, refuse("not_found", "That invoice is not in this company.")
+	}
+	if err != nil {
+		return InvoiceStatus{}, err
+	}
+	if number != nil {
+		out.Number = *number
+	}
+	out.Total, _ = tax.ParseFixed(totalText, tax.ScaleMoney)
+	return out, nil
+}
+
+type pluginPayload struct {
+	Branch    uuid.UUID
+	Customer  uuid.UUID
+	Date      string
+	Treatment string
+	Lines     []pluginLineKey
+}
+
+type pluginLineKey struct {
+	Item uuid.UUID
+	Qty  int64
+	Rate int64
+}
+
+func pluginLineKeys(lines []PluginLine) []pluginLineKey {
+	out := make([]pluginLineKey, len(lines))
+	for i, l := range lines {
+		out[i] = pluginLineKey{Item: l.ItemID, Qty: l.Qty, Rate: l.Rate}
+	}
+	return out
+}
+
+func replayPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice, id uuid.UUID) (PostedInvoice, error) {
+	st, err := PluginInvoiceStatus(ctx, tx, in.Company, id)
+	if err != nil {
+		return PostedInvoice{}, err
+	}
+	if st.Status == "cancelled" {
+		return PostedInvoice{}, refuse("cancelled", "This request already posted an invoice that is now cancelled.")
+	}
+	if st.Status != "posted" {
+		return PostedInvoice{}, refuse("not_posted", "This request belongs to an invoice that is not posted.")
+	}
+	return PostedInvoice{ID: st.ID, Number: st.Number, Total: st.Total, Status: st.Status, Replay: true}, nil
+}
+
+func lookupPluginKey(ctx context.Context, tx pgx.Tx, in PluginInvoice) (PostedInvoice, bool, error) {
+	var id, branch, customer uuid.UUID
+	var number *string
+	var totalText, status, treatment string
+	var date time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT id, branch_id, customer_id, invoice_no, total::text, status, invoice_date, tax_treatment
+		  FROM sales_invoices WHERE idempotency_key = $1 AND company_id = $2`, in.IdempotencyKey, in.Company).
+		Scan(&id, &branch, &customer, &number, &totalText, &status, &date, &treatment)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PostedInvoice{}, false, nil
+	}
+	if err != nil {
+		return PostedInvoice{}, false, err
+	}
+	day := in.Date
+	if day.IsZero() {
+		day = tax.Today()
+	}
+	want := strings.TrimSpace(in.TaxTreatment)
+	if want == "" {
+		want = "taxable"
+	}
+	if branch != in.Branch || customer != in.Customer || date.Format("2006-01-02") != day.Format("2006-01-02") || (treatment != want && !(want == "taxable" && treatment == "mixed")) {
+		return PostedInvoice{}, false, refuse("idempotency_conflict", "This request identity already belongs to a different invoice.")
+	}
+	stored, err := loadPluginLineKeys(ctx, tx, id)
+	if err != nil {
+		return PostedInvoice{}, false, err
+	}
+	if !samePluginLines(stored, pluginLineKeys(in.Lines)) {
+		return PostedInvoice{}, false, refuse("idempotency_conflict", "This request identity already belongs to a different invoice.")
+	}
+	if status == "cancelled" {
+		return PostedInvoice{}, false, refuse("cancelled", "This request already posted an invoice that is now cancelled.")
+	}
+	if status != "posted" {
+		return PostedInvoice{}, false, refuse("not_posted", "This request belongs to an invoice that is not posted.")
+	}
+	got := ""
+	if number != nil {
+		got = *number
+	}
+	total, _ := tax.ParseFixed(totalText, tax.ScaleMoney)
+	return PostedInvoice{ID: id, Number: got, Total: total, Status: status, Replay: true}, true, nil
+}
+
+func loadPluginLineKeys(ctx context.Context, tx pgx.Tx, id uuid.UUID) ([]pluginLineKey, error) {
+	rows, err := tx.Query(ctx, `SELECT item_id, (quantity * 1000)::bigint, (rate * 100)::bigint FROM sales_invoice_lines WHERE invoice_id = $1 ORDER BY line_no`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pluginLineKey
+	for rows.Next() {
+		var l pluginLineKey
+		var item *uuid.UUID
+		if err := rows.Scan(&item, &l.Qty, &l.Rate); err != nil {
+			return nil, err
+		}
+		if item != nil {
+			l.Item = *item
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func samePluginLines(a, b []pluginLineKey) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func nilUUID(id uuid.UUID) any {

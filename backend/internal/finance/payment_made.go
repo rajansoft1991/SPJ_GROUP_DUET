@@ -2,6 +2,7 @@ package finance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -116,6 +117,9 @@ func PostPaymentMade(ctx context.Context, tx pgx.Tx, in PaymentMade) (PostedPaym
 	if err := ledger.CheckOpen(ctx, tx, in.Company, day); err != nil {
 		return PostedPaymentMade{}, err
 	}
+	if prior, ok, err := replayMadeOperation(ctx, tx, in, day); err != nil || ok {
+		return prior, err
+	}
 	switch in.Kind {
 	case MadeSupplier:
 		return postSupplierPayment(ctx, tx, in, day)
@@ -139,11 +143,14 @@ func CancelPaymentMade(ctx context.Context, tx pgx.Tx, company, id, user uuid.UU
 	if on.IsZero() {
 		on = tax.Today()
 	}
+	if user == uuid.Nil {
+		return madeRefuse("validation", "The cancellation needs the user who asked for it.")
+	}
 	switch kind {
 	case MadeSupplier, MadeReceipt:
-		return cancelMadePayment(ctx, tx, company, id, user, reason, on)
+		return cancelMadePayment(ctx, tx, company, id, user, kind, reason, on)
 	case MadeRefund, MadeAdvance:
-		return cancelMadeJournal(ctx, tx, company, id, user, reason, on)
+		return cancelMadeJournal(ctx, tx, company, id, user, kind, reason, on)
 	default:
 		return madeRefuse("unsupported", "Payment Made is a supplier payment, a customer refund, an employee advance or a customer Credit Receipt.")
 	}
@@ -180,7 +187,8 @@ func postSupplierPayment(ctx context.Context, tx pgx.Tx, in PaymentMade, day tim
 	if err := ledger.Payment(ctx, tx, id, in.User); err != nil {
 		return PostedPaymentMade{}, err
 	}
-	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeSupplier, Allocated: allocated, OnAccount: in.Amount - allocated}, nil
+	out := PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeSupplier, Allocated: allocated, OnAccount: in.Amount - allocated}
+	return out, recordMade(ctx, tx, in, day, out)
 }
 
 func postCustomerReceipt(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time) (PostedPaymentMade, error) {
@@ -214,7 +222,8 @@ func postCustomerReceipt(ctx context.Context, tx pgx.Tx, in PaymentMade, day tim
 	if err := ledger.Payment(ctx, tx, id, in.User); err != nil {
 		return PostedPaymentMade{}, err
 	}
-	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeReceipt, Allocated: allocated, OnAccount: in.Amount - allocated}, nil
+	out := PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeReceipt, Allocated: allocated, OnAccount: in.Amount - allocated}
+	return out, recordMade(ctx, tx, in, day, out)
 }
 
 func postCustomerRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time) (PostedPaymentMade, error) {
@@ -233,7 +242,8 @@ func postCustomerRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time
 		if err != nil {
 			return PostedPaymentMade{}, err
 		}
-		return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeRefund, OnAccount: in.Amount}, nil
+		out := PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeRefund, OnAccount: in.Amount}
+		return out, recordMade(ctx, tx, in, day, out)
 	}
 	var allocated int64
 	var first uuid.UUID
@@ -278,7 +288,8 @@ func postCustomerRefund(ctx context.Context, tx pgx.Tx, in PaymentMade, day time
 		}
 		ids = append(ids, id)
 	}
-	return PostedPaymentMade{ID: first, IDs: ids, Number: firstNo, Kind: MadeRefund, Allocated: allocated, OnAccount: in.Amount - allocated}, nil
+	out := PostedPaymentMade{ID: first, IDs: ids, Number: firstNo, Kind: MadeRefund, Allocated: allocated, OnAccount: in.Amount - allocated}
+	return out, recordMade(ctx, tx, in, day, out)
 }
 
 func postEmployeeAdvance(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time) (PostedPaymentMade, error) {
@@ -324,7 +335,8 @@ func postEmployeeAdvance(ctx context.Context, tx pgx.Tx, in PaymentMade, day tim
 	if err != nil {
 		return PostedPaymentMade{}, err
 	}
-	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeAdvance, OnAccount: in.Amount}, nil
+	out := PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: number, Kind: MadeAdvance, OnAccount: in.Amount}
+	return out, recordMade(ctx, tx, in, day, out)
 }
 
 func postRefundJournal(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time, name string, receipt uuid.UUID, amount int64, n int) (uuid.UUID, string, error) {
@@ -350,7 +362,7 @@ func postRefundJournal(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.
 		return uuid.Nil, "", err
 	}
 	party := in.Party
-	id, err := postManualMade(ctx, tx, in, day, number, note, madeSourceID(in.IdempotencyKey, n), "RF", receipt, []madeLine{
+	id, err := postManualMade(ctx, tx, in, day, number, note, refundSourceID(in.IdempotencyKey, n), "RF", receipt, []madeLine{
 		{account: receivables, debit: amount, partyType: "customer", partyID: &party},
 		{account: in.Account, credit: amount},
 	})
@@ -416,18 +428,34 @@ func systemAccount(ctx context.Context, tx pgx.Tx, company uuid.UUID, key string
 	return id, err
 }
 
-func cancelMadePayment(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, reason string, on time.Time) error {
+func cancelMadePayment(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, madeKind, reason string, on time.Time) error {
 	var status, kind string
 	var date time.Time
 	err := tx.QueryRow(ctx, `SELECT status, kind, payment_date FROM payments WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL FOR UPDATE`, id, company).Scan(&status, &kind, &date)
 	if err != nil {
 		return err
 	}
+	want := "payment"
+	if madeKind == MadeReceipt {
+		want = "receipt"
+	}
+	if kind != want {
+		return madeRefuse("validation", "That document is not this Payment Made.")
+	}
 	if status == "cancelled" {
 		return nil
 	}
 	if status != "posted" {
 		return madeRefuse("not_posted", "Only an approved Payment Made can be cancelled.")
+	}
+	if kind == "receipt" {
+		var refunds int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM journal_entries WHERE refund_payment_id = $1 AND status = 'posted' AND deleted_at IS NULL`, id).Scan(&refunds); err != nil {
+			return err
+		}
+		if refunds > 0 {
+			return madeRefuse("has_refunds", "Refund vouchers pay back part of this receipt. Cancel them first.")
+		}
 	}
 	if on.Before(date) {
 		return madeRefuse("validation", "The cancellation cannot take effect before the payment date.")
@@ -456,12 +484,36 @@ func cancelMadePayment(ctx context.Context, tx pgx.Tx, company, id, user uuid.UU
 	return ledger.ReverseOn(ctx, tx, ledger.SourcePayment, id, user, reason, &on)
 }
 
-func cancelMadeJournal(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, reason string, on time.Time) error {
-	var status string
-	var date time.Time
-	err := tx.QueryRow(ctx, `SELECT status, entry_date FROM journal_entries WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL FOR UPDATE`, id, company).Scan(&status, &date)
+func cancelMadeJournal(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, madeKind, reason string, on time.Time) error {
+	ids, err := madeJournalSet(ctx, tx, company, id, madeKind)
 	if err != nil {
 		return err
+	}
+	for _, one := range ids {
+		if err := cancelOneMadeJournal(ctx, tx, company, one, user, madeKind, reason, on); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cancelOneMadeJournal(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, madeKind, reason string, on time.Time) error {
+	var status, source, vtype string
+	var date time.Time
+	var sourceID *uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT status, entry_date, source, COALESCE(voucher_type, ''), source_id
+		  FROM journal_entries WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL FOR UPDATE`, id, company).
+		Scan(&status, &date, &source, &vtype, &sourceID)
+	if err != nil {
+		return err
+	}
+	want := "RF"
+	if madeKind == MadeAdvance {
+		want = "JV"
+	}
+	if source != "manual" || sourceID != nil || vtype != want {
+		return madeRefuse("validation", "That journal is not this Payment Made.")
 	}
 	if status == "cancelled" {
 		return nil
@@ -472,6 +524,9 @@ func cancelMadeJournal(ctx context.Context, tx pgx.Tx, company, id, user uuid.UU
 	if on.Before(date) {
 		return madeRefuse("validation", "The cancellation cannot take effect before the voucher date.")
 	}
+	if err := ledger.CheckOpen(ctx, tx, company, on); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `UPDATE journal_entries SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(),
 		cancel_reason = $3, version = version + 1 WHERE id = $1`, id, user, reason); err != nil {
 		return err
@@ -479,63 +534,126 @@ func cancelMadeJournal(ctx context.Context, tx pgx.Tx, company, id, user uuid.UU
 	return ledger.ReverseEntryOn(ctx, tx, id, user, &on)
 }
 
+func madeJournalSet(ctx context.Context, tx pgx.Tx, company, id uuid.UUID, madeKind string) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT result FROM operation_keys
+		 WHERE company_id = $1 AND operation = $2 AND result->'ids' @> to_jsonb($3::text)`,
+		company, "finance.payment_made."+madeKind, id.String())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var stored struct {
+			IDs []uuid.UUID `json:"ids"`
+		}
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return nil, err
+		}
+		if len(stored.IDs) > 0 {
+			return stored.IDs, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return []uuid.UUID{id}, nil
+}
+
 func replayPayment(ctx context.Context, tx pgx.Tx, company, key uuid.UUID, kind string) (PostedPaymentMade, bool, error) {
-	var id uuid.UUID
+	var id, branch, party uuid.UUID
 	var number *string
 	var amount, allocated int64
+	var storedKind, status string
 	err := tx.QueryRow(ctx, `
 		SELECT p.id, p.payment_no, (p.amount * 100)::bigint,
-		       (COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = p.id), 0) * 100)::bigint
-		  FROM payments p WHERE p.company_id = $1 AND p.idempotency_key = $2`, company, key).Scan(&id, &number, &amount, &allocated)
+		       (COALESCE((SELECT sum(a.amount) FROM payment_allocations a WHERE a.payment_id = p.id), 0) * 100)::bigint,
+		       p.kind, p.status, p.branch_id, p.party_id
+		  FROM payments p WHERE p.company_id = $1 AND p.idempotency_key = $2`, company, key).
+		Scan(&id, &number, &amount, &allocated, &storedKind, &status, &branch, &party)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PostedPaymentMade{}, false, nil
 	}
 	if err != nil {
 		return PostedPaymentMade{}, false, err
 	}
+	want := "payment"
+	gotKind := MadeSupplier
+	if kind == MadeReceipt {
+		want = "receipt"
+		gotKind = MadeReceipt
+	}
+	if storedKind != want {
+		return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+	}
+	if status == "cancelled" {
+		return PostedPaymentMade{}, false, madeRefuse("cancelled", "This request already posted a Payment Made that is now cancelled.")
+	}
+	if status != "posted" {
+		return PostedPaymentMade{}, false, madeRefuse("not_posted", "This request belongs to a Payment Made that is not posted.")
+	}
 	got := ""
 	if number != nil {
 		got = *number
 	}
-	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: got, Kind: kind, Allocated: allocated, OnAccount: amount - allocated, Replay: true}, true, nil
+	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: got, Kind: gotKind, Allocated: allocated, OnAccount: amount - allocated, Replay: true}, true, nil
 }
 
 func replayJournal(ctx context.Context, tx pgx.Tx, company, sourceID uuid.UUID) (PostedPaymentMade, bool, error) {
 	var id uuid.UUID
 	var number *string
 	var amount int64
+	var status, vtype string
 	err := tx.QueryRow(ctx, `
-		SELECT id, entry_no, (total * 100)::bigint FROM journal_entries
-		 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL`, company, sourceID).Scan(&id, &number, &amount)
+		SELECT id, entry_no, (total * 100)::bigint, status, COALESCE(voucher_type, '') FROM journal_entries
+		 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL`, company, sourceID).
+		Scan(&id, &number, &amount, &status, &vtype)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PostedPaymentMade{}, false, nil
 	}
 	if err != nil {
 		return PostedPaymentMade{}, false, err
 	}
+	if vtype != "JV" {
+		return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+	}
+	if status == "cancelled" {
+		return PostedPaymentMade{}, false, madeRefuse("cancelled", "This request already posted a Payment Made that is now cancelled.")
+	}
 	got := ""
 	if number != nil {
 		got = *number
 	}
-	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: got, OnAccount: amount, Replay: true}, true, nil
+	return PostedPaymentMade{ID: id, IDs: []uuid.UUID{id}, Number: got, Kind: MadeAdvance, OnAccount: amount, Replay: true}, true, nil
 }
 
 func replayRefund(ctx context.Context, tx pgx.Tx, company, key uuid.UUID) (PostedPaymentMade, bool, error) {
 	var out PostedPaymentMade
-	for n := 0; n < 64; n++ {
+	for n := 0; n < 1024; n++ {
 		var id uuid.UUID
 		var number *string
 		var amount int64
 		var receipt *uuid.UUID
+		var status, vtype string
 		err := tx.QueryRow(ctx, `
-			SELECT id, entry_no, (total * 100)::bigint, refund_payment_id FROM journal_entries
+			SELECT id, entry_no, (total * 100)::bigint, refund_payment_id, status, COALESCE(voucher_type, '') FROM journal_entries
 			 WHERE company_id = $1 AND idempotency_key = $2 AND reversal_of IS NULL`,
-			company, madeSourceID(key, n)).Scan(&id, &number, &amount, &receipt)
+			company, refundSourceID(key, n)).Scan(&id, &number, &amount, &receipt, &status, &vtype)
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
 		if err != nil {
 			return PostedPaymentMade{}, false, err
+		}
+		if vtype != "RF" {
+			return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+		}
+		if status == "cancelled" {
+			return PostedPaymentMade{}, false, madeRefuse("cancelled", "This request already posted a Payment Made that is now cancelled.")
 		}
 		if n == 0 {
 			out.ID = id
@@ -811,4 +929,120 @@ func checkCashAccount(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) err
 
 func madeSourceID(key uuid.UUID, n int) uuid.UUID {
 	return uuid.NewSHA1(key, []byte{byte(n)})
+}
+
+// refundSourceID keeps the old one-byte identity for the first 256 refunds so an
+// existing key still retries, and uses a wider identity after that.
+func refundSourceID(key uuid.UUID, n int) uuid.UUID {
+	if n < 256 {
+		return madeSourceID(key, n)
+	}
+	return uuid.NewSHA1(key, []byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)})
+}
+
+type madePayload struct {
+	Kind        string
+	Branch      uuid.UUID
+	Party       uuid.UUID
+	Account     uuid.UUID
+	Date        string
+	Amount      int64
+	Mode        string
+	Allocations []MadeAllocation
+}
+
+func madeRequestHash(in PaymentMade, day time.Time) string {
+	return ledger.RequestHash(madePayload{
+		Kind: in.Kind, Branch: in.Branch, Party: in.Party, Account: in.Account,
+		Date: day.Format("2006-01-02"), Amount: in.Amount, Mode: in.Mode, Allocations: in.Allocations,
+	})
+}
+
+func replayMadeOperation(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time) (PostedPaymentMade, bool, error) {
+	prior, ok, err := ledger.PriorOperation(ctx, tx, in.Company, in.IdempotencyKey, ledger.Operation{
+		Name: "finance.payment_made." + in.Kind, Branch: in.Branch, Party: in.Party, Hash: madeRequestHash(in, day),
+	})
+	if err != nil || !ok {
+		var a *ledger.AmendError
+		if errors.As(err, &a) {
+			return PostedPaymentMade{}, false, madeRefuse(a.Code, a.Msg)
+		}
+		return PostedPaymentMade{}, ok, err
+	}
+	var stored struct {
+		ID        uuid.UUID   `json:"id"`
+		IDs       []uuid.UUID `json:"ids"`
+		Number    string      `json:"number"`
+		Kind      string      `json:"kind"`
+		Allocated int64       `json:"allocated"`
+		OnAccount int64       `json:"onAccount"`
+	}
+	if err := json.Unmarshal(prior.Result, &stored); err != nil {
+		return PostedPaymentMade{}, false, err
+	}
+	out := PostedPaymentMade{ID: stored.ID, IDs: stored.IDs, Number: stored.Number, Kind: stored.Kind, Allocated: stored.Allocated, OnAccount: stored.OnAccount}
+	if stored.Kind != "" && stored.Kind != in.Kind {
+		return PostedPaymentMade{}, false, madeRefuse("idempotency_conflict", "This request identity already belongs to a different Payment Made.")
+	}
+	if err := refuseCancelledMade(ctx, tx, in.Company, in.Kind, out); err != nil {
+		return PostedPaymentMade{}, false, err
+	}
+	out.Replay = true
+	out.Kind = in.Kind
+	return out, true, nil
+}
+
+func recordMade(ctx context.Context, tx pgx.Tx, in PaymentMade, day time.Time, out PostedPaymentMade) error {
+	raw, err := json.Marshal(map[string]any{
+		"id": out.ID, "ids": out.IDs, "number": out.Number, "kind": out.Kind,
+		"allocated": out.Allocated, "onAccount": out.OnAccount,
+	})
+	if err != nil {
+		return err
+	}
+	return ledger.RecordOperation(ctx, tx, in.Company, in.IdempotencyKey, ledger.Operation{
+		Name: "finance.payment_made." + in.Kind, Target: out.ID, Branch: in.Branch, Party: in.Party,
+		Hash: madeRequestHash(in, day), Result: raw,
+	})
+}
+
+func refuseCancelledMade(ctx context.Context, tx pgx.Tx, company uuid.UUID, kind string, stored PostedPaymentMade) error {
+	ids := stored.IDs
+	if len(ids) == 0 && stored.ID != uuid.Nil {
+		ids = []uuid.UUID{stored.ID}
+	}
+	for _, id := range ids {
+		var status string
+		var err error
+		if kind == MadeSupplier || kind == MadeReceipt {
+			err = tx.QueryRow(ctx, `SELECT status FROM payments WHERE id = $1 AND company_id = $2`, id, company).Scan(&status)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT status FROM journal_entries WHERE id = $1 AND company_id = $2`, id, company).Scan(&status)
+		}
+		if err != nil {
+			return err
+		}
+		if status == "cancelled" {
+			return madeRefuse("cancelled", "This request already posted a Payment Made that is now cancelled.")
+		}
+		if status != "posted" {
+			return madeRefuse("not_posted", "This request belongs to a Payment Made that is not posted.")
+		}
+	}
+	return nil
+}
+
+// PaymentMadeStatus returns the stored status of one Payment Made document.
+func PaymentMadeStatus(ctx context.Context, tx pgx.Tx, company, id uuid.UUID, kind string) (string, error) {
+	var status string
+	var err error
+	if kind == MadeSupplier || kind == MadeReceipt {
+		err = tx.QueryRow(ctx, `SELECT status FROM payments WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL`, id, company).Scan(&status)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT status FROM journal_entries WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL`, id, company).Scan(&status)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", madeRefuse("not_found", "That Payment Made is not in this company.")
+	}
+	return status, err
 }

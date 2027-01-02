@@ -314,6 +314,7 @@
   "party_aliases": "masters",
   "party_credit_overrides": "sales",
   "voucher_amendments": "ledger-engine",
+  "operation_keys": "ledger-engine",
   "employee_recovery_charges": "hr",
   "payroll_recovery_lines": "hr",
   "tax_reference_rules": "masters",

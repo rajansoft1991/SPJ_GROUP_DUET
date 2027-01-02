@@ -68,6 +68,7 @@ type parsedLine struct {
 	itemID                  *uuid.UUID
 	desc, hsn, unit         string
 	qty, rate, disc, gstBps int64
+	gstSupply               string
 	challanLine             *int
 	godown                  *uuid.UUID
 	maker, pack             *uuid.UUID
@@ -251,7 +252,7 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 		if l.itemID != nil {
 			var kind, name string
 			var itemActive bool
-			err := tx.QueryRow(q.ctx, `SELECT kind, name, is_active FROM items WHERE id = $1`, *l.itemID).Scan(&kind, &name, &itemActive)
+			err := tx.QueryRow(q.ctx, `SELECT kind, name, is_active, gst_supply FROM items WHERE id = $1`, *l.itemID).Scan(&kind, &name, &itemActive, &p.lines[i].gstSupply)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return invalid(map[string]string{fmt.Sprintf("lines.%d.description", i): "This item is not in this company's list."})
 			}
@@ -350,16 +351,7 @@ func lineTotal(a tax.Line, exTax bool) int64 {
 }
 
 func (p *parsedInvoice) lineTreatment(l parsedLine) string {
-	if p.reverse {
-		return "reverse_charge"
-	}
-	if p.treatment == "bill_of_supply" {
-		return "bill_of_supply"
-	}
-	if l.gstBps == 0 {
-		return "exempt"
-	}
-	return "taxable"
+	return ClassifyLineTreatment(p.treatment, p.reverse, l.gstBps, l.gstSupply)
 }
 
 func (p *parsedInvoice) applyTaxTreatment() error {
