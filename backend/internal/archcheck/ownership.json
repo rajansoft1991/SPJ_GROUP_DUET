@@ -142,6 +142,8 @@
   "internal/mail": "platform",
   "internal/manufacturing": "inventory",
   "internal/masters": "masters",
+  "internal/modguard": "shared-libraries",
+  "internal/moduleadmin": "organisation",
   "internal/notes": "trade-documents",
   "internal/navigation": "identity",
   "internal/plugin": "organisation",
@@ -222,16 +224,20 @@
   "items": "inventory",
   "journal_entries": "ledger-engine",
   "journal_lines": "ledger-engine",
+  "journal_sources": "ledger-engine",
   "leave_requests": "hr",
   "leave_types": "hr",
   "locations": "organisation",
   "mfa_challenges": "identity",
   "mfa_recovery_codes": "identity",
   "migration_checksums": "platform",
+  "migration_history_archive": "platform",
   "modules": "organisation",
   "note_lines": "trade-documents",
   "notes": "trade-documents",
   "number_series": "organisation",
+  "plugin_backup_checks": "organisation",
+  "plugin_branches": "organisation",
   "plugin_installs": "organisation",
   "order_lines": "trade-documents",
   "orders": "trade-documents",
@@ -1433,9 +1439,11 @@
   {
    "from": "organisation",
    "to": "platform",
-   "via": "audit history",
+   "via": "audit history, and the migration record an earlier Duet registry is adopted from",
    "tables": [
-    "audit_log"
+    "audit_log",
+    "migration_checksums",
+    "migration_history_archive"
    ]
   },
   {
@@ -1597,6 +1605,7 @@
     "branches",
     "business_types",
     "companies",
+    "company_business_types",
     "voucher_number_rewrites"
    ]
   },
@@ -1819,6 +1828,21 @@
    "package": "internal/plugin",
    "table": "resource_actions",
    "reason": "Installing a business module adds the actions of its screens; a module switch still grants none of them."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "audit_log",
+   "reason": "Adopting an earlier Duet registry records one module.legacy_adopted audit row in the same transaction."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_checksums",
+   "reason": "Adopting an earlier Duet registry removes only that archived version's checksum after the record is copied aside."
+  },
+  {
+   "package": "internal/plugin",
+   "table": "migration_history_archive",
+   "reason": "Adopting an earlier Duet registry archives its old migration record with the reason; nothing else is written there."
   },
   {
    "package": "internal/admin",

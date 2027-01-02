@@ -96,6 +96,32 @@ func PluginSources() []string {
 	return out
 }
 
+// RecordPluginSources writes every plug-in source this build registered into journal_sources.
+// A source already there keeps its label. Release calls this after Common's migrations.
+func RecordPluginSources(ctx context.Context, databaseURL string) error {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	var ready bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('public.journal_sources') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return err
+	}
+	for _, code := range PluginSources() {
+		label, ok := SourceLabel(code)
+		if !ok || label == "" {
+			continue
+		}
+		if _, err := conn.Exec(ctx, `
+			INSERT INTO journal_sources (code, label) VALUES ($1, $2)
+			ON CONFLICT (code) DO NOTHING`, code, label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RecordSource writes a registered source into the durable registry. Repeating it keeps the
 // first label. An empty code is refused.
 func RecordSource(ctx context.Context, tx pgx.Tx, code, label, module string) error {

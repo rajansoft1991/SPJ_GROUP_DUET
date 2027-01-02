@@ -540,27 +540,7 @@ func ActiveState(ctx context.Context, tx pgx.Tx, code string, company uuid.UUID,
 }
 
 // RecordSources writes every journal source a compiled module registered into journal_sources.
-// A source already there keeps its label. Release calls this after Common's migrations.
+// The ledger owns that table; this keeps the release call site.
 func RecordSources(ctx context.Context, ownerURL string) error {
-	db, err := sql.Open("pgx", ownerURL)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	var ready bool
-	if err := db.QueryRowContext(ctx, `SELECT to_regclass('public.journal_sources') IS NOT NULL`).Scan(&ready); err != nil || !ready {
-		return err
-	}
-	for _, code := range ledger.PluginSources() {
-		label, ok := ledger.SourceLabel(code)
-		if !ok || label == "" {
-			continue
-		}
-		if _, err := db.ExecContext(ctx, `
-			INSERT INTO journal_sources (code, label) VALUES ($1, $2)
-			ON CONFLICT (code) DO NOTHING`, code, label); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ledger.RecordPluginSources(ctx, ownerURL)
 }

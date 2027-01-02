@@ -12,12 +12,13 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-622 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
+626 routes are registered under /api/v1; 21 are in the contract. 6 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
 | auth | 8 | 8 | 8 |
 | c/admin | 72 | 0 | 64 |
+| c/business-modules | 4 | 0 | 4 |
 | c/dashboard | 1 | 0 | 1 |
 | c/finance | 55 | 0 | 54 |
 | c/hr | 23 | 0 | 19 |
@@ -120,6 +121,10 @@ is a hint, not proof.
 | PUT | `/c/{companyID}/admin/users/{userID}/overrides` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
 | POST | `/c/{companyID}/admin/users/{userID}/send-link` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
 | PUT | `/c/{companyID}/admin/users/{userID}/status` | mfa-ready | company | yes | not yet | components/admin/user-detail.tsx |
+| GET | `/c/{companyID}/business-modules` | mfa-ready | company | yes | not yet | components/reports/shared.tsx |
+| PUT | `/c/{companyID}/business-modules/{code}/branches/{branchID}` | mfa-ready | company | yes | not yet | components/masters/refcat.tsx |
+| POST | `/c/{companyID}/business-modules/{code}/install` | mfa-ready | company | yes | not yet | components/admin/plugins.tsx |
+| POST | `/c/{companyID}/business-modules/{code}/remove` | mfa-ready | company | yes | not yet | components/admin/plugins.tsx |
 | GET | `/c/{companyID}/dashboard` | mfa-ready | company | in handler or none | not yet | components/reports/shared.tsx, components/views/business.tsx |
 | GET | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |
 | POST | `/c/{companyID}/finance/accounts` | mfa-ready | company | yes | not yet | lib/documents.ts, lib/hr.ts, components/finance/accounts.tsx |

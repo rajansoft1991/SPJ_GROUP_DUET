@@ -34,7 +34,13 @@ Disposable database `spj_duet_common_test` only.
 - `TestJournalSourceRegistry`
 - `TestPluginInvoicePostsOnceAndCancels`
 - Readiness upgrade and drift tests, with 00116 and 00117 named in `newestTables`
+- `TestVerifiedBackupBeforeRemove`: missing, unreadable, stale and incomplete backups are refused; a verified backup removes the module and keeps the row; reinstall shows it again
+- `TestCommonOnlyBuild` with `-tags commononly`
+
+## Numbering inventory (C-NUM-3)
+
+Common `codes.VoucherTypes` already holds the series the four modules reuse: Fixed Pump `SI`, `SA`, `RC`; Moving Pump `SI`, `SA`; H&T `SI`, `PI`; CNF fee bills `SI`. No issued voucher is renumbered. CNF tags WR, GP, LC, PK and WA stay owner decisions and are not added to the registry.
 
 INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 2027 because the fixture names are dated December 2026 and remote retention uses that date. With a clean environment the suite was 72 passed and 1 failed. The early send and local-rotation checks now keep `OFFSITE_KEEP_DAYS=4000` so those December copies stay inside retention; later prune checks still use the default window. After that change the suite was 73 passed and 0 failed. Retention rules in `offsite-backup.sh` were not changed.
 
-Not finished in this checkpoint: backup-before-remove dashboard, Common-only build, party credit, payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run.
+Not finished in this checkpoint: party credit, payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run.

@@ -51,6 +51,7 @@ type Row struct {
 	Status    string `json:"status"`
 	Removable bool   `json:"removable"`
 	InBuild   bool   `json:"inBuild"`
+	Compiled  bool   `json:"compiled"`
 }
 
 var (
@@ -131,6 +132,7 @@ func List(ctx context.Context, pool *pgxpool.Pool) ([]Row, error) {
 		}
 		r.Removable = r.Kind == "business" && r.Status == "installed"
 		_, r.InBuild = lookup(r.Code)
+		_, r.Compiled = Get(r.Code)
 		if r.Kind == "common" {
 			r.InBuild = true
 		}
@@ -144,7 +146,8 @@ func List(ctx context.Context, pool *pgxpool.Pool) ([]Row, error) {
 		if seen[s.Code] {
 			continue
 		}
-		out = append(out, Row{Code: s.Code, Name: s.Name, Kind: "business", Version: s.Version, Status: "available", InBuild: true})
+		_, compiled := Get(s.Code)
+		out = append(out, Row{Code: s.Code, Name: s.Name, Kind: "business", Version: s.Version, Status: "available", InBuild: true, Compiled: compiled})
 	}
 	return out, nil
 }

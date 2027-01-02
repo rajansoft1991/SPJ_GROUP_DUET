@@ -3,7 +3,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAdmin, useAdminCall } from "@/lib/admin";
-import { errorMessage } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
+import { useCompany } from "@/components/shell/context";
 import { Button } from "@/components/ui/button";
 import { Badge, Card, CardBody, CardHeader } from "@/components/ui/display";
 import { Loaded } from "./shared";
@@ -13,18 +14,29 @@ type PluginRow = {
   name: string;
   kind: "common" | "business";
   version: string;
-  status: "installed" | "removed" | "available";
+  status: "installed" | "removed" | "available" | "install_requested";
   removable: boolean;
   inBuild: boolean;
+  compiled: boolean;
 };
 
 /** Project install and remove. Company on/off stays on the Modules card below. */
 export function PluginsCard() {
   const query = useAdmin<{ plugins: PluginRow[]; canManageModules: boolean; canInstall: boolean }>("plugins");
   const { call, refresh } = useAdminCall();
+  const { companyId } = useCompany();
   const change = useMutation({
-    mutationFn: ({ code, install }: { code: string; install: boolean }) =>
-      call(`plugins/${code}/${install ? "install" : "remove"}`, "POST"),
+    mutationFn: ({ code, install, compiled }: { code: string; install: boolean; compiled: boolean }) => {
+      if (!install && compiled) {
+        const backupName = window.prompt("Take a database backup first, then give its file name.");
+        if (!backupName) return Promise.reject(new Error("Remove cancelled."));
+        return api(`/c/${companyId}/business-modules/${code}/remove`, { method: "POST", body: { backupName } });
+      }
+      if (install && compiled) {
+        return api(`/c/${companyId}/business-modules/${code}/install`, { method: "POST" });
+      }
+      return call(`plugins/${code}/${install ? "install" : "remove"}`, "POST");
+    },
     onSuccess: (_, v) => {
       toast.success(v.install ? "Business module installed. Switch it on for this company to start work." : "Business module removed. Its records are kept.");
       refresh(true);
@@ -57,12 +69,12 @@ export function PluginsCard() {
                         <p className="text-[0.8125rem] text-muted-foreground">Version {p.version}</p>
                       </div>
                       {data.canInstall && p.status !== "installed" && p.inBuild && (
-                        <Button size="sm" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: true })}>
+                        <Button size="sm" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: true, compiled: p.compiled })}>
                           Install
                         </Button>
                       )}
                       {data.canInstall && p.removable && (
-                        <Button size="sm" variant="outline" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: false })}>
+                        <Button size="sm" variant="outline" disabled={change.isPending} onClick={() => change.mutate({ code: p.code, install: false, compiled: p.compiled })}>
                           Remove
                         </Button>
                       )}

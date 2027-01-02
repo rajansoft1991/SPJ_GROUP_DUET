@@ -72,6 +72,16 @@ jobs:
         run: go build ./...
       - name: Unit tests
         run: go test ./...
+      - name: Common-only build and verified module remove (must not skip)
+        env:
+          SPJ_REQUIRE_DB_TESTS: "1"
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ env.SPJ_PG_PORT }}/commononly_test?sslmode=disable
+        run: |
+          createdb commononly_test
+          go test -tags commononly -count=1 -v -run '^TestCommonOnlyBuild$' ./cmd/api/ | tee commononly.log
+          ../scripts/ci/require-ran.sh commononly.log TestCommonOnlyBuild
+          go test -count=1 -v -run '^TestVerifiedBackupBeforeRemove$' ./cmd/api/ | tee backup-remove.log
+          ../scripts/ci/require-ran.sh backup-remove.log TestVerifiedBackupBeforeRemove
       - name: Module boundaries (F12; must not skip)
         run: |
           go test -count=1 -v ./internal/archcheck/ | tee archcheck.log

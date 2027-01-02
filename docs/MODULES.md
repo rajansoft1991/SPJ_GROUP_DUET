@@ -243,12 +243,12 @@ flowchart TD
 **Platform services** (`platform`, layer 0). Configuration, database access, HTTP helpers, audit trail, mail and the test database helper. Used by every module; knows no business rules.
 
 - Go packages: `internal/audit`, `internal/category`, `internal/config`, `internal/db`, `internal/exportcap`, `internal/httpx`, `internal/idem`, `internal/mail`, `internal/testdb`
-- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `request_keys`, `security_incidents`
+- Tables: `audit_log`, `group_request_keys`, `migration_checksums`, `migration_history_archive`, `request_keys`, `security_incidents`
 - Frontend: `app/c/[companyId]/admin/audit`
 
 **Shared libraries** (`shared-libraries`, layer 1). Pure helpers shared by modules: money and GST calculation, PDF layout, CSV import parsing and the identity-code rules (CODE-LOCK-01). No tables.
 
-- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/partysnap`, `internal/pdfdoc`, `internal/tax`
+- Go packages: `internal/attach`, `internal/codes`, `internal/csvimport`, `internal/listcols`, `internal/modguard`, `internal/partysnap`, `internal/pdfdoc`, `internal/tax`
 - Tables: none
 - Frontend: none
 
@@ -261,7 +261,7 @@ flowchart TD
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
 - Go packages: `internal/ledger`
-- Tables: `accounts`, `journal_entries`, `journal_lines`
+- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`
 - Frontend: none
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
@@ -302,8 +302,8 @@ flowchart TD
 
 **Organisation setup** (`organisation`, layer 4). The six levels (group, category, sub-category, type of business, company, branch/location), module applicability, document numbering, user and role administration screens and the recycle bin.
 
-- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/plugin`, `internal/recyclebin`
-- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_installs`, `voucher_number_rewrites`
+- Go packages: `internal/admin`, `internal/g7rehearsal`, `internal/moduleadmin`, `internal/plugin`, `internal/recyclebin`
+- Tables: `branch_business_types`, `branches`, `business_categories`, `business_category_modules`, `business_sub_categories`, `business_sub_category_modules`, `business_type_modules`, `business_types`, `companies`, `company_business_types`, `company_groups`, `company_modules`, `g7_branch_moves`, `g7_conversions`, `g7_owned`, `g7_review`, `g7_splits`, `locations`, `modules`, `negative_stock_exemptions`, `number_series`, `plugin_backup_checks`, `plugin_branches`, `plugin_installs`, `voucher_number_rewrites`
 - Frontend: `app/c/[companyId]/admin`, `components/admin`, `lib/admin.ts`, `lib/codes.test.ts`, `lib/codes.ts`, `lib/recyclebin.ts`
 
 **Purchase** (`purchase`, layer 4). Suppliers, goods receipts and purchase bills.
@@ -490,7 +490,7 @@ flowchart TD
 | organisation | identity | actions, password_reset_tokens, resource_actions, resources, role_approval_limits, role_assignment_types, role_assignments, role_permissions, roles, user_permission_overrides, users | user and role administration screens |
 | organisation | inventory | boms, items, production_orders, stock_docs | recycle bin lists deleted documents and masters |
 | organisation | ledger-engine | journal_entries | read-only voucher rewrite preflight |
-| organisation | platform | audit_log | audit history |
+| organisation | platform | audit_log, migration_checksums, migration_history_archive | audit history, and the migration record an earlier Duet registry is adopted from |
 | organisation | purchase | goods_receipts, purchase_bills | recycle bin lists deleted documents and masters |
 | organisation | sales | pos_returns, pos_sales, pos_sessions, sales_invoices | recycle bin lists deleted documents and masters |
 | organisation | trade-documents | notes, orders | recycle bin lists deleted documents and masters |
@@ -508,7 +508,7 @@ flowchart TD
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
 | sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
+| sales | organisation | branches, business_types, companies, company_business_types, voucher_number_rewrites | company, branch and business type context |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
 | stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
 | stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
@@ -538,6 +538,9 @@ flowchart TD
 | internal/seed | company_financial_years | accounting | Demo seed starts the demo companies' financial years before it posts demo documents. A real first setup starts no year. |
 | internal/plugin | resources | identity | Installing a business module adds its screens to the identity catalogue; identity still decides every right. |
 | internal/plugin | resource_actions | identity | Installing a business module adds the actions of its screens; a module switch still grants none of them. |
+| internal/plugin | audit_log | platform | Adopting an earlier Duet registry records one module.legacy_adopted audit row in the same transaction. |
+| internal/plugin | migration_checksums | platform | Adopting an earlier Duet registry removes only that archived version's checksum after the record is copied aside. |
+| internal/plugin | migration_history_archive | platform | Adopting an earlier Duet registry archives its old migration record with the reason; nothing else is written there. |
 | internal/admin | role_approval_limits | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |
 | internal/admin | role_assignment_types | identity | B05 F24: the grant screen stores the types that narrow a company or branch grant, in the same transaction as the grant; identity keeps the rules that read them (authz). |
 | internal/admin | role_assignments | identity | User and role administration screens write identity tables directly; identity keeps the rules that read them (auth, authz). Existing, reviewed at F12. |

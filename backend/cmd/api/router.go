@@ -27,6 +27,7 @@ import (
 	"spjerp/internal/mail"
 	"spjerp/internal/manufacturing"
 	"spjerp/internal/masters"
+	"spjerp/internal/moduleadmin"
 	"spjerp/internal/navigation"
 	"spjerp/internal/notes"
 	"spjerp/internal/opscope"
@@ -190,6 +191,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 							r.Use(xlsx.Middleware)
 							r.Get("/me/permissions", authzH.Permissions)
 							adminH.Routes(r)
+							moduleadmin.New(pool, backupStore).Routes(r)
 							salesH.Routes(r)
 							purchaseH.Routes(r)
 							inventoryH.Routes(r)
