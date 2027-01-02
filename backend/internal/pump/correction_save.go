@@ -47,20 +47,49 @@ func hasCorrections(raw json.RawMessage) bool {
 // at one version, so once the version has moved without that key the save was not, and will not be,
 // saved. At the same version the answer is not yet known (the save may still be on its way).
 func (h *Handler) correctionStatus(w http.ResponseWriter, r *http.Request) {
+	h.correctionOutcome(w, r, false)
+}
+
+// correctionRelease (FP-35) is the way out when a save's answer never arrived and the status read
+// stays at the same version: it settles, under the shift's lock, that the save will never commit.
+// Saves and this release lock the same shift row, so exactly one of two things holds: the save
+// committed first (its record is found and answered, nothing changes), or it did not, and the shift's
+// version moves on by one, so the save, which carries the version it was read at, is refused if it
+// arrives later. A read at the same version alone never proves that; this does.
+func (h *Handler) correctionRelease(w http.ResponseWriter, r *http.Request) {
+	h.correctionOutcome(w, r, true)
+}
+
+func (h *Handler) correctionOutcome(w http.ResponseWriter, r *http.Request, release bool) {
 	id, err := uuid.Parse(chi.URLParam(r, "shiftID"))
 	if err != nil {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
-	key, err := uuid.Parse(r.URL.Query().Get("requestKey"))
+	var in struct {
+		RequestKey string `json:"requestKey"`
+		Version    *int   `json:"version"`
+	}
+	if release {
+		if !httpx.Decode(w, r, &in) {
+			return
+		}
+	} else {
+		in.RequestKey = r.URL.Query().Get("requestKey")
+	}
+	key, err := uuid.Parse(in.RequestKey)
 	if err != nil {
 		reply(w, r, problem(http.StatusUnprocessableEntity, "invalid", "Send the request key of the save as a UUID."))
 		return
 	}
 	q := begin(r)
+	if release && in.Version == nil {
+		reply(w, r, problem(http.StatusUnprocessableEntity, "invalid", "Send the version the save was sent at."))
+		return
+	}
 	out := map[string]any{"found": false}
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
-		v, _, err := loadShift(q, tx, id, false)
+		v, _, err := loadShift(q, tx, id, release)
 		if err != nil {
 			return err
 		}
@@ -71,20 +100,36 @@ func (h *Handler) correctionStatus(w http.ResponseWriter, r *http.Request) {
 		// The record of committed correction saves comes with Common's amendment (the integration
 		// patch over #140). Without it no correction can have been saved.
 		var has bool
-		if err := tx.QueryRow(q.ctx, `SELECT to_regclass('pump_shift_amend_requests') IS NOT NULL`).Scan(&has); err != nil || !has {
+		if err := tx.QueryRow(q.ctx, `SELECT to_regclass('pump_shift_amend_requests') IS NOT NULL`).Scan(&has); err != nil {
 			return err
 		}
-		var result json.RawMessage
-		var round int
-		err = tx.QueryRow(q.ctx, `SELECT round, result FROM pump_shift_amend_requests WHERE company_id = $1 AND shift_id = $2 AND request_key = $3 AND created_by = $4`,
-			q.company, id, key, q.p.UserID).Scan(&round, &result)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if has {
+			var result json.RawMessage
+			var round int
+			err = tx.QueryRow(q.ctx, `SELECT round, result FROM pump_shift_amend_requests WHERE company_id = $1 AND shift_id = $2 AND request_key = $3 AND created_by = $4`,
+				q.company, id, key, q.p.UserID).Scan(&round, &result)
+			if err == nil {
+				out["found"], out["round"], out["result"] = true, round, result
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		if !release {
 			return nil
 		}
-		if err != nil {
+		if *in.Version > v.Version {
+			return problem(http.StatusConflict, "changed_meanwhile", "The shift is not at the version this save was sent at. Open it again.")
+		}
+		if *in.Version < v.Version {
+			return nil // it moved on already: the save was not, and will not be, saved
+		}
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET version = version + 1 WHERE id = $1`, id); err != nil {
 			return err
 		}
-		out["found"], out["round"], out["result"] = true, round, result
+		q.audit(tx, "correction_released", "pump_shift", id.String(), map[string]any{"requestKey": key.String(), "version": v.Version})
+		out["version"], out["released"] = v.Version+1, true
 		return nil
 	})
 	if err != nil {
