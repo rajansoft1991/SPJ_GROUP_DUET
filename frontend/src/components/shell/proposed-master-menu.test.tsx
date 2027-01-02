@@ -60,6 +60,7 @@ const INVENTORY_LINKS = [
 ] as const;
 
 const GEO_LINKS = [
+  ["India Geography Import", "/c/c-sdfa/masters/geography-import"],
   ["Countries", "/c/c-sdfa/masters/ref/countries"],
   ["State", "/c/c-sdfa/masters/ref/states"],
   ["Districts", "/c/c-sdfa/masters/ref/districts"],
@@ -130,8 +131,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "H&T Masters",
       "Warehousing Masters",
     ]);
-    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(38);
+    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(39);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Financial Configuration")?.children?.map((g) => g.title)).toEqual(["Financial Year"]);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Geographical Masters")?.children?.map((g) => g.title)[0]).toBe("India Geography Import");
     expect(proposedMenuLeaves()).toHaveLength(85);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",

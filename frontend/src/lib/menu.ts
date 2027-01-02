@@ -358,8 +358,9 @@ const HR_MENU_ORDER = ["masters.ref.departments", "masters.ref.designations", "h
 /** Master Dashboard card order: the same entry sequence, then Parties. */
 export const MASTER_CARD_ORDER = ["uom", "product-groups", "product-sub-groups", "product-categories", "manufacturers", "packing-sizes", "products", "parties"] as const;
 
-/** The nine geography lists opened from Administration Setting › Geographical Masters. */
+/** India geography import and the nine geography lists opened from Administration Setting › Geographical Masters. */
 export const GEOGRAPHY_MENU_KEYS = new Set([
+  "masters.geography-import",
   "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts",
   "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
 ]);
@@ -473,7 +474,7 @@ export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
   if (clean === "admin/recycle-bin" || clean.startsWith("admin/recycle-bin/")) return "masters";
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
-  if (clean === "finance/years" || clean.startsWith("finance/years/")) return "admin";
+  if (clean === "finance/years" || clean.startsWith("finance/years/") || clean === "masters/geography-import" || clean.startsWith("masters/geography-import/")) return "admin";
   if (clean.startsWith("masters/ref/countries") || clean.startsWith("masters/ref/states") || clean.startsWith("masters/ref/districts") || clean.startsWith("masters/ref/sub-districts") || clean.startsWith("masters/ref/blocks") || clean.startsWith("masters/ref/towns") || clean.startsWith("masters/ref/villages") || clean.startsWith("masters/ref/police-stations") || clean.startsWith("masters/ref/post-offices") || clean.startsWith("masters/ref/hsn-sac") || clean.startsWith("masters/ref/tds-sections") || clean.startsWith("masters/ref/tcs-sections")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";

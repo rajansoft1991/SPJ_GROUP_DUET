@@ -17,6 +17,7 @@ const AUDIT_WISE = ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "
 /** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
 export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
   group("Geographical Masters", [
+    link("India Geography Import", "masters/geography-import", "masters.geography-import"),
     link("Countries", "masters/ref/countries", "masters.ref.countries"),
     link("State", "masters/ref/states", "masters.ref.states"),
     link("Districts", "masters/ref/districts", "masters.ref.districts"),

@@ -34,7 +34,7 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
-  "Reference lists:masters/geography-import,masters/ref/adjustment-reasons,masters/ref/brands",
+  "Reference lists:masters/ref/adjustment-reasons,masters/ref/brands",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -121,7 +121,7 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/ref/hsn-sac")).toBe("admin");
     expect(areaOfPath("masters/ref/tds-sections")).toBe("admin");
     expect(areaOfPath("masters/ref/tcs-sections")).toBe("admin");
-    expect(areaOfPath("masters/geography-import")).toBe("masters");
+    expect(areaOfPath("masters/geography-import")).toBe("admin");
     expect(areaOfPath("finance/years")).toBe("admin");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
@@ -176,7 +176,6 @@ describe("one table of pages", () => {
     const masters = b.find((g) => g.title === "Masters")!;
     expect(masters.note).toMatch(/this company's/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
-      "masters.geography-import",
       "masters.ref.adjustment-reasons",
       "masters.ref.brands",
     ]);
@@ -454,7 +453,7 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   it.each(cases)("%s", (_, permissions, modules, shown) => {
     const q = p({ permissions, modules });
     expect(dashboardIn(visibleMenu(q))).toBe(false);
-    const movedOnly = Object.keys(permissions).every((r) => r === "master.packing_size" || r === "master.uom");
+    const movedOnly = Object.keys(permissions).every((r) => r === "master.packing_size" || r === "master.uom" || r === "master.geography");
     expect(menuFor("modules", q, null, "masters").length > 0).toBe(shown && !movedOnly);
     expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(shown);
   });
@@ -475,7 +474,10 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     expect(searchEntries(geo, null).some((e) => e.item.key === "masters.ref.countries")).toBe(true);
     expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.ref.countries");
     expect(keys(menuFor("business", geo, null, "masters"))).not.toContain("masters.ref.countries");
-    expect(keys(menuFor("modules", geo, null, "masters"))).toContain("masters.geography-import");
+    expect(searchEntries(geo, null).some((e) => e.item.key === "masters.geography-import")).toBe(true);
+    expect(searchEntries(geo, null).find((e) => e.item.key === "masters.geography-import")?.hint).toBe("Geographical Masters");
+    expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.geography-import");
+    expect(keys(menuFor("business", geo, null, "masters"))).not.toContain("masters.geography-import");
     expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.units");
     expect(searchEntries(ref, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
     expect(searchEntries(ref, null).some((e) => e.item.key === "masters.ref.payment-modes")).toBe(true);
