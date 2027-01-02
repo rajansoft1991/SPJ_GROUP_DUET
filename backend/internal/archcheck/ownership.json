@@ -1020,11 +1020,12 @@
   {
    "from": "accounting",
    "to": "ledger-engine",
-   "via": "journal and account balances",
+   "via": "journal and account balances; Payment Made cancel reads the stored retry result",
    "tables": [
     "accounts",
     "journal_entries",
-    "journal_lines"
+    "journal_lines",
+    "operation_keys"
    ]
   },
   {

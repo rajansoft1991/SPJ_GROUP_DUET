@@ -261,7 +261,7 @@ flowchart TD
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
 - Go packages: `internal/ledger`
-- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`, `voucher_amendments`
+- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`, `operation_keys`, `voucher_amendments`
 - Frontend: none
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
@@ -291,7 +291,7 @@ flowchart TD
 **HR and payroll** (`hr`, layer 4). Employees, attendance, leave and payroll.
 
 - Go packages: `internal/f19rehearsal`, `internal/hr`
-- Tables: `attendance`, `employee_recovery_charges`, `employees`, `leave_requests`, `leave_types`, `payroll_recovery_lines`, `payroll_runs`, `payroll_settings`, `payslips`
+- Tables: `attendance`, `employee_recovery_charges`, `employee_recovery_settlements`, `employees`, `leave_requests`, `leave_types`, `payroll_recovery_lines`, `payroll_runs`, `payroll_settings`, `payslips`
 - Frontend: `app/c/[companyId]/hr`, `app/c/[companyId]/payroll`, `components/hr`, `components/payroll`, `lib/hr.ts`
 
 **Inventory and manufacturing** (`inventory`, layer 4). Items, stock levels, stock documents, bills of materials and production orders.
@@ -447,7 +447,7 @@ flowchart TD
 | accounting | hr | employees, payroll_runs | an employee advance checks the employee; payroll balances |
 | accounting | identity | role_assignments, users | user names on documents and audit views, and the users who may operate a bank account |
 | accounting | inventory | items, production_orders, stock_doc_lines, stock_docs | party balances, allocations and GST credit from source documents |
-| accounting | ledger-engine | accounts, journal_entries, journal_lines | journal and account balances |
+| accounting | ledger-engine | accounts, journal_entries, journal_lines, operation_keys | journal and account balances; Payment Made cancel reads the stored retry result |
 | accounting | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | accounting | purchase | goods_receipts, purchase_bill_lines, purchase_bills, suppliers | party balances, allocations and GST credit from source documents |
 | accounting | sales | customers, pos_return_lines, pos_returns, pos_sale_lines, pos_sales, pos_sessions, sales_invoice_lines, sales_invoices | party balances, allocations and GST credit from source documents |
