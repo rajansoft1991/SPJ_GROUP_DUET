@@ -109,7 +109,6 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Organization Structure",
       "Business Structure",
       "User Management",
-      "User Permission",
       "Accounting Group",
       "Duties And Taxes",
       "Financial Configuration",
@@ -118,7 +117,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Database Backup",
       "Device Registration",
     ]);
-    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control"]);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control", "Company Wise Permissions", "Branch Wise Permissions", "Business Wise Permissions", "Module Wise Permissions"]);
     expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
     expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
       "Common Masters",
@@ -323,10 +322,6 @@ describe("Administration Setting and Proposed Master Menu", () => {
     for (const [title, href] of ACCESS_LINKS) {
       expect(within(admin).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
-    expect(within(admin).queryByText("Company Wise Permissions")).toBeNull();
-    await user.click(within(admin).getByRole("button", { name: "User Permission" }));
-    expect(within(admin).queryByRole("link", { name: "Access Control" })).toBeNull();
-    expect(within(admin).queryByRole("button", { name: "Permission Management" })).toBeNull();
     expect(within(admin).getByText("Company Wise Permissions")).toBeTruthy();
     expect(within(admin).getByText("Branch Wise Permissions")).toBeTruthy();
     expect(within(admin).getByText("Business Wise Permissions")).toBeTruthy();
@@ -335,6 +330,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByText("Branch-wise Permissions")).toBeNull();
     expect(within(admin).queryByText("Business-wise Permissions")).toBeNull();
     expect(within(admin).queryByText("Module-wise Permissions")).toBeNull();
+    expect(within(admin).queryByRole("button", { name: "User Permission" })).toBeNull();
+    expect(within(admin).queryByRole("button", { name: "Permission Management" })).toBeNull();
     expect(within(admin).queryByRole("button", { name: "User & Access Management" })).toBeNull();
     expect(within(admin).getByText("Change History")).toBeTruthy();
     expect(within(admin).getByText("Device Registration")).toBeTruthy();
@@ -482,6 +479,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("link", { name: "Countries" })).toBeNull();
     expect(within(admin).getByRole("link", { name: "Access Control" }).getAttribute("href")).toBe("/c/c-sdfa/admin/users");
     expect(within(admin).getByRole("link", { name: "Roles" }).getAttribute("href")).toBe("/c/c-sdfa/admin/roles");
+    expect(within(admin).getByText("Company Wise Permissions")).toBeTruthy();
+    expect(within(admin).queryByRole("button", { name: "User Permission" })).toBeNull();
     expect(within(admin).getByRole("link", { name: "Audit log" }).getAttribute("href")).toBe("/c/c-sdfa/admin/audit");
     expect(within(admin).getByText("Change History")).toBeTruthy();
     expect(within(admin).getByRole("link", { name: "Database Backup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/backups");

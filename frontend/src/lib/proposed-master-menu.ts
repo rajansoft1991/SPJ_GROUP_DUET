@@ -44,8 +44,6 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
   group("User Management", [
     link("Roles", "admin/roles", "admin.roles"),
     link("Access Control", "admin/users", "admin.users"),
-  ]),
-  group("User Permission", [
     leaf("Company Wise Permissions"),
     leaf("Branch Wise Permissions"),
     leaf("Business Wise Permissions"),
