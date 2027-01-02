@@ -380,7 +380,7 @@ export const BANK_SETUP_KEYS = new Set(["masters.ref.banks", "masters.ref.bank-b
 export const ACCOUNT_SETUP_KEYS = new Set(["finance.accounts", "finance.cost-centres"]);
 
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS, ...TAX_SETUP_KEYS, ...BANK_SETUP_KEYS, ...ACCOUNT_SETUP_KEYS]);
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", "finance.years", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS, ...TAX_SETUP_KEYS, ...BANK_SETUP_KEYS, ...ACCOUNT_SETUP_KEYS]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;
@@ -473,6 +473,7 @@ export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
   if (clean === "admin/recycle-bin" || clean.startsWith("admin/recycle-bin/")) return "masters";
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
+  if (clean === "finance/years" || clean.startsWith("finance/years/")) return "admin";
   if (clean.startsWith("masters/ref/countries") || clean.startsWith("masters/ref/states") || clean.startsWith("masters/ref/districts") || clean.startsWith("masters/ref/sub-districts") || clean.startsWith("masters/ref/blocks") || clean.startsWith("masters/ref/towns") || clean.startsWith("masters/ref/villages") || clean.startsWith("masters/ref/police-stations") || clean.startsWith("masters/ref/post-offices") || clean.startsWith("masters/ref/hsn-sac") || clean.startsWith("masters/ref/tds-sections") || clean.startsWith("masters/ref/tcs-sections")) return "admin";
   if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
   return "operations";

@@ -63,6 +63,9 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
     link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
   ]),
+  group("Financial Configuration", [
+    link("Financial Year", "finance/years", "finance.years"),
+  ]),
   link("Audit log", "admin/audit", "admin.audit"),
   leaf("Change History"),
   link("Database Backup", "admin/backups", "admin.backups"),

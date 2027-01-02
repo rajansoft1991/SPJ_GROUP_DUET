@@ -37,7 +37,7 @@ const LEGACY = [
   "Reference lists:masters/geography-import,masters/ref/adjustment-reasons,masters/ref/brands",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
-  "Finance:finance/journals,finance/day-book,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
+  "Finance:finance/journals,finance/day-book,finance/payments,finance/tds,finance/bank,finance/closing",
   "HR:masters/ref/departments,masters/ref/designations,hr/employees,hr/attendance,hr/leave",
   "Payroll:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
@@ -122,6 +122,7 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/ref/tds-sections")).toBe("admin");
     expect(areaOfPath("masters/ref/tcs-sections")).toBe("admin");
     expect(areaOfPath("masters/geography-import")).toBe("masters");
+    expect(areaOfPath("finance/years")).toBe("admin");
     expect(admin).not.toContain("group.group");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).not.toContain("finance.accounts");

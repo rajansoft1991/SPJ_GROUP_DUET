@@ -76,7 +76,7 @@ function renderMenus(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase", "finance"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"], "finance.account": ["VIEW"], "finance.cost_centre": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase", "finance"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"], "finance.account": ["VIEW"], "finance.cost_centre": ["VIEW"], "finance.period": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -108,6 +108,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "User Permission",
       "Accounting Group",
       "Duties And Taxes",
+      "Financial Configuration",
       "Audit log",
       "Change History",
       "Database Backup",
@@ -129,7 +130,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "H&T Masters",
       "Warehousing Masters",
     ]);
-    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(37);
+    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(38);
+    expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Financial Configuration")?.children?.map((g) => g.title)).toEqual(["Financial Year"]);
     expect(proposedMenuLeaves()).toHaveLength(85);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",
@@ -341,6 +343,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByRole("link", { name: "TDS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tds-sections");
     expect(within(admin).getByRole("link", { name: "TCS Section" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/tcs-sections");
     expect(within(admin).getByRole("button", { name: "Accounting Group" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(admin).getByRole("button", { name: "Financial Configuration" }));
+    expect(within(admin).queryByRole("link", { name: "HSN & SAC Codes" })).toBeNull();
+    expect(within(admin).getByRole("link", { name: "Financial Year" }).getAttribute("href")).toBe("/c/c-sdfa/finance/years");
     expect(within(admin).queryByRole("button", { name: "System Configuration" })).toBeNull();
     expect(within(admin).queryByText("Work Modules")).toBeNull();
     expect(within(admin).queryByText("Own Franchisee")).toBeNull();
