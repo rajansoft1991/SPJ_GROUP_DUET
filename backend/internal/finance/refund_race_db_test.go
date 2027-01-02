@@ -81,7 +81,10 @@ func TestRefundAdvanceRace(t *testing.T) {
 		}
 	}
 	approve := func(id string) func() int {
-		return func() int { st, _ := w.call("POST", "/finance/journals/"+id+"/approve", map[string]any{"version": 1}); return st }
+		return func() int {
+			st, _ := w.call("POST", "/finance/journals/"+id+"/approve", map[string]any{"version": 1})
+			return st
+		}
 	}
 
 	// Two refunds of ₹700 each on one ₹1,000 advance, approved together: one passes.

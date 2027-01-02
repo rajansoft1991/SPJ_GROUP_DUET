@@ -158,7 +158,7 @@ Proof on this working tree, disposable database `spj_duet_corr_test` only:
 
 - `TEST_DATABASE_URL=.../spj_duet_corr_test SPJ_REQUIRE_DB_TESTS=1 go test ./cmd/api -count=1` passed in 471s.
 - `go test ./internal/finance ./internal/sales ./internal/inventory ./internal/archcheck ./internal/plugin -count=1` passed.
-- Browser stale-approval journey was not run on this pass.
+- Browser on localhost:3012, disposable database `spj_stale_ui_test`: a 100.00 draft opened for approval, edited to 120.00, then approved at the opened version. The page showed the stale message, the draft stayed 120.00 at version 2, and a fresh review posted `PUNEPY2627000001` at 120.00.
 
 ### Disposable combinations, not delivered
 

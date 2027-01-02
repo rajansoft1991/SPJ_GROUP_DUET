@@ -602,8 +602,8 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 	err := h.companyTx(q, resItem, authz.Edit, func(tx pgx.Tx) error {
 		var old struct {
 			name, kind, hsn, unit, altUnit, altFactor, sale, purchase, gst, supply, rorl, expense string
-			active, moved                                                                          bool
-			product                                                                                *string
+			active, moved                                                                         bool
+			product                                                                               *string
 		}
 		if err := tx.QueryRow(q.ctx, `
 			SELECT name, kind, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''),
