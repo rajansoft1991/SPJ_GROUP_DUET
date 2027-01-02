@@ -6,7 +6,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { writeFileSync } from "node:fs";
 import { saveContext } from "@/lib/operational-context";
+import { hasUnsavedChanges } from "@/lib/unsaved";
 import { branchRights, docOptions } from "@/test/forms";
 import { installServer } from "@/test/server";
 import { me, T, world } from "@/test/world";
@@ -113,6 +115,39 @@ describe("sales invoice save contract", () => {
     const body = posted?.body as { lines: { quantity: string; gstRate: string }[] };
     expect(body.lines[0].quantity).toBe("150");
     expect(body.lines[0].gstRate).toBe("18.00");
+    writeFileSync("/tmp/invoice-form-card-post.json", JSON.stringify(posted?.body));
+  });
+
+  it("omits lineDraft from a rows-mode save and refuses a stale alternate quantity", async () => {
+    localStorage.setItem("spj-invoice-line-mode:u1", "rows");
+    const u = userEvent.setup();
+    show();
+    await pickCustomer(u);
+    const desc = await screen.findByLabelText("Line 1 description");
+    await u.click(desc);
+    await u.type(desc, "Syn");
+    await u.click(await screen.findByText("Synthetic cement"));
+    const alt = screen.getByLabelText("Line 1 alternate quantity") as HTMLInputElement;
+    await u.click(alt);
+    await u.clear(alt);
+    await u.type(alt, "2");
+    await waitFor(() => expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).toBe("100"));
+    await u.clear(alt);
+    await u.type(alt, "0");
+    expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).not.toBe("100");
+    await u.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"))).toBe(false);
+    await u.clear(alt);
+    await u.type(alt, "3");
+    await waitFor(() => expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).toBe("150"));
+    await u.click(screen.getByRole("button", { name: "Save draft" }));
+    await waitFor(() => expect(server.calls.some((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"))).toBe(true));
+    const posted = server.calls.find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
+    expect(posted?.body).not.toHaveProperty("lineDraft");
+    expect(JSON.stringify(posted?.body)).not.toContain("lineDraft");
+    const body = posted?.body as { lines: { quantity: string }[] };
+    expect(body.lines[0].quantity).toBe("150");
+    writeFileSync("/tmp/invoice-form-rows-post.json", JSON.stringify(posted?.body));
   });
 
   it("drops a stale base quantity when the alternate quantity no longer converts", async () => {
@@ -158,5 +193,8 @@ describe("sales invoice save contract", () => {
     expect(screen.getByText("These details stay on this form only. They are not saved with the invoice.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.getByRole("button", { name: "Keep on this form" })).toBeTruthy();
+    await u.type(screen.getByLabelText("Driver Name"), "Ramesh");
+    await u.click(screen.getByRole("button", { name: "Keep on this form" }));
+    expect(hasUnsavedChanges()).toBe(true);
   });
 });

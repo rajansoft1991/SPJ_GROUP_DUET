@@ -103,6 +103,8 @@ describe("invoice from a delivery challan", () => {
     const post = server.mutations().find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
     expect(post?.body).toMatchObject({ branchId: "b-pl", customerId: "cu1", challanId: "dc1",
       lines: [{ itemId: "i1", quantity: "3", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+    expect(post?.body).not.toHaveProperty("lineDraft");
+    expect(JSON.stringify(post?.body)).not.toContain("lineDraft");
   });
 
   it("lets the user choose the approved manufacturer and pack for an older challan line saved without them", async () => {
@@ -157,6 +159,8 @@ describe("invoice from a delivery challan", () => {
     const put = server.mutations().find((c) => c.method === "PUT");
     expect(put?.body).toMatchObject({ challanId: "dc1", version: 2,
       lines: [{ itemId: "i1", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+    expect(put?.body).not.toHaveProperty("lineDraft");
+    expect(JSON.stringify(put?.body)).not.toContain("lineDraft");
   });
 
   it("lets a draft made from an order take the manufacturer and pack on its existing line", async () => {
