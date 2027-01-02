@@ -25,6 +25,7 @@ Duet module migrations that rewrite `journal_entries_source_check` must stop doi
 - `sales.PostPluginInvoice` and `sales.CancelPluginInvoice` in `backend/internal/sales/plugin_invoice.go`
 - `sales.AmendSalesInvoice`, `finance.AmendReceipt` and `ledger.AmendJournal`. Same id, number, date and party. Pass company, user, request key, reason, expected version, and the pump shift and round. A repeated request key returns the first amendment.
 - `hr.RecordRecoveryCharge`, `hr.ApproveRecoveryCharge`, `hr.SettleRecoveryOther`, `hr.RecoveryBalance` and `hr.StatementRecovery`. Charge by employee id and a unique source reference. Kinds are `shortage` and `handover`. The same source returns the charge already stored. An unapproved charge is kept and is not recovered. Payroll takes a separate `recoveryDeduction`; typed other deductions stay as they are.
+- `finance.EligiblePaymentMade`, `finance.PostPaymentMade` and `finance.CancelPaymentMade`. Kinds are `supplier_payment` (purchase bills), `customer_refund` (unallocated receipt advances, one RF voucher per receipt), `employee_advance` (no bill documents; allocations are refused) and `customer_receipt` (the existing Credit Receipt path). A repeated request key returns the document already posted. Cancel each returned journal id of a refund.
 - `ledger.PostJournal`, `ledger.RegisterSource`, `ledger.RecordSource`
 - `modguard.CheckCancel` on sales invoice, payment, purchase bill, goods receipt and stock document cancel
 - `plugin.ApplyRequested` and release adoption
@@ -45,6 +46,7 @@ Disposable database `spj_duet_common_test` only.
 - `TestAmendPostedSaleInPlace`: 10 L to 15 L to 8 L, same number, two histories, retry, rate-only stock unchanged, forced failure rolls back, stale version and cancelled invoice refused
 - `TestAmendReceiptInPlace`: same receipt number, amount and allocation corrected, over-allocation refused
 - `TestEmployeeShortageRecovery`: two employees, unapproved handover not recovered, other settlement, retry of the same source, partial payroll recovery, typed other deduction unchanged, cancel restores the balance
+- `TestPaymentMadeBillWise`: supplier bills settle in part and together, the rest stays on account, party mismatch and overpayment are refused, two operators cannot settle one bill twice, retry and cancel are safe, Credit Receipt still settles an invoice, a customer refund uses an RF against a receipt advance, an employee advance refuses bill allocation
 
 ## Numbering inventory (C-NUM-3)
 
@@ -54,4 +56,4 @@ INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 20
 
 Party credit call sites: sales invoice draft and approve, sales order, `sales.PostPluginInvoice`, and `party_credit_hold` for a Duet module. POS cash sales are not checked.
 
-Not finished in this checkpoint: bill-wise Payment Made, Petroleum tax checks, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run. Legacy reversed-shift recovery stays an owner decision where the original voucher cannot be proved. Moving Pump keeps its current reversal and fresh posting until the owner directs otherwise. A name, an unapproved difference or a stock shortage is not charged as employee recovery.
+Not finished in this checkpoint: Petroleum tax checks, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run. Legacy reversed-shift recovery stays an owner decision where the original voucher cannot be proved. Moving Pump keeps its current reversal and fresh posting until the owner directs otherwise. A name, an unapproved difference or a stock shortage is not charged as employee recovery.
