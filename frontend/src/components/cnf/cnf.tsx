@@ -668,13 +668,27 @@ const inflightAttempts = new Set<string>();
  * stale and is dropped, so an attempt settled elsewhere never shows again here.
  */
 const memoryOnly = new Set<string>();
+/**
+ * CNF-24: one ownership rule for read, reserve, settle and clear. A readable stored attempt is the
+ * shared record. Where this page could not write its attempt (A, memory only) and another tab has
+ * stored a different one since (B), B is the record and survives; A is kept here only as this page's
+ * local uncertainty (localOnly), never clearing or replacing B. A successful read that finds nothing
+ * drops a memory copy that was written to storage. The shared slot is removed only on a verified
+ * match: a successful read showing that very attempt there.
+ */
+const slotOf = (k: string): { readable: boolean; stored: BillAttempt | null; cur: BillAttempt | null } => {
+  let stored: BillAttempt | null = null;
+  let readable = true;
+  try { stored = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
+  const mem = memoryAttempts.get(k) ?? null;
+  if (!readable) return { readable, stored: null, cur: mem };
+  if (memoryOnly.has(k)) return { readable, stored, cur: stored && mem && stored.key !== mem.key ? stored : mem ?? stored };
+  if (stored === null) { memoryAttempts.delete(k); return { readable, stored, cur: null }; }
+  return { readable, stored, cur: stored };
+};
 const attemptStore = {
   read: (k: string, actor?: string): BillAttempt | null => {
-    let v: BillAttempt | null = null;
-    let readable = true;
-    try { v = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
-    if (!readable || memoryOnly.has(k)) v = v ?? memoryAttempts.get(k) ?? null;
-    else if (v === null) memoryAttempts.delete(k);
+    const v = slotOf(k).cur;
     if (!v || typeof v.key !== "string" || typeof v.token !== "string") return null;
     // CNF-12: another operator's attempt, or one kept before operators were recorded, is never shown.
     if (actor !== undefined && v.actor !== actor) return null;
@@ -685,7 +699,20 @@ const attemptStore = {
     memoryAttempts.set(k, v);
     try { localStorage.setItem(k, JSON.stringify(v)); memoryOnly.delete(k); } catch { memoryOnly.add(k); /* memory keeps it */ }
   },
-  clear: (k: string) => { memoryAttempts.delete(k); memoryOnly.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+  /** Clears the attempt named by key: this page's memory of it, and the shared slot only on a verified match. */
+  clear: (k: string, key: string) => {
+    const mem = memoryAttempts.get(k);
+    if (mem && mem.key === key) { memoryAttempts.delete(k); memoryOnly.delete(k); }
+    let stored: BillAttempt | null = null;
+    try { stored = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { return; }
+    if (stored && stored.key === key) { try { localStorage.removeItem(k); } catch { /* the slot stays; a later read settles it */ } }
+  },
+  /** An attempt only this page knows of (its storage write failed) that another tab's stored attempt now stands beside. */
+  localOnly: (k: string, actor: string): BillAttempt | null => {
+    const mem = memoryAttempts.get(k) ?? null;
+    const { readable, stored } = slotOf(k);
+    return memoryOnly.has(k) && mem && mem.actor === actor && readable && stored && stored.key !== mem.key ? mem : null;
+  },
   /**
    * CNF-15, CNF-18: settles or replaces the attempt under k only while it is still there and is the
    * operation that finished: the same operator, request key and token. An attempt another tab removed
@@ -699,11 +726,7 @@ const attemptStore = {
    * overwritten; the caller sends nothing then.
    */
   reserve: (k: string, expect: { key: string; token: string } | null, actor: string, next: BillAttempt): boolean => {
-    let cur: BillAttempt | null = null;
-    let readable = true;
-    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
-    if (!readable || memoryOnly.has(k)) cur = memoryAttempts.get(k) ?? null;
-    else if (cur === null) memoryAttempts.delete(k);
+    const cur = slotOf(k).cur;
     if (expect === null ? cur !== null : (!cur || cur.key !== expect.key || cur.token !== expect.token || cur.actor !== actor || cur.state !== "not_posted")) return false;
     if (inflightAttempts.has(next.key)) return false;
     inflightAttempts.add(next.key);
@@ -711,13 +734,15 @@ const attemptStore = {
     return true;
   },
   settle: (k: string, key: string, token: string, actor: string, next: BillAttempt | null): boolean => {
-    let cur: BillAttempt | null = null;
-    let readable = true;
-    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
-    if (!readable || memoryOnly.has(k)) cur = memoryAttempts.get(k) ?? null;
-    if (cur === null) { memoryAttempts.delete(k); return false; } // settled or cleared elsewhere
-    if (cur.key !== key || cur.token !== token || cur.actor !== actor) return false; // a newer operation owns it
-    if (next) attemptStore.write(k, next); else attemptStore.clear(k);
+    const { cur } = slotOf(k);
+    const mem = memoryAttempts.get(k);
+    if (!cur || cur.key !== key || cur.token !== token || cur.actor !== actor) {
+      // Settled or cleared elsewhere, or a newer operation owns the slot. This page's own memory-only
+      // copy of the finished attempt is dropped when it ends; the shared record is left as it is.
+      if (mem && mem.key === key && !next) { memoryAttempts.delete(k); memoryOnly.delete(k); }
+      return false;
+    }
+    if (next) attemptStore.write(k, next); else attemptStore.clear(k, key);
     return true;
   },
 };
@@ -828,8 +853,12 @@ export function CNFBillsView() {
     if (!attemptStore.reserve(v.sk, expect, actor, { key: v.key, token: v.token, state: "sending", taxable: v.shown.taxable, actor })) { bumpAttempt((n) => n + 1); return; }
     bill.mutate(v);
   };
+  // CNF-23: one readiness for Post and Retry, at the button and in the handler: the APPROVE right at the
+  // selected branch now, a preview of these very branch, principal and dates read successfully after
+  // any refusal, not being read again and without error, and the preview the button was drawn for.
+  const previewReady = (p: Preview) => mayPost && preview.isSuccess && !preview.isFetching && !preview.isError && freshEnough && preview.data?.token === p.token;
   const post = (p: Preview) => {
-    if (!freshEnough || preview.isFetching || !p.postable || preview.data?.token !== p.token) return;
+    if (!previewReady(p) || !p.postable) return;
     start({ params, token: p.token, shown: p, key: crypto.randomUUID(), sk: attemptKey(params) }, null);
   };
   // CNF-19, CNF-21: Retry acts on the attempt it was drawn for (rendered): the same company, operator,
@@ -843,11 +872,15 @@ export function CNFBillsView() {
     const cur = attemptStore.read(sk, actor);
     if (sk !== rendered.sk || params !== rendered.params || !cur || cur.key !== rendered.key || cur.token !== rendered.token || cur.state !== rendered.state
       || cur.state !== "not_posted" || inflightAttempts.has(cur.key)) { bumpAttempt((n) => n + 1); return; }
+    // CNF-23: the same readiness as Post; a preview being read, stale or failed sends nothing.
+    if (!previewReady(p)) return;
     if (p.token !== cur.token) {
+      // A confirmed change (a preview read now, with another token): that request is set aside, not sent.
       if (settleOwn(sk, cur.key, cur.token, null)) setChanged({ params, at: preview.dataUpdatedAt, text: ["the entries or fees changed since that Post, so it was not sent again"] });
       preview.refetch();
       return;
     }
+    if (!p.postable) return;
     start({ params, token: cur.token, shown: p, key: cur.key, sk }, { key: cur.key, token: cur.token });
   };
   const held = attempt !== null && attempt.state !== "not_posted";
@@ -871,6 +904,7 @@ export function CNFBillsView() {
       </div>
       {/* CNF-15: an unknown Post is shown, and can be checked, whatever the preview's state: a preview
           that fails to load never hides Check status. */}
+      {principal && actor && attemptStore.localOnly(attemptKey(params), actor) && <p className="text-xs text-amber-700" data-local-attempt="">An earlier Post from this page could not be kept in browser storage, and another tab has posted or tried since. This page leaves that one as it is; check the bills list for an invoice of these dates.</p>}
       {principal && <>{attempt && (attempt.state === "unknown" || attempt.state === "checking") && <Alert tone="error" title="Posting status unknown"><span data-post-unknown="">The last Post of ₹{attempt.taxable} before GST got no answer, so it may or may not have made an invoice. Post waits until the server says what that request did.</span>
                 {attempt.state === "unknown" ? <Button size="sm" variant="outline" className="ml-2" data-check-post="" onClick={() => void checkAttempt(params)}>Check status</Button> : <span className="ml-2 text-xs">Checking…</span>}</Alert>}</>}
       {principal && (
@@ -888,13 +922,13 @@ export function CNFBillsView() {
                     <ul className="mt-1 list-disc pl-5" data-zero-sources="">{p.zeroSources.map((z) => <li key={z.id}>{z.kind === "receipt" ? "Receipt" : "Lifting certificate"} {z.no || "(no number)"}, {dmy(z.date)}, {z.quantity} MT</li>)}</ul></Alert>
                 : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
               {attempt?.state === "not_posted" && <Alert tone="info" title="Not posted"><span data-post-not-posted="">The server has no invoice from the last Post. Retry sends that same request, so it can post once at most; if the entries changed meanwhile, it is refused and the new preview is shown.</span>
-                {mayPost && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending}
+                {mayPost && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending || !previewReady(p)}
                   onClick={() => retry(p, { sk: attemptKey(params), params, key: attempt.key, token: attempt.token, state: attempt.state })}>Retry post</Button>}</Alert>}
               {confirmed && confirmed.params === params && <Alert tone="success" title="Posted"><span data-post-confirmed="">{confirmed.text}</span></Alert>}
               {shownChange && <Alert tone="error" title="Nothing was posted"><span data-preview-changed="">Since you reviewed this bill: {shownChange.text.join("; ")}. Check the preview below and post again.</span></Alert>}
               {shownChange && !freshEnough && <p className="mt-1 text-xs text-muted-foreground" data-preview-stale="">{preview.isError ? "The preview could not be read again, so Post waits until it loads." : "Reading the preview again…"}</p>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
-                {mayPost && p.postable && attempt === null && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching || !freshEnough || held}
+                {mayPost && p.postable && attempt === null && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || !previewReady(p) || held}
                   onClick={() => post(p)}>Post fee invoice</Button>}</div>
             </Card>
           )}
