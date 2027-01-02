@@ -197,6 +197,12 @@ func shiftOf(q *req, tx pgx.Tx, id uuid.UUID, a authz.Action, lock bool) (uuid.U
 	if !q.branchAllowed(ResShift, a, branch) {
 		return branch, day, status, version, pgx.ErrNoRows
 	}
+	if lock && status == "correction" {
+		if q.corrected == nil {
+			q.corrected = map[uuid.UUID]bool{}
+		}
+		q.corrected[id] = true
+	}
 	return branch, day, status, version, nil
 }
 
@@ -291,6 +297,8 @@ type shiftView struct {
 	Rates        []dayRate         `json:"rates"`
 	Tankers      []tankerRow       `json:"tankers"`
 	Totals       map[string]string `json:"totals"`
+	// MP-15: in a kept correction round, what a correction can change on this build, and why not.
+	CorrectionSave *correctionSave `json:"correctionSave,omitempty"`
 }
 
 func loadShift(q *req, tx pgx.Tx, id uuid.UUID) (shiftView, error) {
@@ -303,6 +311,14 @@ func loadShift(q *req, tx pgx.Tx, id uuid.UUID) (shiftView, error) {
 		return v, err
 	}
 	v.DayID, v.State = dayID.String(), dayState(v.Status, v.Round)
+	if v.Status == "correction" {
+		if rec, err := keptOf(q, tx, id, v.Round); err != nil {
+			return v, err
+		} else if rec.Kept {
+			cs := correctionSaveOf()
+			v.CorrectionSave = &cs
+		}
+	}
 	rows, err := tx.Query(q.ctx, `SELECT r.item_id::text, i.name, r.rate::text FROM mpump_day_rates r JOIN items i ON i.id = r.item_id WHERE r.day_id = $1 ORDER BY i.name`, dayID)
 	if err != nil {
 		return v, err

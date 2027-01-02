@@ -363,7 +363,7 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
   const q = useMp<Recon>(`shifts/${shift.id}/reconciliation`);
   const { call, refresh } = useMpCall();
   const [reason, setReason] = useState("");
-  const { read } = useMpCall();
+  const { read, put } = useMpCall();
   // MP-10, MP-13: a close whose answer is lost is read back from this shift; only its status says
   // closed. From the press until its answer or read-back, the close is held in a store kept by shift
   // outside this panel, so leaving for Tanker Detail and coming back, or a second view of this shift,
@@ -372,25 +372,43 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
   const cs = useMpClose(shift.id);
   const closeState = cs.hold;
   const closeNote = cs.note;
+  // MP-17: whatever the read-back or the answer shows is put into the shift's cache at once, and the
+  // close stays held (confirming) until this screen shows that revision and its reconciliation agrees,
+  // so a slow or failed refresh never leaves the older, open revision closable or called Ready.
+  const adopt = (now: MpShift, note: string | null) => {
+    put(`shifts/${shift.id}`, now);
+    setClose(shift.id, { hold: "confirming", note, verified: { status: now.status, version: now.version } });
+    refresh();
+  };
   const settleClose = async (from: string, attempt: number) => {
     setClose(shift.id, { hold: "checking" });
     try {
       const now = await read<MpShift>(`shifts/${shift.id}`);
       if (now.id !== shift.id) throw new Error("another shift");
       if (readClose(shift.id).attempt !== attempt) return;
-      if (now.status === "closed") { toast.success(`The shift was ${from === "correction" ? "reclosed" : "closed"}; nothing more to do.`); setClose(shift.id, { hold: null, note: null }); }
-      else if (now.status === from) setClose(shift.id, { hold: null, note: `Not closed: the shift is still ${from === "correction" ? "in correction" : "open"}. Close it again when ready.` });
-      else setClose(shift.id, { hold: null, note: `The shift is ${now.status} now; check it before closing again.` });
-      refresh();
+      if (now.status === "closed") { toast.success(`The shift was ${from === "correction" ? "reclosed" : "closed"}; nothing more to do.`); adopt(now, null); }
+      else if (now.status === from) adopt(now, `Not closed: the shift is still ${from === "correction" ? "in correction" : "open"}. Close it again when ready.`);
+      else adopt(now, `The shift is ${now.status} now; check it before closing again.`);
     } catch { if (readClose(shift.id).attempt === attempt) setClose(shift.id, { hold: "unknown" }); }
   };
+  // A closed answer says closed but not the revision: read the shift back, and hold until it is shown.
+  const confirmClosed = async (attempt: number) => {
+    setClose(shift.id, { hold: "confirming", verified: { status: "closed", version: null } });
+    try {
+      const now = await read<MpShift>(`shifts/${shift.id}`);
+      if (now.id === shift.id && readClose(shift.id).attempt === attempt) adopt(now, null);
+    } catch { refresh(); }
+  };
+  // The hold ends in the shift screen (useMpCloseRelease), which is shown on every tab; the Close button
+  // and Ready also wait for the reconciliation of the same revision (MP-08).
   const close = useMutation({ mutationFn: (v: { version: number; from: string; attempt: number }) => call<{ posted: string[] }>(`shifts/${shift.id}/close`, "POST", { version: v.version }),
     onMutate: (v) => setClose(shift.id, { hold: "sending", note: null, attempt: v.attempt }),
-    onSuccess: (r, v) => { if (readClose(shift.id).attempt === v.attempt) setClose(shift.id, { hold: null }); toast.success(`Shift closed; ${r.posted.length} documents posted.`); refresh(); },
+    onSuccess: (r, v) => { toast.success(`Shift closed; ${r.posted.length} documents posted.`); if (readClose(shift.id).attempt === v.attempt) void confirmClosed(v.attempt); else refresh(); },
     onError: (e, v) => { if (readClose(shift.id).attempt !== v.attempt) return; if (unconfirmedError(e)) void settleClose(v.from, v.attempt); else { setClose(shift.id, { hold: null, note: `Not closed: ${errorMessage(e)}` }); refresh(); } } });
   const closeBlocked = closeState === "sending" ? "The close is on its way; wait for its answer."
     : closeState === "checking" ? "Checking whether the last close went through…"
-    : closeState === "unknown" ? "Close status unknown: the last close got no answer and the shift could not be read back. Use Check status." : null;
+    : closeState === "unknown" ? "Close status unknown: the last close got no answer and the shift could not be read back. Use Check status."
+    : closeState === "confirming" ? "The close has an answer; the screen is showing the shift as the server has it now." : null;
   const holdClose = blocked ?? closeBlocked;
   const reopen = useMutation({ mutationFn: () => call(`shifts/${shift.id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Shift opened for correction."); setReason(""); refresh(); } });
   const approve = can(perms, "mpump.shift", "APPROVE");
@@ -430,7 +448,7 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
               onClick={() => { if (holdClose === null && d.blockers.length === 0 && d.version === shift.version && readClose(shift.id).hold === null) close.mutate({ version: d.version, from: shift.status, attempt: readClose(shift.id).attempt + 1 }); }}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
             {shift.status === "closed" && approve && (
               <div className="space-y-2 rounded-md border p-2" data-shift-correction>
-                <p className="text-sm text-muted-foreground">Correction reverses what this shift posted, on today&apos;s date, and opens it again; the reclose posts afresh. The day must be open or in correction.</p>
+                <p className="text-sm text-muted-foreground">Correction opens the shift again and keeps what it posted: the same invoices and journal stand, and the reclose corrects them in place where this build can. The day must be open or in correction.</p>
                 {reopen.error && <Alert tone="error" title="Not opened">{errorMessage(reopen.error)}</Alert>}
                 <Field label="Reason for the correction" htmlFor="shift-reason"><Input id="shift-reason" value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
                 <Button size="sm" variant="outline" loading={reopen.isPending} onClick={() => reopen.mutate()}>Open for correction</Button>

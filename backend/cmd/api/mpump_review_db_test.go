@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -156,18 +157,14 @@ func TestMovingPumpReview(t *testing.T) {
 	for round := 1; round <= 2; round++ {
 		w.must(204, "POST", m.base+"/days/"+day+"/reopen", map[string]any{"reason": "Synthetic correction"})
 		w.must(200, "POST", m.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Synthetic correction"})
-		if n := docs(); n != 0 {
-			t.Fatalf("round %d: %d live invoices while in correction", round, n)
-		}
-		if got := branchStock(); got != startStock {
-			t.Fatalf("round %d: branch stock %s in correction, want %s", round, got, startStock)
-		}
+		// MP-15: a correction keeps the posted invoice and stock.
+		after(fmt.Sprintf("round %d in correction", round), 1)
 		closeIt()
 		after("reclose", 1)
 		w.must(204, "POST", m.base+"/days/"+day+"/close", nil)
 	}
-	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE company_id = '` + w.co.String() + `' AND status = 'cancelled' AND cancel_reason IS NOT NULL AND cancel_reason <> ''`); n != 2 {
-		t.Fatalf("cancelled invoices with a reason after two cycles: %d", n)
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE company_id = '` + w.co.String() + `' AND status = 'cancelled'`); n != 0 {
+		t.Fatalf("cancelled invoices after two in-place cycles: %d", n)
 	}
 	var rec struct{ Corrections []struct{ Round int } }
 	json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh+"/reconciliation", nil), &rec)

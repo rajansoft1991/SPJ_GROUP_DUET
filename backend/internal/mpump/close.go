@@ -233,7 +233,19 @@ func (h *Handler) closeShift(w http.ResponseWriter, r *http.Request) {
 		if len(rec.Blockers) > 0 {
 			return problem(http.StatusConflict, "not_reconciled", strings.Join(rec.Blockers, " "))
 		}
-		if posted, err = postPlan(q, tx, shift, branch, day, dayDate, round, p); err != nil {
+		// MP-15: a kept round recloses without reversing or posting afresh (recloseKept); a round
+		// opened before (its postings reversed) posts afresh.
+		var kept keptRecord
+		if round > 0 {
+			if kept, err = keptOf(q, tx, shift, round); err != nil {
+				return err
+			}
+		}
+		if kept.Kept {
+			if posted, err = recloseKept(q, tx, shift, branch, dayDate, round, p, kept); err != nil {
+				return err
+			}
+		} else if posted, err = postPlan(q, tx, shift, branch, day, dayDate, round, p); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE mpump_shifts SET status = 'closed', closed_by = $2, closed_at = now(), version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1`,
@@ -412,9 +424,16 @@ func postInvoice(q *req, tx pgx.Tx, branch, typ uuid.UUID, state, branchName str
 		address                                    json.RawMessage
 		active                                     bool
 	}
-	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''), COALESCE(address, '{}'), is_active FROM customers WHERE id = $1`, s.customer).
-		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active); err != nil {
+	var creditDays int
+	if err := tx.QueryRow(q.ctx, `SELECT code, name, COALESCE(gstin, ''), state_code, COALESCE(email, ''), COALESCE(phone, ''), COALESCE(address, '{}'), is_active, credit_days FROM customers WHERE id = $1`, s.customer).
+		Scan(&c.code, &c.name, &c.gstin, &c.stateCode, &c.email, &c.phone, &c.address, &c.active, &creditDays); err != nil {
 		return uuid.Nil, "", err
+	}
+	// MP-16: a credit customer's bill falls due after the customer's credit days (the customer master,
+	// as the sales screens use it); the branch's summary party is paid at the pump, due the same day.
+	due := date
+	if s.credit {
+		due = date.AddDate(0, 0, creditDays)
 	}
 	if !c.active {
 		return uuid.Nil, "", problem(http.StatusConflict, "party_inactive", c.name+" is marked inactive; its Net Sale cannot be billed.")
@@ -457,9 +476,9 @@ func postInvoice(q *req, tx pgx.Tx, branch, typ uuid.UUID, state, branchName str
 	if _, err := tx.Exec(q.ctx, `
 		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
 		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
-		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12::numeric, $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17::numeric, $18, $19)`,
+		VALUES ($1, $2, $3, $4, $5, $20, $6, $7, $8, $9, $10, $11, $12::numeric, $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17::numeric, $18, $19)`,
 		id, q.company, branch, typ, date, s.customer, snapshot, pos, supply, trimTo("Vehicle "+s.vehicle, 80), trimTo("Moving Pump Net Sale from "+s.unit, 250),
-		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID); err != nil {
+		tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), key, q.p.UserID, due); err != nil {
 		return uuid.Nil, "", err
 	}
 	if _, err := tx.Exec(q.ctx, `
@@ -582,8 +601,8 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		if dayStatus == "closed" {
 			return problem(http.StatusConflict, "day_closed", "The day is closed; open the day for correction first.")
 		}
-		today := tax.TodayAt(time.Now())
-		if reversed, err = reverseRound(q, tx, shift, branch, round, reason, today); err != nil {
+		// MP-15: nothing is reversed. What the shift posted stays posted and linked (C-AMEND-1).
+		if reversed, err = keepRound(q, tx, shift, branch); err != nil {
 			return err
 		}
 		next := round + 1
@@ -604,61 +623,6 @@ func (h *Handler) reopenShift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"reversed": reversed})
-}
-
-// reverseRound reverses what a shift's close posted in one round, on the given date.
-func reverseRound(q *req, tx pgx.Tx, shift, branch uuid.UUID, round int, reason string, on time.Time) (map[string]any, error) {
-	why := trimTo("Moving Pump shift correction: "+reason, 200)
-	rows, err := tx.Query(q.ctx, `SELECT id, kind, doc_id, COALESCE(doc_no, '') FROM mpump_postings WHERE shift_id = $1 AND round = $2 AND reversed_at IS NULL ORDER BY created_at DESC, id`, shift, round)
-	if err != nil {
-		return nil, err
-	}
-	type pr struct {
-		id, doc   uuid.UUID
-		kind, num string
-	}
-	ps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pr, error) {
-		var x pr
-		return x, r.Scan(&x.id, &x.kind, &x.doc, &x.num)
-	})
-	if err != nil {
-		return nil, err
-	}
-	invoices, adjustments, journals := []string{}, []string{}, []string{}
-	for _, p := range ps {
-		switch p.kind {
-		case "journal":
-			if posted, err := ledger.Posted(q.ctx, tx, SourceShift, p.doc); err != nil {
-				return nil, err
-			} else if posted {
-				if err := ledger.ReverseOn(q.ctx, tx, SourceShift, p.doc, q.p.UserID, why, &on); err != nil {
-					return nil, err
-				}
-			}
-			journals = append(journals, p.num)
-		case "invoice":
-			if err := cancelInvoice(q, tx, p.doc, why, on); err != nil {
-				return nil, err
-			}
-			invoices = append(invoices, p.num)
-		case "adjustment":
-			if err := cancelAdjustment(q, tx, p.doc, why, on); err != nil {
-				return nil, err
-			}
-			adjustments = append(adjustments, p.num)
-		}
-		if _, err := tx.Exec(q.ctx, `UPDATE mpump_postings SET reversed_at = now(), reversed_by = $2 WHERE id = $1`, p.id, q.p.UserID); err != nil {
-			return nil, err
-		}
-	}
-	// The units' close moves of the round come back with the same kinds and the opposite sign.
-	tag, err := tx.Exec(q.ctx, `INSERT INTO mpump_unit_moves (company_id, branch_id, unit_id, item_id, qty, kind, source, source_id, day_id, round, remarks, created_by)
-		SELECT company_id, branch_id, unit_id, item_id, -qty, kind, 'mpump_reverse', source_id, day_id, round, $3, $4 FROM mpump_unit_moves
-		 WHERE source = 'mpump_close' AND round = $2 AND source_id IN (SELECT id FROM mpump_lines WHERE shift_id = $1)`, shift, round, trimTo(why, 250), q.p.UserID)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"invoices": invoices, "adjustments": adjustments, "journals": journals, "unitMoves": tag.RowsAffected(), "on": on.Format(tax.DateLayout)}, nil
 }
 
 // cancelInvoice cancels a posted Moving Pump invoice the way Common's own cancel does: refused while an

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import { toast } from "sonner";
@@ -26,6 +26,8 @@ export function useMpCall() {
     refresh: () => qc.invalidateQueries({ queryKey: ["mpump", companyId] }),
     /** Reads straight from the server, never from the cache (MP-09). */
     read: <T,>(path: string) => api<T>(`/c/${companyId}/mpump/${path}`),
+    /** Puts what the server answered into the cache, so every view shows that revision at once (MP-17). */
+    put: <T,>(path: string, data: T) => qc.setQueryData(["mpump", companyId, path], data),
   };
 }
 
@@ -110,8 +112,11 @@ const readCancels = () => cancelHolds;
  * same shift sees the close held from the press until its answer or read-back settles it, and an
  * answer that arrives while the close panel is not shown still settles it everywhere.
  */
-export type MpCloseHold = "sending" | "checking" | "unknown";
-type CloseEntry = { hold: MpCloseHold | null; note: string | null; attempt: number };
+/** confirming (MP-17): the close's outcome is known (a closed shift, or a newer revision) but the screen still
+ * shows the revision it was pressed on; nothing is offered again until the screen shows the verified one. */
+export type MpCloseHold = "sending" | "checking" | "unknown" | "confirming";
+export type MpVerified = { status: string; version: number | null };
+type CloseEntry = { hold: MpCloseHold | null; note: string | null; attempt: number; verified?: MpVerified | null };
 let closeStore: Record<string, CloseEntry> = {};
 const closeSubs = new Set<() => void>();
 const noClose: CloseEntry = { hold: null, note: null, attempt: 0 };
@@ -120,13 +125,26 @@ export const readClose = (shiftId: string): CloseEntry => closeStore[shiftId] ??
 export const setClose = (shiftId: string, patch: Partial<CloseEntry>) => {
   const cur = readClose(shiftId);
   const next = { ...cur, ...patch };
-  if (next.hold === cur.hold && next.note === cur.note && next.attempt === cur.attempt) return;
+  if (next.hold === cur.hold && next.note === cur.note && next.attempt === cur.attempt && next.verified === cur.verified) return;
   closeStore = { ...closeStore, [shiftId]: next };
   closeSubs.forEach((f) => f());
 };
 /** The close state of one shift, re-read whenever any view of it changes. */
 export function useMpClose(shiftId: string): CloseEntry {
   return useSyncExternalStore(subscribeCloses, () => readClose(shiftId), () => readClose(shiftId));
+}
+/**
+ * MP-17: a confirming close is released once the screen shows the revision the server answered (a
+ * closed shift, or the newer open revision). The shift screen calls this on every tab, so the hold ends
+ * even while the close panel is not shown; until then nothing is closed again or called Ready.
+ */
+export function useMpCloseRelease(shift: { id: string; status: string; version: number } | undefined) {
+  const c = useMpClose(shift?.id ?? "");
+  const v = c.verified;
+  useEffect(() => {
+    if (!shift || c.hold !== "confirming" || !v) return;
+    if (shift.status === v.status && (v.version === null || shift.version >= v.version)) setClose(shift.id, { hold: null, verified: null });
+  }, [shift, c.hold, v]);
 }
 /** For tests: forget every cancel and close hold, as a reload does. */
 export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeStore = {}; closeSubs.forEach((f) => f()); };

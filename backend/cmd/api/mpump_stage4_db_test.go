@@ -164,25 +164,26 @@ func TestMovingPumpStage4(t *testing.T) {
 	w.must(204, "POST", m.base+"/days/"+day+"/reopen", map[string]any{"reason": "Driver's vehicle number was wrong"})
 	var reopened struct{ Reversed map[string]any }
 	json.Unmarshal(w.must(200, "POST", m.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Driver's vehicle number was wrong"}), &reopened)
-	if len(reopened.Reversed["invoices"].([]any)) != 3 || len(reopened.Reversed["adjustments"].([]any)) != 1 || len(reopened.Reversed["journals"].([]any)) != 1 {
-		t.Fatalf("reversed: %+v", reopened.Reversed)
+	// MP-15: nothing is reversed; the postings and stock stay as posted.
+	if reopened.Reversed["kept"] != true || reopened.Reversed["signature"] == "" {
+		t.Fatalf("kept: %+v", reopened.Reversed)
 	}
-	if got, u := stockOf(), unitOf(); got != "6000" || u != "3000" {
+	if got, u := stockOf(), unitOf(); got != "5888" || u != "2888" {
 		t.Fatalf("stock after the correction opened: branch %s, tanker %s", got, u)
 	}
-	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'cancelled' AND notes LIKE 'Moving Pump%'`); n != 3 {
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE status = 'cancelled' AND notes LIKE 'Moving Pump%'`); n != 0 {
 		t.Fatalf("cancelled invoices: %d", n)
 	}
 	if st, b := w.call("POST", m.base+"/days/"+day+"/close", nil); st != 409 || !strings.Contains(string(b), "in correction") {
 		t.Fatalf("day close with a shift in correction: %d %s", st, b)
 	}
-	// Reclose: the round's documents post afresh; the earlier ones stay, cancelled.
+	// Reclose with nothing changed: nothing is amended or posted; the same documents stand.
 	json.Unmarshal(w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()}), &closed)
-	if len(closed.Posted) != 5 || !strings.HasSuffix(closed.Posted[4], "/C1") {
+	if len(closed.Posted) != 0 {
 		t.Fatalf("reclose posted: %v", closed.Posted)
 	}
 	r := rec()
-	if len(r.Postings) != 10 || len(r.Corrections) != 1 || r.Corrections[0].Round != 1 {
+	if len(r.Postings) != 5 || len(r.Corrections) != 1 || r.Corrections[0].Round != 1 {
 		t.Fatalf("postings after reclose: %+v", r)
 	}
 	if got, u := stockOf(), unitOf(); got != "5888" || u != "2888" {

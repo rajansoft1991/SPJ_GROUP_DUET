@@ -41,6 +41,7 @@ type planInvoice struct {
 	billedQty, rate   int64 // thousandths of a litre; paise a litre
 	billedAmt, actual int64 // paise
 	total             int64 // the invoice's total, to the rupee
+	credit            bool  // owed by the customer after the shift (not the branch's summary party)
 }
 
 type planAdj struct {
@@ -175,6 +176,7 @@ func buildPlan(q *req, tx pgx.Tx, shift, branch uuid.UUID) (*plan, error) {
 		inv := planInvoice{line: d.id, item: d.item, itemName: d.itemName, unit: d.unitCode, vehicle: d.vehicle, billedQty: d.billedQty, rate: d.rate, billedAmt: d.billedAmt, actual: d.amount}
 		if d.category == "customer" {
 			inv.customer, inv.customerName = *d.customer, d.customerName
+			inv.credit = b.party == nil || *d.customer != *b.party
 		} else if b.party != nil {
 			inv.customer, inv.customerName = *b.party, b.partyName
 		} else {

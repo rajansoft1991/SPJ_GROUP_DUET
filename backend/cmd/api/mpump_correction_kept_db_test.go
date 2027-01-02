@@ -1,0 +1,177 @@
+//go:build !commononly
+
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestMovingPumpCorrectionKept is MP-15 and MP-16 on this branch's own base (no Common amendment).
+// MP-16: a 100 L delivery billed as 98 L at ₹110 to a credit customer with 15 days is one invoice of
+// 98 L for ₹10,780 due 15 days later; a zero-day customer's bill and the summary party's fall due the
+// same day. 100 L leave stock once; the ₹220 between actual and billed goes to the rate difference; the
+// tanker's Net Sales − Delivered − Shortage + Excess is 0. MP-15: the reopen reverses nothing (the same
+// invoices and journal stay live, stock unchanged); in correction a change of litres is refused at once
+// with nothing changed (stock_amend_missing); the reclose posts nothing and the same documents stand.
+func TestMovingPumpCorrectionKept(t *testing.T) {
+	m := newMPWorld(t)
+	w := m.w
+	m.setupMasters(t)
+	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
+	var acc string
+	if err := w.pool.QueryRow(t.Context(), `SELECT id::text FROM accounts WHERE company_id = $1 ORDER BY code LIMIT 1`, w.co).Scan(&acc); err != nil {
+		t.Fatal(err)
+	}
+	q := "?branch=" + m.br
+	w.must(200, "POST", m.base+"/mops/standard"+q, nil)
+	cust := func(code, name string, days int) string {
+		return w.field(w.must(201, "POST", w.base+"/sales/customers", map[string]any{"code": code, "name": name, "stateCode": "27",
+			"address": map[string]string{"line1": "Site", "city": "Mumbai", "postalCode": "400001"}, "creditDays": days}), "id")
+	}
+	credit, zero, cash := cust("SITEK", "Synthetic 15-day site", 15), cust("SITEZ", "Synthetic zero-day site", 0), cust("CASHK", "Synthetic cash party", 30)
+	w.must(204, "PUT", m.base+"/branches/"+m.br+"/accounts", map[string]any{"fleetAccountId": acc, "ownCardAccountId": acc, "rateDiffAccountId": acc, "shortageAccountId": acc,
+		"excessAccountId": acc, "flushAccountId": acc, "tdsAccountId": acc, "customerId": cash, "cashAccountId": acc, "bankAccountId": acc})
+	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerA, "qty": "3000"})
+	w.must(201, "POST", m.base+"/fills", map[string]any{"unitId": m.tankerB, "qty": "900"})
+	branchStock := func() string {
+		var s string
+		w.pool.QueryRow(t.Context(), `SELECT trim_scale(COALESCE(sum(qty), 0))::text FROM stock_moves WHERE item_id = $1 AND branch_id = $2`, m.hsd, w.br).Scan(&s)
+		return s
+	}
+	start := mpFixed(t, branchStock(), 3)
+	day := w.field(w.must(201, "POST", m.base+"/days", m.dayBody(today, 1)), "id")
+	w.must(204, "PUT", m.base+"/days/"+day+"/meters", map[string]any{"lines": []map[string]any{{"unitId": m.tankerA, "opening": "1000"}, {"unitId": m.tankerB, "opening": "500"}, {"unitId": m.fleetMeter, "opening": "0"}}})
+	sh := w.field(w.must(201, "POST", m.base+"/days/"+day+"/shifts", map[string]any{"supervisorId": m.supervisor}), "id")
+	version := func() int {
+		var s struct{ Version int }
+		json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
+		return s.Version
+	}
+	w.must(200, "PUT", m.base+"/shifts/"+sh+"/tankers", map[string]any{"version": version(), "lines": []map[string]any{
+		{"unitId": m.tankerA, "closing": "1100", "driverId": m.drvr}, {"unitId": m.tankerB, "closing": "520", "driverId": m.drvr}, {"unitId": m.fleetMeter, "closing": "0"}}})
+	line := func(body map[string]any) string {
+		t.Helper()
+		return w.field(w.must(201, "POST", m.base+"/shifts/"+sh+"/lines", body), "id")
+	}
+	d1 := line(map[string]any{"kind": "delivery", "unitId": m.tankerA, "opening": "1000", "closing": "1100", "category": "customer", "partyId": credit, "vehicleNo": "XX01ZZ9101",
+		"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "billedQty": "98"})
+	line(map[string]any{"kind": "delivery", "unitId": m.tankerB, "opening": "500", "closing": "510", "category": "customer", "partyId": zero, "vehicleNo": "XX01ZZ9102", "rateType": "day", "billedRateType": "day"})
+	line(map[string]any{"kind": "delivery", "unitId": m.tankerB, "opening": "510", "closing": "520", "category": "customer", "partyId": cash, "vehicleNo": "XX01ZZ9103", "rateType": "day", "billedRateType": "day"})
+	var ms struct{ Mops []struct{ ID, Name string } }
+	json.Unmarshal(w.must(200, "GET", m.base+"/money-masters"+q, nil), &ms)
+	cashMop := ""
+	for _, x := range ms.Mops {
+		if x.Name == "Cash" {
+			cashMop = x.ID
+		}
+	}
+	w.must(201, "POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": cashMop, "amount": "1000"})
+	var s struct {
+		Tankers []struct{ Code, NetSales, Delivered, Shortage, Excess, Difference string }
+	}
+	json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &s)
+	for _, tk := range s.Tankers {
+		if tk.Difference != "0.000" {
+			t.Fatalf("Net Sales − Delivered − Shortage + Excess for %s: %+v", tk.Code, tk)
+		}
+	}
+	w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()})
+	type inv struct{ ID, No, Total, Due, Qty, Customer string }
+	invoices := func() map[string]inv {
+		rows, err := w.pool.Query(t.Context(), `SELECT i.id::text, COALESCE(i.invoice_no, ''), i.total::text, (i.due_date - i.invoice_date)::text, trim_scale(l.quantity)::text, i.customer_id::text
+			FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id WHERE i.company_id = $1 AND i.status = 'posted'`, w.co)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]inv{}
+		for rows.Next() {
+			var x inv
+			rows.Scan(&x.ID, &x.No, &x.Total, &x.Due, &x.Qty, &x.Customer)
+			out[x.Customer] = x
+		}
+		rows.Close()
+		return out
+	}
+	first := invoices()
+	if c := first[credit]; c.Total != "10780.00" || c.Qty != "98" || c.Due != "15" {
+		t.Fatalf("15-day bill of 98 L at ₹110: %+v", c)
+	}
+	if z := first[zero]; z.Due != "0" || z.Total != "1000.00" {
+		t.Fatalf("zero-day bill: %+v", z)
+	}
+	if c := first[cash]; c.Due != "0" {
+		t.Fatalf("summary party bill: %+v", c)
+	}
+	if got := mpFixed(t, branchStock(), 3); got != start-120000 {
+		t.Fatalf("stock out once by actual litres: %d from %d", got, start)
+	}
+	balanced := func(when string) {
+		t.Helper()
+		if n := w.count(`SELECT count(*) FROM (SELECT l.entry_id FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.company_id = '` + w.co.String() + `'
+			GROUP BY l.entry_id HAVING sum(l.debit) <> sum(l.credit)) x`); n != 0 {
+			t.Fatalf("%s: %d unbalanced journals", when, n)
+		}
+	}
+	balanced("first close")
+	if n := w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries j ON j.id = l.entry_id WHERE j.source = 'mpump.shift' AND j.source_id IN (SELECT doc_id FROM mpump_postings WHERE shift_id = '` + sh + `') AND l.narration ILIKE '%differ%' AND (l.debit = 220 OR l.credit = 220)`); n < 1 {
+		t.Fatalf("the ₹220 between 100 L actual and 98 L billed is not in the shift journal")
+	}
+
+	w.must(204, "POST", m.base+"/days/"+day+"/close", nil)
+	// MP-15: the reopen keeps what the shift posted.
+	w.must(204, "POST", m.base+"/days/"+day+"/reopen", map[string]any{"reason": "Rate was wrong"})
+	w.must(200, "POST", m.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Rate was wrong"})
+	if now := invoices(); len(now) != 3 || now[credit] != first[credit] {
+		t.Fatalf("invoices after the reopen: %+v", now)
+	}
+	if got := mpFixed(t, branchStock(), 3); got != start-120000 {
+		t.Fatalf("stock after the reopen: %d", got)
+	}
+	var v struct {
+		Status         string
+		CorrectionSave *struct {
+			Supported bool
+			Reason    string
+		}
+	}
+	json.Unmarshal(w.must(200, "GET", m.base+"/shifts/"+sh, nil), &v)
+	if v.Status != "correction" || v.CorrectionSave == nil || v.CorrectionSave.Supported || !strings.Contains(v.CorrectionSave.Reason, "C-AMEND-1") {
+		t.Fatalf("the guard: %+v", v)
+	}
+	// A change of litres is refused at once, with nothing changed.
+	lines := func() int {
+		return w.count(`SELECT count(*) FROM mpump_lines WHERE shift_id = '` + sh + `' AND status = 'active'`)
+	}
+	before := lines()
+	if st, b := w.call("POST", m.base+"/lines/"+d1+"/cancel", map[string]any{"reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
+		t.Fatalf("cancel of a posted delivery in correction: %d %s", st, b)
+	}
+	if st, b := w.call("POST", m.base+"/shifts/"+sh+"/lines", map[string]any{"kind": "shortage", "unitId": m.tankerA, "qty": "1", "remarks": "Synthetic"}); st != 409 || !strings.Contains(string(b), "stock_amend_missing") {
+		t.Fatalf("a new shortage in correction: %d %s", st, b)
+	}
+	if st, b := w.call("POST", m.base+"/shifts/"+sh+"/entries", map[string]any{"kind": "mop", "mopId": cashMop, "amount": "50"}); st != 409 || !strings.Contains(string(b), "amend_pending") {
+		t.Fatalf("a new money entry in correction: %d %s", st, b)
+	}
+	if lines() != before {
+		t.Fatalf("a refused change left lines: %d vs %d", lines(), before)
+	}
+	// The reclose posts nothing; the same documents stand.
+	var closed struct{ Posted []string }
+	json.Unmarshal(w.must(200, "POST", m.base+"/shifts/"+sh+"/close", map[string]any{"version": version()}), &closed)
+	if len(closed.Posted) != 0 {
+		t.Fatalf("reclose posted: %v", closed.Posted)
+	}
+	if now := invoices(); len(now) != 3 || now[credit] != first[credit] || now[zero] != first[zero] {
+		t.Fatalf("invoices after the reclose: %+v", now)
+	}
+	if n := w.count(`SELECT count(*) FROM sales_invoices WHERE company_id = '` + w.co.String() + `' AND status = 'cancelled'`); n != 0 {
+		t.Fatalf("cancelled invoices: %d", n)
+	}
+	if got := mpFixed(t, branchStock(), 3); got != start-120000 {
+		t.Fatalf("stock after the reclose: %d", got)
+	}
+	balanced("reclose")
+}

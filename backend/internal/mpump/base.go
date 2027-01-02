@@ -30,6 +30,8 @@ type req struct {
 	perms   *authz.PermissionSet
 	company uuid.UUID
 	active  map[uuid.UUID]bool
+	// corrected: shifts in correction locked by this request; checkKept runs on each before commit (MP-15).
+	corrected map[uuid.UUID]bool
 }
 
 func begin(r *http.Request) *req {
@@ -83,7 +85,15 @@ func (h *Handler) tx(q *req, res string, a authz.Action, fn func(pgx.Tx) error) 
 				return errStateChanged
 			}
 		}
-		return fn(tx)
+		if err := fn(tx); err != nil {
+			return err
+		}
+		for shift := range q.corrected {
+			if err := checkKept(q, tx, shift); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

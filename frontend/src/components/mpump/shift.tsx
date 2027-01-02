@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpClose, useMpDraftStore } from "./shared";
+import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpClose, useMpCloseRelease, useMpDraftStore } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -92,7 +92,9 @@ export type Tanker = { unitId: string; code: string; name: string; kind: string;
   billedAmount: string; differenceAmount: string; driverId: string | null; driver: string | null; lines: number; transferIn: string; book: string };
 export type MpShift = { id: string; ref: string; dayId: string; branchId: string; no: number; status: string; correctionRound: number; state: string; version: number; eodNo: number; day: string;
   manager: string; dayStart: string; dayEnd: string; supervisorId: string; supervisor: string; startAt: string; endAt: string; rates: { itemId: string; item: string; rate: string }[];
-  tankers: Tanker[]; totals: Record<string, string> };
+  tankers: Tanker[]; totals: Record<string, string>;
+  /** MP-15: in a correction that keeps the shift's postings, what a correction can change on this build. */
+  correctionSave?: { supported: boolean; reason?: string } };
 
 export function MpShiftRoute() {
   const { shiftId } = useParams<{ shiftId: string }>();
@@ -108,6 +110,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
   // MP-13: while a close of this shift is on its way, being read back or unknown, nothing on the
   // shift is edited, on any tab, even where the close panel is not shown (a tanker's voucher).
   const closeHold = useMpClose(shiftId).hold;
+  useMpCloseRelease(q.data);
   const [edits, setEditsRaw] = useState<Record<string, { closing: string; driverId: string }>>({});
   // MP-01: Tanker Detail edits are bound to the version they were typed against; a save sends that
   // version (the server refuses it if someone saved meanwhile) and adopts only the version it answers.
@@ -212,6 +215,8 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
               {stale && <p className="text-xs text-destructive" data-tanker-stale="">Someone saved this shift after you changed Tanker Detail here. Your values are kept; saving them is refused until you reload.</p>}
               {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate({ s, sent: edits, version: editBase ?? s.version })}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
             </Card>
+            {s.status === "correction" && s.correctionSave && <div data-correction-guard={s.correctionSave.supported ? "amend" : "kept"}>
+              <Alert tone="info" title={s.correctionSave.supported ? "Corrected in place" : "What this shift posted stays posted"}>{s.correctionSave.reason}</Alert></div>}
             {closeHold && <p className="text-xs text-muted-foreground" data-close-held="">{closeHold === "unknown" ? "Close status unknown: nothing on this shift can be changed until Check status on Shift Final Reconciliation settles it." : "A close of this shift is waiting for its answer; nothing on it can be changed meanwhile."}</p>}
             {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} tab={voucherTab} setTab={setVoucherTab} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
