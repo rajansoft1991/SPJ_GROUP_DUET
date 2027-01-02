@@ -1296,6 +1296,9 @@ type shiftInput struct {
 	// Corrections: a correction of the posted sale, money and meters, saved in place of the posted
 	// vouchers (FP-28). Read only where correctionSave says it is supported.
 	Corrections json.RawMessage `json:"corrections"`
+	// CorrectionRound is the correction round the form was opened in (FP-31): a correction is refused
+	// when the shift has moved to another round since, as it is when its version moved.
+	CorrectionRound *int `json:"correctionRound"`
 }
 
 // saveShift replaces what an open shift holds. A summary sale or credit slip uses a pump rate in
@@ -1329,6 +1332,9 @@ func (h *Handler) saveShift(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasCorrections(in.Corrections) && v.Status != "correction" {
 			return problem(http.StatusUnprocessableEntity, "not_in_correction", "Only a shift reopened for correction takes a correction of its posted entries.")
+		}
+		if hasCorrections(in.Corrections) && (in.CorrectionRound == nil || *in.CorrectionRound != v.Round) {
+			return problem(http.StatusConflict, "changed_meanwhile", "This shift is in another correction round than the one you opened. Nothing was saved; open it again and repeat your correction.")
 		}
 		if v.Status == "correction" {
 			return amendPending() // nothing is changed: the posted vouchers stay linked to these entries

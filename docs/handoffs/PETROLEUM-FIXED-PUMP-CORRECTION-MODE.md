@@ -716,3 +716,42 @@ Still BLOCKED:
   `journal_sources` exists. Changing the released `00001` itself needs Rajan's word (it is applied on
   demo databases). Reproduce: fresh database at #140, apply pump `00001` from this branch.
 - Browser walkthrough of the form: NOT RUN (the remote browser cannot reach a local server).
+
+## 26. Round 7 (2 Jan 2027): FP-31 and FP-32
+
+Reviewed head `2c523548` (base `demo`). Refs read first: `duet-d3` `2c523548`, `demo` `4acfc140`,
+`main` `0ffbc9f1`, #140 `25ab1d47`. Evidence labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | What changed | Proof |
+|---|---|---|---|
+| FP-31 unsaved correction vs a refresh | ON PR | `correctionform.tsx`: the form keeps a baseline (row ids, posted values, version, correction round, and the shift it was read from) and `correctionBody(baseline, values, …)` diffs against it, never against the latest read. A row the baseline lacks is not sent (no TypeError for a missing invoice). A newer version or round read while the form holds changes shows "Saved by someone else meanwhile": the changes stay visible, Save is disabled, and the operator picks Discard my changes or Review my changes on the newer figures (`reconcile`): untouched rows take the newer figure, rows both changed keep the operator's figure and are named, a changed row that is gone is dropped and named. Nothing adopts a newer version silently. Server: `shiftInput.correctionRound`; a correction whose round is missing or moved is `409 changed_meanwhile` before the guard (the version check was already there). | `fp31.test.tsx`: the reproduction (v7 rate 100 → 105, operator B's v8 expense 65): the old diff sends expense 40; after review the body is the rate only, version 8, round 1, expense 65 kept; conflicts, dropped and added rows; stale blocks Save; discard. `TestPumpCorrectionSaveGuard` (DB): no round, another round and an older version each `409 changed_meanwhile`, nothing changed, then `amend_pending`. |
+| FP-32 retries and remounts | ON PR | Attempts keyed by company, branch, operator, shift and correction round, in page memory only (kept across a remount through a shared store). Only the attempt whose request key is still held settles; a late answer for one the page no longer holds changes nothing. Send again is guarded at once against a double press, rechecks `pump.shift` EDIT and the server's `correctionSave.supported`, and resends the original key, body, version and round. An unknown attempt can be set aside only after the server shows a newer version (the version check then refuses a duplicate). After a hard reload, a `sessionStorage` marker (key, version, round; no figures) tells the operator no answer came and whether the server's version moved. | `fp31.test.tsx`: lost answer, remount, Send again pressed twice sends one identical body, "Already saved"; late answer after the page's attempts were cleared (logout) settles nothing; another operator and a new round see nothing; no EDIT right: read only, nothing sent; hard reload: storage holds no figures, the marker says not saved at the same version and saved at a newer one. All 9 fail on `2c523548`'s form (its API had no baseline). |
+| Standalone guard | ON PR | Kept: without Common, `correctionSave.supported` is false and a correction is `409 amend_pending` with nothing changed. | `fp28.test.tsx`, `TestPumpCorrectionSaveGuard`. |
+
+Day Start and Shift Update coverage: Day Start is not changed by a shift correction (the day is
+corrected through Day Correction, section 18). The twelve Shift Update functions keep the table in
+section 25: in the combination only Nozzle Sale (closings), Sales by MOP (receipt amounts), Shift
+Expenses, summary sales and counted cash are amended in place, and Shift Final Reconciliation stays
+read only and is worked out again; Credit Customer, Fleet Sale Customer, Fleet Sale Own Party, Apna
+Card Reconcile, DSM Shortage, Credit Receipt, Payment Made and Net Loading (with Cash Loading) are
+refused before anything changes (`correction_lines_unsupported`). No correction makes a new posting,
+and legacy reversed shifts are not recovered automatically.
+
+Missing Common contracts (owner Cursor, #140), each needed to amend a posted line in place:
+credit slip invoice with its customer and due date; fleet and Own Party receivable against the oil
+company; Apna card settlement; approved employee recovery (DSM shortage); party receipt with its
+bill-wise allocation (re-allocate across bills, partly settled bills); supplier payment with bill
+allocation; advance received or paid and its later adjustment; refund against a receipt; Net
+Loading and Cash Loading oil-company ledger entries with the 0.10% TDS.
+
+### Integration patch `docs/handoffs/patches/FP-31-combo-140.patch` (supersedes FP-28)
+
+Apply order: #140 `25ab1d47`, merge #126 head (take #140's side in Common-owned conflicts; keep both
+sides' keys in `ownership.json`), `git apply docs/handoffs/patches/FP-31-combo-140.patch`, then
+`go test ./internal/archcheck -run TestModulesDocDiagram -update` and
+`go test ./cmd/api -run TestRouteInventory -update`. Checked with `git apply --check` on that merge.
+Over FP-28 it places the round check after the committed-request lookup (a lost answer is answered
+before the version and round are checked) and passes the round in the combination tests.
+COMBINED ONLY: `TestPump*`, `TestBusinessModules`, `TestModules*` pass (85 s).
+
+Browser: NOT RUN (the remote browser cannot reach a local app here).
