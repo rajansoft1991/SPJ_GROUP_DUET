@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpClose, useMpCloseRelease, useMpDraftStore } from "./shared";
+import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, readCorrections, setCorrection, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpClose, useMpCloseRelease, useMpCorrections, useMpDraftStore } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -235,7 +235,7 @@ type Line = { id: string; kind: string; unitId: string; unit: string; to: string
   billedRateType: string | null; billedRate: string | null; billedQty: string | null; billedAmount: string | null; differenceAmount: string | null; challan: string | null; remarks: string | null;
   status: string; cancelReason: string | null; by: string | null; at: string };
 type Voucher = { tanker: Tanker; lines: Line[]; available: string; categories: Record<string, string>;
-  shift: { ref: string; eodNo: number; day: string; startAt: string; endAt: string; status: string; rates: { itemId: string; item: string; rate: string }[] } };
+  shift: { ref: string; eodNo: number; day: string; startAt: string; endAt: string; status: string; rates: { itemId: string; item: string; rate: string }[]; version?: number; correctionRound?: number } };
 
 const TABS: [string, string][] = [["test", "Pump Test"], ["transfer", "Transfer Qty"], ["delivery", "Net Sale Qty"], ["variance", "Shortage/Excess"]];
 const RATE_LABEL = Object.fromEntries(RATE_TYPES);
@@ -246,46 +246,97 @@ const RATE_LABEL = Object.fromEntries(RATE_TYPES);
  * a posted delivery's rate and billed figures are corrected on the same line in one step. The litres
  * stay; the server refuses a change of the billed quantity while Common cannot amend posted stock.
  */
-function DeliveryCorrect({ line, shift }: { line: { id: string; rateType?: string | null; rate?: string | null; billedRateType?: string | null; billedRate?: string | null; billedQty?: string | null }; shift: { version: number; correctionRound: number } }) {
+type CorrectLine = { id: string; rateType?: string | null; rate?: string | null; billedRateType?: string | null; billedRate?: string | null; billedQty?: string | null };
+const lineSnap = (l: CorrectLine) => ({ rateType: l.rateType ?? "day", rate: l.rate ?? "", billedRateType: l.billedRateType ?? "day", billedRate: l.billedRate ?? "", billedQty: l.billedQty ?? "" });
+
+/**
+ * MP-21: a posted delivery's rate correction is bound to one snapshot, taken when editing starts: the
+ * shift's version and round (which the voucher read must agree with) and the line's figures. A first
+ * Save on a shift saved since is refused here, before anything is sent. The first send freezes the
+ * whole request (body, version, round and key); a lost answer is sent again exactly, also after a
+ * refresh, a tab change, Back or reopening. Editing, sending and unknown corrections hold the shift's
+ * close and take no change while a close is held.
+ *
+ * MP-22: rights are checked for the shift's branch. Without APPROVE a manual rate already on the line
+ * is kept as it is (shown, not changeable) and the other side may be corrected; a new or changed manual
+ * rate needs APPROVE, and day pricing is never put in its place silently. Billed litres stay locked.
+ */
+function DeliveryCorrect({ line, shift, voucherAt, closeHold }: { line: CorrectLine; shift: MpShift; voucherAt: { version?: number; correctionRound?: number }; closeHold: string | null }) {
   const { call, refresh } = useMpCall();
-  const { perms } = useCompany();
-  // MP-19: a manual rate needs APPROVE, as when the line was entered; otherwise only the day-rate
-  // types are offered, and a line's own rate type is kept as it was.
-  const approver = can(perms, "mpump.shift", "APPROVE");
-  const types = RATE_TYPES.filter(([k]) => k !== "manual" || approver);
-  const keep = (t: string | null | undefined) => (t && (t !== "manual" || approver) ? t : "day");
-  const start = () => ({ rateType: keep(line.rateType), rate: line.rate ?? "", billedRateType: keep(line.billedRateType), billedRate: line.billedRate ?? "", reason: "" });
-  const [open, setOpen] = useState(false);
-  const [f, setF] = useState(start);
-  // MP-18: one key per correction, kept for a resend after a lost answer, with the shift version and
-  // round the correction was made on.
-  const key = useRef<string | null>(null);
-  const m = useMutation({
-    mutationFn: () => {
-      key.current ??= crypto.randomUUID();
-      return call(`lines/${line.id}/correct`, "POST", { rateType: f.rateType, rate: f.rateType === "manual" ? f.rate : "", billedRateType: f.billedRateType, billedRate: f.billedRateType === "manual" ? f.billedRate : "",
-        billedQty: line.billedQty ?? "", reason: f.reason, version: shift.version, round: shift.correctionRound, requestKey: key.current });
-    },
-    onSuccess: () => { key.current = null; toast.success("Delivery corrected; the reclose amends its invoice in place."); setOpen(false); refresh(); },
-    // A refusal saved nothing: the next Save is a new correction. A lost answer keeps the key, so Save sends it again as it was.
-    onError: (e) => { if (e instanceof ApiError && e.status < 500) { key.current = null; if (e.code === "changed_meanwhile") refresh(); } },
-  });
-  if (!open) return <Button variant="ghost" size="sm" onClick={() => { setF(start()); setOpen(true); }}>Correct rate</Button>;
-  const lost = m.error && !(m.error instanceof ApiError && m.error.status < 500);
+  const { perms, me } = useCompany();
+  const actor = me?.user?.id ?? "";
+  const key = `${shift.id}|correct|${line.id}`;
+  const all = useMpCorrections();
+  const op = all[key]?.actor === actor ? all[key] : null;
+  const approver = can(perms, "mpump.shift", "APPROVE", shift.branchId);
+  const mayEdit = can(perms, "mpump.shift", "EDIT", shift.branchId);
+  const agree = voucherAt.version === shift.version && voucherAt.correctionRound === shift.correctionRound;
+  const startEdit = () => {
+    if (!mayEdit || closeHold || !agree || op) return;
+    const l = lineSnap(line);
+    setCorrection(key, { label: `Delivery rate correction`, actor, state: "editing", version: shift.version, round: shift.correctionRound, line: l,
+      f: { rateType: l.rateType, rate: l.rate, billedRateType: l.billedRateType, billedRate: l.billedRate, reason: "" } });
+  };
+  if (!op) {
+    return <span className="flex flex-col items-start gap-1">
+      <Button variant="ghost" size="sm" disabled={!mayEdit || closeHold !== null || !agree} onClick={startEdit}>Correct rate</Button>
+      {!agree && <span className="text-xs text-muted-foreground" data-correct-wait="">The voucher and the shift were read at different versions; wait for the screen to refresh.</span>}
+    </span>;
+  }
+  const l = op.line, f = op.f;
+  // A manual side already on the line stays as it was unless the operator may approve a manual rate.
+  const manualLocked = (k: "rateType" | "billedRateType") => l[k] === "manual" && !approver;
+  const typesFor = (k: "rateType" | "billedRateType") => RATE_TYPES.filter(([t]) => t !== "manual" || approver || manualLocked(k));
+  const stale = op.state === "editing" && (op.version !== shift.version || op.round !== shift.correctionRound);
+  const frozen = op.state !== "editing" || closeHold !== null;
+  const edit = (patch: Record<string, string>) => { if (!frozen) setCorrection(key, { ...op, f: { ...f, ...patch }, error: undefined }); };
+  const send = async (body: Record<string, unknown>) => {
+    const cur = readCorrections()[key];
+    if (!cur || cur.state === "sending" || closeHold) return;
+    setCorrection(key, { ...cur, state: "sending", sent: body, error: undefined });
+    const mine = () => readCorrections()[key]?.sent?.requestKey === body.requestKey;
+    try {
+      await call(`lines/${line.id}/correct`, "POST", body);
+      if (!mine()) return;
+      setCorrection(key, null);
+      toast.success("Delivery corrected; the reclose amends its invoice in place.");
+      refresh();
+    } catch (e) {
+      if (!mine()) return;
+      const now = readCorrections()[key]!;
+      // A lost answer keeps the frozen request to send again; a refusal saved nothing and returns to editing on the same snapshot.
+      if (!(e instanceof ApiError) || e.status >= 500) setCorrection(key, { ...now, state: "unknown" });
+      else setCorrection(key, { ...now, state: "editing", sent: undefined, error: errorMessage(e) });
+    }
+  };
+  const save = () => {
+    if (op.state !== "editing" || stale || closeHold || !mayEdit || f.reason.trim().length < 3) return;
+    const manual = (k: "rateType" | "billedRateType", r: "rate" | "billedRate") => (f[k] === "manual" ? (manualLocked(k) ? l[r] : f[r]) : "");
+    void send({ rateType: manualLocked("rateType") ? "manual" : f.rateType, rate: manual("rateType", "rate"), billedRateType: manualLocked("billedRateType") ? "manual" : f.billedRateType,
+      billedRate: manual("billedRateType", "billedRate"), billedQty: l.billedQty, reason: f.reason, version: op.version, round: op.round, requestKey: crypto.randomUUID() });
+  };
+  const back = () => { if (op.state === "editing") setCorrection(key, null); };
   return (
-    <div className="space-y-1" data-delivery-correct={line.id}>
+    <div className="space-y-1" data-delivery-correct={line.id} data-correct-state={op.state}>
       {(["rateType", "billedRateType"] as const).map((k) => (
-        <Select key={k} aria-label={k === "rateType" ? "Corrected rate type" : "Corrected billed rate type"} value={f[k]} disabled={m.isPending || !!lost} onChange={(e) => setF({ ...f, [k]: e.target.value })}>
-          {types.map(([t, l]) => <option key={t} value={t}>{l}</option>)}</Select>
+        <Select key={k} aria-label={k === "rateType" ? "Corrected rate type" : "Corrected billed rate type"} value={manualLocked(k) ? "manual" : f[k]} disabled={frozen || manualLocked(k)}
+          onChange={(e) => edit({ [k]: e.target.value })}>
+          {typesFor(k).map(([t, lb]) => <option key={t} value={t}>{lb}</option>)}</Select>
       ))}
-      {f.rateType === "manual" && <Input aria-label="Corrected rate" placeholder="Rate" className="w-28" inputMode="decimal" value={f.rate} disabled={m.isPending || !!lost} onChange={(e) => setF({ ...f, rate: e.target.value })} />}
-      {f.billedRateType === "manual" && <Input aria-label="Corrected billed rate" placeholder="Billed rate" className="w-28" inputMode="decimal" value={f.billedRate} disabled={m.isPending || !!lost} onChange={(e) => setF({ ...f, billedRate: e.target.value })} />}
-      <Input aria-label="Billed litres" className="w-28" value={line.billedQty ?? ""} disabled readOnly />
+      {(["rateType", "billedRateType"] as const).some(manualLocked) && <p className="text-xs text-muted-foreground" data-manual-kept="">The manual rate already on this delivery is kept as it is: changing a manual rate needs the right to approve shift entries at this branch.</p>}
+      {(f.rateType === "manual" || manualLocked("rateType")) && <Input aria-label="Corrected rate" placeholder="Rate" className="w-28" inputMode="decimal" value={manualLocked("rateType") ? l.rate : f.rate} disabled={frozen || manualLocked("rateType")} onChange={(e) => edit({ rate: e.target.value })} />}
+      {(f.billedRateType === "manual" || manualLocked("billedRateType")) && <Input aria-label="Corrected billed rate" placeholder="Billed rate" className="w-28" inputMode="decimal" value={manualLocked("billedRateType") ? l.billedRate : f.billedRate} disabled={frozen || manualLocked("billedRateType")} onChange={(e) => edit({ billedRate: e.target.value })} />}
+      <Input aria-label="Billed litres" className="w-28" value={l.billedQty} disabled readOnly />
       <p className="text-xs text-muted-foreground" data-qty-locked="">Billed litres stay: changing them changes the stock the shift posted, which Common cannot amend yet.</p>
-      <Input aria-label="Correction reason" placeholder="Why" className="w-28" value={f.reason} disabled={m.isPending || !!lost} onChange={(e) => setF({ ...f, reason: e.target.value })} />
-      {m.error && <p className="text-xs text-destructive" data-correct-error="">{lost ? "No answer came. Save sends the same correction again; the server answers it once." : errorMessage(m.error)}</p>}
-      <div className="flex gap-1"><Button size="sm" loading={m.isPending} disabled={m.isPending || f.reason.trim().length < 3} onClick={() => { if (!m.isPending) m.mutate(); }}>{lost ? "Send again" : "Save"}</Button>
-        <Button size="sm" variant="ghost" disabled={m.isPending || !!lost} onClick={() => { key.current = null; setOpen(false); }}>Back</Button></div>
+      <Input aria-label="Correction reason" placeholder="Why" className="w-28" value={f.reason} disabled={frozen} onChange={(e) => edit({ reason: e.target.value })} />
+      {stale && <p className="text-xs text-destructive" data-correct-stale="">The shift was saved after this correction was started (version {op.version} → {shift.version}). Nothing was sent: go Back and start it again on the newer figures.</p>}
+      {op.error && <p className="text-xs text-destructive" data-correct-error="">{op.error}</p>}
+      {op.state === "unknown" && <p className="text-xs text-destructive" data-correct-error="">No answer came. Send again sends the same correction with the same key; the server answers it once.</p>}
+      {closeHold && <p className="text-xs text-muted-foreground" data-correct-held="">A close of this shift is held: the correction waits until it is settled.</p>}
+      <div className="flex gap-1">
+        {op.state === "unknown" ? <Button size="sm" disabled={closeHold !== null} onClick={() => { if (op.sent) void send(op.sent); }}>Send again</Button>
+          : <Button size="sm" loading={op.state === "sending"} disabled={op.state !== "editing" || stale || closeHold !== null || !mayEdit || f.reason.trim().length < 3} onClick={save}>Save</Button>}
+        <Button size="sm" variant="ghost" disabled={op.state !== "editing"} onClick={back}>Back</Button></div>
     </div>
   );
 }
@@ -295,7 +346,8 @@ function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: M
   const { call, read } = useMpCall();
   // MP-19: correcting a posted delivery is an edit of the shift (branch EDIT), as the server asks.
   const { perms } = useCompany();
-  const mayCorrect = can(perms, "mpump.shift", "EDIT");
+  const mayCorrect = can(perms, "mpump.shift", "EDIT", shift.branchId);
+  const closeHold = useMpClose(shift.id).hold;
   // MP-07, MP-09, MP-10: one guarded cancel per line; an unknown answer keeps holding the close.
   const cancel = useGuardedCancel(shift.id, "Line cancel", "line", (id, reason) => call(`lines/${id}/cancel`, "POST", { reason }),
     (id) => read<Voucher>(`shifts/${shift.id}/units/${unitId}`).then((v) => v.lines.find((l) => l.id === id)?.status));
@@ -338,7 +390,7 @@ function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: M
                       <TD className="text-right text-xs tabular-nums">{l.billedQty} L × ₹{l.billedRate} ({RATE_LABEL[l.billedRateType ?? ""]}) = ₹{l.billedAmount}</TD>
                       <TD className="text-right tabular-nums">{l.differenceAmount}</TD><TD>{l.challan}</TD></>}
                     <TD>{l.remarks}{l.qtyReason ? ` (quantity: ${l.qtyReason})` : ""}{l.cancelReason ? ` · Cancelled: ${l.cancelReason}` : ""}</TD>
-                    <TD>{mayCorrect && l.status === "active" && l.kind === "delivery" && shift.status === "correction" && shift.correctionSave?.supported && <DeliveryCorrect line={l} shift={shift} />}
+                    <TD>{mayCorrect && l.status === "active" && l.kind === "delivery" && shift.status === "correction" && shift.correctionSave?.supported && <DeliveryCorrect line={l} shift={shift} voucherAt={v.shift} closeHold={closeHold} />}
                       {edit && l.status === "active" && cancel.state(l.id) === null && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.start(l.id, reason); }}>Cancel</Button>}
                       <CancelState state={cancel.state(l.id)} onCheck={() => void cancel.check(l.id)} /></TD>
                   </TR>

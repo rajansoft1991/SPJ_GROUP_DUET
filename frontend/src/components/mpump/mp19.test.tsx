@@ -36,7 +36,7 @@ beforeEach(() => {
   server = installServer();
   
   server.on("GET", /\/mpump\/shifts\/s1\/units\/u1$/, { tanker, lines: [delivery], available: "2880.000", categories: { customer: "Credit Customer Party Name" },
-    shift: { ref: "R", eodNo: 7, day: "2026-12-31", startAt: "2026-12-31T00:30:01Z", endAt: "2027-01-01T00:29:59Z", status: "open", rates: [{ itemId: "hsd", item: "HSD", rate: "100.00" }] } });
+    shift: { ref: "R", eodNo: 7, day: "2026-12-31", startAt: "2026-12-31T00:30:01Z", endAt: "2027-01-01T00:29:59Z", status: "open", version: 4, correctionRound: 1, rates: [{ itemId: "hsd", item: "HSD", rate: "100.00" }] } });
   server.on("GET", /\/mpump\/people/, { options: [{ id: "dr1", name: "Synthetic driver" }, { id: "dr2", name: "Second driver" }] });
   server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, () => ({ blockers: [], missing: [], unaccounted: "0.00", money: {}, totals: {}, postings: [], corrections: [], version }));
   server.on("GET", /\/mpump\/money-masters/, { mops: [{ id: "m1", name: "Cash", kind: "cash", active: true, receipt: true, payment: true }], expenseItems: [], fleetCards: [],
@@ -79,7 +79,7 @@ describe("Moving Pump delivery correction rights (MP-19) and operation (MP-18)",
   });
 
   it("an editor without APPROVE keeps the line's day-rate types, is not offered a manual rate, and sees billed litres locked", async () => {
-    server.replace("GET", /\/mpump\/shifts\/s1\/units\/u1$/, { tanker, lines: [dayLine], available: "2880.000", categories: {}, shift: { ref: "R", eodNo: 7, day: "2026-12-31", startAt: "2026-12-31T00:30:01Z", endAt: "2027-01-01T00:29:59Z", status: "open", rates: [] } });
+    server.replace("GET", /\/mpump\/shifts\/s1\/units\/u1$/, { tanker, lines: [dayLine], available: "2880.000", categories: {}, shift: { ref: "R", eodNo: 7, day: "2026-12-31", startAt: "2026-12-31T00:30:01Z", endAt: "2027-01-01T00:29:59Z", status: "open", version: 4, correctionRound: 1, rates: [] } });
     server.on("GET", /\/mpump\/shifts\/s1$/, supported());
     server.on("POST", /\/mpump\/lines\/l1\/correct$/, { id: "l1" });
     const u = userEvent.setup();

@@ -4,10 +4,16 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/google/uuid"
+	"fmt"
+	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	"spjerp/internal/auth"
 )
 
 // TestMovingPumpCorrectionKept is MP-15 and MP-16 on this branch's own base (no Common amendment).
@@ -185,6 +191,23 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 			t.Fatalf("a correction on %s: %d %s", c.what, st, b)
 		}
 	}
+	// MP-22: an operator with EDIT and no APPROVE keeps the line's manual ₹110 unchanged and corrects
+	// the other side; a new manual rate is refused; APPROVE on another branch does not count here.
+	editor := mpOperator(t, w, map[uuid.UUID][]string{w.br: {"VIEW", "EDIT"}})
+	keepManual := map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "day", "billedRate": "", "reason": "Billed at the day rate", "version": version(), "round": 1, "requestKey": uuid.NewString()}
+	if st, b := editor("POST", m.base+"/lines/"+d1+"/correct", keepManual); st != 409 || !strings.Contains(string(b), "amend_pending") {
+		t.Fatalf("EDIT only, manual ₹110 kept: %d %s", st, b)
+	}
+	newManual := map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "110", "reason": "Rate was wrong", "version": version(), "round": 1, "requestKey": uuid.NewString()}
+	if st, b := editor("POST", m.base+"/lines/"+d1+"/correct", newManual); st != 422 || !strings.Contains(string(b), "rateType") {
+		t.Fatalf("EDIT only, manual changed to ₹105: %d %s", st, b)
+	}
+	b2 := mpSecondBranch(t, w)
+	elsewhere := mpOperator(t, w, map[uuid.UUID][]string{w.br: {"VIEW", "EDIT"}, b2: {"VIEW", "EDIT", "APPROVE"}})
+	newManual["requestKey"] = uuid.NewString()
+	if st, b := elsewhere("POST", m.base+"/lines/"+d1+"/correct", newManual); st != 422 || !strings.Contains(string(b), "rateType") {
+		t.Fatalf("APPROVE on another branch, manual changed here: %d %s", st, b)
+	}
 	// A round whose postings were reversed (an older reopen, emulated on synthetic data) is not corrected line by line.
 	var keptJSON string
 	if err := w.pool.QueryRow(t.Context(), `SELECT reversed::text FROM mpump_corrections WHERE record_id = $1 AND round = 1`, sh).Scan(&keptJSON); err != nil {
@@ -221,4 +244,47 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 	if st, b := correct(map[string]any{"rateType": "manual", "rate": "105", "billedRateType": "manual", "billedRate": "105", "reason": "Rate was wrong"}); st != 409 || !strings.Contains(string(b), "not_in_correction") {
 		t.Fatalf("a correction on the reclosed shift: %d %s", st, b)
 	}
+}
+
+var mpOperators int
+
+// mpOperator signs in a synthetic operator holding the given Moving Pump shift rights at each branch
+// (branch-level role assignments) and answers a caller for that operator.
+func mpOperator(t *testing.T, w *billingWorld, rights map[uuid.UUID][]string) func(method, path string, body any) (int, []byte) {
+	t.Helper()
+	mpOperators++
+	n := mpOperators
+	uid := uuid.New()
+	hash, err := auth.HashPassword("Synthetic-Mp-Pass-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	email := fmt.Sprintf("mp.operator%d@example.invalid", n)
+	w.run(`INSERT INTO users (id, email, full_name, password_hash) VALUES ($1, $2, 'Synthetic operator', $3)`, uid, email, hash)
+	i := 0
+	for br, acts := range rights {
+		i++
+		role := uuid.New()
+		w.run(`INSERT INTO roles (id, group_id, code, name) VALUES ($1, $2, $3, $3)`, role, w.g, fmt.Sprintf("MPOP%d_%d", n, i))
+		w.run(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'mpump.shift' AND a.code = ANY($2)`, role, acts)
+		w.run(`INSERT INTO role_permissions (role_id, resource_id, action_id) SELECT $1, r.id, a.id FROM resources r, actions a WHERE r.code = 'mpump.day' AND a.code = 'VIEW'`, role)
+		w.run(`INSERT INTO role_assignments (id, user_id, role_id, branch_id) VALUES ($1, $2, $3, $4)`, uuid.New(), uid, role, br)
+	}
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar}
+	if st, body := call(t, cl, w.baseURL, "POST", "/auth/login", map[string]string{"email": email, "password": "Synthetic-Mp-Pass-1"}, nil); st != 200 {
+		t.Fatalf("login: %d %s", st, body)
+	}
+	return func(method, path string, body any) (int, []byte) {
+		return call(t, cl, w.baseURL, method, path, body, map[string]string{"X-Branch-ID": w.br.String()})
+	}
+}
+
+// mpSecondBranch adds a second synthetic branch of the world's company.
+func mpSecondBranch(t *testing.T, w *billingWorld) uuid.UUID {
+	t.Helper()
+	loc, br := uuid.New(), uuid.New()
+	w.run(`INSERT INTO locations (id, group_id, company_id, code, name) VALUES ($1, $2, $3, 'MPB2', 'Second branch')`, loc, w.g, w.co)
+	w.run(`INSERT INTO branches (id, company_id, location_id, code, name, kind, address) VALUES ($1, $2, $3, 'MPB2', 'Second branch', 'branch', '{"state":"Bihar"}'::jsonb)`, br, w.co, loc)
+	return br
 }

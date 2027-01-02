@@ -587,7 +587,10 @@ func (h *Handler) unitLines(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out["shift"] = map[string]any{"ref": v.Ref, "eodNo": v.EODNo, "day": v.Day, "startAt": v.StartAt, "endAt": v.EndAt, "status": v.Status, "rates": v.Rates}
+		// MP-21: the voucher carries the shift version and round it was read at, so a delivery correction
+		// is made only where the voucher and the shift screen agree.
+		out["shift"] = map[string]any{"ref": v.Ref, "eodNo": v.EODNo, "day": v.Day, "startAt": v.StartAt, "endAt": v.EndAt, "status": v.Status, "rates": v.Rates,
+			"version": v.Version, "correctionRound": v.Round}
 		avail, err := available(q, tx, unit)
 		if err != nil {
 			return err

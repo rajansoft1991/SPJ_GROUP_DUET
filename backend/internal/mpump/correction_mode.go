@@ -274,9 +274,12 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, f)
 		return
 	}
+	// MP-21: the request's identity is what it changes, not the version it was sent at: a retry of a
+	// saved correction answers its result even if the screen read a newer version meanwhile. The
+	// version and round are checked only for a correction not yet saved.
 	payload, _ := json.Marshal(map[string]any{"line": id, "rateType": orDay(in.RateType), "rate": strings.TrimSpace(string(in.Rate)), "billedRateType": orDay(in.BilledRateType),
 		"billedRate": strings.TrimSpace(string(in.BilledRate)), "billedQty": strings.TrimSpace(string(in.BilledQty)), "billedAmount": strings.TrimSpace(string(in.BilledAmount)),
-		"reason": reason, "version": *in.Version, "round": *in.Round})
+		"reason": reason})
 	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
 	q := begin(r)
 	var out map[string]any
@@ -327,10 +330,12 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		}
 		var kind, status string
 		var item uuid.UUID
-		var qty, oldRate, oldBilled, oldBilledQty int64
-		if err := tx.QueryRow(q.ctx, `SELECT kind, status, item_id, (qty * 1000)::bigint, COALESCE((rate * 100)::bigint, 0), COALESCE((billed_amount * 100)::bigint, 0), COALESCE((billed_qty * 1000)::bigint, 0)
+		var qty, oldRate, oldBilled, oldBilledQty, oldBilledRate int64
+		var oldType, oldBilledType string
+		if err := tx.QueryRow(q.ctx, `SELECT kind, status, item_id, (qty * 1000)::bigint, COALESCE((rate * 100)::bigint, 0), COALESCE((billed_amount * 100)::bigint, 0), COALESCE((billed_qty * 1000)::bigint, 0),
+			COALESCE(rate_type, ''), COALESCE(billed_rate_type, ''), COALESCE((billed_rate * 100)::bigint, 0)
 			FROM mpump_lines WHERE id = $1 AND shift_id = $2 AND company_id = $3 FOR UPDATE`, id, shift, q.company).
-			Scan(&kind, &status, &item, &qty, &oldRate, &oldBilled, &oldBilledQty); err != nil {
+			Scan(&kind, &status, &item, &qty, &oldRate, &oldBilled, &oldBilledQty, &oldType, &oldBilledType, &oldBilledRate); err != nil {
 			return err
 		}
 		if kind != "delivery" || status != "active" {
@@ -341,11 +346,17 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		canManual := q.branchAllowed(ResShift, authz.Approve, branch)
-		rate, msg := rateOf(orDay(in.RateType), dayRate, in.Rate, canManual)
+		// MP-22: a manual rate already on the line, sent back unchanged, is kept without APPROVE (the
+		// operator corrects the other side only); a new or changed manual rate needs APPROVE.
+		unchanged := func(t string, in tax.Dec, oldT string, old int64) bool {
+			r, err := tax.ParseFixed(strings.TrimSpace(string(in)), tax.ScaleMoney)
+			return t == "manual" && oldT == "manual" && err == nil && r == old
+		}
+		rate, msg := rateOf(orDay(in.RateType), dayRate, in.Rate, canManual || unchanged(orDay(in.RateType), in.Rate, oldType, oldRate))
 		if msg != "" {
 			f["rateType"] = msg
 		}
-		bRate, msg := rateOf(orDay(in.BilledRateType), dayRate, in.BilledRate, canManual)
+		bRate, msg := rateOf(orDay(in.BilledRateType), dayRate, in.BilledRate, canManual || unchanged(orDay(in.BilledRateType), in.BilledRate, oldBilledType, oldBilledRate))
 		if msg != "" {
 			f["billedRateType"] = msg
 		}

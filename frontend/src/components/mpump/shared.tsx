@@ -70,7 +70,28 @@ export type MpPending = { label: string; sent: Record<string, string>; key: stri
 export type MpAttempt = { key: string; attempt: string };
 export type MpStore = { drafts: Record<string, MpDraft>; bases: Record<string, Record<string, string>>; pending: Record<string, MpPending>; cancelling: Record<string, string>;
   /** MP-10: a cancel being read back (checking) or whose outcome could not be read (unknown); it keeps holding the close. */
-  cancelState: Record<string, "checking" | "unknown"> };
+  cancelState: Record<string, "checking" | "unknown">;
+  /** MP-21: delivery corrections being edited, sent or not confirmed; each holds the close. */
+  corrections?: Record<string, MpCorrection> };
+/**
+ * MP-21: one delivery correction, bound to the snapshot it was started on (the shift version and
+ * round, the line's figures) and, from its first send, to one frozen request (body and key) that a
+ * retry sends again exactly. Kept outside the screen by shift and line, in page memory only, so a tab
+ * change, Back or a remount keeps an unresolved one.
+ */
+export type MpCorrection = { label: string; actor: string; state: "editing" | "sending" | "unknown"; version: number; round: number;
+  line: Record<string, string>; f: Record<string, string>; sent?: Record<string, unknown>; error?: string };
+let corrections: Record<string, MpCorrection> = {};
+const corrSubs = new Set<() => void>();
+const subscribeCorrections = (f: () => void) => { corrSubs.add(f); return () => { corrSubs.delete(f); }; };
+export const readCorrections = () => corrections;
+export const setCorrection = (key: string, c: MpCorrection | null) => {
+  const next = { ...corrections };
+  if (c) next[key] = c; else if (key in next) delete next[key]; else return;
+  corrections = next;
+  corrSubs.forEach((f) => f());
+};
+export function useMpCorrections() { return useSyncExternalStore(subscribeCorrections, readCorrections, readCorrections); }
 export type MpDrafts = {
   store: MpStore;
   get: (key: string) => Record<string, string> | undefined;
@@ -147,15 +168,16 @@ export function useMpCloseRelease(shift: { id: string; status: string; version: 
   }, [shift, c.hold, v]);
 }
 /** For tests: forget every cancel and close hold, as a reload does. */
-export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeStore = {}; closeSubs.forEach((f) => f()); };
+export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeStore = {}; closeSubs.forEach((f) => f()); corrections = {}; corrSubs.forEach((f) => f()); };
 
 /** The shift screen's draft store. */
 export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
   const [local, setLocal] = useState<MpStore>(emptyStore);
   const holds = useSyncExternalStore(subscribeCancels, readCancels, readCancels);
+  const corr = useMpCorrections();
   const [inflight] = useState(() => new Set<string>());
   return useMemo<MpDrafts>(() => {
-    const store: MpStore = { ...local, cancelling: holds.cancelling, cancelState: holds.cancelState };
+    const store: MpStore = { ...local, cancelling: holds.cancelling, cancelState: holds.cancelState, corrections: corr };
     return {
       store,
       get: (k) => store.drafts[k]?.value,
@@ -179,7 +201,7 @@ export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
       open,
       inflight,
     };
-  }, [local, holds, open, inflight]);
+  }, [local, holds, corr, open, inflight]);
 }
 
 /** What holds the shift's close: each open draft and each unanswered submission or cancel, with its key. */
@@ -188,6 +210,7 @@ export function unsavedOf(s: MpStore): { key: string; label: string; what: strin
     ...Object.entries(s.drafts).map(([key, d]) => ({ key, label: d.label, what: "unsaved" })),
     ...Object.entries(s.pending).map(([key, p]) => ({ key, label: p.label, what: p.unconfirmed ? "not confirmed" : "being added" })),
     ...Object.entries(s.cancelling).map(([key, label]) => ({ key, label, what: s.cancelState?.[key] === "unknown" ? "cancel not confirmed" : "being cancelled" })),
+    ...Object.entries(s.corrections ?? {}).map(([key, c]) => ({ key, label: c.label, what: c.state === "unknown" ? "correction not confirmed" : c.state === "sending" ? "being corrected" : "correction unsaved" })),
   ];
 }
 
