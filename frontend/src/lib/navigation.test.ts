@@ -34,7 +34,6 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
-  "Reference lists:masters/ref/adjustment-reasons,masters/ref/brands",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -129,7 +128,7 @@ describe("one table of pages", () => {
     expect(masters).not.toContain("finance.cost-centres");
     expect(masters).toEqual(expect.arrayContaining(["hr.employees", "masters.ref.departments", "masters.ref.designations"]));
     expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
-    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")!.items.map((i) => i.key)).not.toEqual(expect.arrayContaining(["masters.ref.departments", "masters.ref.designations"]));
+    expect(menuFor("modules", full(), { branchId: null }, "masters").find((g) => g.key === "reference")).toBeUndefined();
     expect(menuFor("business", full(), { branchId: null }, "operations").map((g) => g.title)).toEqual([
       "Sales", "Purchase", "Stock", "Point of sale", "Manufacturing", "Finance", "HR & payroll", "Compliance & closing", "Reports",
     ]);
@@ -175,10 +174,7 @@ describe("one table of pages", () => {
     // Masters say honestly that they are this company's own.
     const masters = b.find((g) => g.title === "Masters")!;
     expect(masters.note).toMatch(/this company's/);
-    expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
-      "masters.ref.adjustment-reasons",
-      "masters.ref.brands",
-    ]);
+    expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([]);
     expect(b.find((g) => g.title === "HR & payroll")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["hr.attendance", "hr.leave", "masters.ref.departments", "masters.ref.designations"]));
     expect(masters.items.filter((i) => i.scope === "company-master").map((i) => i.key)).toEqual(
       ["manufacturing.boms"],
@@ -416,7 +412,7 @@ describe("sections by stable id (point 3)", () => {
     for (const menu of [visibleMenu(full()), businessMenu(full(), { branchId: "b-pl" })]) {
       expect(navSections(menu).find((s) => s.id === "organisation")).toBeUndefined();
     }
-    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights", "setup"]);
+    expect(navSections(visibleMenu(full())).map((s) => s.id)).toEqual(["modules", "insights"]);
     expect(navSections(businessMenu(full(), { branchId: "b-pl" })).map((s) => s.id)).toEqual(["daily", "insights", "setup"]);
   });
 
@@ -424,7 +420,7 @@ describe("sections by stable id (point 3)", () => {
     const m = visibleMenu(full());
     const reordered = [m[0], m.find((g) => g.key === "reports")!, ...m.filter((g) => g.key !== "reports" && g !== m[0])];
     const s = navSections(reordered);
-    expect(s.map((x) => x.id)).toEqual(["modules", "insights", "setup"]);
+    expect(s.map((x) => x.id)).toEqual(["modules", "insights"]);
     expect(new Set(s.map((x) => x.id)).size).toBe(s.length);
     expect(s[0].groups.map((g) => g.key)).toEqual(["sales", "purchase", "inventory", "manufacturing", "pos", "finance", "hr", "payroll"]);
     expect(orderedGroups(reordered).map((g) => g.key)).toEqual(orderedGroups(m).map((g) => g.key));
@@ -453,7 +449,7 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
   it.each(cases)("%s", (_, permissions, modules, shown) => {
     const q = p({ permissions, modules });
     expect(dashboardIn(visibleMenu(q))).toBe(false);
-    const movedOnly = Object.keys(permissions).every((r) => r === "master.packing_size" || r === "master.uom" || r === "master.geography");
+    const movedOnly = Object.keys(permissions).every((r) => r === "master.packing_size" || r === "master.uom" || r === "master.geography" || r === "master.reference");
     expect(menuFor("modules", q, null, "masters").length > 0).toBe(shown && !movedOnly);
     expect(searchEntries(q, null).some((e) => e.item.key === "masters.dashboard")).toBe(shown);
   });
@@ -484,8 +480,10 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     expect(searchEntries(ref, null).find((e) => e.item.key === "masters.ref.payment-modes")?.hint).toBe("Accounting Masters");
     expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.ref.payment-modes");
     expect(keys(menuFor("business", ref, null, "masters"))).not.toContain("masters.ref.payment-modes");
-    expect(keys(menuFor("modules", ref, null, "masters"))).toContain("masters.ref.adjustment-reasons");
-    expect(keys(menuFor("business", ref, null, "masters"))).toContain("masters.ref.adjustment-reasons");
+    expect(searchEntries(ref, null).some((e) => e.item.key === "masters.ref.adjustment-reasons")).toBe(true);
+    expect(searchEntries(ref, null).find((e) => e.item.key === "masters.ref.adjustment-reasons")?.hint).toBe("Inventory Master");
+    expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.ref.adjustment-reasons");
+    expect(keys(menuFor("business", ref, null, "masters"))).not.toContain("masters.ref.adjustment-reasons");
     expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.units");
   });
 

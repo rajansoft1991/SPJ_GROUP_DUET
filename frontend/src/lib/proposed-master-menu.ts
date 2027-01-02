@@ -94,6 +94,8 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       link("Packing sizes", "masters/packing-sizes", "masters.packing-sizes"),
       link("Products", "masters/products", "masters.products"),
       link("Items", "inventory/items", "inventory.items"),
+      link("Adjustment Reason", "masters/ref/adjustment-reasons", "masters.ref.adjustment-reasons"),
+      link("Brand", "masters/ref/brands", "masters.ref.brands"),
     ]),
     group("Party Masters", [
       link("Customers", "sales/customers", "sales.customers"),

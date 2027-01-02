@@ -366,7 +366,7 @@ export const GEOGRAPHY_MENU_KEYS = new Set([
 ]);
 
 /** Inventory masters opened from Setup › Common Masters › Inventory Master. */
-export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns"]);
+export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns", "masters.ref.adjustment-reasons", "masters.ref.brands"]);
 
 /** Party masters opened from Setup › Common Masters › Party Masters. */
 export const PARTY_SETUP_KEYS = new Set(["sales.customers", "purchase.suppliers", "masters.parties", "masters.ledgers"]);

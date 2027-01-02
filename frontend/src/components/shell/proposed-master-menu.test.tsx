@@ -57,6 +57,8 @@ const INVENTORY_LINKS = [
   ["Packing sizes", "/c/c-sdfa/masters/packing-sizes"],
   ["Products", "/c/c-sdfa/masters/products"],
   ["Items", "/c/c-sdfa/inventory/items"],
+  ["Adjustment Reason", "/c/c-sdfa/masters/ref/adjustment-reasons"],
+  ["Brand", "/c/c-sdfa/masters/ref/brands"],
 ] as const;
 
 const GEO_LINKS = [
@@ -77,7 +79,7 @@ function renderMenus(groupAdmin: boolean) {
   const value = {
     companyId: "c-sdfa",
     company: w.sdfa,
-    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase", "finance"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"], "finance.account": ["VIEW"], "finance.cost_centre": ["VIEW"], "finance.period": ["VIEW"] } }) as PermissionsResponse,
+    perms: perms(w.sdfa, { groupAdmin, superAdmin: true, modules: ["admin", "inventory", "sales", "purchase", "finance"], permissions: { "admin.company": ["VIEW"], "admin.branch": ["VIEW"], "admin.user": ["VIEW"], "admin.role": ["VIEW"], "admin.audit": ["VIEW"], "admin.recycle_bin": ["VIEW"], "master.geography": ["VIEW"], "master.tax_reference": ["VIEW"], "master.reference": ["VIEW"], "master.brand": ["VIEW"], "master.uom": ["VIEW"], "master.product_group": ["VIEW"], "master.product_sub_group": ["VIEW"], "master.product_category": ["VIEW"], "master.manufacturer": ["VIEW"], "master.packing_size": ["VIEW"], "master.product": ["VIEW"], "inventory.item": ["VIEW"], "inventory.godown": ["VIEW"], "sales.customer": ["VIEW"], "purchase.supplier": ["VIEW"], "master.party": ["VIEW"], "master.ledger": ["VIEW"], "finance.account": ["VIEW"], "finance.cost_centre": ["VIEW"], "finance.period": ["VIEW"] } }) as PermissionsResponse,
     href: (path: string) => `/c/c-sdfa/${path}`,
   } as CompanyContextValue;
   return render(
@@ -134,7 +136,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(39);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Financial Configuration")?.children?.map((g) => g.title)).toEqual(["Financial Year"]);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Geographical Masters")?.children?.map((g) => g.title)[0]).toBe("India Geography Import");
-    expect(proposedMenuLeaves()).toHaveLength(85);
+    expect(proposedMenuLeaves()).toHaveLength(87);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",
       "H&T Warehousing Opening Balance",
