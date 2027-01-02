@@ -296,3 +296,50 @@ tsc, eslint and `next build --webpack` pass. Existing component fixtures now giv
 Compatibility with the latest #126: a disposable checkout of this branch (3433f6a7 plus this handoff)
 merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and Moving Pump DB
 tests, tsc and the pump and Moving Pump component tests (64) pass. Nothing of #126 is copied here.
+
+## Round 4 review (review of 4bfb7b91, 2 Jan 2027): MP-10 and MP-11
+
+| Item | Reproduced on 4bfb7b91 | Change | Proof |
+|---|---|---|---|
+| MP-10 cancel with an unknown result | Yes. `settleCancel` could answer unknown, but both callers released the hold in `finally`, so the close opened with the cancel's outcome unknown; the hold lived in the shift screen's state and was lost on a remount; the Ready banner showed while a draft, cancel or other revision held the close. | `frontend/src/components/mpump/shared.tsx`: `useGuardedCancel` (one cancel per row, single-flight): a definite refusal releases; a lost answer reads this shift's row back; cancelled releases and refreshes once; confirmed active releases so Cancel is offered again; a failed read stays **Cancel not confirmed** with **Check status** and keeps holding the close. Cancel holds are kept outside the screen (`useSyncExternalStore`), so a tab change or remount keeps them and a late answer still settles them; a reload starts from the saved rows. Used by money entries (`money.tsx`) and tanker lines (`shift.tsx`). | `mp10.test.tsx` (cancel, 4): failed read holds across a remount, Check status settles cancelled with one cancel request; retry only after confirmed active, a double press sends one; a reload starts afresh; a tanker line cancel holds the same way. All 7 MP-10 tests fail on 4bfb7b91. |
+| MP-10 close with an unknown result | Yes. A close that timed out showed **Not closed**, though it may have committed. | `MpShiftClose`: a 4xx is **Not closed** with the reason; a network error or 5xx reads this shift: closed is reported as closed; still open or in correction says so; a failed read is **Close status unknown**, with the close held and Check status, kept by shift across a remount. **Ready to close** shows only when nothing holds the close and the reconciliation is this shift's revision. | `mp10.test.tsx` (close, 3): lost reply of a committed close is reported closed with one close request and no Not closed; unknown survives a remount, then Check status reports still open; a 409 is Not closed with the server's reason. |
+| MP-11 Common cancel of a Moving Pump posting | Yes. The Sales screen cancelled a bill a closed Moving Pump shift posted (HTTP 204); the shift still showed the sale. | `backend/internal/mpump/cancel_guard.go` and its registration in `plugin.go`: the Sales and Inventory screens refuse to cancel an unreversed invoice or stock adjustment of a Moving Pump close, and say to open the shift for correction or use a credit note. The shift's own correction (reversal, then a fresh posting at reclose) is unchanged. | `TestMovingPumpStage4` (DB): both cancels refused with the shift named, the bill stays posted. Fails on 4bfb7b91 with 204. |
+
+### MP-11 against Cursor's #140 (disposable combination, not in this branch)
+
+Combination: `/tmp/combo-fp` (#126 `0ae6340f` + #140 `40fbab9f`, see the Fixed Pump handoff section 23)
+merged with `4bfb7b91`: `dca9943c` (3 conflicts, all docs or the ownership list; Common's side kept),
+then this round's changes `ea0bab72` and the consumer test `d0816931`. Patch:
+`docs/handoffs/patches/MP-11-combo-140.patch`. Moving Pump's own migration 00004 is safe on #140
+(it skips when the CHECK is gone; #140's `00117` already registers `mpump.shift`). All Moving Pump
+DB tests pass in the combination (`go test ./cmd/api -run TestMovingPump`).
+
+`TestMovingPumpCommonConsumer` (combination only), on a real close by the menu flow (Daily Update >
+Day Start > Shift > Tanker Detail > Net Sale Qty, Pump Test, Transfer Qty > shift money > Shift Final
+Reconciliation > Close shift):
+
+- Agrees: the shift journal posts through #140's source registry; stock out is by actual litres
+  (6,000 less 107 L sold and the 5 L flush = 5,888); the credit site is billed at billed rate
+  (₹11,000 for 100 L at ₹110 against ₹100 actual, difference to Invoice Rate Difference); Common's
+  `sales.CancelPluginInvoice` refuses the Moving Pump bill through this branch's cancel guard.
+- **Missing contract 1 (Cursor, C-HOLD-1):** the close does not ask `party_credit_hold`; with the
+  credit site blocked, its ₹11,000 credit bill still posted. `PostPluginInvoice` would refuse it.
+- **Missing contract 2 (Cursor):** `sales.PostPluginInvoice` moves stock by the invoiced quantity. A
+  98 L bill for 100 L delivered moved 98 L (DIBRSI…, ₹10,780). Rajan's approved rule 1 bills the
+  billed quantity and moves stock by actual litres, so the module cannot move to `PostPluginInvoice`
+  until it offers a stock quantity apart from the billed quantity (or a "no stock move" flag with
+  the module's own adjustment). Safe current behaviour: the module keeps its direct posting, with
+  reversal and a fresh posting on correction.
+- **Owner decision (tax class):** the fuel item reads `nil` on #140 (00122 turns a 0% item into
+  nil-rated). Petrol and diesel are outside GST (VAT deposited by the OMC, Rajan 27 Dec), which
+  would be `non_gst`; which class the fuel items carry is an item master decision, not coded here.
+  Delivery charges: Moving Pump bills none today; when added they are taxable services, separate
+  from the fuel line.
+- Sign: the Net Sale difference (actual less billed) posts to Invoice Rate Difference, positive when
+  actual is above billed. VAT: no dealer VAT line (OMC deposits it). Fixed Pump semantics are not
+  copied: Moving Pump keeps its own six rules.
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC route: Moving Pump >
+Daily Update > a shift. Journeys: (1) stop the server, press Cancel on a money entry: Cancel not
+confirmed, Close held, Check status; (2) stop the server, press Close shift: Close status unknown,
+never Not closed; (3) Sales > invoices > a Moving Pump bill > Cancel: refused, names the shift.
