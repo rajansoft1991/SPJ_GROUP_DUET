@@ -143,7 +143,6 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Fixed Pump Setup",
       "Moving Pump Setup",
       "Fuel Tanker Setup",
-      "Operational Personnel",
       "Petroleum Commercial Settings",
     ]);
     expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Petroleum Masters")?.children?.find((g) => g.title === "Fixed Pump Setup")?.children?.map((g) => g.title)).toEqual([
@@ -167,8 +166,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Tanker Reading",
       "Tanker Totalizer",
     ]);
-    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Petroleum Masters")?.children?.find((g) => g.title === "Operational Personnel")?.children).toBeUndefined();
     expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Petroleum Masters")?.children?.find((g) => g.title === "Petroleum Commercial Settings")?.children?.map((g) => g.title)).toEqual([
+      "Operational Personnel",
       "MOP of Receipt",
       "Fleet Card Master",
       "Pump Income",
