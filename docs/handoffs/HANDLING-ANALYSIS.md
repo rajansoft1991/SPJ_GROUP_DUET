@@ -257,3 +257,32 @@ files); tsc, eslint and `next build --webpack` pass.
 Compatibility with the latest #126: a disposable checkout of this branch (2bd7d2e1 plus this handoff)
 merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and H&T DB tests,
 tsc and the pump and H&T component tests (64) pass. Nothing of #126 is copied here.
+
+## 18. Round 4 review (review of 7421a138, 2 Jan 2027): HT-09 and HT-10
+
+| Item | Reproduced on 7421a138 | Change | Proof |
+|---|---|---|---|
+| HT-09 cheque details | Yes. Gang weekly settlement offered cheque but sent no instrument; Finance (`finance/payments.go` 155-164) refuses a cheque with no number, so a cheque settlement could never be made; drafts showed no cheque. | `frontend/src/components/handling/handling.tsx`: Cheque number and Cheque date (Instrument for transfer and UPI), checked as Finance does (`instrumentOf`: trimmed, required for a cheque, at most 40, optional date as 2026-04-01); sent in the payment body, part of its fingerprint (identity), compared with Finance's copy before approval (`paymentDiffers`), shown on drafts and on the earlier payment, resumed as sent. A change of mode clears them; cash carries none. `backend/internal/handling/flows.go`: drafts carry `instrumentNo` and `instrumentDate`. | `ht09.test.tsx` (HT-09, 5). `TestHandlingFlows` (DB, real Finance flow): the week's cheque without a number is refused by Finance (422 instrumentNo); with `  CHQ-SYN-0001 ` and a date, the draft shows `CHQ-SYN-0001` and the date. |
+| HT-10 safe Resume | Yes. With no payment id, Resume replayed `makeAndApprove` with the stored body without reading dues or drafts again, so a bill paid meanwhile could be paid twice. | `checkStillDue` before Resume makes or approves anything, on both the id and the no-id path: same branch and supplier; account still a cash or bank account here; instrument valid; every bill still in the gang's week and owing at least what it allocates; no other draft over its bills. A draft that is exactly this payment (same amount, bills, account, mode, instrument, reference; or its known id) is not counted against it, and its original idempotency key returns it. Each stop names its reason and nothing is made. The earlier payment shows its bills, amounts, mode and cheque, so equal totals are told apart. Inputs stay as sent while paying or resuming. An already posted payment returns the original (existing path). | `ht09.test.tsx` (HT-10, 6): a bill paid meanwhile, another draft over its bills, a changed supplier each stop it with no create; the exact own draft from a lost create is finished with the same body and key; the earlier payment lists its bills and cheque; inputs are frozen while paying. All 11 fail on 7421a138. |
+| Claim journal parties (#140 handoff) | The claim journal named the vendor and transporter only in narration. | `flows.go` claim approval: the claim payable line names the vendor (customer) and the recovery line names the transporter's party ledger (supplier). Past claim journals are not rewritten. | `TestHandlingFlows`: both party lines found on the approved claim journal. |
+
+Withholding: the gang settlement deducts no TDS (the TDS 194C guide only); Finance records any TDS on
+the payment, so it is never deducted twice here. Still Common's (Cursor, #140 offers them, H&T does not
+call them yet): expense mapping for service items (`items.expense_account_id`), receipt withholding
+(`payments.tds_section` on a receipt), reverse charge and bill of supply treatment on H&T sales
+invoices, and partial credit notes. Safe current behaviour: H&T keeps Purchased services and
+expenses, taxable invoices and Finance-side TDS.
+
+Against Cursor's #140 (disposable combination `/tmp/combo-ht`: `127bc13d`, `8c811e82`, `4609618d`; not in this branch): `/tmp/combo-fp`
+(#126 + #140 `40fbab9f`) merged with `7421a138` (4 conflicts: docs, the ownership list and
+`purchase/bills.go`, where both sides add the same cancel guard call; Common's side kept), this
+round's changes, then one fix: `modguard.PurchaseBill` is declared by both #133 and #140, so the
+duplicate is dropped (when #140 lands, this branch drops its own copy of that Common line). All H&T
+DB tests pass there, with #140's `TestHandlingCommonContracts` (`go test ./cmd/api -run TestHandling`).
+H&T migrations are safe on #140 (the CHECK rewrite skips when the CHECK is gone; #140's `00117`
+already registers `handling.claim`).
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC route: H&T > Gang weekly
+settlement. Journeys: (1) mode cheque with no number: refused, nothing paid; (2) cheque with number:
+one payment, draft shows the cheque; (3) stop the server after Pay, pay one bill from Finance, then
+Resume previous payment: refused with the bill's new due.
