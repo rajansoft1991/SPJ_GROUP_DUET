@@ -178,10 +178,10 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   ]),
   group("H&T Masters", [
     group("H&T Setup", [
-      leaf("Rack Point"),
-      leaf("Rack Point Warehouse Mapping"),
-      leaf("Rack Point Godown Mapping"),
-      leaf("Vendor Centre Mapping"),
+      leaf("Rack Point Mapping"),
+      leaf("Warehouse Mapping"),
+      leaf("Godown Mapping"),
+      leaf("Vendor Center Mapping"),
     ]),
     group("Transport Configuration", [
       leaf("H&T Transporter"),
