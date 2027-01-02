@@ -43,6 +43,8 @@ type item struct {
 	Kind          string            `json:"kind"`
 	HSN           string            `json:"hsn"`
 	Unit          string            `json:"unit"`
+	AltUnit       string            `json:"altUnit"`
+	AltFactor     string            `json:"altFactor"`
 	SalePrice     string            `json:"salePrice"`
 	PurchasePrice string            `json:"purchasePrice"`
 	GSTRate       string            `json:"gstRate"`
@@ -92,7 +94,7 @@ var itemFrom = `
 	LEFT JOIN users uu ON uu.id = i.updated_by
 	LEFT JOIN LATERAL (SELECT sum(m.qty) AS q, count(*) AS n FROM stock_moves m
 	                    WHERE m.item_id = i.id AND ($4::uuid IS NULL OR m.branch_id = $4)) s ON true
-	WHERE ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
+	WHERE ($1 = '' OR search_match($1, i.code, i.name, i.hsn_code))
 	  AND ($2 = '' OR i.kind = $2)
 	  AND ($3 = 'all' OR i.is_active = ($3 <> 'inactive'))
 	  AND (NOT $5 OR ` + itemLow + `)
@@ -104,7 +106,8 @@ var itemFrom = `
 var itemLow = `(i.kind = 'goods' AND cardinality(` + stock.LowBranches("i.id", "i.reorder_level",
 	`CASE WHEN $4::uuid IS NULL THEN `+stock.ViewBranches+` ELSE ARRAY[$4::uuid] END`, stock.OnHandAt("i.id")) + `) > 0)`
 
-var itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, i.sale_price::text, i.purchase_price::text, i.gst_rate::text,
+var itemCols = `i.id, i.code, i.name, i.kind, i.hsn_code, i.unit, COALESCE(i.alt_unit, ''), COALESCE(trim_scale(i.alt_factor)::text, ''),
+	i.sale_price::text, i.purchase_price::text, i.gst_rate::text,
 	i.reorder_level::text, COALESCE((SELECT jsonb_object_agg(bl.branch_id::text, bl.reorder_level::text) FROM item_branch_levels bl WHERE bl.item_id = i.id), '{}'::jsonb),
 	i.is_active, COALESCE(s.q, 0)::text, ` + itemLow + `,
 	EXISTS (SELECT 1 FROM stock_moves x WHERE x.item_id = i.id), i.created_at, i.updated_at,
@@ -115,7 +118,7 @@ func scanItem(row pgx.CollectableRow) (item, error) {
 	var it item
 	var onHand string
 	var levels, product []byte
-	err := row.Scan(&it.ID, &it.Code, &it.Name, &it.Kind, &it.HSN, &it.Unit, &it.SalePrice, &it.PurchasePrice, &it.GSTRate,
+	err := row.Scan(&it.ID, &it.Code, &it.Name, &it.Kind, &it.HSN, &it.Unit, &it.AltUnit, &it.AltFactor, &it.SalePrice, &it.PurchasePrice, &it.GSTRate,
 		&it.ReorderLevel, &levels, &it.IsActive, &onHand, &it.Low, &it.Moved, &it.CreatedAt, &it.UpdatedAt, &product, &it.CreatedBy, &it.UpdatedBy)
 	it.BranchLevels = map[string]string{}
 	_ = json.Unmarshal(levels, &it.BranchLevels)
@@ -222,6 +225,8 @@ type itemInput struct {
 	Kind          string  `json:"kind"`
 	HSN           string  `json:"hsn"`
 	Unit          string  `json:"unit"`
+	AltUnit       string  `json:"altUnit"`
+	AltFactor     tax.Dec `json:"altFactor"`
 	SalePrice     tax.Dec `json:"salePrice"`
 	PurchasePrice tax.Dec `json:"purchasePrice"`
 	GSTRate       tax.Dec `json:"gstRate"`
@@ -238,6 +243,7 @@ type itemInput struct {
 type parsedItem struct {
 	in                        itemInput
 	sale, purchase, gst, rorl int64
+	altFactor                 string              // empty when the item has no alternate unit
 	levels                    map[uuid.UUID]int64 // nil: leave the branch overrides as they are
 }
 
@@ -256,7 +262,7 @@ func orZero(d tax.Dec) string {
 func (in *itemInput) check() (*parsedItem, map[string]string) {
 	t := strings.TrimSpace
 	in.Code, in.Name, in.Kind = strings.ToUpper(t(in.Code)), t(in.Name), t(in.Kind)
-	in.HSN, in.Unit = t(in.HSN), strings.ToUpper(t(in.Unit))
+	in.HSN, in.Unit, in.AltUnit = t(in.HSN), strings.ToUpper(t(in.Unit)), strings.ToUpper(t(in.AltUnit))
 	p := &parsedItem{in: *in}
 	f := map[string]string{}
 	var err error
@@ -281,6 +287,23 @@ func (in *itemInput) check() (*parsedItem, map[string]string) {
 	}
 	if !unitPattern.MatchString(in.Unit) {
 		f["unit"] = "Choose a unit, like NOS or KGS."
+	}
+	altFactor := strings.TrimSpace(string(in.AltFactor))
+	switch {
+	case in.AltUnit == "" && altFactor == "":
+	case in.AltUnit == "" || altFactor == "":
+		f["altUnit"] = "Enter both the alternate unit and how many of the item unit it equals."
+	case !unitPattern.MatchString(in.AltUnit):
+		f["altUnit"] = "Choose an alternate unit, like BAG or KGS."
+	case in.AltUnit == in.Unit:
+		f["altUnit"] = "The alternate unit must be different from the item unit."
+	default:
+		n, err := tax.ParseFixed(altFactor, 6)
+		if err != nil || n <= 0 {
+			f["altFactor"] = "Enter how many of the item unit 1 alternate unit equals, above 0."
+		} else {
+			p.altFactor = tax.FormatFixed(n, 6)
+		}
 	}
 	if p.sale, err = tax.ParseFixed(orZero(in.SalePrice), tax.ScaleMoney); err != nil {
 		f["salePrice"] = "Enter a price, up to 2 decimals."
@@ -450,6 +473,11 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 		if err := checkUnit(q.ctx, tx, q.company, p.in.Unit, ""); err != nil {
 			return err
 		}
+		if p.in.AltUnit != "" {
+			if err := checkUnit(q.ctx, tx, q.company, p.in.AltUnit, ""); err != nil {
+				return err
+			}
+		}
 		code = p.in.Code
 		if code == "" { // next free ITM001 or SRV001 style code
 			prefix := map[string]string{"goods": "ITM", "service": "SRV"}[p.in.Kind]
@@ -461,9 +489,9 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			code = fmt.Sprintf("%s%03d", prefix, n)
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, reorder_level, created_by, product_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12, $13)`,
-			id, q.company, code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
+			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, alt_unit, alt_factor, sale_price, purchase_price, gst_rate, reorder_level, created_by, product_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, '')::numeric, $10::numeric, $11::numeric, $12::numeric, $13::numeric, $14, $15)`,
+			id, q.company, code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, p.in.AltUnit, p.altFactor, tax.Money(p.sale), tax.Money(p.purchase),
 			tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID, in.ProductID); err != nil {
 			return err
 		}
@@ -518,16 +546,17 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.companyTx(q, resItem, authz.Edit, func(tx pgx.Tx) error {
 		var old struct {
-			name, kind, hsn, unit, sale, purchase, gst, rorl string
-			active, moved                                    bool
-			product                                          *string
+			name, kind, hsn, unit, altUnit, altFactor, sale, purchase, gst, rorl string
+			active, moved                                                        bool
+			product                                                              *string
 		}
 		if err := tx.QueryRow(q.ctx, `
-			SELECT name, kind, hsn_code, unit, sale_price::text, purchase_price::text, gst_rate::text, reorder_level::text, is_active,
+			SELECT name, kind, hsn_code, unit, COALESCE(alt_unit, ''), COALESCE(trim_scale(alt_factor)::text, ''),
+			       sale_price::text, purchase_price::text, gst_rate::text, reorder_level::text, is_active,
 			       EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id = items.id),
 			       (SELECT p.code FROM products p WHERE p.id = items.product_id)
 			  FROM items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&old.name, &old.kind, &old.hsn, &old.unit, &old.sale, &old.purchase, &old.gst, &old.rorl, &old.active, &old.moved, &old.product); err != nil {
+			Scan(&old.name, &old.kind, &old.hsn, &old.unit, &old.altUnit, &old.altFactor, &old.sale, &old.purchase, &old.gst, &old.rorl, &old.active, &old.moved, &old.product); err != nil {
 			return err
 		}
 		// PM-01: an item linked to a group product keeps the product's name, kind, HSN, GST rate and
@@ -567,6 +596,11 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		if err := checkUnit(q.ctx, tx, q.company, p.in.Unit, old.unit); err != nil {
 			return err
 		}
+		if p.in.AltUnit != "" {
+			if err := checkUnit(q.ctx, tx, q.company, p.in.AltUnit, old.altUnit); err != nil {
+				return err
+			}
+		}
 		if !q.seesCost() { // the form had no purchase price to show, so keep the one on file
 			v, err := tax.ParseFixed(old.purchase, tax.ScaleMoney)
 			if err != nil {
@@ -578,7 +612,8 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		if p.in.IsActive != nil {
 			active = *p.in.IsActive
 		}
-		same := old.name == p.in.Name && old.kind == p.in.Kind && old.hsn == p.in.HSN && old.unit == p.in.Unit &&
+		sameAlt := old.altUnit == p.in.AltUnit && (p.altFactor == "" && old.altFactor == "" || sameFactor(old.altFactor, p.altFactor))
+		same := old.name == p.in.Name && old.kind == p.in.Kind && old.hsn == p.in.HSN && old.unit == p.in.Unit && sameAlt &&
 			old.sale == tax.Money(p.sale) && old.purchase == tax.Money(p.purchase) &&
 			old.gst == tax.FormatFixed(p.gst, tax.ScalePct) && old.rorl == tax.FormatFixed(p.rorl, tax.ScaleQty) &&
 			old.active == active
@@ -587,10 +622,11 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if !same {
 			if _, err := tx.Exec(q.ctx, `
-			UPDATE items SET name = $2, kind = $3, hsn_code = $4, unit = $5, sale_price = $6::numeric, purchase_price = $7::numeric,
-			       gst_rate = $8::numeric, reorder_level = $9::numeric, is_active = $10, updated_by = $11, updated_at = now()
+			UPDATE items SET name = $2, kind = $3, hsn_code = $4, unit = $5, alt_unit = NULLIF($6, ''), alt_factor = NULLIF($7, '')::numeric,
+			       sale_price = $8::numeric, purchase_price = $9::numeric,
+			       gst_rate = $10::numeric, reorder_level = $11::numeric, is_active = $12, updated_by = $13, updated_at = now()
 			 WHERE id = $1`,
-				id, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
+				id, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, p.in.AltUnit, p.altFactor, tax.Money(p.sale), tax.Money(p.purchase),
 				tax.FormatFixed(p.gst, tax.ScalePct), tax.FormatFixed(p.rorl, tax.ScaleQty), active, q.p.UserID); err != nil {
 				return err
 			}
@@ -767,7 +803,7 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 			  FROM products p JOIN companies c ON c.group_id = p.group_id
 			 WHERE c.id = $1 AND p.is_active AND p.approval_status = 'approved' AND p.unit_code IS NOT NULL
 			   AND NOT EXISTS (SELECT 1 FROM items i WHERE i.company_id = $1 AND i.product_id = p.id)
-			   AND ($2 = '' OR p.code ILIKE $2 || '%' OR p.name ILIKE '%' || $2 || '%')
+			   AND ($2 = '' OR search_match($2, p.code, p.name))
 			 ORDER BY p.name LIMIT 50`, q.company, search)
 		if err != nil {
 			return err
@@ -787,4 +823,13 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 		list = []groupProductChoice{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"products": list})
+}
+
+func sameFactor(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	x, err1 := tax.ParseFixed(a, 6)
+	y, err2 := tax.ParseFixed(b, 6)
+	return err1 == nil && err2 == nil && x == y
 }

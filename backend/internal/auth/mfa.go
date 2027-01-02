@@ -39,6 +39,25 @@ const (
 // ---- Secret encryption ----
 
 func (s *Service) sealSecret(plain []byte) ([]byte, error) {
+	return s.sealWith(plain, "spj-mfa-v1")
+}
+
+func (s *Service) openSecret(sealed []byte) ([]byte, error) {
+	return s.openWith(sealed, "spj-mfa-v1")
+}
+
+// SealChannelSecret seals a company email, SMS or WhatsApp secret. The AAD is distinct from
+// two-step sign-in, so a sealed MFA secret cannot be opened as a channel secret.
+func (s *Service) SealChannelSecret(plain []byte) ([]byte, error) {
+	return s.sealWith(plain, "spj-channel-v1")
+}
+
+// OpenChannelSecret opens a secret sealed by SealChannelSecret.
+func (s *Service) OpenChannelSecret(sealed []byte) ([]byte, error) {
+	return s.openWith(sealed, "spj-channel-v1")
+}
+
+func (s *Service) sealWith(plain []byte, aad string) ([]byte, error) {
 	block, err := aes.NewCipher(s.cfg.MFAKey)
 	if err != nil {
 		return nil, err
@@ -51,10 +70,10 @@ func (s *Service) sealSecret(plain []byte) ([]byte, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	return gcm.Seal(nonce, nonce, plain, []byte("spj-mfa-v1")), nil
+	return gcm.Seal(nonce, nonce, plain, []byte(aad)), nil
 }
 
-func (s *Service) openSecret(sealed []byte) ([]byte, error) {
+func (s *Service) openWith(sealed []byte, aad string) ([]byte, error) {
 	block, err := aes.NewCipher(s.cfg.MFAKey)
 	if err != nil {
 		return nil, err
@@ -64,10 +83,10 @@ func (s *Service) openSecret(sealed []byte) ([]byte, error) {
 		return nil, err
 	}
 	if len(sealed) < gcm.NonceSize() {
-		return nil, errors.New("mfa secret too short")
+		return nil, errors.New("sealed secret too short")
 	}
 	n := gcm.NonceSize()
-	return gcm.Open(nil, sealed[:n], sealed[n:], []byte("spj-mfa-v1"))
+	return gcm.Open(nil, sealed[:n], sealed[n:], []byte(aad))
 }
 
 // ---- Recovery codes ----

@@ -160,6 +160,8 @@ export const ITEM_FIELDS: FieldDef[] = [
   { key: "name", label: "Name", required: true, surfaces: FORM_CAT, group: "identity" },
   { key: "hsn", label: "HSN code", surfaces: FORM_CAT, group: "tax" },
   { key: "unit", label: "Unit", required: true, surfaces: FORM_CAT, group: "tax" },
+  { key: "altUnit", label: "Alternate unit", surfaces: FORM_CAT, group: "tax" },
+  { key: "altFactor", label: "1 alternate unit equals", surfaces: FORM_CAT, group: "tax" },
   { key: "gstRate", label: "GST rate", surfaces: FORM_CAT, group: "tax" },
   { key: "salePrice", label: "Sale price", surfaces: ALL, group: "price" },
   { key: "purchasePrice", label: "Purchase price", surfaces: ALL, gate: "cost", group: "price" },

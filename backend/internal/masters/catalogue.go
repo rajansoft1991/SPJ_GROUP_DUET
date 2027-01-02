@@ -294,14 +294,14 @@ func (h *Handler) listEntries(c catalogue) http.HandlerFunc {
 			parent = &id
 		}
 		avail := availableSQL(c)
+		letters := "''"
+		if c.Kind == kindPack {
+			letters = "e.pack_kind"
+		}
 		where := ` WHERE e.group_id = $1
 		   AND ($2 = 'all' OR ($2 = 'active' AND ` + avail + `) OR ($2 = 'inactive' AND NOT e.is_active)
 		        OR ($2 = 'blocked' AND e.is_active AND NOT ` + avail + `))
-		   AND ($3 = '' OR e.code ILIKE $3 || '%' OR e.name ILIKE '%' || $3 || '%'`
-		if c.Kind == kindPack {
-			where += ` OR e.pack_kind ILIKE '%' || $3 || '%'`
-		}
-		where += `)`
+		   AND ($3 = '' OR search_match($3, e.code, e.name, '', ` + letters + `))`
 		if c.Kind == kindSub {
 			where += ` AND ($4::uuid IS NULL OR e.product_group_id = $4)`
 		} else {

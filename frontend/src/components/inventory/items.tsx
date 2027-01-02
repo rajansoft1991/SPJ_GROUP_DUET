@@ -303,6 +303,8 @@ function ItemDialog({
   const [kind, setKind] = useState<ItemKind>(item?.kind ?? "goods");
   const [hsn, setHsn] = useState(item?.hsn ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "NOS");
+  const [altUnit, setAltUnit] = useState(item?.altUnit ?? "");
+  const [altFactor, setAltFactor] = useState(item?.altFactor ?? "");
   const [salePrice, setSalePrice] = useState(item?.salePrice ?? "");
   const [purchasePrice, setPurchasePrice] = useState(item?.purchasePrice ?? "");
   const [gstRate, setGstRate] = useState(item?.gstRate ?? "18.00");
@@ -336,6 +338,8 @@ function ItemDialog({
         kind,
         hsn,
         unit,
+        altUnit,
+        altFactor,
         salePrice,
         purchasePrice,
         gstRate,
@@ -361,6 +365,8 @@ function ItemDialog({
     "kind",
     "hsn",
     "unit",
+    "altUnit",
+    "altFactor",
     "salePrice",
     "purchasePrice",
     "gstRate",
@@ -453,6 +459,16 @@ function ItemDialog({
                     <option key={u.code} value={u.code}>{u.name}</option>
                   ))}
                 </datalist>
+              </Field>
+            ),
+            altUnit: () => (
+              <Field label={labelOf(liveFields("items"), "altUnit")} htmlFor="it-alt-unit" error={errors.altUnit} hint="Optional. Invoice lines can take quantity in this unit too.">
+                <Input id="it-alt-unit" list="it-units" className="uppercase" maxLength={8} value={altUnit} aria-invalid={!!errors.altUnit} onChange={(e) => setAltUnit(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))} />
+              </Field>
+            ),
+            altFactor: () => (
+              <Field label={`1 ${altUnit || "alternate"} =`} htmlFor="it-alt-factor" error={errors.altFactor} hint={unit ? `In ${unit}.` : undefined}>
+                <Input id="it-alt-factor" inputMode="decimal" className="text-right tabular-nums" placeholder="50" value={altFactor} aria-invalid={!!errors.altFactor} onChange={(e) => setAltFactor(e.target.value)} />
               </Field>
             ),
             gstRate: () => (

@@ -52,6 +52,9 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
   ]),
   group("Business Structure", [
     link("Company Settings", "admin/company", "admin.company"),
+    link("Email setup", "admin/email", "admin.email"),
+    link("SMS setup", "admin/sms", "admin.sms"),
+    link("WhatsApp", "admin/whatsapp", "admin.whatsapp"),
     link("Branch Setting", "admin/branches", "admin.branches"),
     link("Business Module", "admin/modules", "admin.modules"),
   ]),
@@ -220,4 +223,32 @@ export function proposedMenuLeaves(node: ProposedMenuNode | ProposedMenuNode[] =
   if (Array.isArray(node)) return node.flatMap((child) => proposedMenuLeaves(child));
   if (!node.children?.length) return [node.title];
   return node.children.flatMap((child) => proposedMenuLeaves(child));
+}
+
+/** Linked pages under a proposed tree, with the label the menu shows. */
+export function proposedMenuLinks(node: ProposedMenuNode | ProposedMenuNode[]): { key: string; title: string; path: string; group: string }[] {
+  const walk = (item: ProposedMenuNode, group: string): { key: string; title: string; path: string; group: string }[] => {
+    if (item.path && item.key) return [{ key: item.key, title: item.title, path: item.path, group }];
+    return (item.children ?? []).flatMap((child) => walk(child, item.children?.length ? item.title : group));
+  };
+  return Array.isArray(node) ? node.flatMap((item) => walk(item, item.title)) : walk(node, node.title);
+}
+
+export const MENU_LABELS: Record<string, string> = Object.fromEntries(
+  [...proposedMenuLinks(ADMINISTRATION_SETTING), ...proposedMenuLinks(COMMON_MASTERS), ...proposedMenuLinks(SETUP_MENUS), ...proposedMenuLinks(BUSINESS_MASTER_MENUS)].map((row) => [row.key, row.title]),
+);
+
+const BUSINESS_MATCH: Record<string, RegExp> = {
+  "Petroleum Masters": /petrol|petroleum|\bpump\b/i,
+  "Distribution Masters": /distribut/i,
+  "H&T Masters": /h\s*&\s*t|handling/i,
+  "Warehousing Masters": /warehous/i,
+};
+
+/** Customer menus hide a specific business group unless the company runs that business. Owner preview keeps every group. */
+export function businessGroupVisible(title: string, company: { types: { category: string; subCategory: string; type: string }[] }, preview: boolean): boolean {
+  if (title === "Shared Master" || preview) return true;
+  const match = BUSINESS_MATCH[title];
+  if (!match) return true;
+  return company.types.some((t) => match.test(`${t.category} ${t.subCategory} ${t.type}`));
 }

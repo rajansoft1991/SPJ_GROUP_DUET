@@ -10,7 +10,7 @@
  */
 import {
   ArrowLeftRight, Banknote, BookOpen, Boxes, Building2, CalendarCheck, CalendarDays, ChartColumn, ClipboardList,
-  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, MapPin, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
+  CreditCard, Database, DatabaseBackup, Factory, FileCheck2, FilePlus2, FileText, FolderTree, Hammer, HandCoins, Handshake, IdCard, Landmark, LayoutDashboard, ListChecks, Mail, MapPin, MessageCircle, MessageSquare, Network, Package, PackageCheck, PackageOpen, Percent, Receipt, Ruler,
   ScrollText, Settings, ShieldCheck, ShoppingBag, ShoppingCart, SlidersHorizontal, Store, Tags, Trash2, Truck, Undo2, UserRound, Users, BriefcaseBusiness,
   Target, Wallet, Warehouse, type LucideIcon,
 } from "lucide-react";
@@ -198,7 +198,7 @@ export const DESTINATIONS: Destination[] = [
   d("finance", "registers", "branch", { key: "finance.daybook", title: "Day Book", path: "finance/day-book", resource: "finance.journal", icon: BookOpen, description: "Every voucher posted on a day or over a period, day by day." }),
   d("finance", "masters", "company-master", { key: "finance.accounts", title: "Chart of accounts", path: "finance/accounts", resource: "finance.account", icon: ListChecks, area: "masters", description: "Ledger accounts and groups." }),
   d("finance", "masters", "company-master", { key: "finance.cost-centres", title: "Cost centres", path: "finance/cost-centres", resource: "finance.cost_centre", icon: Target, area: "masters", description: "Where income and costs are tracked inside the company." }),
-  d("finance", "masters", "company", { key: "finance.years", title: "Financial years", path: "finance/years", resource: "finance.period", icon: CalendarDays, area: "masters", description: "Start any financial year from 2008 for this company. Close a year when it has ended." }),
+  d("finance", "masters", "company", { key: "finance.years", title: "Financial years", path: "finance/years", resource: "finance.period", icon: CalendarDays, area: "admin", description: "Start any financial year from 2008 for this company. Close a year when it has ended." }),
   d("finance", "registers", "branch", { key: "finance.payments", title: "Payments and receipts", path: "finance/payments", resource: "finance.payment", icon: Banknote, description: "Money paid out and received." }),
   d("finance", "registers", "branch", { key: "finance.tds", title: "TDS register", path: "finance/tds", resource: "finance.payment", icon: Percent, description: "Tax deducted on payments to suppliers, by section." }),
   d("finance", "compliance", "company", { key: "finance.bank", title: "Bank reconciliation", path: "finance/bank", resource: "finance.bank", icon: Landmark, description: "Match bank statements to the books." }),
@@ -233,24 +233,24 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "party", "group-master", { key: "masters.parties", title: "Parties", path: "masters/parties", resource: "master.party", icon: Handshake, area: "masters", place: "party", description: "One record per business for the group: legal name, PAN and GST registrations, approved by a master approver." }),
   d("admin", "party", "group-master", { key: "masters.ledgers", title: "Group ledgers", path: "masters/ledgers", resource: "master.ledger", icon: BookOpen, area: "masters", place: "party", description: "Common and optional income and expense ledgers for the group, narrowed by each company." }),
   // Geography and the other shared reference lists. VIEW on the list opens it; the dashboard card uses the same right.
-  d("admin", "masters", "group-master", { key: "masters.geography-import", title: "India geography import", path: "masters/geography-import", resource: "master.geography", icon: MapPin, area: "masters", description: "Preview and apply the India geography package." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.countries", title: "Countries", path: "masters/ref/countries", resource: "master.geography", icon: MapPin, area: "masters", description: "Countries, by their two-letter code." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.states", title: "State", path: "masters/ref/states", resource: "master.geography", icon: MapPin, area: "masters", description: "States and union territories under their country." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.districts", title: "Districts", path: "masters/ref/districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Districts under their state." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.sub-districts", title: "Sub-districts", path: "masters/ref/sub-districts", resource: "master.geography", icon: MapPin, area: "masters", description: "Sub-districts under their district." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.blocks", title: "Blocks", path: "masters/ref/blocks", resource: "master.geography", icon: MapPin, area: "masters", description: "Rural development blocks under their district." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.towns", title: "Towns and cities", path: "masters/ref/towns", resource: "master.geography", icon: MapPin, area: "masters", description: "Towns and cities under their district." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.villages", title: "Panchayat", path: "masters/ref/villages", resource: "master.geography", icon: MapPin, area: "masters", description: "Villages and panchayats under their block." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.police-stations", title: "Police stations", path: "masters/ref/police-stations", resource: "master.geography", icon: MapPin, area: "masters", description: "Police stations under their district." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.post-offices", title: "Post offices", path: "masters/ref/post-offices", resource: "master.geography", icon: MapPin, area: "masters", description: "Post offices with their PIN." }),
+  d("admin", "masters", "group-master", { key: "masters.geography-import", title: "India geography import", path: "masters/geography-import", resource: "master.geography", icon: MapPin, area: "admin", description: "Preview and apply the India geography package." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.countries", title: "Countries", path: "masters/ref/countries", resource: "master.geography", icon: MapPin, area: "admin", description: "Countries, by their two-letter code." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.states", title: "State", path: "masters/ref/states", resource: "master.geography", icon: MapPin, area: "admin", description: "States and union territories under their country." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.districts", title: "Districts", path: "masters/ref/districts", resource: "master.geography", icon: MapPin, area: "admin", description: "Districts under their state." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.sub-districts", title: "Sub-districts", path: "masters/ref/sub-districts", resource: "master.geography", icon: MapPin, area: "admin", description: "Sub-districts under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.blocks", title: "Blocks", path: "masters/ref/blocks", resource: "master.geography", icon: MapPin, area: "admin", description: "Rural development blocks under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.towns", title: "Towns and cities", path: "masters/ref/towns", resource: "master.geography", icon: MapPin, area: "admin", description: "Towns and cities under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.villages", title: "Panchayat", path: "masters/ref/villages", resource: "master.geography", icon: MapPin, area: "admin", description: "Villages and panchayats under their block." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.police-stations", title: "Police stations", path: "masters/ref/police-stations", resource: "master.geography", icon: MapPin, area: "admin", description: "Police stations under their district." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.post-offices", title: "Post offices", path: "masters/ref/post-offices", resource: "master.geography", icon: MapPin, area: "admin", description: "Post offices with their PIN." }),
   d("admin", "masters", "group-master", { key: "masters.ref.payment-modes", title: "Payment modes", path: "masters/ref/payment-modes", resource: "master.reference", icon: Database, area: "masters", description: "How money is paid or received." }),
   d("admin", "masters", "group-master", { key: "masters.ref.adjustment-reasons", title: "Adjustment reasons", path: "masters/ref/adjustment-reasons", resource: "master.reference", icon: Database, area: "masters", description: "Reasons for stock adjustments, notes and write-offs." }),
   d("admin", "masters", "group-master", { key: "masters.ref.banks", title: "Banks", path: "masters/ref/banks", resource: "master.reference", icon: Landmark, area: "masters", description: "The bank directory." }),
   d("admin", "masters", "group-master", { key: "masters.ref.bank-branches", title: "Bank branches (IFSC)", path: "masters/ref/bank-branches", resource: "master.reference", icon: Landmark, area: "masters", description: "Bank branches by IFSC." }),
   d("admin", "masters", "group-master", { key: "masters.ref.brands", title: "Brands", path: "masters/ref/brands", resource: "master.brand", icon: Tags, area: "masters", description: "Brand names products are sold under." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Goods and services codes." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TDS sections." }),
-  d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "masters", description: "Income Tax TCS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.hsn-sac", title: "HSN and SAC codes", path: "masters/ref/hsn-sac", resource: "master.tax_reference", icon: Percent, area: "admin", description: "Goods and services codes." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tds-sections", title: "TDS sections", path: "masters/ref/tds-sections", resource: "master.tax_reference", icon: Percent, area: "admin", description: "Income Tax TDS sections." }),
+  d("admin", "masters", "group-master", { key: "masters.ref.tcs-sections", title: "TCS sections", path: "masters/ref/tcs-sections", resource: "master.tax_reference", icon: Percent, area: "admin", description: "Income Tax TCS sections." }),
   d("admin", "people", "group-master", { key: "masters.ref.departments", title: "Departments", path: "masters/ref/departments", resource: "master.people", icon: Users, area: "admin", description: "Departments of the group." }),
   d("admin", "people", "group-master", { key: "masters.ref.designations", title: "Designations", path: "masters/ref/designations", resource: "master.people", icon: Users, area: "admin", description: "Designations of the group." }),
   // Group Business (group administrators)
@@ -264,6 +264,9 @@ export const DESTINATIONS: Destination[] = [
   d("admin", "admin", "company", { key: "admin.dashboard", title: "Admin Dashboard", path: "admin", resource: "admin.company", icon: Settings, area: "admin", description: "Organisation setup, users, roles, audit, backup and module control." }),
   d("admin", "admin", "company", { key: "admin.modules", title: "Business Module", path: "admin/modules", resource: "admin.company", icon: LayoutDashboard, area: "admin", description: "Install, switch on or off, or remove a business module. A switch grants no right." }),
   d("admin", "admin", "company", { key: "admin.company", title: "Company Settings", path: "admin/company", resource: "admin.company", icon: Building2, area: "admin", description: "Legal details, numbering and defaults." }),
+  d("admin", "admin", "company", { key: "admin.email", title: "Email setup", path: "admin/email", resource: "admin.company", icon: Mail, area: "admin", description: "SMTP account used to email invoices and other company mail." }),
+  d("admin", "admin", "company", { key: "admin.sms", title: "SMS setup", path: "admin/sms", resource: "admin.company", icon: MessageSquare, area: "admin", description: "SMS account for later billing and payment messages to customers." }),
+  d("admin", "admin", "company", { key: "admin.whatsapp", title: "WhatsApp", path: "admin/whatsapp", resource: "admin.company", icon: MessageCircle, area: "admin", description: "WhatsApp Business account for later customer messages." }),
   d("admin", "admin", "company", { key: "admin.branches", title: "Branch Setting", path: "admin/branches", resource: "admin.branch", icon: MapPin, area: "admin", description: "Branches, plants, warehouses and stores." }),
   d("admin", "admin", "company", { key: "admin.users", title: "Access Control", path: "admin/users", resource: "admin.user", icon: Users, area: "admin", description: "Who can sign in, and their grants here." }),
   d("admin", "admin", "company", { key: "admin.roles", title: "Roles", path: "admin/roles", resource: "admin.role", icon: ShieldCheck, area: "admin", description: "Bundles of permissions given to users." }),
@@ -380,8 +383,19 @@ export const BANK_SETUP_KEYS = new Set(["masters.ref.banks", "masters.ref.bank-b
 /** Chart of accounts and cost centres opened from Master Dashboard › Common Masters › Accounting Masters. */
 export const ACCOUNT_SETUP_KEYS = new Set(["finance.accounts", "finance.cost-centres"]);
 
+export const COMMUNICATION_KEYS = ["admin.email", "admin.sms", "admin.whatsapp"] as const;
+
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
-export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", "finance.years", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS, ...TAX_SETUP_KEYS, ...BANK_SETUP_KEYS, ...ACCOUNT_SETUP_KEYS]);
+export const PROPOSED_MENU_KEYS = new Set(["admin.modules", "admin.company", ...COMMUNICATION_KEYS, "admin.branches", "admin.users", "admin.roles", "admin.audit", "admin.recycle-bin", "admin.backups", "finance.years", ...GEOGRAPHY_MENU_KEYS, ...INVENTORY_SETUP_KEYS, ...PARTY_SETUP_KEYS, ...TAX_SETUP_KEYS, ...BANK_SETUP_KEYS, ...ACCOUNT_SETUP_KEYS]);
+
+/** Pages Master Dashboard still lists after they also open from Admin Dashboard. */
+export const MASTER_DASHBOARD_PAGE_KEYS = new Set([
+  "masters.parties", "sales.customers", "purchase.suppliers", "masters.ledgers",
+  "inventory.items", "manufacturing.boms", "inventory.godowns", "finance.accounts", "finance.cost-centres",
+  "finance.years", "hr.employees", "payroll.settings",
+  "masters.ref.brands", "masters.ref.adjustment-reasons",
+  ...GEOGRAPHY_MENU_KEYS, ...TAX_SETUP_KEYS, ...BANK_SETUP_KEYS, ...INVENTORY_MASTER_KEYS, "masters.ref.payment-modes",
+]);
 
 function inModuleGroup(x: Destination, g: { key: string; module: string; business?: BusinessSection }) {
   if (PROPOSED_MENU_KEYS.has(x.key)) return false;
@@ -435,8 +449,7 @@ export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
 
 const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
-const MASTER_PATHS = ["masters", "sales/customers", "purchase/suppliers", "inventory/items", "inventory/godowns", "finance/accounts", "finance/cost-centres"];
-const ADMIN_MASTER_PATHS = ["manufacturing/boms", "finance/years", "hr/employees", "payroll/settings"];
+const PATH_AREA = DESTINATIONS.map((d) => [d.path, d.area] as const).sort((a, b) => b[0].length - a[0].length);
 
 /** Reporting registers that sit under Business Operations → Reports, with the other reports. */
 export const REPORT_REGISTERS = ["finance.daybook", "finance.tds", "inventory.godown-stock", "inventory.ledger"] as const;
@@ -470,16 +483,14 @@ export function menuHeading(items: MenuItem[], index: number, groupKey?: string)
   return heading;
 }
 
-/** The menu a company path belongs to. */
+/** The menu a company path belongs to, from the same destination area the dashboards use. */
 export function areaOfPath(path: string): MenuArea {
   const clean = path.replace(/^\/+/, "").split("?")[0];
+  for (const [dest, area] of PATH_AREA) {
+    if (clean === dest || clean.startsWith(`${dest}/`)) return area;
+  }
   if (clean === "admin" || clean.startsWith("admin/")) return "admin";
-  if (clean === "finance/years" || clean.startsWith("finance/years/") || clean === "masters/geography-import" || clean.startsWith("masters/geography-import/")) return "admin";
-  if (clean.startsWith("masters/ref/departments") || clean.startsWith("masters/ref/designations")) return "admin";
-  if (clean.startsWith("masters/ref/countries") || clean.startsWith("masters/ref/states") || clean.startsWith("masters/ref/districts") || clean.startsWith("masters/ref/sub-districts") || clean.startsWith("masters/ref/blocks") || clean.startsWith("masters/ref/towns") || clean.startsWith("masters/ref/villages") || clean.startsWith("masters/ref/police-stations") || clean.startsWith("masters/ref/post-offices") || clean.startsWith("masters/ref/hsn-sac") || clean.startsWith("masters/ref/tds-sections") || clean.startsWith("masters/ref/tcs-sections")) return "admin";
-  if (clean === "masters") return "masters";
-  if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
-  if (ADMIN_MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "admin";
+  if (clean === "masters" || clean.startsWith("masters/")) return "masters";
   return "operations";
 }
 
@@ -496,8 +507,9 @@ export function mayOpen(p: PermissionsResponse, module: string, i: Pick<MenuItem
   // so a user who can see customers is not asked for a group-master or administration right.
   if (i.key === "masters.dashboard") {
     const group = moduleEnabled(p, "admin") && !!i.anyMaster?.some((r) => !!p.permissions[r]?.includes("VIEW"));
-    const companyMaster = DESTINATIONS.some((d) => d.area === "masters" && d.key !== "masters.dashboard" && d.scope !== "group-master" && mayOpen(p, d.module, d));
-    return group || companyMaster;
+    const companyMaster = DESTINATIONS.some((d) => d.key !== "masters.dashboard" && (d.area === "masters" || MASTER_DASHBOARD_PAGE_KEYS.has(d.key)) && d.scope !== "group-master" && mayOpen(p, d.module, d));
+    const shortcut = DESTINATIONS.some((d) => MASTER_DASHBOARD_PAGE_KEYS.has(d.key) && mayOpen(p, d.module, d));
+    return group || companyMaster || shortcut;
   }
   if (i.key === "admin.dashboard") {
     return moduleEnabled(p, "admin") && DESTINATIONS.some((d) => d.area === "admin" && d.key !== "admin.dashboard" && mayOpen(p, d.module, d));

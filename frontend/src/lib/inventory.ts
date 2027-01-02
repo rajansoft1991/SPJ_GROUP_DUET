@@ -28,6 +28,10 @@ export type Item = {
   kind: ItemKind;
   hsn: string;
   unit: string;
+  /** Alternate unit, or empty when the item has none. */
+  altUnit: string;
+  /** 1 alternate unit equals this many of the item unit. Empty when there is no alternate unit. */
+  altFactor: string;
   salePrice: string;
   purchasePrice: string;
   gstRate: string;

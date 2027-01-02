@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Lock, UserRound } from "lucide-react";
 import { STATUS_LABEL, useModuleQuery, type DocumentModule, type DocumentStatus } from "@/lib/documents";
 import { can, moduleEnabled } from "@/lib/permissions";
@@ -236,6 +237,7 @@ export function Lookup<T extends { id: string }>({
   ariaLabel,
   autoFocus,
   disabled,
+  itemState,
 }: {
   module: DocumentModule;
   /** Not tied to the working branch (an entry form that passes its own branch in the path). */
@@ -255,6 +257,8 @@ export function Lookup<T extends { id: string }>({
   autoFocus?: boolean;
   /** Read only, as on a line that bills a delivery challan line. */
   disabled?: boolean;
+  /** Hide a match, or show it disabled so it cannot be picked. */
+  itemState?: (item: T, query: string) => "show" | "hide" | "disable";
 }) {
   const [own, setOwn] = useState("");
   const value = controlled ?? own;
@@ -263,17 +267,41 @@ export function Lookup<T extends { id: string }>({
   const [active, setActive] = useState(0);
   const q = useDebounced(value.trim(), 200);
   const res = useModuleQuery<{ items: T[] }>(module, path(q), { enabled: open, keepPrevious: true, anyBranch });
-  const items = res.data?.items ?? [];
+  const query = value.trim();
+  const items = (res.data?.items ?? []).filter((item) => itemState?.(item, query) !== "hide");
+  const blocked = (item: T) => itemState?.(item, query) === "disable";
   const listId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ top: number; left: number; width: number; up: boolean } | null>(null);
   const close = () => setOpen(false);
   const pick = (item: T) => {
+    if (blocked(item)) return;
     onPick(item);
     if (!onValueChange) setOwn("");
     close();
   };
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const r = box.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.max(r.width, 288);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      const below = window.innerHeight - r.bottom;
+      const up = below < 220 && r.top > below;
+      setMenu({ top: up ? r.top - 4 : r.bottom + 4, left, width, up });
+    };
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, items.length]);
 
   return (
-    <div className="relative">
+    <div ref={box} className="relative">
       <Input
         disabled={disabled}
         id={id}
@@ -313,29 +341,37 @@ export function Lookup<T extends { id: string }>({
           }
         }}
       />
-      {open && (
-        <div className="absolute inset-x-0 top-full z-30 mt-1 min-w-72 overflow-hidden rounded-lg border bg-popover shadow-lg">
+      {open && menu && createPortal(
+        <div
+          className="fixed z-50 overflow-hidden rounded-lg border bg-popover shadow-lg"
+          style={{ top: menu.top, left: menu.left, width: menu.width, transform: menu.up ? "translateY(-100%)" : undefined }}
+        >
           <ul id={listId} role="listbox" className="scrollbar-thin max-h-72 overflow-y-auto py-1">
-            {items.map((item, i) => (
+            {items.map((item, i) => {
+              const off = blocked(item);
+              return (
               <li
                 key={item.id}
                 id={`${listId}-${i}`}
                 role="option"
                 aria-selected={i === active}
-                className={cn("cursor-pointer px-3 py-2 text-sm", i === active && "bg-hover")}
+                aria-disabled={off}
+                className={cn("px-3 py-2 text-sm", off ? "cursor-not-allowed opacity-50" : "cursor-pointer", !off && i === active && "bg-hover")}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => pick(item)}
               >
                 {render(item)}
               </li>
-            ))}
+              );
+            })}
             {items.length === 0 && (
               <li className="px-3 py-2 text-[0.8125rem] text-muted-foreground">{res.isFetching ? "Searching…" : (empty ?? "No matches.")}</li>
             )}
           </ul>
           {footer?.(close)}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -23,6 +23,9 @@ const ORG_LINKS = [
 
 const BUSINESS_LINKS = [
   ["Company Settings", "/c/c-sdfa/admin/company"],
+  ["Email setup", "/c/c-sdfa/admin/email"],
+  ["SMS setup", "/c/c-sdfa/admin/sms"],
+  ["WhatsApp", "/c/c-sdfa/admin/whatsapp"],
   ["Branch Setting", "/c/c-sdfa/admin/branches"],
   ["Business Module", "/c/c-sdfa/admin/modules"],
 ] as const;
@@ -141,7 +144,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "H&T Masters",
       "Warehousing Masters",
     ]);
-    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(39);
+    expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(42);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Financial Configuration")).toBeUndefined();
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Geographical Masters")?.children?.map((g) => g.title)[0]).toBe("India Geography Import");
     expect(proposedMenuLeaves()).toHaveLength(65);
@@ -489,6 +492,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).queryByRole("link", { name: "Group Company" })).toBeNull();
     expect(within(admin).getByRole("link", { name: "Business Module" }).getAttribute("href")).toBe("/c/c-sdfa/admin/modules");
     expect(within(admin).getByRole("link", { name: "Company Settings" }).getAttribute("href")).toBe("/c/c-sdfa/admin/company");
+    expect(within(admin).getByRole("link", { name: "Email setup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/email");
+    expect(within(admin).getByRole("link", { name: "SMS setup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/sms");
+    expect(within(admin).getByRole("link", { name: "WhatsApp" }).getAttribute("href")).toBe("/c/c-sdfa/admin/whatsapp");
     expect(within(admin).getByRole("link", { name: "Branch Setting" }).getAttribute("href")).toBe("/c/c-sdfa/admin/branches");
     await user.click(within(admin).getByRole("button", { name: "Geographical Masters" }));
     expect(within(admin).queryByRole("link", { name: "Company Settings" })).toBeNull();
@@ -518,5 +524,36 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Change History")).toBeNull();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
     expect(DESTINATIONS.filter((d) => d.business === "group")).toHaveLength(6);
+  });
+
+  it("gates specific business groups for customer users and keeps the owner preview", () => {
+    const w = world();
+    const show = (types: typeof w.sdfa.types, preview: boolean) => {
+      const company = { ...w.sdfa, types };
+      return render(
+        <CompanyContext.Provider value={{ companyId: company.id, company, perms: perms(company, { groupAdmin: preview, superAdmin: preview, modules: ["admin", "inventory"], permissions: { "inventory.godown": ["VIEW"] } }), href: (path: string) => `/c/${company.id}/${path}` } as CompanyContextValue}>
+          <nav aria-label="Business masters"><MasterDashboardBusinessMenus /></nav>
+        </CompanyContext.Provider>,
+      );
+    };
+    const ht = [{ categoryId: "c", category: "Logistics", subCategoryId: "s", subCategory: "Handling", typeId: "t", type: "H&T", primary: true }];
+    const wh = [{ categoryId: "c", category: "Logistics", subCategoryId: "s", subCategory: "Storage", typeId: "t", type: "Warehousing", primary: true }];
+    const first = show(ht, false);
+    expect(screen.getByRole("button", { name: "Shared Master" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "H&T Masters" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Petroleum Masters" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Warehousing Masters" })).toBeNull();
+    first.unmount();
+    const second = show(wh, false);
+    expect(screen.getByRole("button", { name: "Warehousing Masters" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "H&T Masters" })).toBeNull();
+    second.unmount();
+    const third = show([...ht, ...wh], false);
+    expect(screen.getByRole("button", { name: "H&T Masters" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Warehousing Masters" })).toBeTruthy();
+    third.unmount();
+    show(w.sdfa.types, true);
+    expect(screen.getByRole("button", { name: "Petroleum Masters" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Distribution Masters" })).toBeTruthy();
   });
 });

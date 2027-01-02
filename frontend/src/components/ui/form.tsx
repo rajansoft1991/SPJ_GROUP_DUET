@@ -10,7 +10,7 @@ export function Input({ className, ...props }: React.ComponentProps<"input">) {
     <input
       className={cn(
         "flex h-10 w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm shadow-xs transition-[color,box-shadow]",
-        "placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:opacity-50",
+        "placeholder:text-muted-foreground/70 disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-50",
         "focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/20",
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20",
         className,

@@ -6,8 +6,9 @@ import { describe, expect, it } from "vitest";
 import { ACTIONS_NEW, DESTINATIONS, ENTRY_HINT, ENTRY_LABEL, GROUP_MASTER_RESOURCES, MENU, NAV_SECTIONS, PROPOSED_MENU_KEYS, areaOfPath, menuHeading, pluginMenuGroups, visibleMenu, type Destination, type EntryScope, type MenuGroup } from "./menu";
 import { MASTER_RESOURCES } from "./masters";
 import {
-  BUSINESS_SECTIONS, businessMenu, contextSummary, loadMenuStyle, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
+  BUSINESS_SECTIONS, adminDashboardCards, adminDashboardOpen, businessMenu, contextSummary, loadMenuStyle, masterDashboardOpen, menuFor, navSections, orderedGroups, resolveActive, saveMenuStyle, searchEntries, unclassifiedGroups,
 } from "./navigation";
+import { matchesSearch } from "./search";
 import type { Action, PermissionsResponse } from "./types";
 import { perms, T, world } from "@/test/world";
 
@@ -141,6 +142,9 @@ describe("one table of pages", () => {
     expect(areaOfPath("masters/geography-import")).toBe("admin");
     expect(areaOfPath("finance/years")).toBe("admin");
     expect(admin).not.toContain("group.group");
+    expect(admin).not.toContain("admin.email");
+    expect(admin).not.toContain("admin.sms");
+    expect(admin).not.toContain("admin.whatsapp");
     expect(admin).not.toContain("sales.invoices");
     expect(masters).not.toContain("finance.accounts");
     expect(masters).not.toContain("finance.cost-centres");
@@ -274,6 +278,11 @@ describe("rights decide; a menu style never adds access", () => {
     expect(searchEntries(ga, { branchId: null }).map((e) => e.item.key).filter((k) => k.startsWith("group.")).sort()).toEqual(["group.branches", "group.categories", "group.companies", "group.group", "group.sub-categories", "group.types"]);
     expect(same(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true })).sort()).toEqual([]);
     expect(searchEntries(p({ permissions: { "admin.company": ["VIEW"] }, superAdmin: true }), { branchId: null }).some((e) => e.item.key === "admin.backups")).toBe(true);
+    expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.email")).toBe(true);
+    expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.sms")).toBe(true);
+    expect(searchEntries(perm, { branchId: null }).some((e) => e.item.key === "admin.whatsapp")).toBe(true);
+    const branchOnly = p({ branchPermissions: { "b-pl": { "admin.company": ["VIEW"] } } });
+    expect(searchEntries(branchOnly, { branchId: "b-pl" }).some((e) => e.item.key === "admin.email" || e.item.key === "admin.sms" || e.item.key === "admin.whatsapp")).toBe(false);
   });
 
   it("while the rule is enforced, a right from a type grant alone offers no new entry (as the page's own button)", () => {
@@ -515,6 +524,44 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.ref.adjustment-reasons");
     expect(keys(menuFor("business", ref, null, "masters"))).not.toContain("masters.ref.adjustment-reasons");
     expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.units");
+  });
+
+  it("one isolated Admin right opens Admin Dashboard and only that page", () => {
+    const cases: [string, Record<string, Action[]>, string, string][] = [
+      ["finance.period", { "finance.period": ["VIEW"] }, "finance.years", "finance/years"],
+      ["master.geography", { "master.geography": ["VIEW"] }, "masters.ref.countries", "masters/ref/countries"],
+      ["master.tax_reference", { "master.tax_reference": ["VIEW"] }, "masters.ref.hsn-sac", "masters/ref/hsn-sac"],
+    ];
+    for (const [, permissions, key, path] of cases) {
+      const q = p({ permissions });
+      expect(adminDashboardOpen(q), key).toBe(true);
+      expect(masterDashboardOpen(q), key).toBe(true);
+      const cards = adminDashboardCards(q);
+      expect(cards.flatMap((g) => g.items.map((i) => i.key))).toEqual(expect.arrayContaining([key]));
+      expect(cards.flatMap((g) => g.items.map((i) => i.path))).toContain(path);
+      expect(cards.flatMap((g) => g.items.map((i) => i.key))).not.toEqual(expect.arrayContaining(["admin.users", "admin.roles", "admin.backups"]));
+      expect(searchEntries(q, null).some((e) => e.item.key === key)).toBe(true);
+      expect(searchEntries(q, null).some((e) => e.item.key === "admin.users" || e.item.key === "admin.roles" || e.item.key === "admin.backups")).toBe(false);
+      expect(DESTINATIONS.find((d) => d.key === key)?.area).toBe("admin");
+      expect(areaOfPath(path)).toBe("admin");
+    }
+    const mixed = p({ permissions: { "finance.period": ["VIEW"], "master.geography": ["VIEW"] } });
+    expect(adminDashboardCards(mixed).flatMap((g) => g.items.map((i) => i.key))).toEqual(expect.arrayContaining(["finance.years", "masters.geography-import"]));
+    expect(adminDashboardOpen(p({ permissions: { "sales.invoice": ["VIEW"] } }))).toBe(false);
+    expect(adminDashboardCards(p({ permissions: {} }))).toEqual([]);
+    expect(adminDashboardOpen(p({ permissions: { "finance.period": ["VIEW"] }, modules: ALL_MODULES.filter((m) => m !== "finance") }))).toBe(false);
+    expect(adminDashboardOpen(p({ permissions: { "master.geography": ["VIEW"] }, modules: ALL_MODULES.filter((m) => m !== "admin") }))).toBe(false);
+  });
+
+  it("search finds displayed labels and legacy names once", () => {
+    const e = searchEntries(full(), { branchId: null });
+    const find = (q: string) => e.filter((row) => matchesSearch(q, { name: `${row.item.title} ${DESTINATIONS.find((d) => d.key === row.item.key)?.title ?? ""} ${row.hint}` }));
+    for (const phrase of ["MOP Of Receipt", "Payment modes", "Cost Center", "Cost centres", "Bank Ifsc Codes", "Bank branches (IFSC)", "HSN & SAC Codes", "HSN and SAC codes"]) {
+      expect(find(phrase).length, phrase).toBeGreaterThan(0);
+    }
+    expect(e.filter((row) => row.item.key === "masters.dashboard")).toHaveLength(1);
+    expect(e.filter((row) => row.item.key === "admin.dashboard")).toHaveLength(1);
+    expect(e.filter((row) => row.item.key === "admin.email")).toHaveLength(1);
   });
 
   it("a later business module gets its own menu group on every dashboard area", () => {

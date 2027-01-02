@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { ADMINISTRATION_SETTING, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, businessGroupVisible, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -44,12 +44,13 @@ const itemBase =
 
 const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
-function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["perms"]): boolean {
+function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["perms"], company: ReturnType<typeof useCompany>["company"]): boolean {
+  if (!businessGroupVisible(node.title, company, perms.groupAdmin || perms.superAdmin)) return false;
   if (node.path && node.key) {
     const dest = BY_KEY.get(node.key);
     return !!dest && mayOpen(perms, dest.module, dest);
   }
-  if (node.children?.length) return node.children.some((child) => canShow(child, perms));
+  if (node.children?.length) return node.children.some((child) => canShow(child, perms, company));
   return true;
 }
 
@@ -57,10 +58,10 @@ function menuNode(title: string) {
   return SETUP_MENUS.find((node) => node.title === title)!;
 }
 
-function SetupMenuItem({ title, collapsed = false }: { title: string; collapsed?: boolean }) {
+function SetupMenuItem({ title, collapsed = false, onNavigate }: { title: string; collapsed?: boolean; onNavigate?: () => void }) {
   const node = menuNode(title);
-  if (node.path && node.key) return <DirectMenuLink node={node} collapsed={collapsed} />;
-  return <ReviewMenu node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} />;
+  if (node.path && node.key) return <DirectMenuLink node={node} collapsed={collapsed} onNavigate={onNavigate} />;
+  return <ReviewMenu node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} onNavigate={onNavigate} />;
 }
 
 function SetupMenuBarItem({ title }: { title: string }) {
@@ -70,8 +71,8 @@ function SetupMenuBarItem({ title }: { title: string }) {
 }
 
 /** Opening & Verification, directly below Administration Setting. */
-export function OpeningVerificationMenu({ collapsed = false }: { collapsed?: boolean }) {
-  return <SetupMenuItem title="Opening & Verification" collapsed={collapsed} />;
+export function OpeningVerificationMenu({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+  return <SetupMenuItem title="Opening & Verification" collapsed={collapsed} onNavigate={onNavigate} />;
 }
 
 export function OpeningVerificationMenuBar() {
@@ -79,12 +80,12 @@ export function OpeningVerificationMenuBar() {
 }
 
 /** Master Audit and Pending Approval, under the Audit heading. */
-export function AuditMenus({ collapsed = false }: { collapsed?: boolean }) {
+export function AuditMenus({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
   return (
     <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
-      <SetupMenuItem title="Master Audit" collapsed={collapsed} />
-      <SetupMenuItem title="Pending Approval" collapsed={collapsed} />
-      <SetupMenuItem title="Recycle Bin" collapsed={collapsed} />
+      <SetupMenuItem title="Master Audit" collapsed={collapsed} onNavigate={onNavigate} />
+      <SetupMenuItem title="Pending Approval" collapsed={collapsed} onNavigate={onNavigate} />
+      <SetupMenuItem title="Recycle Bin" collapsed={collapsed} onNavigate={onNavigate} />
     </div>
   );
 }
@@ -99,7 +100,7 @@ export function AuditMenusBar() {
   );
 }
 
-function DirectMenuLink({ node, collapsed }: { node: ProposedMenuNode; collapsed: boolean }) {
+function DirectMenuLink({ node, collapsed, onNavigate }: { node: ProposedMenuNode; collapsed: boolean; onNavigate?: () => void }) {
   const { href, perms, companyId } = useCompany();
   const pathname = usePathname();
   if (!node.path || !node.key) return null;
@@ -110,7 +111,7 @@ function DirectMenuLink({ node, collapsed }: { node: ProposedMenuNode; collapsed
   if (collapsed) {
     return (
       <Tooltip content={node.title}>
-        <Link href={href(node.path)} aria-label={node.title} aria-current={active ? "page" : undefined} className={cn(itemBase, "justify-center px-0", active && "bg-hover")}>
+        <Link href={href(node.path)} onClick={onNavigate} aria-label={node.title} aria-current={active ? "page" : undefined} className={cn(itemBase, "justify-center px-0", active && "bg-hover")}>
           <Icon className="size-[1.125rem]" />
         </Link>
       </Tooltip>
@@ -119,6 +120,7 @@ function DirectMenuLink({ node, collapsed }: { node: ProposedMenuNode; collapsed
   return (
     <Link
       href={href(node.path)}
+      onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(itemBase, active && "bg-hover font-medium text-foreground")}
     >
@@ -152,28 +154,31 @@ function DirectMenuBarLink({ node }: { node: ProposedMenuNode }) {
 }
 
 /** Main-menu Administration Setting, moved out of Proposed Master Menu. */
-export function AdministrationSettingMenu({ collapsed = false }: { collapsed?: boolean }) {
-  return <ReviewMenu node={ADMINISTRATION_SETTING} collapsed={collapsed} icon={Building2} />;
+export function AdministrationSettingMenu({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+  return <ReviewMenu node={ADMINISTRATION_SETTING} collapsed={collapsed} icon={Building2} onNavigate={onNavigate} />;
 }
 
 export function AdministrationSettingMenuBar() {
   return <ReviewMenuBar node={ADMINISTRATION_SETTING} icon={Building2} />;
 }
 
-function BusinessMasterMenus({ menus, collapsed = false }: { menus: ProposedMenuNode[]; collapsed?: boolean }) {
+function BusinessMasterMenus({ menus, collapsed = false, onNavigate }: { menus: ProposedMenuNode[]; collapsed?: boolean; onNavigate?: () => void }) {
+  const { perms, company } = useCompany();
+  const shown = menus.filter((node) => canShow(node, perms, company));
   return (
     <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
-      {menus.map((node) => (
-        <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} />
+      {shown.map((node) => (
+        <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} onNavigate={onNavigate} />
       ))}
     </div>
   );
 }
 
 function BusinessMasterMenusBar({ menus }: { menus: ProposedMenuNode[] }) {
+  const { perms, company } = useCompany();
   return (
     <>
-      {menus.map((node) => (
+      {menus.filter((node) => canShow(node, perms, company)).map((node) => (
         <ReviewMenuBar key={node.title} node={node} icon={GROUP_ICON[node.title] ?? FolderTree} />
       ))}
     </>
@@ -181,8 +186,8 @@ function BusinessMasterMenusBar({ menus }: { menus: ProposedMenuNode[] }) {
 }
 
 /** Common Masters on Master Dashboard. */
-export function CommonMastersMenu({ collapsed = false }: { collapsed?: boolean }) {
-  return <ReviewMenu node={COMMON_MASTERS} collapsed={collapsed} icon={Database} />;
+export function CommonMastersMenu({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+  return <ReviewMenu node={COMMON_MASTERS} collapsed={collapsed} icon={Database} onNavigate={onNavigate} />;
 }
 
 export function CommonMastersMenuBar() {
@@ -190,18 +195,23 @@ export function CommonMastersMenuBar() {
 }
 
 /** Shared Logistics, Petroleum, Distribution, H&T and Warehousing Masters on Master Dashboard. */
-export function MasterDashboardBusinessMenus({ collapsed = false }: { collapsed?: boolean }) {
-  return <BusinessMasterMenus menus={MASTER_DASHBOARD_BUSINESS_MENUS} collapsed={collapsed} />;
+export function MasterDashboardBusinessMenus({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+  return <BusinessMasterMenus menus={MASTER_DASHBOARD_BUSINESS_MENUS} collapsed={collapsed} onNavigate={onNavigate} />;
 }
 
 export function MasterDashboardBusinessMenusBar() {
   return <BusinessMasterMenusBar menus={MASTER_DASHBOARD_BUSINESS_MENUS} />;
 }
 
-function ReviewMenu({ node, collapsed, icon: Icon }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon }) {
+function ReviewMenu({ node, collapsed, icon: Icon, onNavigate }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon; onNavigate?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const close = () => {
+    setOpen(false);
+    onNavigate?.();
+  };
   if (collapsed) {
     return (
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
         <Tooltip content={node.title}>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label={node.title} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover")}>
@@ -210,28 +220,29 @@ function ReviewMenu({ node, collapsed, icon: Icon }: { node: ProposedMenuNode; c
           </DropdownMenuTrigger>
         </Tooltip>
         <NavMenuContent side="right" align="start" sideOffset={14} className="max-h-[min(36rem,calc(100vh-4rem))] w-80 overflow-y-auto p-2">
-          <ProposedTree node={node} depth={0} startOpen />
+          <ProposedTree node={node} depth={0} startOpen onNavigate={close} />
         </NavMenuContent>
       </DropdownMenu>
     );
   }
   return (
     <div className="space-y-1">
-      <ProposedTree node={node} depth={0} />
+      <ProposedTree node={node} depth={0} onNavigate={onNavigate} />
     </div>
   );
 }
 
 function ReviewMenuBar({ node, icon: Icon }: { node: ProposedMenuNode; icon: LucideIcon }) {
+  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4">
         <Icon />
         {node.title}
         <ChevronRight className="!size-3.5 rotate-90 opacity-60" />
       </DropdownMenuTrigger>
       <NavMenuContent align="start" sideOffset={8} className="max-h-[min(36rem,calc(100vh-6rem))] w-96 overflow-y-auto p-2">
-        <ProposedTree node={node} depth={0} startOpen />
+        <ProposedTree node={node} depth={0} startOpen onNavigate={() => setOpen(false)} />
       </NavMenuContent>
     </DropdownMenu>
   );
@@ -243,12 +254,14 @@ function ProposedTree({
   startOpen = false,
   expanded,
   onExpandedChange,
+  onNavigate,
 }: {
   node: ProposedMenuNode;
   depth: number;
   startOpen?: boolean;
   expanded?: boolean;
   onExpandedChange?: (open: boolean) => void;
+  onNavigate?: () => void;
 }) {
   const [localOpen, setLocalOpen] = useState(startOpen);
   const [openChild, setOpenChild] = useState<string | null>(null);
@@ -264,9 +277,10 @@ function ProposedTree({
     if (!next) setOpenChild(null);
   };
   const Icon = GROUP_ICON[node.title];
-  const { href, perms, companyId } = useCompany();
+  const { href, perms, company, companyId } = useCompany();
   const pathname = usePathname();
-  const children = (node.children ?? []).filter((child) => canShow(child, perms));
+  if (!businessGroupVisible(node.title, company, perms.groupAdmin || perms.superAdmin)) return null;
+  const children = (node.children ?? []).filter((child) => canShow(child, perms, company));
   if ((node.children?.length ?? 0) > 0 && children.length === 0) return null;
 
   if (children.length === 0) {
@@ -277,6 +291,7 @@ function ProposedTree({
       return (
         <Link
           href={href(node.path)}
+          onClick={onNavigate}
           aria-current={active ? "page" : undefined}
           className={cn(
             "flex min-h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2 py-1 text-[0.84375rem] text-sidebar-foreground hover:bg-hover hover:text-foreground",
@@ -320,6 +335,7 @@ function ProposedTree({
               depth={depth + 1}
               expanded={openChild === child.title}
               onExpandedChange={(next) => setOpenChild(next ? child.title : null)}
+              onNavigate={onNavigate}
             />
           ))}
         </div>

@@ -124,27 +124,27 @@ export function MobileNav() {
             onNavigate={() => setMobileNavOpen(false)}
             afterHomes={showSetup ? (
               <nav aria-label="Administration Setting">
-                <AdministrationSettingMenu />
-                <OpeningVerificationMenu />
+                <AdministrationSettingMenu onNavigate={() => setMobileNavOpen(false)} />
+                <OpeningVerificationMenu onNavigate={() => setMobileNavOpen(false)} />
               </nav>
             ) : null}
             hideSectionLabels={showSetup}
             compactAfterHomes={showSetup}
             afterSections={showSetup ? (
               <nav aria-label="Audit Section">
-                <AuditMenus />
+                <AuditMenus onNavigate={() => setMobileNavOpen(false)} />
               </nav>
             ) : null}
           />
         </nav>
         {showMasterDashboardMenus && (
           <nav aria-label="Common Masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-1">
-            <CommonMastersMenu />
+            <CommonMastersMenu onNavigate={() => setMobileNavOpen(false)} />
           </nav>
         )}
         {showMasterDashboardMenus && (
           <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
-            <MasterDashboardBusinessMenus />
+            <MasterDashboardBusinessMenus onNavigate={() => setMobileNavOpen(false)} />
           </nav>
         )}
       </SheetContent>

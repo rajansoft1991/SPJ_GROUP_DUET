@@ -308,7 +308,7 @@ func (h *Handler) listUnits(w http.ResponseWriter, r *http.Request) {
 			  FROM units_of_measure u`+unitUsesJoin+`
 			 WHERE u.group_id = $1
 			   AND ($2 = 'all' OR u.is_active = ($2 = 'active'))
-			   AND ($3 = '' OR u.code ILIKE $3 || '%' OR u.name ILIKE '%' || $3 || '%')
+			   AND ($3 = '' OR search_match($3, u.code, u.name))
 			   AND ($4 = '' OR (u.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $4::date)
 			   AND ($5 = '' OR (u.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $5::date)
 			 ORDER BY u.sort_order, u.code`, q.group, status, search, from, to)

@@ -188,6 +188,7 @@
   "business_types": "organisation",
   "companies": "organisation",
   "company_business_types": "organisation",
+  "company_channel_settings": "organisation",
   "company_financial_years": "accounting",
   "company_groups": "organisation",
   "company_modules": "organisation",
@@ -395,6 +396,8 @@
   "components/ui": "client-shell",
   "components/views": "client-shell",
   "lib/admin.ts": "organisation",
+  "lib/alt-unit.test.ts": "sales",
+  "lib/alt-unit.ts": "sales",
   "lib/api-year.test.ts": "client-shell",
   "lib/api.ts": "client-shell",
   "lib/fiscal-year.test.ts": "client-shell",
@@ -450,6 +453,8 @@
   "lib/reports.ts": "reports",
   "lib/request-identity.ts": "client-shell",
   "lib/sales.ts": "sales",
+  "lib/search.test.ts": "client-shell",
+  "lib/search.ts": "client-shell",
   "lib/session-change.test.ts": "identity",
   "lib/session-change.ts": "identity",
   "lib/session.tsx": "identity",
@@ -1598,7 +1603,24 @@
     "branches",
     "business_types",
     "companies",
+    "company_channel_settings",
     "voucher_number_rewrites"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "purchase",
+   "via": "vehicle numbers already used on goods receipts, for the invoice vehicle lookup",
+   "tables": [
+    "goods_receipts"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "tax-compliance",
+   "via": "vehicle numbers already used on e-way bills, for the invoice vehicle lookup",
+   "tables": [
+    "ewaybills"
    ]
   },
   {

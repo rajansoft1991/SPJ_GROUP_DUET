@@ -159,6 +159,7 @@ function PaperInvoice({ d, copy }: { d: PrintResponse; copy: number }) {
               <th className={cn(th, "text-left")}>Description</th>
               <th className={th}>HSN/SAC</th>
               <th className={cn(th, "text-right")}>Qty</th>
+              <th className={th}>Alt unit</th>
               <th className={cn(th, "text-right")}>Rate</th>
               <th className={cn(th, "text-right")}>Disc %</th>
               <th className={cn(th, "text-right")}>Taxable</th>
@@ -187,6 +188,7 @@ function PaperInvoice({ d, copy }: { d: PrintResponse; copy: number }) {
                 <td className={cn(td, "whitespace-nowrap text-right")}>
                   {trimZeros(l.quantity)} {l.unit}
                 </td>
+                <td className={cn(td, "text-center")}>{l.altUnit || "—"}</td>
                 <td className={cn(td, "text-right")}>{formatAmount(l.rate)}</td>
                 <td className={cn(td, "text-right")}>{Number(l.discountPct) ? trimZeros(l.discountPct) : "—"}</td>
                 <td className={cn(td, "text-right")}>{formatAmount(l.taxable)}</td>

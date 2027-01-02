@@ -8,6 +8,7 @@ import { ChevronRight, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-
 import { toast } from "sonner";
 import { useAdmin, useAdminCall, type MatrixModule, type ApprovalLimit, type OwnRecords, type RoleDetail, type RoleRow, type RoleScope, type RolesResponse } from "@/lib/admin";
 import { errorMessage } from "@/lib/api";
+import { matchesSearch } from "@/lib/search";
 import { ACTIONS, type Action } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox, ConfirmDialog, FormDialog, Select, Table, TD, TH, THead, TR, Textarea } from "@/components/ui/controls";
@@ -283,12 +284,12 @@ function RoleEditor({ d }: { d: RoleDetail }) {
     },
   });
 
-  const q = search.trim().toLowerCase();
+  const q = search.trim();
   const shown = modules
     .map((m) => ({
       ...m,
       resources: m.resources.filter(
-        (r) => (!q || r.name.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) && (!onlyGranted || (perms[r.code]?.length ?? 0) > 0),
+        (r) => matchesSearch(q, { name: `${r.name} ${m.name}` }) && (!onlyGranted || (perms[r.code]?.length ?? 0) > 0),
       ),
     }))
     .filter((m) => m.resources.length > 0);

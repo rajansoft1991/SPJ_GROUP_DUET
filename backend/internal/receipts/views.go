@@ -289,9 +289,8 @@ func readFilter(r *http.Request, q *req) (listFilter, map[string]string) {
 
 // listWhere: $1..$5 are search, from, to, branch, order.
 const listWhere = `g.deleted_at IS NULL
-	AND ($1 = '' OR g.receipt_no ILIKE '%' || $1 || '%' OR g.supplier->>'name' ILIKE '%' || $1 || '%'
-	     OR o.order_no ILIKE '%' || $1 || '%' OR g.challan_no ILIKE '%' || $1 || '%'
-	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = g.company_id AND r.new_no = g.receipt_no AND r.old_no ILIKE '%' || $1 || '%'))
+	AND ($1 = '' OR search_match($1, g.receipt_no, g.supplier->>'name', coalesce(o.order_no, '') || ' ' || coalesce(g.challan_no, ''))
+	     OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = g.company_id AND r.new_no = g.receipt_no AND search_match($1, r.old_no, '')))
 	AND ($2 = '' OR g.receipt_date >= $2::date)
 	AND ($3 = '' OR g.receipt_date <= $3::date)
 	AND ($4::uuid IS NULL OR g.branch_id = $4)
@@ -444,7 +443,7 @@ func (h *Handler) lookupOrders(w http.ResponseWriter, r *http.Request) {
 			                WHERE l.order_id = o.id AND l.quantity > COALESCE((SELECT sum(gl.quantity) FROM goods_receipts g
 			                  JOIN goods_receipt_lines gl ON gl.receipt_id = g.id
 			                 WHERE g.order_id = o.id AND gl.order_line_no = l.line_no AND g.status = 'posted' AND g.deleted_at IS NULL), 0))
-			   AND ($1 = '' OR o.order_no ILIKE '%' || $1 || '%' OR o.party->>'name' ILIKE '%' || $1 || '%')
+			   AND ($1 = '' OR search_match($1, o.order_no, o.party->>'name'))
 			 ORDER BY o.order_date DESC, o.order_no DESC LIMIT 20`, search)
 		if err != nil {
 			return err

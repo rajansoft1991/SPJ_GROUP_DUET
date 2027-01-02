@@ -44,7 +44,7 @@ var stockCTE = `
 	         COALESCE(sum(s.val), 0) AS cost,
 	         COALESCE(bool_or(s.q < 0), false) AS neg
 	    FROM items i LEFT JOIN s ON s.item_id = i.id
-	   WHERE i.kind = 'goods' AND ($1 = '' OR i.name ILIKE '%' || $1 || '%' OR i.code ILIKE $1 || '%' OR i.hsn_code LIKE $1 || '%')
+	   WHERE i.kind = 'goods' AND ($1 = '' OR search_match($1, i.code, i.name, i.hsn_code))
 	   GROUP BY i.id),
 	w AS (
 	  SELECT r.*, ` + stock.LowBranches("r.id", "r.reorder_level", "$3::uuid[]", "(r.by_branch->>lb.id::text)::numeric") + ` AS low_at
@@ -372,7 +372,7 @@ func (h *Handler) lookupLedgerItems(w http.ResponseWriter, r *http.Request) {
 	err := h.tx(q, resLedger, authz.View, func(tx pgx.Tx) error {
 		rows, err := tx.Query(q.ctx, `
 			SELECT id, code, name, unit, is_active FROM items
-			 WHERE kind = 'goods' AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR code ILIKE $1 || '%')
+			 WHERE kind = 'goods' AND ($1 = '' OR search_match($1, code, name))
 			 ORDER BY is_active DESC, name LIMIT 20`, search)
 		if err != nil {
 			return err

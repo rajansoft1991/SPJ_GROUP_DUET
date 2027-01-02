@@ -2,20 +2,175 @@
 
 import { Checkbox as C, Dialog as D, Switch as S } from "radix-ui";
 import { Check, ChevronDown, Minus, X } from "lucide-react";
+import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { matchesSearch } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 
 const field =
-  "w-full min-w-0 rounded-md border border-input bg-card text-sm shadow-xs transition-[color,box-shadow] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/20 aria-invalid:border-destructive aria-invalid:ring-destructive/20";
+  "w-full min-w-0 rounded-md border border-input bg-card text-sm shadow-xs transition-[color,box-shadow] disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-50 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/20 aria-invalid:border-destructive aria-invalid:ring-destructive/20";
 
-/** A native select, styled like Input. Native keeps keyboard, mobile and screen-reader behaviour for free. */
-export function Select({ className, children, ...props }: React.ComponentProps<"select">) {
+type SelectOption = { value: string; label: string; disabled?: boolean; group?: string };
+
+function optionText(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(optionText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return optionText(node.props.children);
+  return "";
+}
+
+function selectOptions(children: ReactNode, group?: string): SelectOption[] {
+  const out: SelectOption[] = [];
+  Children.forEach(children, (child) => {
+    if (!isValidElement<{ children?: ReactNode; label?: string; value?: string | number; disabled?: boolean }>(child)) return;
+    if (child.type === "optgroup") {
+      out.push(...selectOptions(child.props.children, child.props.label));
+      return;
+    }
+    if (child.type !== "option") return;
+    const label = optionText(child.props.children).replace(/\s+/g, " ").trim();
+    out.push({ value: String(child.props.value ?? label), label, disabled: child.props.disabled, group });
+  });
+  return out;
+}
+
+function optionFields(label: string) {
+  const cut = label.indexOf(" · ");
+  if (cut > 0) return { code: label, name: label.slice(cut + 3).trim() || label };
+  return { code: label, name: label };
+}
+
+/** Dropdown search: digits match the code, letters match the name beside it. */
+export function Select({ className, children, onChange, onMouseDown, onKeyDown, disabled, ...props }: React.ComponentProps<"select">) {
+  const box = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const select = useRef<HTMLSelectElement>(null);
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [place, setPlace] = useState<{ top: number; left: number; width: number; up: boolean } | null>(null);
+  const [picked, setPicked] = useState(String(props.value ?? props.defaultValue ?? ""));
+  const selected = props.value !== undefined ? String(props.value) : picked;
+  const options = selectOptions(children);
+  const shown = options.filter((option) => matchesSearch(query, optionFields(option.label)));
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (!box.current?.contains(target) && !menu.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const locate = () => {
+      const r = box.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.max(r.width, 192);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+      const below = window.innerHeight - r.bottom;
+      const up = below < 220 && r.top > below;
+      setPlace({ top: up ? r.top - 4 : r.bottom + 4, left, width, up });
+    };
+    locate();
+    window.addEventListener("scroll", locate, true);
+    window.addEventListener("resize", locate);
+    return () => {
+      window.removeEventListener("scroll", locate, true);
+      window.removeEventListener("resize", locate);
+    };
+  }, [open, shown.length]);
+
+  const choose = (value: string) => {
+    const el = select.current;
+    if (!el || el.disabled) return;
+    el.value = value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    setOpen(false);
+    setQuery("");
+  };
+
   return (
-    <div className={cn("relative", className)}>
-      <select className={cn(field, "h-10 appearance-none pl-3 pr-9")} {...props}>
+    <div ref={box} className={cn("relative", className)}>
+      <select
+        ref={select}
+        className={cn(field, "h-10 appearance-none pl-3 pr-9")}
+        disabled={disabled}
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        {...props}
+        onChange={(event) => {
+          setPicked(event.target.value);
+          onChange?.(event);
+        }}
+        onMouseDown={(event) => {
+          onMouseDown?.(event);
+          if (disabled || event.defaultPrevented) return;
+          event.preventDefault();
+          setOpen((cur) => !cur);
+          setQuery("");
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (disabled || event.defaultPrevented) return;
+          if (event.key === "Escape") setOpen(false);
+          if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
         {children}
       </select>
       <ChevronDown className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      {open && !disabled && place && createPortal(
+        <div
+          ref={menu}
+          className="fixed z-50 max-h-64 overflow-auto rounded-md border bg-popover p-1 shadow-lg"
+          style={{ top: place.top, left: place.left, width: place.width, transform: place.up ? "translateY(-100%)" : undefined }}
+        >
+          <input
+            autoFocus
+            aria-label="Search"
+            aria-controls={listId}
+            className={cn(field, "mb-1 h-9 px-2")}
+            value={query}
+            placeholder="Search"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setOpen(false);
+              if (event.key === "Enter") {
+                const first = shown.find((option) => !option.disabled);
+                if (first) choose(first.value);
+              }
+            }}
+          />
+          <div id={listId} role="listbox">
+            {shown.length === 0 && <p className="px-2 py-1.5 text-sm text-muted-foreground">No match</p>}
+            {shown.map((option) => (
+              <button
+                key={`${option.group ?? ""}:${option.value}:${option.label}`}
+                type="button"
+                role="option"
+                data-value={option.value}
+                disabled={option.disabled}
+                aria-selected={selected === option.value}
+                className="flex w-full rounded px-2 py-1.5 text-left text-sm hover:bg-hover disabled:opacity-50"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => choose(option.value)}
+              >
+                {option.group ? `${option.group} · ${option.label}` : option.label}
+              </button>
+            ))}
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
@@ -48,18 +203,20 @@ export function Checkbox({
   );
 }
 
-export function Switch({ className, ...props }: React.ComponentProps<typeof S.Root>) {
+export function Switch({ className, size = "md", ...props }: React.ComponentProps<typeof S.Root> & { size?: "sm" | "md" }) {
+  const small = size === "sm";
   return (
     <S.Root
       className={cn(
-        "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-input transition-colors",
+        "inline-flex shrink-0 cursor-pointer items-center rounded-full border border-transparent bg-input transition-colors",
+        small ? "h-3.5 w-6" : "h-5 w-9",
         "focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary/25 disabled:cursor-not-allowed disabled:opacity-50",
         "data-[state=checked]:bg-primary",
         className,
       )}
       {...props}
     >
-      <S.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform data-[state=checked]:translate-x-[1.125rem]" />
+      <S.Thumb className={cn("block rounded-full bg-white shadow-sm transition-transform", small ? "size-2.5 translate-x-0.5 data-[state=checked]:translate-x-[0.7rem]" : "size-4 translate-x-0.5 data-[state=checked]:translate-x-[1.125rem]")} />
     </S.Root>
   );
 }

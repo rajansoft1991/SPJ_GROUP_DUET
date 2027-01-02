@@ -5,6 +5,7 @@
  */
 import { BriefcaseBusiness, ChartColumn, ClipboardList, Database, Factory, FilePlus2, Gavel, Landmark, Package, ScrollText, ShoppingBag, ShoppingCart, Store, Users, type LucideIcon } from "lucide-react";
 import { ACTIONS_NEW, COMMON_MODULES, DESTINATIONS, ENTRY_LABEL, GEOGRAPHY_MENU_KEYS, INVENTORY_SETUP_KEYS, MENU, NAV_SECTIONS, PARTY_SETUP_KEYS, PROPOSED_MENU_KEYS, REPORT_REGISTERS, TAX_SETUP_KEYS, BANK_SETUP_KEYS, ACCOUNT_SETUP_KEYS, mayOpen, visibleAreaMenu, visibleMenu, type BusinessSection, type MenuArea, type MenuGroup, type MenuItem, type SectionId } from "./menu";
+import { ADMINISTRATION_SETTING, MENU_LABELS, SETUP_MENUS, proposedMenuLinks } from "./proposed-master-menu";
 import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
@@ -118,6 +119,25 @@ function pageItem(x: (typeof DESTINATIONS)[number]): MenuItem {
   return item;
 }
 
+function labelled(item: MenuItem): MenuItem {
+  const title = MENU_LABELS[item.key];
+  return title && title !== item.title ? { ...item, title } : item;
+}
+
+function proposedHint(key: string) {
+  if (GEOGRAPHY_MENU_KEYS.has(key)) return "Geographical Masters";
+  if (key === "inventory.godowns") return "Storage Locations";
+  if (INVENTORY_SETUP_KEYS.has(key)) return "Inventory Master";
+  if (PARTY_SETUP_KEYS.has(key)) return "Party Masters";
+  if (TAX_SETUP_KEYS.has(key)) return "Duties & Taxes Master";
+  if (BANK_SETUP_KEYS.has(key) || ACCOUNT_SETUP_KEYS.has(key)) return "Accounting Masters";
+  if (key === "admin.recycle-bin") return "Recycle Bin";
+  if (key === "admin.users" || key === "admin.roles") return "User Management";
+  if (key === "admin.audit" || key === "admin.backups") return "Admin Monitoring";
+  if (key === "finance.years") return "Accounting & FY Master";
+  return "Business Structure";
+}
+
 /** Business Operations menu: Business groups by the work, Modules by module. Reports keep the reporting registers. */
 export function operationsMenu(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null): MenuGroup[] {
   if (!p) return [];
@@ -174,6 +194,46 @@ export function adminMenu(p: PermissionsResponse | undefined): MenuGroup[] {
   return visibleAreaMenu(p, "admin").filter((g) => g.key === "manufacturing" || g.key === "hr" || g.key === "payroll");
 }
 
+export type DashboardCard = { key: string; title: string; items: { key: string; title: string; path: string }[] };
+
+const BY_DEST = new Map(DESTINATIONS.map((x) => [x.key, x]));
+
+function authorizedLink(p: PermissionsResponse, key: string, title: string, path: string) {
+  const dest = BY_DEST.get(key);
+  if (!dest || dest.path !== path || !mayOpen(p, dest.module, dest)) return null;
+  return { key, title, path };
+}
+
+/** Admin Dashboard cards: authorized Administration Setting links, Recycle Bin, then Manufacturing, HR and Payroll. */
+export function adminDashboardCards(p: PermissionsResponse | undefined): DashboardCard[] {
+  if (!p) return [];
+  const seen = new Set<string>();
+  const cards: DashboardCard[] = [];
+  const add = (key: string, title: string, items: { key: string; title: string; path: string }[]) => {
+    const kept = items.filter((item) => {
+      if (item.path === "admin" || seen.has(item.key)) return false;
+      seen.add(item.key);
+      return true;
+    });
+    if (kept.length) cards.push({ key, title, items: kept });
+  };
+  for (const group of ADMINISTRATION_SETTING.children ?? []) {
+    add(group.title, group.title, proposedMenuLinks(group).flatMap((row) => {
+      const item = authorizedLink(p, row.key, row.title, row.path);
+      return item ? [item] : [];
+    }));
+  }
+  const recycle = SETUP_MENUS.find((node) => node.key === "admin.recycle-bin");
+  if (recycle?.path && recycle.key) {
+    const item = authorizedLink(p, recycle.key, recycle.title, recycle.path);
+    if (item) add("recycle-bin", "Recycle Bin", [item]);
+  }
+  for (const group of adminMenu(p)) {
+    add(group.key, group.title, group.items.map((item) => ({ key: item.key, title: MENU_LABELS[item.key] ?? item.title, path: item.path })));
+  }
+  return cards;
+}
+
 /** The menu shown for a style and area. A style never adds a page the other style cannot open. */
 export function menuFor(style: MenuStyle, p: PermissionsResponse | undefined, ctx: Pick<OperationalContext, "branchId"> | null, area: MenuArea = "operations"): MenuGroup[] {
   if (area === "masters") return masterMenu(p);
@@ -187,8 +247,8 @@ export function searchEntries(p: PermissionsResponse | undefined, ctx: Pick<Oper
   const out: { item: MenuItem; hint: string }[] = [];
   for (const g of visibleMenu(p)) for (const i of g.items) out.push({ item: i, hint: g.title });
   for (const x of DESTINATIONS) {
-    if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: "Organization Structure" });
-    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: pageItem(x), hint: GEOGRAPHY_MENU_KEYS.has(x.key) ? "Geographical Masters" : x.key === "inventory.godowns" ? "Storage Locations" : INVENTORY_SETUP_KEYS.has(x.key) ? "Inventory Master" : PARTY_SETUP_KEYS.has(x.key) ? "Party Masters" : TAX_SETUP_KEYS.has(x.key) ? "Duties & Taxes Master" : BANK_SETUP_KEYS.has(x.key) || ACCOUNT_SETUP_KEYS.has(x.key) ? "Accounting Masters" : x.key === "admin.recycle-bin" ? "Recycle Bin" : x.key === "admin.users" || x.key === "admin.roles" ? "User Management" : x.key === "admin.audit" || x.key === "admin.backups" ? "Admin Monitoring" : x.key === "finance.years" ? "Accounting & FY Master" : "Business Structure" });
+    if (x.business === "group" && mayOpen(p, x.module, x)) out.push({ item: labelled(pageItem(x)), hint: "Organization Structure" });
+    else if (PROPOSED_MENU_KEYS.has(x.key) && mayOpen(p, x.module, x)) out.push({ item: labelled(pageItem(x)), hint: proposedHint(x.key) });
   }
   const masterHome = DESTINATIONS.find((x) => x.key === "masters.dashboard");
   if (masterHome && mayOpen(p, masterHome.module, masterHome)) {

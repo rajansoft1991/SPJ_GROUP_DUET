@@ -287,7 +287,7 @@ func f24cr1(t *testing.T, access, op string) {
 	f.admin = f.login("admin")
 	base := "/c/" + f.co.String()
 	st, b := call(t, f.admin, f.ts.URL, "POST", base+"/inventory/items", map[string]any{"code": "CR1ITEM", "name": "Synthetic item", "kind": "goods",
-		"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "18", "reorderLevel": "0"}, nil)
+		"hsn": "7306", "unit": "NOS", "salePrice": "100", "purchasePrice": "60", "gstRate": "0", "reorderLevel": "0"}, nil)
 	if st != http.StatusCreated {
 		t.Fatalf("item: %d %s", st, b)
 	}
