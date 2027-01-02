@@ -807,3 +807,40 @@ moves the version on, and that save sent late at the old version is refused with
 COMBINED ONLY: `TestPump*`, `TestFPR*`, `TestBusinessModules`, `TestModules*` pass (94 s).
 
 Browser with two tabs and branch rights: see the final Round 9 section of the Moving Pump handoff.
+
+### 28.1 Round 9 integration, upgrades, browser and INFRA-01 evidence
+
+Disposable integration (not pushed): main `0ffbc9f1` + #140 `25ab1d47` (Duet resolution), then #126
+with `FP-35-combo-140.patch`, #137 `c64cea9f`-era with `MP-23-combo-140.patch`, #133 `cbcafb15` with
+`HT-11` then `HT-16`, #136 `6f90c3b0` with `CNF-17`, the Duet `00113_plugin_registry_business.sql`
+dropped (adopted by #140's `00116`), `purchase/bills.go` kept as #140 has it (`module_owned`). Every
+patch applied. COMBINED ONLY results:
+
+| Check | Result |
+|---|---|
+| vitest, eslint, tsc | 994 tests pass; no lint or type errors |
+| `go test ./...` | pass except `TestRepositoryBoundaries`, the same four findings as the Round 8 integration (handling → plugin; inventory → accounting, organisation, sales): owner Cursor with #140 |
+| DB `TestPump*`, `TestFPR*`, `TestMovingPump*`, `TestCNF*`, `TestHandling*`, `TestBusinessModules`, `TestModules*` | pass (200 s); `TestFinanceApproveChecksVersion` with the variable fails: 200, posted `DIBRPY2627000001` |
+| Fresh install | schema 126; pump 10, mpump 5, handling 8, cnf 4 |
+| Upgrade main 115 → 126 | 11 migrations, journals 8 → 8, all four modules applied |
+| Upgrade demo 113 (#126 `4fb392f7`, pump 9, synthetic tank UPG-T1) → 126 | the Duet `00113` record archived, 14 migrations from 112, journals 8 → 8, tank kept, pump 9 → 10 |
+
+Day Start and Shift Update for both pumps: covered by the unchanged stage and shift suites, which pass
+on each PR and in the integration. Fixed Pump's twelve child menus stand as recorded in section 26
+(working, read only in correction, or refused beside a correction in the combination); no amendment was
+added for the refused ones, and legacy recovery stays refused. Nothing is reposted as a correction.
+
+Browser journeys with two real tabs and distinct branch rights: NOT RUN. There is no local browser in
+this environment and its download is refused by the network policy; the remote browser cannot reach a
+local app; CI has no browser runner. The two-tab cases are covered by component tests with shared
+storage and storage events (fp35, mp23, ht21, cnf23).
+
+INFRA-01 (`Shell and compose checks`, run 53336234495 job 165178016465, and again on 834eaa68 run
+53350615902 job 165224027500): 72 offsite tests pass, `a locally rotated file keeps its remote
+confirmation while the remote copy is still present` fails. `demo` (`4acfc140`) and `duet-d3` do not
+contain main's `619050a2` ("Keep the offsite rotation check inside its keep window"), which sets
+`OFFSITE_KEEP_DAYS=4000` in `deploy/production/tests/offsite-tests.sh` because the December 2026
+fixture names fall outside the default 30-day keep window once the calendar passes it. Reproduced here:
+on `duet-d3`, `bash deploy/production/tests/offsite-tests.sh` gives 72 passed, 1 failed; the same run
+with main's file gives 73 passed, 0 failed. The fix belongs to the infrastructure owner by updating
+`demo` from main; it is kept out of this business PR.
