@@ -166,7 +166,7 @@ func TestFixedPumpShift(t *testing.T) {
 	var v shiftView
 	save := func(id string, body map[string]any) {
 		t.Helper()
-		body["version"] = v.Version
+		body["version"] = shiftVersion(t, w, base, id) // approvals move the version too (FP-19)
 		if err := json.Unmarshal(w.must(200, "PUT", base+"/shifts/"+id, body), &v); err != nil {
 			t.Fatal(err)
 		}
@@ -286,11 +286,11 @@ func TestFixedPumpShift(t *testing.T) {
 		!strings.Contains(p, "shortage of ₹50.00 of Synthetic salesman A waits for approval") {
 		t.Fatalf("variance waits: %v", v.Check.Problems)
 	}
-	if st, b := w.call("POST", base+"/shifts/"+shift+"/approve", nil); st != 403 || !strings.Contains(string(b), "someone else approves it") {
+	if st, b := w.call("POST", base+"/shifts/"+shift+"/approve", map[string]any{"version": shiftVersion(t, w, base, shift)}); st != 403 || !strings.Contains(string(b), "someone else approves it") {
 		t.Fatalf("own variance approved: %d %s", st, b)
 	}
 	other := secondPumpUser(t, w)
-	if st, b := other("POST", base+"/shifts/"+shift+"/approve", nil); st != 200 {
+	if st, b := other("POST", base+"/shifts/"+shift+"/approve", map[string]any{"version": shiftVersion(t, w, base, shift)}); st != 200 {
 		t.Fatalf("variance approval: %d %s", st, b)
 	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+shift, nil), &v); err != nil {
@@ -596,25 +596,25 @@ func TestFixedPumpShift(t *testing.T) {
 	if p := strings.Join(v.Check.Problems, " "); !strings.Contains(p, "Engine oil 1 L sold over the counter at ₹250.00, below its price of ₹295.00") {
 		t.Fatalf("counter sale below its price: %v", v.Check.Problems)
 	}
-	if st, b := other("POST", base+"/shifts/"+shift2+"/approve", nil); st != 200 {
+	if st, b := other("POST", base+"/shifts/"+shift2+"/approve", map[string]any{"version": shiftVersion(t, w, base, shift2)}); st != 200 {
 		t.Fatalf("counter sale approval: %d %s", st, b)
 	}
 	// Credit goes on a slip to its customer, never as an unnamed tender.
 	body2["tenders"] = []map[string]any{{"mode": "credit", "amount": "500"}}
-	body2["version"] = v.Version
+	body2["version"] = shiftVersion(t, w, base, shift2) // the approval moved the version (FP-19)
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "credit slip to the customer") {
 		t.Fatalf("credit tender: %d %s", st, b)
 	}
 	// Salesman B hands in the cash; a name not on the readings is refused.
 	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "Nobody"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
-	body2["version"] = v.Version
+	body2["version"] = shiftVersion(t, w, base, shift2)
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "salesman given on this shift") {
 		t.Fatalf("tender by an unknown salesman: %d %s", st, b)
 	}
 	body2["tenders"] = []map[string]any{{"mode": "cash", "amount": "5800", "salesman": "synthetic salesman b"}, {"mode": "fleet", "amount": "1000", "reference": "FC-77"}}
 	// The cash is counted note by note; the notes must add up to the counted cash.
 	body2["cashCount"] = map[string]int{"500": 11, "100": 2}
-	body2["version"] = v.Version
+	body2["version"] = shiftVersion(t, w, base, shift2)
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "add up to ₹5700.00") {
 		t.Fatalf("cash count off: %d %s", st, b)
 	}
@@ -628,7 +628,7 @@ func TestFixedPumpShift(t *testing.T) {
 		t.Fatal(err)
 	}
 	body2["cashLines"] = []map[string]any{{"kind": "excess", "amount": "100", "note": "Drawer over at close", "accountId": cashAcc}}
-	body2["version"] = v.Version
+	body2["version"] = shiftVersion(t, w, base, shift2)
 	if st, b := w.call("PUT", base+"/shifts/"+shift2, body2); st != 422 || !strings.Contains(string(b), "cashLines.0") {
 		t.Fatalf("cash over to the cash account: %d %s", st, b)
 	}
@@ -1591,7 +1591,7 @@ func TestFuelOnCallDelivery(t *testing.T) {
 		t.Fatalf("meter change waits: %v %+v", err, v.Check.Problems)
 	}
 	checker := secondPumpUser(t, w)
-	if st, b := checker("POST", base+"/shifts/"+trip2+"/approve", nil); st != 200 {
+	if st, b := checker("POST", base+"/shifts/"+trip2+"/approve", map[string]any{"version": shiftVersion(t, w, base, trip2)}); st != 200 {
 		t.Fatalf("meter change approval: %d %s", st, b)
 	}
 	if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+trip2, nil), &v); err != nil || len(v.Check.Problems) != 0 {

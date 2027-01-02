@@ -21,12 +21,22 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, pgx.ErrNoRows)
 		return
 	}
+	// FP-19: the approval names the version of the shift the approver reviewed. Under the shift's
+	// lock it must still be the current version, so figures changed after the review (another
+	// variance, a shortage, a reading) are never approved unseen; every save moves the version on.
+	var in struct {
+		Version *int `json:"version"`
+	}
+	if r.ContentLength != 0 && !httpx.Decode(w, r, &in) {
+		return
+	}
 	q := begin(r)
 	var out shiftView
 	err = h.tx(q, ResShift, authz.Approve, func(tx pgx.Tx) error {
 		var branch uuid.UUID
 		var status string
-		if err := tx.QueryRow(q.ctx, `SELECT branch_id, status FROM pump_shifts WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &status); err != nil {
+		var version int
+		if err := tx.QueryRow(q.ctx, `SELECT branch_id, status, version FROM pump_shifts WHERE id = $1 FOR UPDATE`, id).Scan(&branch, &status, &version); err != nil {
 			return err
 		}
 		if !q.branchAllowed(ResShift, authz.Approve, branch) {
@@ -34,6 +44,9 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 		}
 		if status != "open" && status != "correction" {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
+		}
+		if err := versionCheck(in.Version, version); err != nil {
+			return err
 		}
 		rows, err := tx.Query(q.ctx, `
 			SELECT r.id, r.proposed_by IS NOT DISTINCT FROM $2, i.name,
@@ -111,7 +124,11 @@ func (h *Handler) approveVariances(w http.ResponseWriter, r *http.Request) {
 			WHERE r.shift_id = $1`, id, q.p.UserID, branch); err != nil {
 			return err
 		}
-		q.audit(tx, "shift_writeoffs_approved", "pump_shift", id.String(), map[string]any{"variances": len(list), "readings": readingsOpen})
+		// The approval changes what the shift shows, so earlier reads of it are stale too.
+		if _, err := tx.Exec(q.ctx, `UPDATE pump_shifts SET version = version + 1 WHERE id = $1`, id); err != nil {
+			return err
+		}
+		q.audit(tx, "shift_writeoffs_approved", "pump_shift", id.String(), map[string]any{"variances": len(list), "readings": readingsOpen, "version": version})
 		out, _, err = loadShift(q, tx, id, false)
 		return err
 	})
