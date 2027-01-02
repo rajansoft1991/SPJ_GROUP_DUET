@@ -58,6 +58,12 @@ func TestHandlingFlows(t *testing.T) {
 	gang := w.field(w.must(201, "POST", base+"/gangs", map[string]any{"branchId": br, "code": "G1", "name": "Gang G1", "gangTypeId": gt, "supplierId": supGang}), "id")
 	w.must(201, "POST", base+"/labour-rates", map[string]any{"branchId": br, "gangTypeId": gt, "operation": "direct", "basis": "MT", "rate": "40", "validFrom": threeDaysAgo})
 	own := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "JH01FL0001", "kind": "own", "capacity": "30"}), "id")
+	// HT-15: a transporter always names its party ledger: none, or one that is not a supplier of this
+	// company, is refused, so a claim's recovery always has its supplier.
+	refuse(422, "party ledger", "POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT0", "name": "Synthetic transporter without a ledger"})
+	if st, b := w.call("POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT9", "name": "Synthetic transporter, wrong ledger", "supplierId": uuid.NewString()}); st != 422 || !strings.Contains(string(b), "supplierId") {
+		t.Fatalf("transporter with an unknown ledger: %d %s", st, b)
+	}
 	tr := w.field(w.must(201, "POST", base+"/transporters", map[string]any{"branchId": br, "code": "LT1", "name": "Synthetic transporter", "supplierId": supTr}), "id")
 	hired := w.field(w.must(201, "POST", base+"/vehicles", map[string]any{"branchId": br, "vehicleNo": "BR26FL7777", "kind": "transporter", "transporterId": tr}), "id")
 	toWH := w.field(w.must(201, "POST", base+"/distances", map[string]any{"branchId": br, "fromSiteId": rp, "toSiteId": wh, "km": "10"}), "id")
@@ -165,6 +171,11 @@ func TestHandlingFlows(t *testing.T) {
 		WHERE e.source = 'handling.claim' AND e.source_id = $1 AND ((l.party_type = 'customer' AND l.party_id = c.customer_id AND l.credit > 0)
 		   OR (l.party_type = 'supplier' AND l.party_id = t.supplier_id AND l.debit > 0))`, transit).Scan(&named); err != nil || named != 2 {
 		t.Fatalf("claim journal parties: %d %v", named, err)
+	}
+	// HT-15: every line of the claim journal is on the claim's own branch.
+	if n := w.count(`SELECT count(*) FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id JOIN handling_claims c ON c.id = e.source_id
+		WHERE e.source = 'handling.claim' AND e.source_id = '` + transit + `' AND l.branch_id IS DISTINCT FROM c.branch_id`); n != 0 {
+		t.Fatalf("claim journal lines off the claim's branch: %d", n)
 	}
 	// The claim's receipt and load now stand: correcting the receipt or deleting the load is refused.
 	refuse(409, "Shortage claim", "PUT", jp+"/loads/"+hiredLoad+"/receipt", map[string]any{"receivedOn": today, "receivedQty": "30", "receivedBags": 600, "receivedBy": "Synthetic keeper"})
