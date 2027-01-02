@@ -236,3 +236,24 @@ Visual acceptance: NOT RUN here (no browser can open a local address; no reachab
 owner PC: `.\scripts\petro-demo.ps1` with Handling & Transporting on, then Handling > Rack Record,
 Rack Receive, Admin Charge, Wagon Entry, Distribution, Delivery Challan, Local/Rack Movement, signed
 receipt, transit claims, Gang weekly settlement and Rake Profit.
+
+## 17. Round 3 review (review of 68575c40, 2 Jan 2027): HT-07 and HT-08
+
+| Item | Reproduced on 68575c40 | Change | Evidence |
+|---|---|---|---|
+| HT-07 Pay resumes an older selection (highest financial priority) | Yes. Bill A (600) was paid, its approval answer lost; the user then ticked only bill B and pressed Pay: A's payment was approved again from the stored intent (a second approval sent for A), and B was not what was paid. Also, every reason the screen wrote ("Nothing was paid: …") reached the user as "Something went wrong", because plain errors are shown generically. | `frontend/src/components/handling/handling.tsx`: the stored intent carries the operator (line 2736) and is kept under company and operator (`storeKey`); an intent of another operator, or without one, is never read. Pay (line 2844) reads the dues now and builds the payment from the bills ticked now; it uses a stored intent only when it is exactly that payment (same fingerprint, same operator); a different, unfinished earlier payment stops Pay with nothing made or approved. A separate **Resume previous payment** (line 2902, card at line 2977) finishes exactly that earlier payment: with its own body (this page only) it resends the same key or approves the same payment once Finance's copy matches; without its body it points to the Draft payments list. **Forget it** drops the stored intent. An earlier intent whose payment is approved or cancelled in Finance is forgotten. A lost create that comes back with the same key is approved only if no other draft covers a ticked bill. The screen's own reasons now reach the user (`PayStop`, line 2793). | `ht07.test.tsx` (3): B ticked after A's lost approval approves nothing and makes nothing, then Resume previous payment approves exactly A's payment once; an intent stored by another operator is never used; a lost create for A, then A and B ticked, makes nothing until Forget it, then one payment of 1,000 with a new key. The first fails on 68575c40 (two approvals for A). `gangpay.test.tsx` (10) still pass. |
+| HT-08 Finance data by right | Yes. Anyone with the labour view right read, for every bill, Finance's payment numbers and allocations, and each draft's account, amount, mode, reference, maker and other bills. | `backend/internal/handling/flows.go` `gangSettlement` (line 516 on): Finance's payment details are answered only to a user with the Finance payment view or approve right **at this branch**; anyone else gets each bill's amount, paid and due, and `awaiting` (a payment waits for approval), with no payment list, allocations, pending or payable amounts and no drafts (`financeHidden`). `canPay` is true only with Finance approve and create at this branch. The screen shows "A payment waits for approval" and no Pay or draft approval without them (line 2965). | `TestHandlingFlows` now calls `checkSettlementScope` (`handling_scope_db_test.go`) while a draft waits: a labour-only viewer and a user with Finance rights at another branch only see the minimal status (no draft id, no "Draft, not approved", no account); a Finance viewer at the branch sees the draft but cannot pay; a Finance approver with create sees it and can pay. Fails on 68575c40 (labour viewer sees the draft). `ht07.test.tsx` (HT-08): the minimal answer shows "waits for approval" and no Pay, even for a company-wide approver the server says cannot pay here. |
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC launch:
+`.\scripts\petro-demo.ps1` with Handling & Transporting on (synthetic gang G1, two rake wage bills),
+then Handling > Gang weekly settlement. Journeys: (1) tick bill A, Pay, stop the server before the
+approval answers; restart; tick only bill B and Pay: refused, "Resume previous payment" shown;
+press it: A approved once; (2) sign in as a user with only the labour view right: amounts and "A
+payment waits for approval" only, no Pay; (3) a Finance approver of another branch: the same.
+
+Checks at this head: backend `go test ./cmd/api ./internal/handling` pass; vitest 751 pass (77
+files); tsc, eslint and `next build --webpack` pass.
+
+Compatibility with the latest #126: a disposable checkout of this branch (2bd7d2e1 plus this handoff)
+merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and H&T DB tests,
+tsc and the pump and H&T component tests (64) pass. Nothing of #126 is copied here.
