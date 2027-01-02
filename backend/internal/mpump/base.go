@@ -17,6 +17,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/plugin"
+	"spjerp/internal/stock"
 	"spjerp/internal/tax"
 )
 
@@ -109,6 +110,7 @@ func contains(ids []uuid.UUID, id uuid.UUID) bool {
 func reply(w http.ResponseWriter, r *http.Request, err error) {
 	var fe fieldErrors
 	var pg *pgconn.PgError
+	var short *stock.ShortError
 	switch {
 	case errors.As(err, &fe):
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fe)
@@ -116,6 +118,9 @@ func reply(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Fail(w, http.StatusForbidden, "forbidden", "You do not have permission for this action.")
 	case errors.Is(err, pgx.ErrNoRows):
 		httpx.Fail(w, http.StatusNotFound, "not_found", "This entry was not found.")
+	case errors.As(err, &short):
+		// A stock-out the stock engine refused is the business's answer, not a server fault.
+		httpx.Fail(w, http.StatusConflict, "short_stock", short.Msg)
 	case errors.As(err, &pg) && pg.Code == "23505":
 		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", fieldErrors{"code": "This code or entry already exists here."})
 	default:

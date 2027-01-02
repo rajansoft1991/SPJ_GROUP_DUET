@@ -189,6 +189,11 @@ func checkKept(q *req, tx pgx.Tx, shift uuid.UUID) error {
 			"Common cannot yet amend a posted stock adjustment or a unit's stock, so nothing was changed. The shift keeps what it posted and can be reclosed as it is.")
 	}
 	if amendSupported() {
+		// A posted shift journal cannot be amended to no lines (Common refuses an empty journal), so a
+		// change that leaves the shift with none is refused now, while the shift can still reclose.
+		if len(p.journalLines(branch)) == 0 && amendedJournalExists(q, tx, shift) {
+			return problem(http.StatusConflict, "journal_amend_empty", "After this change the shift's posted journal would have no lines left, and Common cannot amend a posted journal to no lines. Nothing was changed; the shift can be reclosed as it is.")
+		}
 		return nil
 	}
 	post, err := postingSignature(q, tx, shift, branch, p)
@@ -310,4 +315,11 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, out)
+}
+
+// amendedJournalExists: the shift's close posted a shift journal that is still live.
+func amendedJournalExists(q *req, tx pgx.Tx, shift uuid.UUID) bool {
+	var ok bool
+	_ = tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM mpump_postings WHERE shift_id = $1 AND kind = 'journal' AND reversed_at IS NULL)`, shift).Scan(&ok)
+	return ok
 }
