@@ -3,9 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, Boxes, Building2, KeyRound, LayoutGrid, MapPin, Palette, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useState } from "react";
-import { MENU } from "@/lib/menu";
-import { adminDashboardOpen, masterDashboardOpen } from "@/lib/navigation";
-import { can } from "@/lib/permissions";
+import { adminDashboardOpen, authorizedScreenCount, masterDashboardOpen, moduleCount } from "@/lib/navigation";
 import { BRANCH_KIND_LABEL, LEVEL_LABEL } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
@@ -33,9 +31,10 @@ export function DashboardView() {
   }, []);
 
   const firstName = me.user.fullName.split(" ")[0];
-  const screens = MENU.flatMap((g) => g.items).filter((i) => can(perms, i.resource, "VIEW")).length;
+  const screens = authorizedScreenCount(perms);
+  const modules = moduleCount(perms);
   const stats = [
-    { label: "Modules enabled", value: perms.modules.length, of: new Set(MENU.map((g) => g.module)).size, icon: LayoutGrid },
+    { label: "Modules enabled", value: modules.enabled, of: modules.available, icon: LayoutGrid },
     { label: "Branches you can use", value: company.branches.length, icon: MapPin },
     { label: "Screens you can open", value: screens, icon: Boxes },
     { label: "Roles that apply here", value: company.grants.length, icon: ShieldCheck },
@@ -112,7 +111,13 @@ export function DashboardView() {
         <Card className="xl:col-span-2">
           <CardHeader title="Your modules" description="Open a module to see the pages your roles allow." />
           <CardBody className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {menu.length === 0 && <p className="text-sm text-muted-foreground">No module pages are open to you in this company yet.</p>}
+            {menu.length === 0 && !masterDashboardOpen(perms) && !adminDashboardOpen(perms) && <p className="text-sm text-muted-foreground">No module pages are open to you in this company yet.</p>}
+            {menu.length === 0 && masterDashboardOpen(perms) && (
+              <p className="text-sm text-muted-foreground">Master pages are open from <Link href={href("masters")} className="text-primary hover:underline">Master Dashboard</Link>.</p>
+            )}
+            {menu.length === 0 && adminDashboardOpen(perms) && (
+              <p className="text-sm text-muted-foreground">Admin pages are open from <Link href={href("admin")} className="text-primary hover:underline">Admin Dashboard</Link>.</p>
+            )}
             {menu.map((g) => {
               const Icon = g.icon;
               return (

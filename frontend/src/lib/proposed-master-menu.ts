@@ -1,16 +1,19 @@
+import type { BusinessGroupKey, Company, PermissionsResponse } from "./types";
+import { DESTINATIONS, mayOpen } from "./menu";
+
 /** Proposed Master Menu for owner review. Most leaves stay display-only. */
 export type ProposedMenuNode = {
   title: string;
   /** Existing page path. Linked Proposed items open that page. */
   path?: string;
-  /** Destination key used for the same open check as the old menu. */
+  /** Destination key, or a stable business-master key. */
   key?: string;
   children?: ProposedMenuNode[];
 };
 
 const leaf = (title: string): ProposedMenuNode => ({ title });
 const link = (title: string, path: string, key: string): ProposedMenuNode => ({ title, path, key });
-const group = (title: string, children: ProposedMenuNode[]): ProposedMenuNode => ({ title, children });
+const group = (title: string, children: ProposedMenuNode[], key?: string): ProposedMenuNode => ({ title, key, children });
 const auditWise = (title: string): ProposedMenuNode => group(title, [leaf("New"), leaf("Modified"), leaf("Audited"), leaf("Disable")]);
 const AUDIT_WISE = ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "Business Type Wise", "Business Category Wise", "Business Sub Category Wise"];
 
@@ -144,7 +147,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Labour Method"),
       leaf("Labour Charges"),
     ]),
-  ]),
+  ], "shared"),
   group("Petroleum Masters", [
     group("Fixed Pump Setup", [
       leaf("Petrol Pump"),
@@ -153,7 +156,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Dispensers"),
       leaf("Nozzles"),
       leaf("Pump Godown"),
-    ]),
+    ], "petroleum.fixed"),
     group("Moving Pump Setup", [
       leaf("Tanker Pump"),
       leaf("Tanker Tank"),
@@ -161,12 +164,12 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Tanker Dispensers"),
       leaf("Tanker Nozzles"),
       leaf("Storange Tanker"),
-    ]),
+    ], "petroleum.moving"),
     group("Fuel Tanker Setup", [
       leaf("Tanker Vehicle"),
       leaf("Tanker Reading"),
       leaf("Tanker Totalizer"),
-    ]),
+    ], "petroleum.shared"),
     group("Pump Commercial Setup", [
       leaf("Operational Personnel"),
       leaf("MOP / MOR Mapping"),
@@ -174,8 +177,8 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Pump Income"),
       leaf("Pump Expenses"),
       leaf("15°C Density Chart"),
-    ]),
-  ]),
+    ], "petroleum.shared"),
+  ], "petroleum"),
   group("Distribution Masters", [
     group("Distribution Setup", [
       leaf("Distribution Centre"),
@@ -187,7 +190,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("MFMS Configuration"),
       leaf("Dealer Authorization"),
     ]),
-  ]),
+  ], "distribution"),
   group("H&T Masters", [
     group("H&T Setup", [
       leaf("Rack Point Mapping"),
@@ -201,7 +204,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Admin Charges"),
       leaf("Demurrage Charges"),
     ]),
-  ]),
+  ], "ht"),
   group("Warehousing Masters", [
     group("Warehouse Setup", [
       leaf("Rack Point Mapping"),
@@ -213,7 +216,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Warehousing Contract"),
       leaf("Storage Capacity Configuration"),
     ]),
-  ]),
+  ], "warehousing"),
 ];
 
 export const ADMIN_BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [];
@@ -238,17 +241,107 @@ export const MENU_LABELS: Record<string, string> = Object.fromEntries(
   [...proposedMenuLinks(ADMINISTRATION_SETTING), ...proposedMenuLinks(COMMON_MASTERS), ...proposedMenuLinks(SETUP_MENUS), ...proposedMenuLinks(BUSINESS_MASTER_MENUS)].map((row) => [row.key, row.title]),
 );
 
-const BUSINESS_MATCH: Record<string, RegExp> = {
-  "Petroleum Masters": /petrol|petroleum|\bpump\b/i,
-  "Distribution Masters": /distribut/i,
-  "H&T Masters": /h\s*&\s*t|handling/i,
-  "Warehousing Masters": /warehous/i,
-};
+const BUSINESS_KEYS = new Set<string>(["shared", "petroleum", "distribution", "ht", "warehousing"]);
+const BY_DEST = new Map(DESTINATIONS.map((d) => [d.key, d]));
 
-/** Customer menus hide a specific business group unless the company runs that business. Owner preview keeps every group. */
-export function businessGroupVisible(title: string, company: { types: { category: string; subCategory: string; type: string }[] }, preview: boolean): boolean {
-  if (title === "Shared Master" || preview) return true;
-  const match = BUSINESS_MATCH[title];
-  if (!match) return true;
-  return company.types.some((t) => match.test(`${t.category} ${t.subCategory} ${t.type}`));
+function previewOf(perms: PermissionsResponse) {
+  return perms.groupAdmin || perms.superAdmin;
+}
+
+function hasAnyView(perms: PermissionsResponse) {
+  if (Object.values(perms.permissions).some((acts) => acts.includes("VIEW"))) return true;
+  if (Object.values(perms.branchPermissions).some((screens) => Object.values(screens).some((acts) => acts.includes("VIEW")))) return true;
+  return Object.values(perms.branchTypePermissions ?? {}).some((types) => Object.values(types).some((screens) => Object.values(screens).some((acts) => acts.includes("VIEW"))));
+}
+
+/** Type ids this user may use in the company. Company-wide access keeps the union; a type grant keeps only those types. */
+export function permittedTypeIds(company: Company, perms: PermissionsResponse): Set<string> {
+  const companyTypes = new Set(company.types.map((t) => t.typeId));
+  if (perms.superAdmin || perms.groupAdmin || company.scopedAll) return companyTypes;
+  const typed = perms.branchTypePermissions ?? {};
+  const typedIds = new Set<string>();
+  for (const branch of company.branches) {
+    for (const typeId of Object.keys(typed[branch.id] ?? {})) if (companyTypes.has(typeId)) typedIds.add(typeId);
+  }
+  if (typedIds.size) return typedIds;
+  if (!company.allBranches) {
+    const branchTypes = new Set(company.branches.flatMap((b) => b.types).filter((id) => companyTypes.has(id)));
+    if (branchTypes.size) return branchTypes;
+  }
+  return companyTypes;
+}
+
+function moduleOn(perms: PermissionsResponse, company: Company, typeId: string, module?: string) {
+  if (!module) return true;
+  if (!perms.modules.includes(module)) return false;
+  const typeModules = perms.businessMenus?.typeModules?.[typeId];
+  return !typeModules || typeModules.includes(module);
+}
+
+function mappingRows(company: Company, perms: PermissionsResponse) {
+  const contract = perms.businessMenus;
+  if (!contract || contract.status !== "ready") return [];
+  const allowed = permittedTypeIds(company, perms);
+  return contract.mappings.filter((row) => allowed.has(row.typeId) && company.types.some((t) => t.typeId === row.typeId) && moduleOn(perms, company, row.typeId, row.module));
+}
+
+/** Whether a stable business group key is visible. Titles and translated labels are ignored. */
+export function businessGroupVisible(key: string, company: Company, perms: PermissionsResponse, preview = previewOf(perms)): boolean {
+  if (!BUSINESS_KEYS.has(key)) return true;
+  if (key === "shared") {
+    if (preview) return true;
+    const godowns = BY_DEST.get("inventory.godowns");
+    return !!godowns && mayOpen(perms, godowns.module, godowns);
+  }
+  if (preview) return true;
+  if (!hasAnyView(perms) && !company.scopedAll) return false;
+  return mappingRows(company, perms).some((row) => row.group === key);
+}
+
+function petroleumSetups(company: Company, perms: PermissionsResponse, preview: boolean) {
+  if (preview) return new Set(["fixed", "moving"]);
+  const setups = new Set<string>();
+  for (const row of mappingRows(company, perms)) {
+    if (row.group === "petroleum" && row.setup) setups.add(row.setup);
+  }
+  return setups;
+}
+
+function filterPetroleum(node: ProposedMenuNode, setups: Set<string>, preview: boolean): ProposedMenuNode {
+  if (preview || setups.size === 0) return node;
+  return {
+    ...node,
+    children: (node.children ?? []).filter((child) => {
+      if (child.key === "petroleum.fixed") return setups.has("fixed");
+      if (child.key === "petroleum.moving") return setups.has("moving");
+      return true;
+    }),
+  };
+}
+
+/** Business master trees the user may see. Unmapped display-only groups stay in owner preview. */
+export function visibleBusinessMenus(menus: ProposedMenuNode[], company: Company, perms: PermissionsResponse, preview = previewOf(perms)): ProposedMenuNode[] {
+  const setups = petroleumSetups(company, perms, preview);
+  return menus.flatMap((node) => {
+    const key = node.key ?? "";
+    if (!businessGroupVisible(key, company, perms, preview)) return [];
+    if (key === "petroleum") return [filterPetroleum(node, setups, preview)];
+    if (key === "shared" && !preview) {
+      const children = (node.children ?? []).map((child) => ({
+        ...child,
+        children: (child.children ?? []).filter((leafNode) => {
+          if (!leafNode.path || !leafNode.key) return false;
+          const dest = BY_DEST.get(leafNode.key);
+          return !!dest && mayOpen(perms, dest.module, dest);
+        }),
+      })).filter((child) => (child.children ?? []).length > 0);
+      return children.length ? [{ ...node, children }] : [];
+    }
+    return [node];
+  });
+}
+
+export function businessGroupKey(titleOrKey: string): BusinessGroupKey | null {
+  if (BUSINESS_KEYS.has(titleOrKey)) return titleOrKey as BusinessGroupKey;
+  return null;
 }

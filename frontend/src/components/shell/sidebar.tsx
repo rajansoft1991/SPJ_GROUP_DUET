@@ -46,7 +46,7 @@ export function Sidebar() {
         <NavTree
           collapsed={collapsed}
           afterHomes={showSetup ? (
-            <nav aria-label="Administration Setting" className={cn(collapsed && "flex justify-center")}>
+            <nav aria-label="Administration Setting" className={cn(collapsed && "flex flex-col items-center")}>
               <AdministrationSettingMenu collapsed={collapsed} />
               <OpeningVerificationMenu collapsed={collapsed} />
             </nav>
@@ -54,7 +54,7 @@ export function Sidebar() {
           hideSectionLabels={showSetup}
           compactAfterHomes={showSetup}
           afterSections={showSetup ? (
-            <nav aria-label="Audit Section" className={cn(collapsed && "flex justify-center")}>
+            <nav aria-label="Audit Section" className={cn(collapsed && "flex flex-col items-center")}>
               <AuditMenus collapsed={collapsed} />
             </nav>
           ) : null}

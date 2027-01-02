@@ -24,7 +24,7 @@ export function useIsActive() {
   const { href } = useCompany();
   return (path: string) => {
     const target = href(path);
-    return pathname === target || pathname.startsWith(`${target}/`);
+    return pathname === target;
   };
 }
 

@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { Building2, CornerDownLeft, LayoutGrid, Monitor, Moon, PanelLeft, PanelTop, Search, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DASHBOARD, DESTINATIONS } from "@/lib/menu";
-import { adminDashboardOpen, BUSINESS_ICON, masterDashboardOpen, searchEntries } from "@/lib/navigation";
+import { adminDashboardOpen, BUSINESS_ICON, masterDashboardOpen, SEARCH_ALIASES, searchEntries } from "@/lib/navigation";
 import { usePreferences } from "@/lib/preferences";
 import { confirmLeave } from "@/lib/unsaved";
 import { rememberCompany } from "@/lib/session";
@@ -91,7 +91,8 @@ export function CommandPalette() {
   const q = query.trim();
   const results = q ? commands.filter((c) => {
     const legacy = DESTINATIONS.find((d) => d.key === c.id)?.title ?? "";
-    return matchesSearch(q, { name: `${c.title} ${legacy} ${c.hint ?? ""} ${c.group}` });
+    const aliases = (SEARCH_ALIASES[c.id] ?? []).join(" ");
+    return matchesSearch(q, { name: `${c.title} ${legacy} ${aliases} ${c.hint ?? ""} ${c.group}` });
   }) : commands;
 
   const close = () => {

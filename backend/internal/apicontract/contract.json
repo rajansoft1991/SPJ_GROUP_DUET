@@ -131,7 +131,26 @@
     "scopedBranchPermissions": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}},
     "ownOnly": {"type": "array", "items": {"type": "string"}},
     "branchTypePermissions": {"type": "map", "doc": "Rights from grants narrowed by type of business: branch id -> type id -> screen -> actions (B05 CR1). They are also merged into branchPermissions; the server checks each record's own type.", "items": {"type": "map", "items": {"type": "map", "items": {"type": "array", "items": {"type": "string", "enum": ["APPROVE", "CREATE", "DELETE", "DOWNLOAD", "EDIT", "IMPORT", "PRINT", "READ", "VIEW"]}}}}},
-    "operationalScope": {"type": "string", "enum": ["enforce", "off"]}
+    "operationalScope": {"type": "string", "enum": ["enforce", "off"]},
+    "businessMenus": {"type": "ref", "ref": "BusinessMenuContract", "optional": true, "doc": "Read-only type-to-business-master mapping for this company. status is unavailable until a stored mapping exists. Type names are not used."}
+   }
+  },
+  "BusinessMenuMap": {
+   "client": "lib/types.ts#BusinessMenuMapping",
+   "fields": {
+    "typeId": {"type": "uuid"},
+    "group": {"type": "string", "enum": ["distribution", "ht", "petroleum", "warehousing"]},
+    "setup": {"type": "string", "enum": ["fixed", "moving"], "optional": true},
+    "module": {"type": "string", "optional": true, "doc": "Installed module code, when the group depends on one."}
+   }
+  },
+  "BusinessMenuContract": {
+   "client": "lib/types.ts#BusinessMenuContract",
+   "fields": {
+    "status": {"type": "string", "enum": ["ready", "unavailable"]},
+    "reason": {"type": "string", "optional": true},
+    "mappings": {"type": "array", "items": {"type": "ref", "ref": "BusinessMenuMap"}},
+    "typeModules": {"type": "map", "items": {"type": "array", "items": {"type": "string"}}, "optional": true, "doc": "Effective module codes for each company type id."}
    }
   },
   "Reason": {

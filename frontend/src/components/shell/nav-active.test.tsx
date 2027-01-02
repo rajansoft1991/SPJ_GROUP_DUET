@@ -457,4 +457,13 @@ describe("Dashboard menu and company switch", () => {
     go(href("operations"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Choose company, branch and line of business" })).toBeTruthy());
   });
+
+  it("does not mark Master Dashboard current on a geography page", async () => {
+    setup();
+    renderShell();
+    await screen.findByText("page");
+    go(href("masters/ref/states"));
+    await waitFor(() => expect(within(sidebar()).getByRole("link", { name: "State" }).getAttribute("aria-current")).toBe("page"));
+    expect(within(sidebar()).getByRole("link", { name: "Master Dashboard" }).getAttribute("aria-current")).toBeNull();
+  });
 });

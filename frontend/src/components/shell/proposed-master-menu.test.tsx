@@ -536,24 +536,53 @@ describe("Administration Setting and Proposed Master Menu", () => {
         </CompanyContext.Provider>,
       );
     };
-    const ht = [{ categoryId: "c", category: "Logistics", subCategoryId: "s", subCategory: "Handling", typeId: "t", type: "H&T", primary: true }];
-    const wh = [{ categoryId: "c", category: "Logistics", subCategoryId: "s", subCategory: "Storage", typeId: "t", type: "Warehousing", primary: true }];
-    const first = show(ht, false);
+    const ht = [{ categoryId: "c", category: "Neutral", subCategoryId: "s", subCategory: "Neutral", typeId: "t-ht", type: "Water Pump", primary: true }];
+    const wh = [{ categoryId: "c", category: "Neutral", subCategoryId: "s", subCategory: "Neutral", typeId: "t-wh", type: "Handling Equipment", primary: true }];
+    const showMapped = (types: typeof w.sdfa.types, mappings: { typeId: string; group: "ht" | "warehousing" }[]) => {
+      const company = { ...w.sdfa, types };
+      return render(
+        <CompanyContext.Provider value={{ companyId: company.id, company, perms: perms(company, { modules: ["admin", "inventory"], permissions: { "inventory.godown": ["VIEW"] }, businessMenus: { status: "ready", mappings } }), href: (path: string) => `/c/${company.id}/${path}` } as CompanyContextValue}>
+          <nav aria-label="Business masters"><MasterDashboardBusinessMenus /></nav>
+        </CompanyContext.Provider>,
+      );
+    };
+    const unlabeled = show(ht, false);
+    expect(screen.queryByRole("button", { name: "H&T Masters" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Petroleum Masters" })).toBeNull();
+    unlabeled.unmount();
+    const first = showMapped(ht, [{ typeId: "t-ht", group: "ht" }]);
     expect(screen.getByRole("button", { name: "Shared Master" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "H&T Masters" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Petroleum Masters" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Warehousing Masters" })).toBeNull();
     first.unmount();
-    const second = show(wh, false);
+    const second = showMapped(wh, [{ typeId: "t-wh", group: "warehousing" }]);
     expect(screen.getByRole("button", { name: "Warehousing Masters" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "H&T Masters" })).toBeNull();
     second.unmount();
-    const third = show([...ht, ...wh], false);
+    const third = showMapped([...ht, ...wh], [{ typeId: "t-ht", group: "ht" }, { typeId: "t-wh", group: "warehousing" }]);
     expect(screen.getByRole("button", { name: "H&T Masters" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Warehousing Masters" })).toBeTruthy();
     third.unmount();
     show(w.sdfa.types, true);
     expect(screen.getByRole("button", { name: "Petroleum Masters" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Distribution Masters" })).toBeTruthy();
+  });
+
+  it("moves keyboard focus through an open nested group", async () => {
+    const user = userEvent.setup();
+    renderMenus(true);
+    const admin = screen.getByRole("navigation", { name: "Administration Setting" });
+    await user.click(within(admin).getByRole("button", { name: "Administration Setting" }));
+    const geo = within(admin).getByRole("button", { name: "Geographical Masters" });
+    geo.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(geo.getAttribute("aria-expanded")).toBe("true");
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toContain("India Geography Import");
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toContain("Countries");
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(geo);
   });
 });

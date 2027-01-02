@@ -10,6 +10,41 @@ import { resolveType, type OperationalContext } from "./operational-context";
 import { can, moduleEnabled } from "./permissions";
 import type { Company, PermissionsResponse } from "./types";
 
+/** Former page names, keyed by the stable destination. Search uses these beside the current label. */
+export const SEARCH_ALIASES: Record<string, string[]> = {
+  "masters.ref.states": ["States and union territories"],
+  "masters.ref.villages": ["Villages and panchayats"],
+  "admin.users": ["Users and access"],
+  "admin.modules": ["Business Modules"],
+  "admin.branches": ["This company's branches"],
+  "group.companies": ["Company"],
+  "masters.ref.payment-modes": ["Payment modes", "MOP Of Receipt"],
+  "finance.cost-centres": ["Cost Center", "Cost centres"],
+  "masters.ref.bank-branches": ["Bank Ifsc Codes", "Bank branches (IFSC)"],
+  "masters.ref.hsn-sac": ["HSN & SAC Codes", "HSN and SAC codes"],
+};
+
+const DASHBOARD_HOME = new Set(["masters.dashboard", "admin.dashboard"]);
+
+/** Real pages the user may open, once each. Dashboards, create shortcuts and display-only labels are left out. */
+export function authorizedScreenCount(p: PermissionsResponse | undefined): number {
+  if (!p) return 0;
+  const paths = new Set<string>();
+  for (const dest of DESTINATIONS) {
+    if (DASHBOARD_HOME.has(dest.key) || dest.path === "dashboard" || dest.path === "operations") continue;
+    if (!mayOpen(p, dest.module, dest)) continue;
+    paths.add(dest.path);
+  }
+  return paths.size;
+}
+
+/** Enabled modules against the installed common registry, plus any enabled business module. */
+export function moduleCount(p: PermissionsResponse | undefined): { enabled: number; available: number } {
+  const enabled = p?.modules.length ?? 0;
+  const available = new Set<string>([...COMMON_MODULES, ...(p?.modules ?? [])]);
+  return { enabled, available: available.size };
+}
+
 export type MenuStyle = "business" | "modules";
 
 /** Default for anyone without a saved choice: the familiar module layout (account age is not known safely). */
