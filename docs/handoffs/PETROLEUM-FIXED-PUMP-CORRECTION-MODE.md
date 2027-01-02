@@ -455,3 +455,35 @@ Visual acceptance: NOT RUN here. No browser can open the local app in this envir
 no reachable preview. The screen map of section 20 (12 functions) is the owner-PC checklist:
 `.\scripts\petro-demo.ps1`, then Pump days and shifts > a day > a shift, in the states Open, Closed,
 Correction, Reclosed and Recovery.
+
+## 22. Round 3 review (review of 2d58ad0e, 2 Jan 2027): FP-19 to FP-21
+
+| Item | Reproduced on 2d58ad0e | Change | Proof |
+|---|---|---|---|
+| FP-19 approval of reviewed figures | Yes. Approver A read the shift with a 5 L variance; B then saved a 7 L variance and a ₹50 salesman shortage; A's approval (which sent no version) answered 200 and approved B's figures. | `backend/internal/pump/variance.go` `approveVariances` (line 30 on): the body names the version reviewed; under the shift row lock `versionCheck` (lifecycle.go) refuses no version (409 `version_required`) or a stale one (409 `changed_meanwhile`) before any flag, journal or audit is written; a successful approval moves the version on once, so an approval made from before it is stale too, and the audit names the version. The entrant-cannot-approve and higher-approval rules are unchanged. Every proposal change (readings, testing, meter changes, counter rates, cash lines, resolutions) goes through the main PUT, which already moves the version. `pump.tsx` (line 1195 on): Approve sends `{version}` of the form, shows only with `pump.shift` APPROVE (handler.go line 78), and is disabled with its reason while the form is unsaved, stale or behind, saving, closing, approving or needing recovery; a refused approval reads the shift again and the form then shows the new figures. Take back shows only with `pump.day` APPROVE (handler.go line 84), like Reopen. `cmd/petrodemo/play.go` and the pump DB tests send the version. | `TestPumpApprovalVersion` (DB): A's approval from the old version is 409, no version is 409, neither writes an approval or an audit; B cannot approve B's own figures; A's fresh approval approves exactly the 7 L variance and the shortage, one audit, version + 1; an approval from before it is refused. Fails on 2d58ad0e (200). `fp19.test.tsx` (5 of 9): version sent and a 409 never approves; disabled when stale or unsaved; no Approve without the right; no Take back without the day right. All fail on 2d58ad0e. |
+| FP-20 handover and Close | Yes. A handover typed and not taken, or on its way, did not hold Close; a close with no answer left Close offered again with no check. | `pump.tsx` `CashHandovers` (line 828 on): reports unsaved (anything typed in its form, with a Discard) and saving (its request in flight) to the editor as the section "Cash handover", which holds Save's Close and Reclose (open and correction) until it is taken or discarded; a failed handover stays unsaved. While Save, Close or Approve runs, the editor's fieldset is disabled. A close that fails with no clear answer (network or 5xx) reads the shift straight from the server (`read` in shared.tsx): closed means "was closed; nothing more to do" and Close is not offered again; still open says so and Close is offered again; unreadable says to open the shift again. A 4xx shows the server's own reason only. | `fp19.test.tsx` (4 of 9): zero close requests with a handover typed (open and correction) and Discard clears it; zero with a handover delayed, then failed; a 502 close that actually closed is read back, shows closed, and no second close is sent. All fail on 2d58ad0e. |
+| FP-21 document facts | Yes, each read as a clean correction on 2d58ad0e: docs `[]`, a receipt's fact missing, an extra fact for an unlisted document, the same id twice with another amount, an invoice's fact recorded as a receipt, generation `"2"`, `3`, `2.5`, a bad marker hiding a missing list, a wrong journal number under the right journal id. | `evidence.go`: `evidenceGeneration` (line 526) accepts only no marker (before FP-17) or exactly `2`; any other marker is named and the record is read as generation 2 (every list required). `docFactChanges` (line 605): exactly one readable fact per recorded document (invoice and receipt ids), of the recorded kind, none for an unlisted document, no id twice; each fact matches Common's kind, number, party, date and amount, both ways (record changed or Common changed). Journals: where ids and numbers are both recorded, numbers are compared too (line 270). | `TestPumpEvidenceRecord` (DB): 11 new cases each read Recovery (inconsistent), refuse the reclose and change no record, and read clean again when put right; 10 of them are missed by 2d58ad0e (the recorded-amount case was already caught). |
+
+Existing tests: `pump_db_test.go` approvals send the version; its `save` helper and the later saves of
+shift 2 name the shift's current version, because an approval now moves it (no assertion was removed
+or loosened). Checks at this head: backend `go test ./cmd/api ./internal/pump` pass; vitest 737 pass
+(75 files); tsc, eslint and `next build --webpack` pass.
+
+C-AMEND-1 (checked 2 Jan 2027): origin/main is still 5fe469e6 (29 Dec 2026) with no posted-voucher
+amendment. Open Cursor PRs: #138 (a63c12c5, channel setup and sales invoice UI; its
+`sales/invoices.go` change widens who may create, no amendment of a posted invoice) and #139
+(b28a4456, master menu). **Still blocked (Cursor).** Posted sale, money and meters stay protected.
+
+Infrastructure job for Cursor: at 2d58ad0e "Shell and compose checks" failed (job 164916481676, step
+"Off-server copy, retention and upload failures"): `deploy/production/tests/offsite-tests.sh` "FAIL: a
+locally rotated file keeps its remote confirmation while the remote copy is still present", 72
+passed, 1 failed. `git diff origin/main...duet-d3 -- deploy/ .github/` is empty; the same job passed on
+main 5fe469e6 (check run 162593057605, 29 Dec 2026). Not changed here.
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC launch: `.\scripts\petro-demo.ps1`
+(synthetic seed: branch, tanks, nozzles, supervisors, day 1 with shift 1). Routes: `/c/{company}/pump`
+> Pump days and shifts > the day > Shift 1. Journeys: (1) two users: user A opens a shift with a
+pending variance, user B saves another variance, A presses Approve: refused, the screen shows B's
+figures; (2) type a salesman handover, Close stays disabled with "Cash handover" named, Discard
+enables it; (3) in Correction the same with Reclose; (4) a user without day approve sees no Take
+back on a closed shift.
