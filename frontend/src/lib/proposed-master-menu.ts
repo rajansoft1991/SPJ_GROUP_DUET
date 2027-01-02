@@ -120,7 +120,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
 /** Specific business masters, shown one group at a time on Admin Dashboard. */
 export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Shared Logistics Masters", [
-    group("Storage Locations", [leaf("Warehouse"), leaf("Godown"), leaf("Vendor Centre")]),
+    group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), leaf("Godown"), leaf("Vendor Centre")]),
     group("Transportation", [
       leaf("Vehicle / Truck"),
       leaf("Transporter"),
