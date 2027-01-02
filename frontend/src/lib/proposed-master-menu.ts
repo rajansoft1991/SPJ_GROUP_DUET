@@ -177,7 +177,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     ]),
   ]),
   group("H&T Masters", [
-    group("Rack Point Setup", [
+    group("H&T Setup", [
       leaf("Rack Point"),
       leaf("Rack Point Warehouse Mapping"),
       leaf("Rack Point Godown Mapping"),
