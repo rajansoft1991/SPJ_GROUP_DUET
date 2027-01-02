@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, errorMessage } from "@/lib/api";
+import { useCompany } from "@/components/shell/context";
+import { can } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
 import { Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Card } from "@/components/ui/display";
@@ -22,6 +24,18 @@ import { amountOf } from "./correction";
  * A save whose answer never arrived is kept, with its key, version and body, until it is sent again
  * exactly as it was: the server recognises it as the correction it already saved and answers that,
  * before it checks the version (FP-29). Nothing in the form can change while that answer is unknown.
+ *
+ * FP-31: the form keeps the figures it was opened at (ids, values, version and correction round) as
+ * its baseline and sends only what differs from that baseline. A newer version read while the form
+ * holds changes is never adopted silently: saving is blocked, the changes stay on screen, and the
+ * operator either discards them or reviews them on the newer figures (rows they did not change take
+ * the newer figure; rows both changed are named). The server refuses a version or round that moved.
+ *
+ * FP-32: an attempt belongs to one company, branch, operator, shift and correction round, and only
+ * that attempt's answer settles it; a late answer for an attempt that was replaced changes nothing.
+ * Every send checks the operator's EDIT right and the server's support again. Attempts live in this
+ * page's memory only; after a hard reload a marker (key, version and round, never the figures) says
+ * that an earlier answer was not received, and the server's version shows whether anything was saved.
  */
 
 export type CorrectionShift = {
@@ -38,14 +52,26 @@ export type CorrectionShift = {
 };
 
 type Values = { ss: Record<string, { litres: string; rate: string }>; rc: Record<string, string>; ex: Record<string, string>; rd: Record<string, string>; al: Record<string, string>; cash: string };
-type Sent = { version: number; body: Record<string, unknown>; rows: Record<string, string[]>; values: Values; reason: string };
+type Sent = { version: number; round: number; body: Record<string, unknown>; rows: Record<string, string[]>; values: Values; reason: string };
 type Outcome = { kind: "saved" | "replay"; count: number };
 type Attempt = Sent & { state: "sending" | "unknown" };
+type Base = { version: number; round: number; values: Values; shift: CorrectionShift };
 
-// Kept outside the form, by shift, so that an answer lost before a remount is still sent again as it
-// was, and the outcome of a save survives the form starting again from the saved shift.
+// Kept outside the form, by scope (company, branch, operator, shift, round), so that an answer lost
+// before a remount is still sent again as it was, and the outcome of a save survives the form starting
+// again from the saved shift. Memory only: the figures are never written to browser storage.
 const attempts = new Map<string, Attempt>();
 const outcomes = new Map<string, Outcome>();
+const listeners = new Set<() => void>();
+let tick = 0;
+const changed = () => { tick += 1; for (const l of listeners) l(); };
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const MARK = "pump.correction-pending.";
+const mark = {
+  set(scope: string, a: Sent) { try { sessionStorage.setItem(MARK + scope, JSON.stringify({ key: a.body.requestKey, version: a.version, round: a.round })); } catch { /* storage unavailable: memory still holds it */ } },
+  get(scope: string): { key: string; version: number; round: number } | null { try { const v = sessionStorage.getItem(MARK + scope); return v ? JSON.parse(v) : null; } catch { return null; } },
+  clear(scope: string) { try { sessionStorage.removeItem(MARK + scope); } catch { /* nothing */ } },
+};
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
 const milli = (s: string) => (/^-?\d+(\.\d{1,3})?$/.test(s.trim()) ? Math.round(Number(s.trim()) * 1000) : NaN);
@@ -53,9 +79,13 @@ const paiseOf = (s: string) => (/^-?\d+(\.\d{1,2})?$/.test(s.trim()) ? Math.roun
 const litres = (m: number) => (Number.isNaN(m) ? "—" : (m / 1000).toFixed(3));
 const rupees = (p: number) => (Number.isNaN(p) ? "—" : (p / 100).toFixed(2));
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
-const same = (a: string, b: string, scale: (s: string) => number) => { const x = scale(a), y = scale(b); return Number.isNaN(x) || Number.isNaN(y) ? a.trim() === b.trim() : x === y; };
+const same = (a: string | undefined, b: string | undefined, scale: (s: string) => number) => {
+  if (a === undefined || b === undefined) return a === b;
+  const x = scale(a), y = scale(b); return Number.isNaN(x) || Number.isNaN(y) ? a.trim() === b.trim() : x === y;
+};
 
-function posted(shift: CorrectionShift): Values {
+/** The posted figures of a shift, by row id: what a correction is compared with. */
+export function postedValues(shift: CorrectionShift): Values {
   const ss: Values["ss"] = {}, rc: Values["rc"] = {}, ex: Values["ex"] = {}, rd: Values["rd"] = {}, al: Values["al"] = {};
   for (const r of shift.resolutions) if (r.kind === "summary_sale" && r.invoiceId) ss[r.invoiceId] = { litres: r.litres, rate: r.rate ?? "" };
   for (const t of shift.tenders) if (t.receiptId) rc[t.receiptId] = t.amount;
@@ -65,16 +95,20 @@ function posted(shift: CorrectionShift): Values {
   return { ss, rc, ex, rd, al, cash: shift.countedCash ?? "" };
 }
 
-/** The correction to send: only the rows that change, and the ids each list names in the order sent. */
-export function correctionBody(shift: CorrectionShift, v: Values, reason: string, key: string) {
-  const was = posted(shift);
+/**
+ * The correction to send: only the rows that differ from the baseline the form was opened at, and the
+ * ids each list names in the order sent. A row the baseline does not have is not sent.
+ */
+export function correctionBody(was: Values, v: Values, reason: string, key: string) {
   const rows: Record<string, string[]> = { summarySales: [], receipts: [], expenses: [], readings: [], allocations: [] };
-  const summarySales = Object.entries(v.ss).filter(([id, x]) => !same(x.litres, was.ss[id].litres, milli) || !same(x.rate, was.ss[id].rate, paiseOf))
+  const summarySales = Object.entries(v.ss).filter(([id, x]) => was.ss[id] && (!same(x.litres, was.ss[id].litres, milli) || !same(x.rate, was.ss[id].rate, paiseOf)))
     .map(([id, x]) => { rows.summarySales.push(id); return { invoiceId: id, litres: x.litres.trim(), rate: x.rate.trim() }; });
-  const receipts = Object.entries(v.rc).filter(([id, a]) => !same(a, was.rc[id], paiseOf)).map(([id, a]) => { rows.receipts.push(id); return { receiptId: id, amount: a.trim() }; });
-  const expenses = Object.entries(v.ex).filter(([id, a]) => !same(a, was.ex[id], paiseOf)).map(([id, a]) => { rows.expenses.push(id); return { id, amount: a.trim() }; });
-  const readings = Object.entries(v.rd).filter(([id, c]) => !same(c, was.rd[id], milli)).map(([id, c]) => { rows.readings.push(id); return { nozzleId: id, closing: c.trim() }; });
-  const allocations = Object.entries(v.al).filter(([id, l]) => !same(l, was.al[id], milli)).map(([id, l]) => { rows.allocations.push(id); return { tankId: id, litres: l.trim() }; });
+  const pick = <T,>(list: string, cur: Record<string, string>, base: Record<string, string>, scale: (s: string) => number, make: (id: string, x: string) => T) =>
+    Object.entries(cur).filter(([id, x]) => id in base && !same(x, base[id], scale)).map(([id, x]) => { rows[list].push(id); return make(id, x.trim()); });
+  const receipts = pick("receipts", v.rc, was.rc, paiseOf, (id, a) => ({ receiptId: id, amount: a }));
+  const expenses = pick("expenses", v.ex, was.ex, paiseOf, (id, a) => ({ id, amount: a }));
+  const readings = pick("readings", v.rd, was.rd, milli, (id, c) => ({ nozzleId: id, closing: c }));
+  const allocations = pick("allocations", v.al, was.al, milli, (id, l) => ({ tankId: id, litres: l }));
   const body: Record<string, unknown> = { requestKey: key, reason: reason.trim() };
   if (summarySales.length) body.summarySales = summarySales;
   if (receipts.length) body.receipts = receipts;
@@ -84,6 +118,39 @@ export function correctionBody(shift: CorrectionShift, v: Values, reason: string
   if (!same(v.cash, was.cash, paiseOf)) body.countedCash = v.cash.trim();
   const changes = summarySales.length + receipts.length + expenses.length + readings.length + allocations.length + ("countedCash" in body ? 1 : 0);
   return { body, rows, changes };
+}
+
+/**
+ * FP-31: the operator's changes (mine against base) put on newer posted figures (next). A row the
+ * operator did not change takes the newer figure; a row they changed keeps theirs, and is named as a
+ * conflict when the newer save changed it too; a row the newer figures no longer have is dropped and
+ * named; a row only the newer figures have takes its figure.
+ */
+export function reconcile(base: Values, mine: Values, next: Values) {
+  const conflicts: string[] = [], dropped: string[] = [];
+  const one = (list: string, b: Record<string, string>, m: Record<string, string>, n: Record<string, string>, scale: (s: string) => number) => {
+    const out: Record<string, string> = {};
+    for (const [id, nv] of Object.entries(n)) {
+      const edited = id in b && !same(m[id], b[id], scale);
+      out[id] = edited ? m[id] : nv;
+      if (edited && !same(nv, b[id], scale)) conflicts.push(`${list}:${id}`);
+    }
+    for (const id of Object.keys(b)) if (!(id in n) && !same(m[id], b[id], scale)) dropped.push(`${list}:${id}`);
+    return out;
+  };
+  const ss: Values["ss"] = {};
+  for (const [id, nv] of Object.entries(next.ss)) {
+    const b = base.ss[id], m = mine.ss[id];
+    const el = !!b && !!m && !same(m.litres, b.litres, milli), er = !!b && !!m && !same(m.rate, b.rate, paiseOf);
+    ss[id] = { litres: el ? m!.litres : nv.litres, rate: er ? m!.rate : nv.rate };
+    if ((el && !same(nv.litres, b!.litres, milli)) || (er && !same(nv.rate, b!.rate, paiseOf))) conflicts.push(`summarySales:${id}`);
+  }
+  for (const id of Object.keys(base.ss)) if (!(id in next.ss) && mine.ss[id] && (!same(mine.ss[id].litres, base.ss[id].litres, milli) || !same(mine.ss[id].rate, base.ss[id].rate, paiseOf))) dropped.push(`summarySales:${id}`);
+  const cashEdited = !same(mine.cash, base.cash, paiseOf);
+  if (cashEdited && !same(next.cash, base.cash, paiseOf)) conflicts.push("countedCash");
+  const values: Values = { ss, rc: one("receipts", base.rc, mine.rc, next.rc, paiseOf), ex: one("expenses", base.ex, mine.ex, next.ex, paiseOf),
+    rd: one("readings", base.rd, mine.rd, next.rd, milli), al: one("allocations", base.al, mine.al, next.al, milli), cash: cashEdited ? mine.cash : next.cash };
+  return { values, conflicts, dropped };
 }
 
 /** The totals a correction gives, worked out here only to show them; the server works them out again. */
@@ -107,71 +174,121 @@ export function correctionTotals(shift: CorrectionShift, v: Values) {
 }
 
 export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
-  shift: CorrectionShift; onSaved: (saved: CorrectionShift) => void; onDirty?: (dirty: boolean) => void; onSaving?: (saving: boolean) => void;
+  shift: CorrectionShift & { branchId?: string; correctionRound?: number }; onSaved: (saved: CorrectionShift) => void; onDirty?: (dirty: boolean) => void; onSaving?: (saving: boolean) => void;
 }) {
   const { call, refresh } = usePumpCall();
-  const was = useMemo(() => posted(shift), [shift]);
-  const kept = attempts.get(shift.id);
-  const [values, setValues] = useState<Values>(kept?.values ?? was);
+  const { companyId, perms, me } = useCompany();
+  const actor = me?.user?.id ?? "";
+  const round = shift.correctionRound ?? 0;
+  const scope = `${companyId}:${shift.branchId ?? ""}:${actor}:${shift.id}:${round}`;
+  useSyncExternalStore(subscribe, () => tick, () => tick);
+  const kept = attempts.get(scope) ?? null;
+  // FP-31: the baseline is what the form was opened at; a newer shift never replaces it while the
+  // form holds changes.
+  const [base, setBase] = useState<Base>(() => ({ version: shift.version, round, values: postedValues(shift), shift }));
+  const [values, setValues] = useState<Values>(kept?.values ?? base.values);
   const [reason, setReason] = useState(kept?.reason ?? "");
-  const [attempt, setAttempt] = useState<Attempt | null>(kept ?? null);
   const [failure, setFailure] = useState<{ message: string; fields: Record<string, string> } | null>(null);
-  const [outcome] = useState<Outcome | null>(() => { const o = outcomes.get(shift.id) ?? null; outcomes.delete(shift.id); return o; });
+  const [review, setReview] = useState<{ conflicts: string[]; dropped: string[] } | null>(null);
+  const [pending, setPending] = useState(() => mark.get(scope));
+  const [outcome] = useState<Outcome | null>(() => { const o = outcomes.get(scope) ?? null; outcomes.delete(scope); return o; });
+  const attempt = kept && kept.round === round ? kept : null;
   const supported = !!shift.correctionSave?.supported;
+  const mayEdit = can(perms, "pump.shift", "EDIT");
   const locked = !!shift.metersLocked;
-  const { changes } = correctionBody(shift, values, reason, "");
+  const was = base.values;
+  const { changes } = correctionBody(was, values, reason, "");
   const dirty = changes > 0 || attempt !== null;
+  const stale = shift.version !== base.version || round !== base.round;
+  // With nothing changed, a newer shift simply becomes the baseline.
+  if (stale && !dirty) {
+    const fresh = postedValues(shift);
+    setBase({ version: shift.version, round, values: fresh, shift });
+    setValues(fresh);
+    setReview(null);
+  }
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
   useEffect(() => { onSaving?.(attempt?.state === "sending"); }, [attempt, onSaving]);
-  const totalsWas = correctionTotals(shift, was), totalsNow = correctionTotals(shift, values);
+  const sending = useRef(false);
+  const totalsWas = correctionTotals(base.shift, was), totalsNow = correctionTotals(base.shift, values);
 
   const send = async (a: Sent) => {
+    // A press while this attempt is already on its way sends nothing; so does one without the right
+    // or where the server no longer supports the save.
+    if (sending.current || attempts.get(scope)?.state === "sending") return;
+    if (!mayEdit || !shift.correctionSave?.supported) {
+      setFailure({ message: !mayEdit ? "You no longer have the right to edit this shift. Nothing was sent." : (shift.correctionSave?.reason ?? "The server does not save this correction now. Nothing was sent."), fields: {} });
+      return;
+    }
+    sending.current = true;
     const going: Attempt = { ...a, state: "sending" };
-    attempts.set(shift.id, going);
-    setAttempt(going);
+    attempts.set(scope, going);
+    mark.set(scope, a);
+    changed();
     setFailure(null);
+    const mine = () => attempts.get(scope)?.body.requestKey === a.body.requestKey;
     try {
-      const saved = await call<CorrectionShift>(`shifts/${shift.id}`, "PUT", { version: a.version, corrections: a.body });
-      attempts.delete(shift.id);
+      const saved = await call<CorrectionShift>(`shifts/${shift.id}`, "PUT", { version: a.version, correctionRound: a.round, corrections: a.body });
+      if (!mine()) return; // replaced meanwhile: this late answer settles nothing
+      attempts.delete(scope);
+      mark.clear(scope);
       const result = saved.amended?.result as { amendments?: unknown[] } | undefined;
-      outcomes.set(shift.id, { kind: saved.amended?.replay ? "replay" : "saved", count: Array.isArray(result?.amendments) ? result.amendments.length : 0 });
-      setAttempt(null);
+      outcomes.set(scope, { kind: saved.amended?.replay ? "replay" : "saved", count: Array.isArray(result?.amendments) ? result.amendments.length : 0 });
+      changed();
       onSaved(saved);
       refresh();
     } catch (e) {
+      if (!mine()) return;
       // No answer, or the server failed: the save may have committed. Keep it to send again as it was.
       if (!(e instanceof ApiError) || e.status >= 500) {
-        const unknown: Attempt = { ...a, state: "unknown" };
-        attempts.set(shift.id, unknown);
-        setAttempt(unknown);
+        attempts.set(scope, { ...a, state: "unknown" });
+        changed();
         return;
       }
       // Refused: nothing was saved. Show why, next to the row it names, and keep what was typed.
-      attempts.delete(shift.id);
-      setAttempt(null);
+      attempts.delete(scope);
+      mark.clear(scope);
+      changed();
       const fields: Record<string, string> = {};
       for (const [k, m] of Object.entries(e.fields ?? {})) {
         const [list, i, attr] = k.split(".");
         const id = a.rows[list]?.[Number(i)];
         fields[id ? `${list}:${id}${attr ? `:${attr}` : ""}` : k] = m;
       }
-      setFailure({ message: e.code === "changed_meanwhile" ? "Someone saved this shift after you opened it. Nothing of this correction was saved. Open the shift again and repeat it." : errorMessage(e), fields });
+      setFailure({ message: e.code === "changed_meanwhile" ? "Someone saved this shift after you opened it. Nothing of this correction was saved. Your changes are still here: review them on the newer figures or discard them." : errorMessage(e), fields });
+    } finally {
+      sending.current = false;
     }
   };
   const save = () => {
     // A second press before the first is answered sends nothing: the kept attempt is the guard.
-    if (!supported || attempt || attempts.has(shift.id) || changes === 0 || !reason.trim()) return;
+    if (!supported || stale || attempt || attempts.has(scope) || changes === 0 || !reason.trim()) return;
     const key = newKey();
-    const sent = correctionBody(shift, values, reason, key);
-    void send({ version: shift.version, body: sent.body, rows: sent.rows, values, reason });
+    const sent = correctionBody(was, values, reason, key);
+    void send({ version: base.version, round: base.round, body: sent.body, rows: sent.rows, values, reason });
   };
+  // FP-31: put the operator's changes on the newer figures, for them to check before saving.
+  const reviewOnNewer = () => {
+    const next = postedValues(shift);
+    const r = reconcile(was, values, next);
+    setBase({ version: shift.version, round, values: next, shift });
+    setValues(r.values);
+    setReview({ conflicts: r.conflicts, dropped: r.dropped });
+    setFailure(null);
+  };
+  const discard = () => { const next = postedValues(shift); setBase({ version: shift.version, round, values: next, shift }); setValues(next); setReview(null); setFailure(null); };
+  // An unknown answer can be set aside only once the server shows a newer version than the one it
+  // was sent at: the version check then refuses it, so a new save cannot save it twice.
+  const forget = () => { if (attempt && shift.version > attempt.version) { attempts.delete(scope); mark.clear(scope); changed(); discard(); } };
   const err = (k: string) => failure?.fields[k];
-  const frozen = !supported || attempt !== null;
+  const frozen = !supported || !mayEdit || attempt !== null || stale;
   const row = (changed: boolean) => (changed ? "bg-amber-50 dark:bg-amber-950/30" : "");
+  const currentVersion = shift.version;
+  const view = base.shift; // the rows shown are the baseline's, so the figures and ids always match
 
-  const summary = shift.resolutions.filter((r) => r.kind === "summary_sale" && r.invoiceId);
-  const receipts = shift.tenders.filter((t) => t.receiptId);
-  const expenses = shift.cashLines.filter((l) => l.kind === "expense" && l.id);
+  const summary = view.resolutions.filter((r) => r.kind === "summary_sale" && r.invoiceId);
+  const receipts = view.tenders.filter((t) => t.receiptId);
+  const expenses = view.cashLines.filter((l) => l.kind === "expense" && l.id);
   return (
     <Card className="space-y-3 p-3" data-correction-form="">
       <h2 className="font-medium">Correct the posted entries</h2>
@@ -185,6 +302,17 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
         The server did not answer this save, so it may or may not have been saved. Send it again: it goes exactly as it was, and the server answers what it already saved instead of saving it twice.
         <div className="mt-2"><Button size="sm" data-correction-resend="" onClick={() => void send(attempt)}>Send again</Button></div></Alert></div>}
       {failure && <div data-correction-refused=""><Alert tone="error" title="Not saved">{failure.message}</Alert></div>}
+      {stale && dirty && !attempt && <div data-correction-stale=""><Alert tone="error" title="Saved by someone else meanwhile">
+        This shift was saved after you started this correction (version {base.version} → {currentVersion}). Your changes are kept here and nothing was saved. Saving waits until you choose.
+        <div className="mt-2 flex gap-2"><Button size="sm" data-correction-review="" onClick={reviewOnNewer}>Review my changes on the newer figures</Button>
+          <Button size="sm" variant="ghost" data-correction-discard="" onClick={discard}>Discard my changes</Button></div></Alert></div>}
+      {review && (review.conflicts.length > 0 || review.dropped.length > 0) && <div data-correction-conflicts=""><Alert tone="info" title="Check these rows before saving">
+        {review.conflicts.length > 0 && <>Changed in the newer save and by you; your figure is kept: {review.conflicts.join(", ")}. </>}
+        {review.dropped.length > 0 && <>No longer on the shift, so your change to it is dropped: {review.dropped.join(", ")}.</>}</Alert></div>}
+      {attempt?.state === "unknown" && attempt.version < currentVersion && <div><Button size="sm" variant="ghost" data-correction-forget="" onClick={forget}>The shift was saved since: set this save aside</Button></div>}
+      {!attempt && pending && <div data-correction-pending=""><Alert tone="info" title="An earlier save was not answered">
+        Before the page reloaded, a correction was sent at version {pending.version} and no answer came. {currentVersion > pending.version ? `The shift is now at version ${currentVersion}, so a save went through; check the figures shown.` : "The shift is still at that version, so it was not saved."}
+        <div className="mt-2"><Button size="sm" variant="ghost" data-correction-pending-ok="" onClick={() => { mark.clear(scope); setPending(null); }}>Understood</Button></div></Alert></div>}
       <fieldset disabled={frozen} aria-busy={attempt?.state === "sending"} className="m-0 min-w-0 space-y-3 border-0 p-0">
         {summary.length > 0 && <Table>
           <THead><tr><TH>Summary sale</TH><TH>Litres posted</TH><TH>Litres</TH><TH>Rate posted</TH><TH>Rate</TH><TH>Amount posted</TH><TH>Amount</TH></tr></THead>
@@ -218,12 +346,12 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
         <Table>
           <THead><tr><TH>Meter or tank</TH><TH>Posted</TH><TH>Corrected</TH></tr></THead>
           <tbody>
-            {shift.readings.map((r) => { const id = r.nozzleId; const changed = !same(values.rd[id], was.rd[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`readings:${id}`}>
+            {view.readings.map((r) => { const id = r.nozzleId; const changed = !same(values.rd[id], was.rd[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`readings:${id}`}>
               <TD>Closing {r.nozzle} ({r.item})</TD><TD className="tabular-nums">{was.rd[id]}</TD>
               <TD><Input aria-label={`Corrected closing ${r.nozzle}`} inputMode="decimal" disabled={locked} value={values.rd[id]} onChange={(e) => setValues({ ...values, rd: { ...values.rd, [id]: e.target.value } })} />
                 {(err(`readings:${id}:closing`) || err(`readings:${id}:nozzleId`)) && <p className="text-xs text-red-600">{err(`readings:${id}:closing`) ?? err(`readings:${id}:nozzleId`)}</p>}</TD></TR>; })}
-            {shift.allocations.map((a) => { const id = a.tankId; const changed = !same(values.al[id], was.al[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`allocations:${id}`}>
-              <TD>Tank {shift.readings.find((r) => r.tankId === id)?.item ?? ""} litres</TD><TD className="tabular-nums">{was.al[id]}</TD>
+            {view.allocations.map((a) => { const id = a.tankId; const changed = !same(values.al[id], was.al[id], milli); return <TR key={id} className={row(changed)} data-correction-row={`allocations:${id}`}>
+              <TD>Tank {view.readings.find((r) => r.tankId === id)?.item ?? ""} litres</TD><TD className="tabular-nums">{was.al[id]}</TD>
               <TD><Input aria-label={`Corrected tank litres ${id}`} inputMode="decimal" disabled={locked} value={values.al[id]} onChange={(e) => setValues({ ...values, al: { ...values.al, [id]: e.target.value } })} />
                 {(err(`allocations:${id}:litres`) || err(`allocations:${id}:tankId`)) && <p className="text-xs text-red-600">{err(`allocations:${id}:litres`) ?? err(`allocations:${id}:tankId`)}</p>}</TD></TR>; })}
             <TR className={row(!same(values.cash, was.cash, paiseOf))} data-correction-row="countedCash"><TD>Counted cash</TD><TD className="tabular-nums">{was.cash}</TD>
@@ -238,14 +366,14 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
           {totalsNow.products.map((p) => <div key={p.itemId} className={p.agrees ? "" : "text-amber-600"} data-product={p.item} data-agrees={p.agrees ? "yes" : "no"}>
             {p.item}: meters {litres(p.meter)} L, billed and summary {litres(p.accounted)} L, tanks {litres(p.tanks)} L{p.agrees ? "" : " (these must agree before it can save)"}</div>)}
         </div>
-        <Field label="Why the posted entries are corrected" htmlFor={`correction-reason-${shift.id}`} error={err("reason")}>
-          <Input id={`correction-reason-${shift.id}`} aria-label="Correction reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Field label="Why the posted entries are corrected" htmlFor={`correction-reason-${view.id}`} error={err("reason")}>
+          <Input id={`correction-reason-${view.id}`} aria-label="Correction reason" value={reason} onChange={(e) => setReason(e.target.value)} />
         </Field>
       </fieldset>
       {supported && <div className="flex items-center gap-2">
-        <Button data-correction-save="" loading={attempt?.state === "sending"} disabled={attempt !== null || changes === 0 || !reason.trim()} onClick={save}
+        <Button data-correction-save="" loading={attempt?.state === "sending"} disabled={attempt !== null || stale || !mayEdit || changes === 0 || !reason.trim()} onClick={save}
           title={changes === 0 ? "Change a posted figure first" : !reason.trim() ? "Say why it is corrected" : undefined}>Save correction</Button>
-        {attempt === null && changes > 0 && <Button variant="ghost" onClick={() => { setValues(was); setFailure(null); }}>Discard</Button>}
+        {attempt === null && changes > 0 && !stale && <Button variant="ghost" onClick={() => { setValues(was); setFailure(null); setReview(null); }}>Discard</Button>}
         <span className="text-xs text-muted-foreground">{changes} {changes === 1 ? "change" : "changes"}</span>
       </div>}
     </Card>
@@ -253,4 +381,4 @@ export function CorrectionForm({ shift, onSaved, onDirty, onSaving }: {
 }
 
 /** For tests: forget kept attempts and outcomes. */
-export function resetCorrectionAttempts() { attempts.clear(); outcomes.clear(); }
+export function resetCorrectionAttempts() { attempts.clear(); outcomes.clear(); changed(); }

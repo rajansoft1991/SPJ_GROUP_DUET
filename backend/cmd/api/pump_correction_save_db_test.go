@@ -25,6 +25,7 @@ func TestPumpCorrectionSaveGuard(t *testing.T) {
 	f.sell(t, sh, "10", "0", 10, 0)
 	type view struct {
 		Version        int
+		Round          int `json:"correctionRound"`
 		CorrectionSave struct {
 			Supported bool
 			Reason    string
@@ -54,6 +55,22 @@ func TestPumpCorrectionSaveGuard(t *testing.T) {
 	body := map[string]any{"version": v.Version, "corrections": map[string]any{"requestKey": "8f3b2d4e-0000-4000-8000-000000000001", "reason": "Meter slip corrected",
 		"summarySales": []map[string]any{{"invoiceId": *v.Resolutions[0].InvoiceID, "litres": "15", "rate": "100"}},
 		"receipts":     []map[string]any{{"receiptId": *v.Tenders[0].ReceiptID, "amount": "1500"}}}}
+	// FP-31: a correction names the version and the correction round it was opened at; either one
+	// moved is refused before anything else, with nothing changed.
+	for _, c := range []struct {
+		what    string
+		version int
+		round   any
+	}{{"no round", v.Version, nil}, {"another round", v.Version, v.Round + 1}, {"an older version", v.Version - 1, v.Round}} {
+		stale := map[string]any{"version": c.version, "corrections": body["corrections"]}
+		if c.round != nil {
+			stale["correctionRound"] = c.round
+		}
+		if st, b := w.call("PUT", f.base+"/shifts/"+sh, stale); st != 409 || !strings.Contains(string(b), "changed_meanwhile") {
+			t.Fatalf("a correction with %s: %d %s", c.what, st, b)
+		}
+	}
+	body["correctionRound"] = v.Round
 	if st, b := w.call("PUT", f.base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "amend_pending") {
 		t.Fatalf("a correction save here: %d %s", st, b)
 	}
