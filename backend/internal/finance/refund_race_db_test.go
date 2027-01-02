@@ -28,7 +28,7 @@ func TestRefundAdvanceRace(t *testing.T) {
 			t.Fatalf("advance: %d %v", st, out)
 		}
 		id := out["id"].(string)
-		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 			t.Fatalf("approve advance: %d %v", st, out)
 		}
 		return id
@@ -81,7 +81,7 @@ func TestRefundAdvanceRace(t *testing.T) {
 		}
 	}
 	approve := func(id string) func() int {
-		return func() int { st, _ := w.call("POST", "/finance/journals/"+id+"/approve", nil); return st }
+		return func() int { st, _ := w.call("POST", "/finance/journals/"+id+"/approve", map[string]any{"version": 1}); return st }
 	}
 
 	// Two refunds of ₹700 each on one ₹1,000 advance, approved together: one passes.
@@ -175,7 +175,7 @@ func TestRefundAdvanceOtherBranch(t *testing.T) {
 		t.Fatalf("advance: %d %v", st, out)
 	}
 	adv := out["id"].(string)
-	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", nil); st != 200 {
+	if st, out := w.call("POST", "/finance/payments/"+adv+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve advance: %d %v", st, out)
 	}
 	rf := func(branch uuid.UUID, bank uuid.UUID, amount string) map[string]any {
@@ -188,7 +188,7 @@ func TestRefundAdvanceOtherBranch(t *testing.T) {
 		t.Fatalf("refund at the other branch: %d %v", st, out)
 	}
 	far := out["id"].(string)
-	if st, out := w.call("POST", "/finance/journals/"+far+"/approve", nil); st != 200 {
+	if st, out := w.call("POST", "/finance/journals/"+far+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve the other branch's refund: %d %v", st, out)
 	}
 	var farNo string
@@ -222,7 +222,7 @@ func TestRefundAdvanceOtherBranch(t *testing.T) {
 	if st, out := as("GET", "/finance/payments/"+adv, nil); st != 200 || out["refunded"] != "400.00" || out["unallocated"] != "600.00" {
 		t.Fatalf("clerk's view of the advance: %d refunded %v unallocated %v", st, out["refunded"], out["unallocated"])
 	}
-	if st, out := as("POST", "/finance/journals/"+mine+"/approve", nil); st != 200 {
+	if st, out := as("POST", "/finance/journals/"+mine+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve the clerk's refund: %d %v", st, out)
 	}
 	// Nothing is left to set against bills, and the advance cannot be cancelled; the message does

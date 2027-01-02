@@ -29,7 +29,7 @@ func TestRefundAndGSTFunctionsCompanyBoundary(t *testing.T) {
 		t.Fatalf("advance: %d %v", st, out)
 	}
 	adv := uuid.MustParse(out["id"].(string))
-	if st, out := a.call("POST", "/finance/payments/"+adv.String()+"/approve", nil); st != 200 {
+	if st, out := a.call("POST", "/finance/payments/"+adv.String()+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve advance: %d %v", st, out)
 	}
 	// ₹400 refunded at company A's other branch.
@@ -38,7 +38,7 @@ func TestRefundAndGSTFunctionsCompanyBoundary(t *testing.T) {
 	if st != 201 {
 		t.Fatalf("refund: %d %v", st, out)
 	}
-	if st, out := a.call("POST", "/finance/journals/"+out["id"].(string)+"/approve", nil); st != 200 {
+	if st, out := a.call("POST", "/finance/journals/"+out["id"].(string)+"/approve", map[string]any{"version": 1}); st != 200 {
 		t.Fatalf("approve refund: %d %v", st, out)
 	}
 	// A posted refund of company B naming A's advance, written straight into the database.

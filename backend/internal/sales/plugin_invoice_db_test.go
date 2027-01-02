@@ -2,6 +2,7 @@ package sales_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -28,7 +29,7 @@ func TestPluginInvoicePostsOnceAndCancels(t *testing.T) {
 
 	group, company, branch, loc, customer, item, user := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	cat, sub, typ := uuid.New(), uuid.New(), uuid.New()
-	code := "PINV"
+	code := "P" + strings.ToUpper(company.String()[:3])
 	must := func(q string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, q, args...); err != nil {

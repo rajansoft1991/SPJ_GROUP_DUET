@@ -52,7 +52,7 @@ func TestBusinessRegistryMigration(t *testing.T) {
 }
 
 func TestDuetBusinessRegistryAdoptsTo00116(t *testing.T) {
-	url := testdb.URL(t, "TEST_DATABASE_URL")
+	url := disposableURL(t, testdb.URL(t, "TEST_DATABASE_URL"), "spj_duet_adopt_test")
 	ctx := context.Background()
 	if err := db.MigrateTo(url, 112); err != nil {
 		t.Fatal(err)
@@ -96,15 +96,15 @@ func TestDuetBusinessRegistryAdoptsTo00116(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archived int
-	var still113 bool
+	var filename string
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM migration_history_archive WHERE version_id = 113 AND filename = $1`, duetBusinessRegistry).Scan(&archived); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM migration_checksums WHERE version_id = 113)`).Scan(&still113); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT filename FROM migration_checksums WHERE version_id = 113`).Scan(&filename); err != nil {
 		t.Fatal(err)
 	}
-	if archived != 1 || still113 {
-		t.Fatalf("archive %d checksum still at 113 %v", archived, still113)
+	if archived != 1 || filename != "00113_channel_settings.sql" {
+		t.Fatalf("archive %d version 113 is %s", archived, filename)
 	}
 	var branches bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('plugin_branches') IS NOT NULL`).Scan(&branches); err != nil {
@@ -113,14 +113,10 @@ func TestDuetBusinessRegistryAdoptsTo00116(t *testing.T) {
 	if !branches {
 		t.Fatal("branch switches were lost")
 	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM migration_checksums WHERE version_id = 113`)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM goose_db_version WHERE version_id = 113`)
-	})
 }
 
 func TestUnknownBusinessRegistryStops(t *testing.T) {
-	url := testdb.URL(t, "TEST_DATABASE_URL")
+	url := disposableURL(t, testdb.URL(t, "TEST_DATABASE_URL"), "spj_duet_unknown_test")
 	ctx := context.Background()
 	if err := db.MigrateTo(url, 112); err != nil {
 		t.Fatal(err)

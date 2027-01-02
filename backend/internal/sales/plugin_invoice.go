@@ -96,7 +96,11 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	if treatment == "" {
 		treatment = "taxable"
 	}
-	payload := pluginPayload{Branch: in.Branch, Customer: in.Customer, Date: day.Format("2006-01-02"), Treatment: treatment, Lines: pluginLineKeys(in.Lines)}
+	typeID, err := resolvePluginType(ctx, tx, in)
+	if err != nil {
+		return PostedInvoice{}, err
+	}
+	payload := pluginPayload{Branch: in.Branch, Customer: in.Customer, BusinessType: typeID, Date: day.Format("2006-01-02"), Treatment: treatment, Lines: pluginLineKeys(in.Lines)}
 	hash := ledger.RequestHash(payload)
 	if prior, ok, err := ledger.PriorOperation(ctx, tx, in.Company, in.IdempotencyKey, ledger.Operation{
 		Name: "sales.plugin_invoice", Branch: in.Branch, Party: in.Customer, Hash: hash,
@@ -117,13 +121,11 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 
 	var branchCode, branchName, state, gstin, companyGSTIN string
 	var startMonth int
-	var typeID uuid.UUID
 	if err := tx.QueryRow(ctx, `
-		SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start,
-		       COALESCE($3::uuid, (SELECT business_type_id FROM company_business_types WHERE company_id = c.id AND is_primary))
+		SELECT b.code, b.name, COALESCE(b.address->>'state', ''), COALESCE(b.gstin, ''), COALESCE(c.tax_id, ''), c.fiscal_year_start
 		  FROM branches b JOIN companies c ON c.id = b.company_id
-		 WHERE b.id = $1 AND b.company_id = $2`, in.Branch, in.Company, nilUUID(in.BusinessType)).
-		Scan(&branchCode, &branchName, &state, &gstin, &companyGSTIN, &startMonth, &typeID); err != nil {
+		 WHERE b.id = $1 AND b.company_id = $2`, in.Branch, in.Company).
+		Scan(&branchCode, &branchName, &state, &gstin, &companyGSTIN, &startMonth); err != nil {
 		return PostedInvoice{}, err
 	}
 	branchState := tax.BranchTaxState(state, gstin, companyGSTIN)
@@ -308,7 +310,8 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 // invoice's own date unless an effective date is given. A module cancel guard still applies
 // unless the caller is the owning workflow and passes skipGuard.
 func CancelPluginInvoice(ctx context.Context, tx pgx.Tx, company, id, user uuid.UUID, reason string, on time.Time, skipGuard bool) error {
-	if len([]rune(reason)) < 3 {
+	reason = strings.TrimSpace(reason)
+	if n := len([]rune(reason)); n < 3 || n > 200 {
 		return refuse("validation", "Give a reason of 3 to 200 characters.")
 	}
 	var status string
@@ -391,11 +394,41 @@ func PluginInvoiceStatus(ctx context.Context, tx pgx.Tx, company, id uuid.UUID) 
 }
 
 type pluginPayload struct {
-	Branch    uuid.UUID
-	Customer  uuid.UUID
-	Date      string
-	Treatment string
-	Lines     []pluginLineKey
+	Branch       uuid.UUID
+	Customer     uuid.UUID
+	BusinessType uuid.UUID
+	Date         string
+	Treatment    string
+	Lines        []pluginLineKey
+}
+
+// resolvePluginType uses the type the caller named, or the company's primary type.
+// The type must belong to the company. A branch that already has business mappings
+// accepts only a type mapped to that branch.
+func resolvePluginType(ctx context.Context, tx pgx.Tx, in PluginInvoice) (uuid.UUID, error) {
+	typeID := in.BusinessType
+	if typeID == uuid.Nil {
+		if err := tx.QueryRow(ctx, `SELECT business_type_id FROM company_business_types WHERE company_id = $1 AND is_primary`, in.Company).Scan(&typeID); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	var companyOK bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM company_business_types WHERE company_id = $1 AND business_type_id = $2)`, in.Company, typeID).Scan(&companyOK); err != nil {
+		return uuid.Nil, err
+	}
+	if !companyOK {
+		return uuid.Nil, refuse("validation", "That business type is not on this company.")
+	}
+	var mapped, branchOK bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM branch_business_types WHERE branch_id = $1),
+		       EXISTS (SELECT 1 FROM branch_business_types WHERE branch_id = $1 AND business_type_id = $2)`, in.Branch, typeID).Scan(&mapped, &branchOK); err != nil {
+		return uuid.Nil, err
+	}
+	if mapped && !branchOK {
+		return uuid.Nil, refuse("validation", "That business type is not mapped to this branch.")
+	}
+	return typeID, nil
 }
 
 type pluginLineKey struct {
@@ -427,14 +460,14 @@ func replayPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice, id uu
 }
 
 func lookupPluginKey(ctx context.Context, tx pgx.Tx, in PluginInvoice) (PostedInvoice, bool, error) {
-	var id, branch, customer uuid.UUID
+	var id, branch, customer, storedType uuid.UUID
 	var number *string
 	var totalText, status, treatment string
 	var date time.Time
 	err := tx.QueryRow(ctx, `
-		SELECT id, branch_id, customer_id, invoice_no, total::text, status, invoice_date, tax_treatment
+		SELECT id, branch_id, customer_id, business_type_id, invoice_no, total::text, status, invoice_date, tax_treatment
 		  FROM sales_invoices WHERE idempotency_key = $1 AND company_id = $2`, in.IdempotencyKey, in.Company).
-		Scan(&id, &branch, &customer, &number, &totalText, &status, &date, &treatment)
+		Scan(&id, &branch, &customer, &storedType, &number, &totalText, &status, &date, &treatment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PostedInvoice{}, false, nil
 	}
@@ -449,7 +482,11 @@ func lookupPluginKey(ctx context.Context, tx pgx.Tx, in PluginInvoice) (PostedIn
 	if want == "" {
 		want = "taxable"
 	}
-	if branch != in.Branch || customer != in.Customer || date.Format("2006-01-02") != day.Format("2006-01-02") || (treatment != want && !(want == "taxable" && treatment == "mixed")) {
+	typeID, err := resolvePluginType(ctx, tx, in)
+	if err != nil {
+		return PostedInvoice{}, false, err
+	}
+	if branch != in.Branch || customer != in.Customer || storedType != typeID || date.Format("2006-01-02") != day.Format("2006-01-02") || (treatment != want && !(want == "taxable" && treatment == "mixed")) {
 		return PostedInvoice{}, false, refuse("idempotency_conflict", "This request identity already belongs to a different invoice.")
 	}
 	stored, err := loadPluginLineKeys(ctx, tx, id)

@@ -508,7 +508,7 @@ flowchart TD
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
 | sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies, company_business_types, company_channel_settings, voucher_number_rewrites | company, branch and business type context |
+| sales | organisation | branch_business_types, branches, business_types, companies, company_business_types, company_channel_settings, voucher_number_rewrites | company, branch and business type context |
 | sales | purchase | goods_receipts | vehicle numbers already used on goods receipts, for the invoice vehicle lookup |
 | sales | tax-compliance | ewaybills | vehicle numbers already used on e-way bills, for the invoice vehicle lookup |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |

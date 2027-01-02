@@ -33,7 +33,7 @@ func TestRefundDateNotBeforeSource(t *testing.T) {
 			t.Fatalf("%s: %d %v", kind, st, out)
 		}
 		id := out["id"].(string)
-		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", nil); st != 200 {
+		if st, out := w.call("POST", "/finance/payments/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 			t.Fatalf("approve %s: %d %v", kind, st, out)
 		}
 		return id
@@ -70,7 +70,7 @@ func TestRefundDateNotBeforeSource(t *testing.T) {
 			t.Fatalf("refund: %d %v", st, out)
 		}
 		id := out["id"].(string)
-		if st, out := w.call("POST", "/finance/journals/"+id+"/approve", nil); st != 200 {
+		if st, out := w.call("POST", "/finance/journals/"+id+"/approve", map[string]any{"version": 1}); st != 200 {
 			t.Fatalf("approve refund: %d %v", st, out)
 		}
 		return id
@@ -94,7 +94,7 @@ func TestRefundDateNotBeforeSource(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE journal_entries SET entry_date = $2 WHERE id = $1`, draft, before); err != nil {
 		t.Fatal(err)
 	}
-	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), want) {
+	if st, out := w.call("POST", "/finance/journals/"+draft+"/approve", map[string]any{"version": 1}); st != 409 || !strings.Contains(fmt.Sprint(out), want) {
 		t.Fatalf("approve an old draft dated before its receipt: %d %v", st, out)
 	}
 	st, out = w.call("POST", "/finance/journals", supplierRF(after, "50", payment))
@@ -105,7 +105,7 @@ func TestRefundDateNotBeforeSource(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE journal_entries SET entry_date = $2 WHERE id = $1`, supDraft, before); err != nil {
 		t.Fatal(err)
 	}
-	if st, out := w.call("POST", "/finance/journals/"+supDraft+"/approve", nil); st != 409 || !strings.Contains(fmt.Sprint(out), want) {
+	if st, out := w.call("POST", "/finance/journals/"+supDraft+"/approve", map[string]any{"version": 1}); st != 409 || !strings.Contains(fmt.Sprint(out), want) {
 		t.Fatalf("approve an old supplier draft dated before its payment: %d %v", st, out)
 	}
 	// The amount limit still holds on a valid date: ₹700 is left on the receipt.

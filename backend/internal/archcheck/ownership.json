@@ -1617,6 +1617,7 @@
    "to": "organisation",
    "via": "company, branch and business type context",
    "tables": [
+    "branch_business_types",
     "branches",
     "business_types",
     "companies",

@@ -45,6 +45,7 @@ function Detail({ payment: d }: { payment: Payment }) {
   const router = useRouter();
   const { call, refresh } = useFinanceCall();
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [reviewedVersion, setReviewedVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
   // The day the cancellation takes effect: its reversal posts then (a bounced cheque on the bounce date).
   const [cancelDate, setCancelDate] = useState(today);
@@ -56,15 +57,18 @@ function Detail({ payment: d }: { payment: Payment }) {
   const onAccount = /[1-9]/.test(d.unallocated);
 
   const approve = useMutation({
-    mutationFn: () => call<{ number: string }>(`payments/${d.id}/approve`, "POST"),
+    mutationFn: () => call<{ number: string }>(`payments/${d.id}/approve`, "POST", { version: reviewedVersion }),
     onSuccess: ({ number }) => {
       toast.success(`${label} ${number} approved and posted.`);
       setDialog(null);
+      setReviewedVersion(null);
       refresh();
     },
     onError: (e) => {
       toast.error(errorMessage(e), { duration: 10000 });
       setDialog(null);
+      setReviewedVersion(null);
+      refresh();
     },
   });
   const remove = useMutation({
@@ -142,7 +146,7 @@ function Detail({ payment: d }: { payment: Payment }) {
               </Link>
             )}
             {d.can.approve && (
-              <Button onClick={() => setDialog("approve")}>
+              <Button onClick={() => { setReviewedVersion(d.version); setDialog("approve"); }}>
                 <CheckCircle2 />
                 Approve
               </Button>

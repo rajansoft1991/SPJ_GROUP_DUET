@@ -434,8 +434,9 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := http.StatusCreated
+	version := 1
 	find := func(tx pgx.Tx) error {
-		if err := tx.QueryRow(q.ctx, `SELECT id FROM payments WHERE idempotency_key = $1`, *key).Scan(&id); err != nil {
+		if err := tx.QueryRow(q.ctx, `SELECT id, version FROM payments WHERE idempotency_key = $1`, *key).Scan(&id, &version); err != nil {
 			return err
 		}
 		var branch uuid.UUID
@@ -513,7 +514,7 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, status, map[string]any{"id": id})
+	httpx.JSON(w, status, map[string]any{"id": id, "version": version})
 }
 
 // paymentState is what a change needs to know about a payment, read under a row lock.
@@ -667,6 +668,18 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		Version int `json:"version"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	if in.Version < 1 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.", map[string]string{
+			"version": "Send the version you reviewed.",
+		})
+		return
+	}
 	q := begin(r)
 	var number string
 	err := h.tx(q, resPayment, authz.Approve, func(tx pgx.Tx) error {
@@ -679,6 +692,9 @@ func (h *Handler) approvePayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "draft" {
 			return conflict("not_draft", "This "+strings.ToLower(s.label)+" is already approved.")
+		}
+		if in.Version != s.version {
+			return conflict("stale", "Someone else saved this after you opened it. Reload it and review the new amount before approving.")
 		}
 		if err := holdAccounting(q, tx, s.branch); err != nil {
 			return err
