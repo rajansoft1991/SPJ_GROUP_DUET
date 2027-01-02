@@ -161,3 +161,40 @@ tsc, eslint and `next build --webpack` pass.
 Compatibility with the latest #126: a disposable checkout of this branch (545b7f0b plus this handoff)
 merged with duet-d3 at 0ae6340f merges with no conflict; in it `go vet`, the pump and Warehouse DB
 tests, tsc and the pump and Warehouse component tests (54) pass. Nothing of #126 is copied here.
+
+## 10. Round 4 review (2 Jan 2027, CNF-10 and CNF-11, reviewed head 599a68f1)
+
+| Item | Reproduced on 599a68f1 | Change | Proof |
+|---|---|---|---|
+| CNF-10 status after an unanswered Post | Yes. A Post with no answer was shown as "Nothing was posted" with a note to check the list, and Post came back as soon as a later preview loaded; an empty preview or a bill of equal amount was the only evidence. There was no way to ask what that request did. | Backend: each Post may carry a `requestKey`; the bill records it (`migrations/00003_bill_request_key.sql`, unique per company; module version 0.3.0). The same key sent again returns that request's bill (200) and posts nothing more, even from a stale preview. `GET /cnf/bills/requests/{key}` waits for any post of the branch and principal still running (the post's own lock), then answers `posted` with the invoice number, total and status, or `not_posted`; a key is answered only for its own branch, principal and dates. Frontend (`cnf.tsx`): one attempt per branch, principal and dates, with its key, kept in page memory and browser storage. No answer: **Posting status unknown**, Post held, **Check status**; posted shows "Invoice N was posted, ₹T"; not posted offers **Retry post**, which sends the same key and token. A new preview, an empty preview or an equal amount never settles it. | `TestCNFPostStatus` (DB): not posted, then posted with its invoice; the same key again returns the same bill with no new bill, invoice or journal; a new key from the stale preview is refused as changed; other dates refused; malformed keys refused. `cnf10.test.tsx` (3): unknown held through an empty preview and an equal-amount bill, Check status shows the invoice, one post; not posted, Retry sends the same key and token; A, B, A dates, remount and reload keep the attempt. All 3 fail on 599a68f1. The CNF-09 lost-answer test now expects the unknown state instead of inferring from the empty preview. |
+
+### CNF-11 against Cursor's #140 (disposable combination, not in this branch)
+
+Combination: `/tmp/combo-fp` (#126 + #140 `40fbab9f`, Fixed Pump handoff section 23) merged with
+`599a68f1`: `34fe77c5` (3 conflicts: docs and the ownership list; Common's side kept), this round's
+changes `fca56481` and the consumer test `9ab15845`. Patch: `docs/handoffs/patches/CNF-11-combo-140.patch`.
+All CNF DB tests pass in the combination (`go test ./cmd/api -run TestCNF`).
+
+`TestCNFCommonConsumer` (combination only), by the menu flow (Warehouse > Receipts > Handling fee bills > Post):
+
+- GST and rounding reconcile: 133.333 MT at ₹10 = ₹1,333.33, CGST ₹120.00, SGST ₹120.00, round off
+  −₹0.33, total ₹1,573.00; the same line through `sales.PostPluginInvoice` gives the same total.
+- No goods GL: the fee invoice moves no stock and posts no inventory or cost line; journals balance.
+- Rows linked once: both receipts carry the bill; the next preview has nothing.
+- Guarded cancel: Common's `sales.CancelPluginInvoice` refuses the CNF fee invoice (CNF's cancel guard).
+- WR, GP, LC, PK and WA are not in Common's voucher registry at `40fbab9f`. #140's newer head
+  `6da7b50e` adds them, and its handoff says Rajan approved them on 2 January 2027 (not seen in this
+  thread). If that stands, CNF's `nextNo` has to issue them through `codes.IssueNumber`, continuing the
+  serial across old tagged and new 16-character numbers; not wired here, and this assertion would then
+  change.
+- **Missing caller (Duet, once #140 is the base):** post the fee bill through `sales.PostPluginInvoice`
+  (the figures already agree) with the request key as its idempotency key, and add a CNF bill cancel
+  that calls `sales.CancelPluginInvoice` (skip guard) on the cancel date and frees the linked rows for
+  rebilling. Not built here: today a wrong fee bill is corrected by a credit note and its rows stay
+  linked (safe). Report notes and TDS: the fee bill carries notes; customer TDS on the receipt uses
+  #140's receipt withholding, not wired here. Zero-fee policy unchanged (demo policy, CNF-07).
+
+Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC route: Warehouse >
+Handling fee bills. Journeys: (1) stop the server, press Post: Posting status unknown, Post held;
+start it, Check status: the invoice and amount; (2) change the dates and back: the unknown stays
+with its own dates; (3) reload the page: it is still held.
