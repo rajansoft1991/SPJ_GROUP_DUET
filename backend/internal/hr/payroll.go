@@ -292,7 +292,6 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []slipRow
 	for rows.Next() {
 		var s slipRow
@@ -302,6 +301,7 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		if err := rows.Scan(&s.employee, &code, &name, &desig, &dept, &st2.Joining, &st2.Leaving, &pan, &uan, &esi, &bank, &account, &ifsc,
 			&st2.Basic, &st2.HRA, &st2.Special, &st2.PF, &st2.ESI, &st2.PT, &st2.TDS, &st2.Regime, &st2.OldDeductions,
 			&st2.PrevSalary, &st2.PrevTDS); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		for k, v := range map[string]string{"code": code, "name": name, "designation": desig, "department": dept, "pan": pan,
@@ -313,6 +313,16 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		a := adj[s.employee]
 		st2.State = state
 		s.Slip = Compute(st, st2, period, days[s.employee], a.other, a.deduction, ytd[s.employee])
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		s := &out[i]
+		a := adj[s.employee]
 		open, err := openRecovery(q.ctx, tx, q.company, s.employee)
 		if err != nil {
 			return nil, err
@@ -333,9 +343,8 @@ func computeSlips(q *req, tx pgx.Tx, branch uuid.UUID, period time.Time, adj map
 		s.Recovery = want
 		s.Deductions += want
 		s.Net -= want
-		out = append(out, s)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // taxCalcJSON keeps how TDS was worked out, and whether professional tax had no rule for the
