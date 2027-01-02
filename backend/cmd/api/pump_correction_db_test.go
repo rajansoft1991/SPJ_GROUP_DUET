@@ -207,7 +207,7 @@ func TestPumpCorrectionMode(t *testing.T) {
 		t.Fatalf("declared total without a reason: %d %s", st, b)
 	}
 	w.must(200, "PUT", base+"/shifts/"+sh+"/declared", map[string]any{"version": shiftVersion(t, w, base, sh), "totals": []map[string]any{{"field": "nozzle_sale", "amount": "9100", "reason": "Paper sheet shows 9100"}}})
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7195", "counted": "7195"})
+	w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "7195", "counted": "7195"})
 	if st, b := w.call("POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh)); st != 409 || !strings.Contains(string(b), "Nozzle Sale is declared ₹9100.00") {
 		t.Fatalf("close over a declared total: %d %s", st, b)
 	}

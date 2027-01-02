@@ -84,7 +84,7 @@ func TestPumpPostingEvidence(t *testing.T) {
 			"tenders":     []map[string]any{{"mode": "cash", "amount": "8900", "salesman": "Synthetic salesman"}, {"mode": "upi", "amount": "100", "reference": "UPI " + code, "salesman": "Synthetic salesman"}},
 			"cashLines":   []map[string]any{{"kind": "expense", "expenseId": ex.Items[0].ID, "amount": "100"}},
 			"countedCash": "8800", "resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in sales"}}})
-		w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "8800", "counted": "8800"})
+		w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman", "amount": "8800", "counted": "8800"})
 		if err := json.Unmarshal(w.must(200, "GET", base+"/shifts/"+sh, nil), &v); err != nil || len(v.Check.Problems) != 0 {
 			t.Fatalf("shift before close: %v %+v", err, v.Check.Problems)
 		}

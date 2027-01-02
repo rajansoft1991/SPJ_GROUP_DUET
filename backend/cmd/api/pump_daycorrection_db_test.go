@@ -65,7 +65,7 @@ func TestPumpDayCorrection(t *testing.T) {
 		"resolutions": []map[string]any{{"itemId": hsd, "kind": "summary_sale", "litres": "100", "rate": "90", "reason": "Walk-in sales"}},
 		"tenders":     []map[string]any{{"mode": "cash", "amount": "9000", "salesman": "Synthetic salesman A"}}, "countedCash": "9000"}
 	w.must(200, "PUT", base+"/shifts/"+sh, body)
-	w.must(204, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9000", "counted": "9000"})
+	w.must(201, "POST", base+"/shifts/"+sh+"/cash-handovers", map[string]any{"salesman": "Synthetic salesman A", "amount": "9000", "counted": "9000"})
 	w.must(200, "POST", base+"/shifts/"+sh+"/close", closeBody(t, w, base, sh))
 	// The day closes on its closing dip, density, measure check and the day manager's count.
 	closeDay := func() {
