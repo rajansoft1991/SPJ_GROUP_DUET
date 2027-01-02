@@ -311,6 +311,7 @@
   "party_addresses": "masters",
   "party_contacts": "masters",
   "party_aliases": "masters",
+  "party_credit_overrides": "sales",
   "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",

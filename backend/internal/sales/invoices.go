@@ -312,6 +312,15 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	if err := billingHold(q, tx, p.branch.ID, p.itemIDs()); err != nil {
 		return err
 	}
+	if CreditBill(p.date, p.due) {
+		hold, err := PartyCreditHold(q.ctx, tx, q.company, p.in.CustomerID, p.date, p.totals.Total, uuid.Nil, false)
+		if err != nil {
+			return err
+		}
+		if hold != "" {
+			return conflict("party_held", hold)
+		}
+	}
 	return nil
 }
 
@@ -648,6 +657,21 @@ func (h *Handler) approveInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := billingHold(q, tx, s.branch, items); err != nil {
 			return err
+		}
+		var customer uuid.UUID
+		var due time.Time
+		var totalPaise int64
+		if err := tx.QueryRow(q.ctx, `SELECT customer_id, due_date, (total * 100)::bigint FROM sales_invoices WHERE id = $1`, id).Scan(&customer, &due, &totalPaise); err != nil {
+			return err
+		}
+		if CreditBill(s.date, due) {
+			hold, err := PartyCreditHold(q.ctx, tx, q.company, customer, s.date, totalPaise, id, true)
+			if err != nil {
+				return err
+			}
+			if hold != "" {
+				return conflict("party_held", hold)
+			}
 		}
 		if hold, err := stock.LooseSaleHold(q.ctx, tx, q.company, s.branch, id); err != nil {
 			return err

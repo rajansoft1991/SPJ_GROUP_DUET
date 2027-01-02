@@ -47,7 +47,7 @@ const { ItemsView } = await import("@/components/inventory/items");
 const customer: Customer = {
   id: "cu1", code: "C0001", name: "Synthetic buyer", gstin: "20AABCS1234F1Z5", stateCode: "20", state: "Jharkhand",
   address: { line1: "Synthetic road", line2: "", city: "Daltonganj", postalCode: "822101" },
-  email: "", phone: "", creditDays: 7, isActive: true, createdAt: "2026-06-01T00:00:00Z", updatedAt: null,
+  email: "", phone: "", creditDays: 7, creditLimit: "", creditBlocked: false, isActive: true, createdAt: "2026-06-01T00:00:00Z", updatedAt: null,
   createdBy: "Synthetic admin", updatedBy: null, invoices: 0, billed: "0.00",
 };
 

@@ -222,11 +222,15 @@ export function CustomerDialog({
   const [email, setEmail] = useState(customer?.email ?? "");
   const [phone, setPhone] = useState(customer?.phone ?? "");
   const [creditDays, setCreditDays] = useState(String(customer?.creditDays ?? 30));
+  const [creditLimit, setCreditLimit] = useState(customer?.creditLimit ?? "");
+  const [creditBlocked, setCreditBlocked] = useState(!!customer?.creditBlocked);
+  const [creditBlockReason, setCreditBlockReason] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
   const [isActive, setIsActive] = useState(customer?.isActive ?? true);
 
   const save = useMutation({
     mutationFn: () => {
-      const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0 };
+      const body = { name, gstin, stateCode, address, email, phone, creditDays: Number(creditDays) || 0, creditLimit, creditBlocked, creditBlockReason };
       if (!customer) assertRequestIdentity(true, identity.key);
       return customer
         ? call<void>(`customers/${customer.id}`, "PUT", { ...body, isActive }).then(() => ({ id: customer.id }))
@@ -384,6 +388,17 @@ export function CustomerDialog({
                 />
               </Field>
             ),
+            creditLimit: () => (
+              <Field label={labelOf(liveFields("customers"), "creditLimit")} htmlFor="cu-limit" error={errors.creditLimit}>
+                <Input id="cu-limit" value={creditLimit} aria-invalid={!!errors.creditLimit} onChange={(e) => setCreditLimit(e.target.value)} />
+              </Field>
+            ),
+            creditBlocked: () => (
+              <Field label={labelOf(liveFields("customers"), "creditBlocked")} htmlFor="cu-block" error={errors.creditBlockReason}>
+                <Switch id="cu-block" checked={creditBlocked} onCheckedChange={setCreditBlocked} />
+                {creditBlocked && <Input id="cu-block-reason" className="mt-2" value={creditBlockReason} placeholder="Reason" onChange={(e) => setCreditBlockReason(e.target.value)} />}
+              </Field>
+            ),
           }}
         />
         {customer && (
@@ -395,6 +410,14 @@ export function CustomerDialog({
               <p className="text-[0.8125rem] text-muted-foreground">An inactive customer keeps their invoices but cannot be billed again.</p>
             </div>
             <Switch id="cu-active" checked={isActive} onCheckedChange={setIsActive} />
+          </div>
+        )}
+        {customer && (
+          <div className="mt-3 flex gap-2">
+            <Input value={overrideReason} placeholder="One-bill override reason" onChange={(e) => setOverrideReason(e.target.value)} />
+            <Button type="button" variant="outline" onClick={() => call(`customers/${customer.id}/credit-override`, "POST", { reason: overrideReason }).then(() => toast.success("One bill may be posted.")).catch((e) => toast.error(formError(e, [])))}>
+              Allow one bill
+            </Button>
           </div>
         )}
       </form>

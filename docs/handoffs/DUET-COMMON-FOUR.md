@@ -12,6 +12,7 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00115 | `00115_search_match.sql` | Cursor PR #138, reserved |
 | 00116 | `00116_plugin_registry_business.sql` | This branch. Same business-registry shape as Duet `00113_plugin_registry_business.sql` |
 | 00117 | `00117_journal_source_registry.sql` | This branch. Replaces the rewritten journal source CHECK |
+| 00118 | `00118_party_credit_hold.sql` | This branch. Party credit hold, limit, 60-day overdue and one-bill override |
 
 A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
 
@@ -36,6 +37,7 @@ Disposable database `spj_duet_common_test` only.
 - Readiness upgrade and drift tests, with 00116 and 00117 named in `newestTables`
 - `TestVerifiedBackupBeforeRemove`: missing, unreadable, stale and incomplete backups are refused; a verified backup removes the module and keeps the row; reinstall shows it again
 - `TestCommonOnlyBuild` with `-tags commononly`
+- `TestPartyCreditHold`: 60 vs 61 days, partial settlement, limit, manual block, cash customer, override once, concurrent bills
 
 ## Numbering inventory (C-NUM-3)
 
@@ -43,4 +45,6 @@ Common `codes.VoucherTypes` already holds the series the four modules reuse: Fix
 
 INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 2027 because the fixture names are dated December 2026 and remote retention uses that date. With a clean environment the suite was 72 passed and 1 failed. The early send and local-rotation checks now keep `OFFSITE_KEEP_DAYS=4000` so those December copies stay inside retention; later prune checks still use the default window. After that change the suite was 73 passed and 0 failed. Retention rules in `offsite-backup.sh` were not changed.
 
-Not finished in this checkpoint: party credit, payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run.
+Party credit call sites: sales invoice draft and approve, sales order, `sales.PostPluginInvoice`, and `party_credit_hold` for a Duet module. POS cash sales are not checked.
+
+Not finished in this checkpoint: payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run.

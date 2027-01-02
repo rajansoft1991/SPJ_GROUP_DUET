@@ -187,11 +187,20 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 		return PostedInvoice{}, refuse("billing_held", *hold)
 	}
 	totals := tax.ComputeTotals(taxLines)
+	due := day.AddDate(0, 0, cust.creditDays)
+	if CreditBill(day, due) {
+		hold, err := PartyCreditHold(ctx, tx, in.Company, in.Customer, day, totals.Total, in.IdempotencyKey, true)
+		if err != nil {
+			return PostedInvoice{}, err
+		}
+		if hold != "" {
+			return PostedInvoice{}, refuse("party_held", hold)
+		}
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return PostedInvoice{}, err
 	}
-	due := day.AddDate(0, 0, cust.creditDays)
 	supply := "inter"
 	if intra {
 		supply = "intra"

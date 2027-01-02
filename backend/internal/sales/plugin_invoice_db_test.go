@@ -28,7 +28,7 @@ func TestPluginInvoicePostsOnceAndCancels(t *testing.T) {
 
 	group, company, branch, loc, customer, item, user := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	cat, sub, typ := uuid.New(), uuid.New(), uuid.New()
-	code := "P" + uuid.NewString()[:3]
+	code := "PINV"
 	must := func(q string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, q, args...); err != nil {

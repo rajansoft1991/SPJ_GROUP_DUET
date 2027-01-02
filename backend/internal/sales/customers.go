@@ -28,23 +28,25 @@ type address struct {
 }
 
 type customer struct {
-	ID         uuid.UUID  `json:"id"`
-	Code       string     `json:"code"`
-	Name       string     `json:"name"`
-	GSTIN      string     `json:"gstin"`
-	StateCode  string     `json:"stateCode"`
-	State      string     `json:"state"`
-	Address    address    `json:"address"`
-	Email      string     `json:"email"`
-	Phone      string     `json:"phone"`
-	CreditDays int        `json:"creditDays"`
-	IsActive   bool       `json:"isActive"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  *time.Time `json:"updatedAt"`
-	CreatedBy  string     `json:"createdBy"`
-	UpdatedBy  *string    `json:"updatedBy"`
-	Invoices   int        `json:"invoices"` // approved invoices
-	Billed     string     `json:"billed"`   // their total
+	ID            uuid.UUID  `json:"id"`
+	Code          string     `json:"code"`
+	Name          string     `json:"name"`
+	GSTIN         string     `json:"gstin"`
+	StateCode     string     `json:"stateCode"`
+	State         string     `json:"state"`
+	Address       address    `json:"address"`
+	Email         string     `json:"email"`
+	Phone         string     `json:"phone"`
+	CreditDays    int        `json:"creditDays"`
+	CreditLimit   string     `json:"creditLimit"`
+	CreditBlocked bool       `json:"creditBlocked"`
+	IsActive      bool       `json:"isActive"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     *time.Time `json:"updatedAt"`
+	CreatedBy     string     `json:"createdBy"`
+	UpdatedBy     *string    `json:"updatedBy"`
+	Invoices      int        `json:"invoices"` // approved invoices
+	Billed        string     `json:"billed"`   // their total
 }
 
 const customerFrom = ` FROM customers c
@@ -52,14 +54,14 @@ const customerFrom = ` FROM customers c
 	LEFT JOIN users uu ON uu.id = c.updated_by`
 
 const customerCols = `c.id, c.code, c.name, COALESCE(c.gstin, ''), c.state_code, c.address, COALESCE(c.email, ''),
-	COALESCE(c.phone, ''), c.credit_days, c.is_active, c.created_at, c.updated_at,
+	COALESCE(c.phone, ''), c.credit_days, COALESCE(c.credit_limit::text, ''), c.credit_blocked, c.is_active, c.created_at, c.updated_at,
 	COALESCE(cu.full_name, ''), uu.full_name`
 
 func scanCustomer(row pgx.Row, extra ...any) (customer, error) {
 	var c customer
 	var addr []byte
 	dest := append([]any{&c.ID, &c.Code, &c.Name, &c.GSTIN, &c.StateCode, &addr, &c.Email, &c.Phone,
-		&c.CreditDays, &c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.CreatedBy, &c.UpdatedBy}, extra...)
+		&c.CreditDays, &c.CreditLimit, &c.CreditBlocked, &c.IsActive, &c.CreatedAt, &c.UpdatedAt, &c.CreatedBy, &c.UpdatedBy}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return c, err
 	}
@@ -118,15 +120,18 @@ func (h *Handler) listCustomers(w http.ResponseWriter, r *http.Request) {
 }
 
 type customerInput struct {
-	Code       string  `json:"code"`
-	Name       string  `json:"name"`
-	GSTIN      string  `json:"gstin"`
-	StateCode  string  `json:"stateCode"`
-	Address    address `json:"address"`
-	Email      string  `json:"email"`
-	Phone      string  `json:"phone"`
-	CreditDays int     `json:"creditDays"`
-	IsActive   *bool   `json:"isActive"`
+	Code              string  `json:"code"`
+	Name              string  `json:"name"`
+	GSTIN             string  `json:"gstin"`
+	StateCode         string  `json:"stateCode"`
+	Address           address `json:"address"`
+	Email             string  `json:"email"`
+	Phone             string  `json:"phone"`
+	CreditDays        int     `json:"creditDays"`
+	CreditLimit       string  `json:"creditLimit"`
+	CreditBlocked     bool    `json:"creditBlocked"`
+	CreditBlockReason string  `json:"creditBlockReason"`
+	IsActive          *bool   `json:"isActive"`
 }
 
 var (
@@ -179,6 +184,14 @@ func (in *customerInput) check() map[string]string {
 	}
 	if in.CreditDays < 0 || in.CreditDays > 365 {
 		f["creditDays"] = "Use 0 to 365 days."
+	}
+	if in.CreditLimit != "" {
+		if n, err := tax.ParseFixed(in.CreditLimit, 2); err != nil || n < 0 {
+			f["creditLimit"] = "Enter the credit limit as an amount, or leave it blank for no limit."
+		}
+	}
+	if in.CreditBlocked && strings.TrimSpace(in.CreditBlockReason) == "" {
+		f["creditBlockReason"] = "Give the reason for the credit block."
 	}
 	return f
 }
@@ -253,9 +266,9 @@ func (h *Handler) createCustomer(w http.ResponseWriter, r *http.Request) {
 			code = fmt.Sprintf("C%04d", n)
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO customers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, created_by)
-			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, $11)`,
-			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, q.p.UserID); err != nil {
+			INSERT INTO customers (id, company_id, code, name, gstin, state_code, address, email, phone, credit_days, credit_limit, credit_blocked, credit_block_reason, created_by)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, NULLIF($8, ''), NULLIF($9, ''), $10, NULLIF($11, '')::numeric, $12, NULLIF($13, ''), $14)`,
+			id, q.company, code, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, in.CreditLimit, in.CreditBlocked, strings.TrimSpace(in.CreditBlockReason), q.p.UserID); err != nil {
 			return err
 		}
 		q.audit(tx, "sales.customer_created", "customer", id.String(), map[string]any{"customer": in.Name, "code": code})
@@ -311,12 +324,13 @@ func (h *Handler) updateCustomer(w http.ResponseWriter, r *http.Request) {
 		var saved address
 		_ = json.Unmarshal(oldAddr, &saved)
 		if oldName == in.Name && oldGSTIN == in.GSTIN && oldState == in.StateCode && saved == in.Address && oldEmail == in.Email && oldPhone == in.Phone && oldCredit == in.CreditDays && wasActive == active {
-			return nil
+			// Credit limit and block are saved even when the other fields are unchanged.
 		}
 		if _, err := tx.Exec(q.ctx, `
 			UPDATE customers SET name = $2, gstin = NULLIF($3, ''), state_code = $4, address = $5, email = NULLIF($6, ''),
-			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, updated_by = $10, updated_at = now()
-			 WHERE id = $1`, cid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID); err != nil {
+			       phone = NULLIF($7, ''), credit_days = $8, is_active = $9, credit_limit = NULLIF($11, '')::numeric,
+			       credit_blocked = $12, credit_block_reason = NULLIF($13, ''), updated_by = $10, updated_at = now()
+			 WHERE id = $1`, cid, in.Name, in.GSTIN, in.StateCode, addr, in.Email, in.Phone, in.CreditDays, active, q.p.UserID, in.CreditLimit, in.CreditBlocked, strings.TrimSpace(in.CreditBlockReason)); err != nil {
 			return err
 		}
 		details := map[string]any{"customer": in.Name}
@@ -363,6 +377,53 @@ func (h *Handler) lookupCustomers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+// creditOverride records one unused override for a held customer. The next credit bill uses it.
+func (h *Handler) creditOverride(w http.ResponseWriter, r *http.Request) {
+	cid, ok := urlID(w, r, "customerID")
+	if !ok {
+		return
+	}
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if !httpx.Decode(w, r, &in) {
+		return
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	if n := httpx.CharCount(in.Reason); n < 3 || n > 200 {
+		httpx.FailFields(w, http.StatusUnprocessableEntity, "validation", "Please correct the highlighted fields.",
+			map[string]string{"reason": "Give the reason, 3 to 200 characters."})
+		return
+	}
+	q := begin(r)
+	id, err := uuid.NewV7()
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	err = h.tx(q, resInvoice, authz.Approve, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM customers WHERE id = $1)`, cid).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return pgx.ErrNoRows
+		}
+		if _, err := tx.Exec(q.ctx, `
+			INSERT INTO party_credit_overrides (id, company_id, customer_id, reason, created_by)
+			VALUES ($1, $2, $3, $4, $5)`, id, q.company, cid, in.Reason, q.p.UserID); err != nil {
+			return err
+		}
+		q.audit(tx, "sales.credit_override", "customer", cid.String(), map[string]any{"reason": in.Reason})
+		return nil
+	})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
 // anyOf picks the first of the actions the caller holds somewhere, for transactions that serve either.

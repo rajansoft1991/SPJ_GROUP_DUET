@@ -23,6 +23,8 @@ export type Customer = {
   email: string;
   phone: string;
   creditDays: number;
+  creditLimit: string;
+  creditBlocked: boolean;
   isActive: boolean;
   createdAt: string;
   updatedAt: string | null;
