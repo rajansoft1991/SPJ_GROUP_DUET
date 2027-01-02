@@ -33,6 +33,7 @@ Disposable database `spj_duet_common_test` only.
 - `TestBusinessRegistryMigration`, `TestDuetBusinessRegistryAdoptsTo00116`, `TestUnknownBusinessRegistryStops`
 - `TestJournalSourceRegistry`
 - `TestPluginInvoicePostsOnceAndCancels`
+- Readiness upgrade and drift tests, with 00116 and 00117 named in `newestTables`
 
 INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 2027 because the fixture names are dated December 2026 and remote retention uses that date. With a clean environment the suite was 72 passed and 1 failed. The early send and local-rotation checks now keep `OFFSITE_KEEP_DAYS=4000` so those December copies stay inside retention; later prune checks still use the default window. After that change the suite was 73 passed and 0 failed. Retention rules in `offsite-backup.sh` were not changed.
 
