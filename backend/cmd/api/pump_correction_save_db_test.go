@@ -96,4 +96,42 @@ func TestPumpCorrectionSaveGuard(t *testing.T) {
 	if code, b := w.call("GET", f.base+"/shifts/"+sh+"/correction-status?requestKey=not-a-key", nil); code != 422 {
 		t.Fatalf("a malformed key: %d %s", code, b)
 	}
+	// FP-35: the release settles it under the shift's lock. A version the shift is not at yet is
+	// refused; at the same version the shift moves on by one with an audit row, and the save that was
+	// sent at the old version is then refused by the version check; an older version changes nothing.
+	rel := func(version int) (int, []byte) {
+		return w.call("POST", f.base+"/shifts/"+sh+"/correction-release", map[string]any{"requestKey": "8f3b2d4e-0000-4000-8000-000000000001", "version": version})
+	}
+	if code, b := rel(v.Version + 1); code != 409 {
+		t.Fatalf("a release ahead of the shift: %d %s", code, b)
+	}
+	code, b := rel(v.Version)
+	var released struct {
+		Found    bool
+		Released bool
+		Version  int
+	}
+	json.Unmarshal(b, &released)
+	if code != 200 || released.Found || !released.Released || released.Version != v.Version+1 {
+		t.Fatalf("the release: %d %s", code, b)
+	}
+	if got := shiftVersion(t, w, f.base, sh); got != v.Version+1 {
+		t.Fatalf("shift version after release: %d", got)
+	}
+	var audits int
+	if err := w.pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_log WHERE action = 'pump.correction_released' AND entity_id = $1`, sh).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("release audit rows: %d %v", audits, err)
+	}
+	if st, b := w.call("PUT", f.base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "changed_meanwhile") {
+		t.Fatalf("the released save arriving late: %d %s", st, b)
+	}
+	code, b = rel(v.Version)
+	released.Released = false
+	json.Unmarshal(b, &released)
+	if code != 200 || released.Released || shiftVersion(t, w, f.base, sh) != v.Version+1 {
+		t.Fatalf("a second release: %d %s", code, b)
+	}
+	if code, b := w.call("POST", f.base+"/shifts/"+sh+"/correction-release", map[string]any{"requestKey": "8f3b2d4e-0000-4000-8000-000000000001"}); code != 422 {
+		t.Fatalf("a release without its version: %d %s", code, b)
+	}
 }
