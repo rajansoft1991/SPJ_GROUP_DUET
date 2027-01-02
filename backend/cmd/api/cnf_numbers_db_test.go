@@ -4,8 +4,10 @@ package main
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,7 +15,8 @@ import (
 // TestCNFNumberContinuity is CNF-16 on this branch's own base: a warehouse voucher's number is the
 // highest serial already issued in its series (branch, type, financial year) plus one, read from the
 // numbers themselves. A hole is not filled, a cancelled voucher's number stays issued, a malformed or
-// hand-made number after the prefix is not read as a serial, eight receipts at once get eight
+// hand-made number after the prefix is not read as a serial, the series' first three receipts made at
+// once get 1, 2 and 3, eight receipts at once get eight
 // different numbers in a row, a failed save issues nothing, and the sale order's preview number reads
 // the series the same way.
 func TestCNFNumberContinuity(t *testing.T) {
@@ -27,9 +30,9 @@ func TestCNFNumberContinuity(t *testing.T) {
 	pr := id(w.must(201, "POST", base+"/principals", map[string]any{"code": "SYNN", "name": "Synthetic Numbers Ltd", "customerId": w.cust}))
 	g := id(w.must(201, "POST", base+"/godowns", map[string]any{"branchId": br, "code": "G1", "name": "Synthetic godown 1"}))
 	urea := id(w.must(201, "POST", base+"/products", map[string]any{"principalId": pr, "code": "UREA50", "name": "Synthetic urea 50 kg", "bagKg": "50"}))
-	n := 0
+	var seq atomic.Int32
 	receipt := func() (int, []byte) {
-		n++
+		n := int(seq.Add(1))
 		doc := "CH-N" + strings.Repeat("X", n%5) + string(rune('A'+n%26))
 		return w.call("POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": g, "productId": urea, "receiptDate": day(0),
 			"quantity": "10", "source": "Synthetic challan " + doc, "sourceDoc": doc, "receivedBy": "Synthetic in-charge"})
@@ -49,27 +52,51 @@ func TestCNFNumberContinuity(t *testing.T) {
 		return out
 	}
 	last := func() string { ns := numbers(); return ns[len(ns)-1] }
+	// The first issue of the series, three at once (the series row does not exist yet).
+	var first sync.WaitGroup
 	for i := 0; i < 3; i++ {
-		if st, b := receipt(); st != 201 {
-			t.Fatalf("receipt %d: %d %s", i+1, st, b)
-		}
+		first.Add(1)
+		go func() {
+			defer first.Done()
+			if st, b := receipt(); st != 201 {
+				t.Errorf("receipt: %d %s", st, b)
+			}
+		}()
 	}
+	first.Wait()
 	ns := numbers()
+	sort.Strings(ns)
+	// The module's own form is <branch>/WR/<FY>/<n>; with Common's registry (#140) it is the
+	// 16-character form ending in a six-digit serial. no(i) is serial i in whichever form this build uses.
+	compact := len(ns[0]) == 16 && !strings.Contains(ns[0], "/")
 	prefix := ns[0][:strings.LastIndex(ns[0], "/")+1]
-	if ns[0] != prefix+"1" || ns[2] != prefix+"3" {
+	if compact {
+		prefix = ns[0][:10]
+	}
+	no := func(i int) string {
+		if compact {
+			return prefix + pad6(i)
+		}
+		return prefix + itoa(i)
+	}
+	if len(ns) != 3 || ns[0] != no(1) || ns[1] != no(2) || ns[2] != no(3) {
 		t.Fatalf("first numbers: %v", ns)
 	}
 	// A hole: the third receipt carries 7 (made by hand, synthetic). The next is 8, not 4.
-	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, prefix+"7", prefix+"3")
+	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, no(7), no(3))
 	receipt()
-	if got := last(); got != prefix+"8" {
+	if got := last(); got != no(8) {
 		t.Fatalf("after a hole at 7: %s", got)
 	}
 	// A malformed number after the prefix is not a serial.
-	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, prefix+"9x", prefix+"2")
+	bad := prefix + "9x"
+	if compact {
+		bad = prefix + "00099X"
+	}
+	w.run(`UPDATE cnf_receipts SET receipt_no = $1 WHERE receipt_no = $2`, bad, no(2))
 	receipt()
-	if got := last(); got != prefix+"9" {
-		t.Fatalf("after a malformed 9x: %s", got)
+	if got := last(); got != no(9) {
+		t.Fatalf("after a malformed %s: %s", bad, got)
 	}
 	// Eight at once: eight different numbers, 10 to 17.
 	var wg sync.WaitGroup
@@ -86,8 +113,8 @@ func TestCNFNumberContinuity(t *testing.T) {
 		seen[x] = true
 	}
 	for i := 10; i <= 17; i++ {
-		if !seen[prefix+itoa(i)] {
-			t.Fatalf("eight at once: %s missing from %v", prefix+itoa(i), numbers())
+		if !seen[no(i)] {
+			t.Fatalf("eight at once: %s missing from %v", no(i), numbers())
 		}
 	}
 	// A save refused after its checks issues nothing: the next is still 18.
@@ -96,7 +123,7 @@ func TestCNFNumberContinuity(t *testing.T) {
 		t.Fatalf("a bad receipt was saved: %d", st)
 	}
 	receipt()
-	if got := last(); got != prefix+"18" {
+	if got := last(); got != no(18) {
 		t.Fatalf("after a refused save: %s", got)
 	}
 }
@@ -111,3 +138,5 @@ func itoa(i int) string {
 	}
 	return s
 }
+
+func pad6(i int) string { s := itoa(i); return strings.Repeat("0", 6-len(s)) + s }

@@ -240,3 +240,31 @@ Tests in the combination (all `CNF` DB tests pass there, 26 s):
 Browser: NOT RUN (no browser reaches a local app here).
 
 CI note (Round 5): the PR run started by this round's first push (53290724071) merged the old `duet-d3` head, whose new `pump_handover_requests` table (Fixed Pump FP-26) had no owner in archcheck. That is fixed on `duet-d3` (`e0b04b5a`), not copied here; this push starts a run on that base.
+
+## 12. Round 6 review (2 Jan 2027, CNF-15 to CNF-17, reviewed head bbe7b72c)
+
+Kept: CNF-12 to CNF-14 recovery, request binding and tests (all pass), the mixed zero-fee policy as
+Rajan kept it, the tagged WO/WD numbers, the cancellation policy (correct a fee invoice with a credit
+note; Sales cannot cancel it).
+
+| Item | Found | Change | Evidence |
+|---|---|---|---|
+| CNF-15 cross-tab recovery | Yes. After a successful empty storage read the page fell back to its own memory, so an attempt another tab had cleared came back; a late answer for one attempt could clear or overwrite a newer one; Check status sat inside the preview loader and was gone while the preview failed. | `cnf.tsx`: storage is the shared record; memory is used only where storage cannot be read, or where a write failed for that key; an empty read drops the memory copy. Every finishing Post or Check settles only its own attempt (storage key, request key, token; the key already names company, operator, branch, principal and dates). Check status is outside the preview loader. The server's request record stays the authority and nothing is posted again by itself. | `cnf15.test.tsx` (6, **ON PR**): cleared in another tab stays cleared; late success and late failure of A leave B; reload while the preview fails still shows Check status, which reads not posted with no new Post; failed storage write keeps the attempt in memory; another account neither sees nor settles it; an already-posted-then-cancelled answer posts nothing more. The first 3 fail on bbe7b72c's `cnf.tsx`. |
+| CNF-16 number continuity | Yes. `nextNo` and the sale order preview used count + 1, so a hole, a cancelled number's slot or a hand-made number gave a number already issued; CNF-14's Common series started from count + 1 too. | `plugin.go` `highestIssued`: the highest valid serial already issued in the series (branch, type, financial year; the branch is in one company) plus one, read from the numbers, in both forms for a registered series; a suffix that is not a serial is ignored. `peekNo` reads it the same way. | `TestCNFNumberContinuity` (**ON PR** and **COMBINED BUILD ONLY**, run with `-race` 3 times): first three at once get 1, 2, 3; a hole at 7 gives 8; a malformed suffix is ignored; eight at once are distinct and run on; a refused save issues nothing. |
+| CNF-16 with Common's series | As above, and a higher next number already reserved in `number_series` was not kept. | Integration patch: `seriesNext` issues from `number_series` at `max(reserved, highest issued + 1)`, in the voucher's transaction, under the series lock; the preview shows the same. | `TestCNFFeeThroughCommon` (**COMBINED BUILD ONLY**): a higher number in the old form (`…/12`) gives `…000013`; reserved 30 gives `…000030`; another financial year's `…000099` does not move this year's series. |
+| CNF-17 fee billing | The module wrote `sales_invoices` and `sales_invoice_lines` itself beside Common's `PostPluginInvoice` contract. | Integration patch: `postFee` posts through `sales.PostPluginInvoice` in the bill's transaction (Common numbers SI, GST, round off, billing hold, credit decision, ledger and request record); the module keeps the period wording, the SAC check, a service-item check and the approving business type. The archcheck write exceptions for those two tables are dropped. | `TestCNFFeeThroughCommon` and `TestCNFCommonConsumer` (**COMBINED BUILD ONLY**): credit refusal posts nothing; the same request again answers the same bill, one invoice; 1610.00 + CGST 144.90 + SGST 144.90 = 1900.00, taxable; no goods line, no stock move; Common recorded the request once; a late entry waits for the next bill (70.00); Sales cancel refused ("credit note"); a partial credit note reduces it; a receipt with 194C TDS 30.00 settles the rest once, 30.00 to TDS receivable. Mixed free/charged and all-zero previews: the CNF-07/09 tests pass there unchanged. |
+
+### Integration patch CNF-17 (supersedes CNF-11 and CNF-14)
+
+Apply order on #140 `25ab1d47`: merge #126 head, `git apply docs/handoffs/patches/FP-28-combo-140.patch`
+(from #126), merge this branch's head (conflicts in `docs/API_ROUTES.md` and `docs/MODULES.md`: keep
+the combination's side; `archcheck/ownership.json`: the combination's file plus this branch's
+additions), then `git apply docs/handoffs/patches/CNF-17-combo-140.patch`, then
+`go test ./internal/archcheck -run TestModulesDocDiagram -update` and
+`go test ./cmd/api -run TestRouteInventory -update`. All `TestCNF*`, `TestPump*`, `TestBusinessModules`
+and `TestModules*` pass there (87 s). Archcheck keeps only the known upward-call findings for plug-in
+modules (#140's layer map, owner Cursor).
+
+Not on the PR: without Common the PR keeps its own fee invoice path (GST, numbering and cancel guard
+as before); the patch is not a usable PR feature. Browser: **NOT RUN** (no browser reaches a local
+app here).
