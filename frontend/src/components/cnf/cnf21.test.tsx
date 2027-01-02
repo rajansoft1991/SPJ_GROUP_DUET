@@ -56,7 +56,6 @@ async function pick() {
 }
 
 
-const unknown = () => document.querySelector("[data-post-unknown]");
 const postBtn = () => screen.queryByRole("button", { name: "Post fee invoice" });
 
 const slot = () => Object.keys(localStorage).find((k) => k.startsWith("cnf.bill-attempt.")) ?? "";
