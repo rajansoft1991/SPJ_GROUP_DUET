@@ -18,7 +18,7 @@ import { Loaded, fieldErrors } from "@/components/admin/shared";
 import { downloadFile } from "@/lib/documents";
 import { can } from "@/lib/permissions";
 import { CATEGORY_LABELS, CorrectionHistory, DeclaredTotalsCard, ExpensePick, PersonPick, RATE_TYPES, RateQtyFields, STATE_TONE, rateBody, type RateRow } from "./correction";
-import { CorrectionForm } from "./correctionform";
+import { CorrectionForm, useCorrectionHold } from "./correctionform";
 
 /*
  * Duet D3: the Petroleum Fixed Pump. Setup (tanks, nozzles, rates, the summary sale party), the Day
@@ -1078,11 +1078,12 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
  * Final Reconciliation's buttons both read this one answer, and the close request is sent only
  * when it is null, so a form with unsaved, stale, saving or inconsistent values sends no close.
  */
-export function closeBlock(x: { status: string; canApprove: boolean; recovery?: { message: string } | null; problems: string[]; mainDirty: boolean; childDirty: string[];
+export function closeBlock(x: { status: string; canApprove: boolean; recovery?: { message: string } | null; correctionHold?: string | null; problems: string[]; mainDirty: boolean; childDirty: string[];
   saving: boolean; stale: boolean; behind: boolean; reconReady: boolean; reconCanClose?: boolean; reconVersion?: number; base: number }): string | null {
   if (x.status !== "open" && x.status !== "correction") return "The shift is not open or in correction.";
   if (!x.canApprove) return "Closing a shift needs the approve right on shifts.";
   if (x.recovery) return `Recovery required: ${x.recovery.message}`;
+  if (x.correctionHold) return x.correctionHold;
   if (x.saving) return "Wait until the save finishes.";
   if (x.mainDirty) return "Save your changes first.";
   if (x.childDirty.length > 0) return `Save or cancel your changes in ${x.childDirty.join(" and ")} first.`;
@@ -1123,7 +1124,11 @@ const closeReads = new Map<string, number>();
 
 function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dirty: boolean) => void; onSaved?: (saved: Shift) => void }) {
   const { call, read, refresh, put } = usePumpCall();
-  const { perms } = useCompany();
+  const { perms, companyId, me } = useCompany();
+  // FP-35: a correction save whose outcome is not settled holds the whole shift from the first render.
+  const correctionHeld = useCorrectionHold({ companyId, branchId: shift.branchId, actor: me?.user?.id ?? "", shiftId: shift.id, round: shift.correctionRound ?? 0, version: shift.version });
+  // The approve right is the one at this shift's own branch (FP-36), as the server checks it.
+  const mayApprove = can(perms, "pump.shift", "APPROVE", shift.branchId);
   // The entries are edited while the shift is open. In correction they stay as posted: Rajan's rule is to
   // correct the same posted vouchers in place, which waits on Common's amendment (C-AMEND-1); Shift
   // Details, declared reasons and handovers are corrected meanwhile, and the shift recloses as it is.
@@ -1311,17 +1316,18 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
   // One close for both buttons (FPR-09): the same permission and checks, sent with the saved version
   // this form holds, and not sent at all while anything blocks it.
   const busy = save.isPending || close.isPending || approve.isPending || closeState !== null || unconsumed;
+  const locked = busy || correctionHeld !== null; // the rest of the shift takes no input while a correction is unsettled
   const blocked = closeState?.kind === "checking" ? "Checking whether the last close went through…"
     : unconsumed ? `This screen shows an older revision of shift ${shift.no} than the one just read back. ${dirty ? "Your unsaved entries are kept here; open the shift again to see it." : "Showing the newer revision…"}`
     : closeState?.kind === "unknown" ? "Close status unknown: the last close got no clear answer and the shift could not be read back. Check status before anything else; nothing is sent until then."
-    : closeBlock({ status: shift.status, canApprove: can(perms, "pump.shift", "APPROVE"), recovery: shift.recovery, problems: shift.check.problems, mainDirty,
+    : closeBlock({ status: shift.status, canApprove: mayApprove, recovery: shift.recovery, correctionHold: correctionHeld, problems: shift.check.problems, mainDirty,
     childDirty: dirtySections, saving: saving || close.isPending || approve.isPending, stale, behind, reconReady: !!recon.data, reconCanClose: recon.data?.canClose, reconVersion: recon.data?.version, base });
   // Approving writes off what was reviewed at this form's version: not while anything is unsaved,
   // stale, saving, closing or needing recovery (FP-19, FP-20).
-  const approveBlocked = !can(perms, "pump.shift", "APPROVE") ? "Approving needs the approve right on shifts."
-    : shift.recovery ? `Recovery required: ${shift.recovery.message}` : busy || saving ? "Wait until the save or close finishes."
+  const approveBlocked = !mayApprove ? "Approving needs the approve right on shifts at this branch."
+    : shift.recovery ? `Recovery required: ${shift.recovery.message}` : correctionHeld ? correctionHeld : busy || saving ? "Wait until the save or close finishes."
     : dirty ? "Save your changes first, then approve what is saved." : stale || behind ? "Someone saved this shift after you opened it. Open it again and review the figures first." : null;
-  const requestClose = () => { if (blocked === null && !close.isPending && closeState === null) close.mutate({ version: base, from: shift.status }); };
+  const requestClose = () => { if (blocked === null && !correctionHeld && mayApprove && !close.isPending && closeState === null) close.mutate({ version: base, from: shift.status }); };
   const closeAction = { label: shift.status === "correction" ? "Reclose shift" : "Close shift", blocked, pending: close.isPending || closeState?.kind === "checking", run: requestClose,
     shown: shift.status === "open" || shift.status === "correction" || closeState !== null };
   const reopen = useMutation({
@@ -1344,8 +1350,8 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
           {shift.status === "closed" && can(perms, "pump.day", "APPROVE") && <Button variant="ghost" className="print:hidden" loading={takeBack.isPending} onClick={() => {
             const reason = window.prompt("What was wrong with this shift? It is taken back as a whole: its receipts and invoices are cancelled today and the next shift corrects it.");
             if (reason) takeBack.mutate(reason);
-          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving || busy}
-              title={dirtySections.length > 0 ? `Save or cancel ${dirtySections.join(" and ")} first` : undefined} onClick={() => save.mutate()}>Save</Button>}
+          }}>Take back</Button>}</> : <><Badge tone={STATE_TONE[state] ?? "neutral"}>{state}</Badge>{open && <Button variant="ghost" loading={save.isPending} disabled={dirtySections.length > 0 || saving || locked}
+              title={dirtySections.length > 0 ? `Save or cancel ${dirtySections.join(" and ")} first` : correctionHeld ?? undefined} onClick={() => { if (!locked) save.mutate(); }}>Save</Button>}
             <CloseButton action={closeAction} /></>} />
       {closeAction.shown && blocked && <p className="text-xs text-muted-foreground print:hidden" data-close-blocked="">{blocked}</p>}
       {closeState?.kind === "unknown" && <Button size="sm" variant="outline" className="print:hidden" data-check-close="" onClick={() => settleClose(closeState.sent, closeState.from)}>Check status</Button>}
@@ -1353,7 +1359,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
       {stale && <Alert tone="error" title="Saved elsewhere since you opened it" data-stale="">Someone saved this shift after you opened it. Your unsaved entries are kept here; Save checks them against the newest version and is refused if they clash. Open the shift again before closing it.</Alert>}
       {dirty && !stale && <p className="text-xs text-muted-foreground print:hidden" data-unsaved="">Unsaved changes: save them before closing the shift.</p>}
       {c.problems.length > 0 && <Alert tone="error" title="Not ready to close">{c.problems.map((p) => <div key={p}>{p}</div>)}
-        {open && waiting && can(perms, "pump.shift", "APPROVE") && <><Button size="sm" className="mt-2" loading={approve.isPending} disabled={approveBlocked !== null}
+        {open && waiting && mayApprove && <><Button size="sm" className="mt-2" loading={approve.isPending} disabled={approveBlocked !== null}
           title={approveBlocked ?? undefined} onClick={() => { if (approveBlocked === null && !approve.isPending) approve.mutate(base); }}>Approve variances, testing, meter changes and counter rates</Button>
           {approveBlocked && <p className="mt-1 text-xs" data-approve-blocked="">{approveBlocked}</p>}</>}</Alert>}
       {(shift.status === "recovery" || shift.recovery) && <Alert tone="error" title="Recovery required" data-recovery-required="" data-recovery-cause={shift.recovery?.cause ?? ""}>
@@ -1364,7 +1370,8 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
       {/* FP-16: while the main Save runs, the entries, Shift Details and Shift totals take no input, so
           nothing typed before the server answers is dropped when the form starts again from the saved shift. */}
       {busy && <p className="text-xs text-muted-foreground print:hidden" data-saving-lock="">{save.isPending ? "Saving the shift" : close.isPending || closeState?.kind === "checking" ? "Closing the shift" : closeState ? "Close status unknown" : "Approving"}: editing waits until the server answers.</p>}
-      <fieldset disabled={busy} aria-busy={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
+      {correctionHeld && <p className="text-xs text-muted-foreground print:hidden" data-correction-hold="">{correctionHeld} Until then the shift does not close, approve or save.</p>}
+      <fieldset disabled={locked} aria-busy={busy} className="m-0 min-w-0 space-y-4 border-0 p-0">
       {shift.header && <ShiftHeaderCard shift={shift} onSaved={sectionSaved} onSaving={markSaving("header")} onDirty={markChild("header")} />}
       <DeclaredTotalsCard shift={shift} recon={recon.data} onSaved={sectionSaved} onSaving={markSaving("declared")} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
