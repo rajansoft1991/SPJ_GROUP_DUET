@@ -238,3 +238,5 @@ Tests in the combination (all `CNF` DB tests pass there, 26 s):
   `TestHandlingCommonContracts`, run in the H&T combination) pass.
 
 Browser: NOT RUN (no browser reaches a local app here).
+
+CI note (Round 5): the PR run started by this round's first push (53290724071) merged the old `duet-d3` head, whose new `pump_handover_requests` table (Fixed Pump FP-26) had no owner in archcheck. That is fixed on `duet-d3` (`e0b04b5a`), not copied here; this push starts a run on that base.
