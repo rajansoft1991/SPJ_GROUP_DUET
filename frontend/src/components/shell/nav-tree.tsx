@@ -123,7 +123,7 @@ const itemBase =
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
-export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels, hideSectionLabels = false }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>>; hideSectionLabels?: boolean }) {
+export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels, hideSectionLabels = false, compactAfterHomes = false }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>>; hideSectionLabels?: boolean; compactAfterHomes?: boolean }) {
   const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
@@ -170,29 +170,31 @@ export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSectio
         )}
       </div>
 
-      {afterHomes}
+      <div className={compactAfterHomes ? "space-y-1" : "space-y-5"}>
+        {afterHomes}
 
-      {navSections(menu).map((section) => (
-        <div key={section.id} className="space-y-1" data-section={section.id}>
-          {hideSectionLabels ? null : collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
-          {section.groups.map((g) =>
-            collapsed ? (
-              <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
-            ) : (
-              <ExpandedGroup
-                key={g.key}
-                group={g}
-                current={active?.groupKey === g.key ? active.itemKey : null}
-                open={open.has(g.key)}
-                onToggle={() => toggle(g.key)}
-                onNavigate={onNavigate}
-              />
-            ),
-          )}
-        </div>
-      ))}
+        {navSections(menu).map((section) => (
+          <div key={section.id} className="space-y-1" data-section={section.id}>
+            {hideSectionLabels ? null : collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
+            {section.groups.map((g) =>
+              collapsed ? (
+                <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
+              ) : (
+                <ExpandedGroup
+                  key={g.key}
+                  group={g}
+                  current={active?.groupKey === g.key ? active.itemKey : null}
+                  open={open.has(g.key)}
+                  onToggle={() => toggle(g.key)}
+                  onNavigate={onNavigate}
+                />
+              ),
+            )}
+          </div>
+        ))}
 
-      {afterSections}
+        {afterSections}
+      </div>
     </div>
   );
 }

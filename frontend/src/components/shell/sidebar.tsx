@@ -52,6 +52,7 @@ export function Sidebar() {
             </nav>
           ) : null}
           hideSectionLabels={showSetup}
+          compactAfterHomes={showSetup}
           afterSections={showSetup ? (
             <nav aria-label="Audit Section" className={cn(collapsed && "flex justify-center")}>
               <AuditMenus collapsed={collapsed} />
@@ -128,6 +129,7 @@ export function MobileNav() {
               </nav>
             ) : null}
             hideSectionLabels={showSetup}
+            compactAfterHomes={showSetup}
             afterSections={showSetup ? (
               <nav aria-label="Audit Section">
                 <AuditMenus />
