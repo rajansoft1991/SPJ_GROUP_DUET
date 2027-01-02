@@ -10,8 +10,8 @@ import { areaOfPath, hidesCompanyYearSwitch } from "@/lib/menu";
 import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
-import { NavTree } from "./nav-tree";
-import { AdministrationSettingMenu, AdminBusinessMasterMenus, MasterDashboardBusinessMenus, ProposedMasterMenu } from "./proposed-master-menu";
+import { NavTree, SectionLabel } from "./nav-tree";
+import { AdministrationSettingMenu, AuditMenus, CommonMastersMenu, MasterDashboardBusinessMenus, OpeningVerificationMenu } from "./proposed-master-menu";
 import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
 export const SIDEBAR_WIDTH = "lg:pl-64";
@@ -25,7 +25,6 @@ export function Sidebar() {
   const collapsed = prefs.sidebarCollapsed;
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
   const showSetup = area === "admin";
-  const showAdminMasters = area === "admin";
   const showMasterDashboardMenus = area === "masters";
 
   return (
@@ -44,20 +43,26 @@ export function Sidebar() {
 
       <nav aria-label="Main menu" className={cn("scrollbar-thin flex-1 overflow-y-auto overflow-x-hidden py-4", collapsed ? "px-3" : "px-3")}>
         {!collapsed && <BusinessContext className="mb-4" />}
-        <NavTree collapsed={collapsed} />
-        {showAdminMasters && (
-          <nav aria-label="Administration Setting" className={cn("mt-5", collapsed && "flex justify-center")}>
-            <AdministrationSettingMenu collapsed={collapsed} />
-          </nav>
-        )}
-        {showSetup && (
-          <nav aria-label="Setup" className={cn("mt-5", collapsed && "flex justify-center")}>
-            <ProposedMasterMenu collapsed={collapsed} />
-          </nav>
-        )}
-        {showAdminMasters && (
-          <nav aria-label="Business masters" className={cn("mt-5", collapsed && "flex justify-center")}>
-            <AdminBusinessMasterMenus collapsed={collapsed} />
+        <NavTree
+          collapsed={collapsed}
+          afterHomes={showSetup ? (
+            <nav aria-label="Administration Setting" className={cn(collapsed && "flex justify-center")}>
+              {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>Admin Section</SectionLabel>}
+              <AdministrationSettingMenu collapsed={collapsed} />
+              <OpeningVerificationMenu collapsed={collapsed} />
+            </nav>
+          ) : null}
+          sectionLabels={showSetup ? { modules: "Module Section" } : undefined}
+          afterSections={showSetup ? (
+            <nav aria-label="Audit Section" className={cn(collapsed && "flex justify-center")}>
+              {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>Audit Section</SectionLabel>}
+              <AuditMenus collapsed={collapsed} />
+            </nav>
+          ) : null}
+        />
+        {showMasterDashboardMenus && (
+          <nav aria-label="Common Masters" className={cn("mt-5", collapsed && "flex justify-center")}>
+            <CommonMastersMenu collapsed={collapsed} />
           </nav>
         )}
         {showMasterDashboardMenus && (
@@ -96,7 +101,6 @@ export function MobileNav() {
   const hideCompanyYear = hidesCompanyYearSwitch(path);
   const area = areaOfPath(path);
   const showSetup = area === "admin";
-  const showAdminMasters = area === "admin";
   const showMasterDashboardMenus = area === "masters";
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
@@ -117,21 +121,27 @@ export function MobileNav() {
         </div>
         <nav aria-label="Main menu" className="scrollbar-thin flex-1 overflow-y-auto px-3 py-4">
           <BusinessContext className="mb-4" />
-          <NavTree onNavigate={() => setMobileNavOpen(false)} />
+          <NavTree
+            onNavigate={() => setMobileNavOpen(false)}
+            afterHomes={showSetup ? (
+              <nav aria-label="Administration Setting">
+                <SectionLabel>Admin Section</SectionLabel>
+                <AdministrationSettingMenu />
+                <OpeningVerificationMenu />
+              </nav>
+            ) : null}
+            sectionLabels={showSetup ? { modules: "Module Section" } : undefined}
+            afterSections={showSetup ? (
+              <nav aria-label="Audit Section">
+                <SectionLabel>Audit Section</SectionLabel>
+                <AuditMenus />
+              </nav>
+            ) : null}
+          />
         </nav>
-        {showAdminMasters && (
-          <nav aria-label="Administration Setting" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-2">
-            <AdministrationSettingMenu />
-          </nav>
-        )}
-        {showSetup && (
-          <nav aria-label="Setup" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
-            <ProposedMasterMenu />
-          </nav>
-        )}
-        {showAdminMasters && (
-          <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
-            <AdminBusinessMasterMenus />
+        {showMasterDashboardMenus && (
+          <nav aria-label="Common Masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+            <CommonMastersMenu />
           </nav>
         )}
         {showMasterDashboardMenus && (

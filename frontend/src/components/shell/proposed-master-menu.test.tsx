@@ -1,12 +1,12 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, MASTER_DASHBOARD_BUSINESS_MENUS, PROPOSED_MASTER_MENU, proposedMenuLeaves } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, proposedMenuLeaves } from "@/lib/proposed-master-menu";
 import { DESTINATIONS } from "@/lib/menu";
 import type { PermissionsResponse } from "@/lib/types";
 import { perms, world } from "@/test/world";
 import { CompanyContext, type CompanyContextValue } from "./context";
-import { AdministrationSettingMenu, AdminBusinessMasterMenus, MasterDashboardBusinessMenus, ProposedMasterMenu } from "./proposed-master-menu";
+import { AdministrationSettingMenu, AuditMenus, CommonMastersMenu, MasterDashboardBusinessMenus, OpeningVerificationMenu } from "./proposed-master-menu";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/c/c-sdfa/dashboard",
@@ -87,11 +87,16 @@ function renderMenus(groupAdmin: boolean) {
       <nav aria-label="Administration Setting">
         <AdministrationSettingMenu />
       </nav>
-      <nav aria-label="Setup">
-        <ProposedMasterMenu />
+      <nav aria-label="Opening & Verification">
+        <OpeningVerificationMenu />
+      </nav>
+      <nav aria-label="Audit Section">
+        <AuditMenus />
+      </nav>
+      <nav aria-label="Common Masters">
+        <CommonMastersMenu />
       </nav>
       <nav aria-label="Business masters">
-        <AdminBusinessMasterMenus />
         <MasterDashboardBusinessMenus />
       </nav>
     </CompanyContext.Provider>,
@@ -115,14 +120,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
     ]);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Admin Monitoring")?.children?.map((g) => g.title)).toEqual(["Audit log", "Change History", "Database Backup", "Device Registration"]);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "User Management")?.children?.map((g) => g.title)).toEqual(["Roles", "Access Control", "Company Wise Permissions", "Branch Wise Permissions", "Business Wise Permissions", "Module Wise Permissions"]);
-    expect(PROPOSED_MASTER_MENU.title).toBe("Setup");
-    expect(PROPOSED_MASTER_MENU.children?.map((g) => g.title)).toEqual([
-      "Common Masters",
+    expect(SETUP_MENUS.map((g) => g.title)).toEqual([
       "Opening & Verification",
       "Master Audit",
       "Pending Approval",
       "Recycle Bin",
     ]);
+    expect(COMMON_MASTERS.title).toBe("Common Masters");
     expect(BUSINESS_MASTER_MENUS.map((g) => g.title)).toEqual([
       "Shared Logistics Masters",
       "Petroleum Masters",
@@ -131,6 +135,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Warehousing Masters",
     ]);
     expect(MASTER_DASHBOARD_BUSINESS_MENUS.map((g) => g.title)).toEqual([
+      "Shared Logistics Masters",
       "Petroleum Masters",
       "Distribution Masters",
       "H&T Masters",
@@ -139,23 +144,24 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toHaveLength(39);
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Financial Configuration")).toBeUndefined();
     expect(ADMINISTRATION_SETTING.children?.find((g) => g.title === "Geographical Masters")?.children?.map((g) => g.title)[0]).toBe("India Geography Import");
-    expect(proposedMenuLeaves()).toHaveLength(87);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
+    expect(proposedMenuLeaves()).toHaveLength(65);
+    expect(proposedMenuLeaves(COMMON_MASTERS)).toHaveLength(22);
+    expect(SETUP_MENUS.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Balance")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Balance",
       "H&T Warehousing Opening Balance",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Stock")?.children?.map((g) => g.title)).toEqual([
+    expect(SETUP_MENUS.find((g) => g.title === "Opening & Verification")?.children?.find((g) => g.title === "Opening Stock")?.children?.map((g) => g.title)).toEqual([
       "Company Opening Stock",
       "Warehouse Opening Stock",
       "Godown Opening Stock",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Party Masters")?.children?.map((g) => g.title)).toEqual([
+    expect(COMMON_MASTERS.children?.find((g) => g.title === "Party Masters")?.children?.map((g) => g.title)).toEqual([
       "Customers",
       "Suppliers",
       "Parties",
       "Group ledgers",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
+    expect(COMMON_MASTERS.children?.map((g) => g.title)).toEqual([
       "Accounting Masters",
       "Inventory Master",
       "Party Masters",
@@ -174,7 +180,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Child Group",
       "Financial Year",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Accounting Masters")?.children?.map((g) => g.title)).toEqual([
+    expect(COMMON_MASTERS.children?.find((g) => g.title === "Accounting Masters")?.children?.map((g) => g.title)).toEqual([
       "Chart of Accounts",
       "Cost Center",
       "Common Ledger",
@@ -287,10 +293,10 @@ describe("Administration Setting and Proposed Master Menu", () => {
     ]);
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toHaveLength(52);
     expect(proposedMenuLeaves(ADMINISTRATION_SETTING)).toEqual(expect.arrayContaining([...[...ORG_LINKS, ...BUSINESS_LINKS, ...GEO_LINKS, ...ACCESS_LINKS, ...DIRECT_LINKS].map(([title]) => title), "Change History"]));
-    expect(proposedMenuLeaves()).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS, ...PARTY_LINKS].map(([title]) => title)));
+    expect([...proposedMenuLeaves(), ...proposedMenuLeaves(COMMON_MASTERS)]).toEqual(expect.arrayContaining([...AUDIT_LINKS, ...INVENTORY_LINKS, ...PARTY_LINKS].map(([title]) => title)));
     expect(BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))).toContain("Godowns");
     for (const gone of ["Group of Companies", "Business Subcategory", "Business Type", "Own Company / Firm", "Branch / Business Location", "Own Franchisee", "Headquarters", "Company", "Business Modules", "Company settings", "This company's branches", "Company Branches", "User & Access Management", "Administration & System Settings", "States and union territories", "Villages and panchayats", "District", "Sub-District", "System Configuration", "Work Modules", "Module Branch Mapping", "Company Business Mapping", "Permission Management", "Proposed Master Menu", "Product Unit", "Product Group", "Product Subgroup", "Product / Item", "Product Business Mapping", "Inventory Location Classification", "Human Resource Masters", "Employee Business Assignment", "Employee Branch Assignment", "Audit Register", "Master-wise Audit", "Ledger-wise Audit", "User-wise Audit", "Module-wise Audit", "Company-wise Audit", "Branch-wise Audit", "Franchisees", "Other Parties", "Suppliers / Vendors", "Company / Manufacturer", "Transporters", "Moving Pump / Fuel On Call Setup", "Petrol Pump / Retail Outlet", "Tanks", "Tank Calibration Chart", "Pump Godown Mapping", "Pump Setup", "Mobile Fuel Unit", "Delivery Vehicle Mapping", "Mobile Tank Configuration", "Dispenser & Nozzle Mapping", "Meter / Totalizer Configuration", "Tanker Vehicle Mapping", "Pump Manager Assignment", "Shift Supervisor Assignment", "DSM Assignment", "Driver / Operator Assignment", "Product Rate Master", "MOP of Receipt Configuration", "Pump Income Mapping", "Pump Expenses Mapping", "Expense Particulars", "Credit Customer Settings", "Credit Vendor Settings", "Petroleum Commercial Settings", "Pump Comercial Setup", "Vehicle / Truck", "Driver Assignment", "Distance / Route", "Labour Rate Agreements", "Distribution Company Mapping", "Manufacturer Configuration", "Manufacturing Plant", "Distribution Party / Dealer", "WMFMS Party", "Company Vendor Mapping", "Other Vendor Mapping", "Transportation", "Logistic Setup", "Product Distribution Mapping", "Territory / Area Mapping", "Party Configuration", "Rack Point Setup", "Rack Point Warehouse Mapping", "Rack Point Godown Mapping", "Warehouse Business Mapping", "Vendor Centre Mapping", "Vehicle Assignment", "Distance Chart", "Labour Configuration", "Labour Group Mapping", "Labour Method Mapping", "Labour Charges Configuration", "Handling Rate Configuration", "Transportation Rate Configuration", "Transport Configuration", "H&T Transporter", "Operational Configuration", "Loading Charges", "Unloading Charges", "Labour Rate Mapping", "Gate Pass Configuration", "Reserved Storage Rate", "Over & Above Storage Rate", "Warehousing Party Settings", "Warehousing Customer", "Warehousing Vendor", "Virtual Payment Accounts", "Transaction Modes / MOP", "MOP of Receipt", "Income Heads", "Expense Heads", "Godown", "Transporter", "Franchisee Opening Stock", "Customer Opening Stock", "Franchisee Opening Balance", "Customer Opening Balance"]) {
-      expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
+      expect([...proposedMenuLeaves(ADMINISTRATION_SETTING), ...proposedMenuLeaves(), ...proposedMenuLeaves(COMMON_MASTERS), ...BUSINESS_MASTER_MENUS.flatMap((g) => proposedMenuLeaves(g))]).not.toContain(gone);
     }
 
     const admin = screen.getByRole("navigation", { name: "Administration Setting" });
@@ -371,42 +377,49 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByText("Change History")).toBeTruthy();
     expect(within(admin).getByText("Device Registration")).toBeTruthy();
 
-    const nav = screen.getByRole("navigation", { name: "Setup" });
-    await user.click(within(nav).getByRole("button", { name: "Setup" }));
+    const opening = screen.getByRole("navigation", { name: "Opening & Verification" });
+    const nav = screen.getByRole("navigation", { name: "Audit Section" });
+    expect(within(opening).queryByRole("button", { name: "Setup" })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Setup" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Proposed Master Menu" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration Setting" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
-    await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
-    expect(within(nav).queryByRole("button", { name: "Accounting & FY Master" })).toBeNull();
-    expect(within(nav).queryByRole("button", { name: "Duties & Taxes Master" })).toBeNull();
-    expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
-    expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
-    expect(within(nav).getByRole("button", { name: "Party Masters" })).toBeTruthy();
-    await user.click(within(nav).getByRole("button", { name: "Party Masters" }));
+    expect(within(nav).queryByRole("button", { name: "Common Masters" })).toBeNull();
+    expect(within(opening).getByRole("button", { name: "Opening & Verification" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Master Audit" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Pending Approval" })).toBeTruthy();
+    const common = screen.getByRole("navigation", { name: "Common Masters" });
+    await user.click(within(common).getByRole("button", { name: "Common Masters" }));
+    expect(within(common).queryByRole("button", { name: "Accounting & FY Master" })).toBeNull();
+    expect(within(common).queryByRole("button", { name: "Duties & Taxes Master" })).toBeNull();
+    expect(within(common).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
+    expect(within(common).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
+    expect(within(common).queryByRole("button", { name: "Inventory" })).toBeNull();
+    expect(within(common).getByRole("button", { name: "Party Masters" })).toBeTruthy();
+    await user.click(within(common).getByRole("button", { name: "Party Masters" }));
     for (const [title, href] of PARTY_LINKS) {
-      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+      expect(within(common).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
-    expect(within(nav).queryByText("Suppliers / Vendors")).toBeNull();
-    expect(within(nav).queryByText("Company / Manufacturer")).toBeNull();
-    expect(within(nav).queryByText("Transporter")).toBeNull();
-    expect(within(nav).queryByText("Transporters")).toBeNull();
-    expect(within(nav).queryByText("Franchisees")).toBeNull();
-    expect(within(nav).queryByText("Other Parties")).toBeNull();
-    await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
-    expect(within(nav).getByRole("link", { name: "Chart of Accounts" }).getAttribute("href")).toBe("/c/c-sdfa/finance/accounts");
-    expect(within(nav).getByRole("link", { name: "Cost Center" }).getAttribute("href")).toBe("/c/c-sdfa/finance/cost-centres");
-    expect(within(nav).getByText("Common Ledger")).toBeTruthy();
-    expect(within(nav).getByRole("link", { name: "Bank" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/banks");
-    expect(within(nav).getByRole("link", { name: "Bank Ifsc Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/bank-branches");
-    expect(within(nav).getByRole("link", { name: "MOP Of Receipt" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/payment-modes");
-    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
-    expect(within(nav).queryByText("Common Ledger")).toBeNull();
-    expect(within(nav).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(common).queryByText("Suppliers / Vendors")).toBeNull();
+    expect(within(common).queryByText("Company / Manufacturer")).toBeNull();
+    expect(within(common).queryByText("Transporter")).toBeNull();
+    expect(within(common).queryByText("Transporters")).toBeNull();
+    expect(within(common).queryByText("Franchisees")).toBeNull();
+    expect(within(common).queryByText("Other Parties")).toBeNull();
+    await user.click(within(common).getByRole("button", { name: "Accounting Masters" }));
+    expect(within(common).getByRole("link", { name: "Chart of Accounts" }).getAttribute("href")).toBe("/c/c-sdfa/finance/accounts");
+    expect(within(common).getByRole("link", { name: "Cost Center" }).getAttribute("href")).toBe("/c/c-sdfa/finance/cost-centres");
+    expect(within(common).getByText("Common Ledger")).toBeTruthy();
+    expect(within(common).getByRole("link", { name: "Bank" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/banks");
+    expect(within(common).getByRole("link", { name: "Bank Ifsc Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/bank-branches");
+    expect(within(common).getByRole("link", { name: "MOP Of Receipt" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/payment-modes");
+    await user.click(within(common).getByRole("button", { name: "Inventory Master" }));
+    expect(within(common).queryByText("Common Ledger")).toBeNull();
+    expect(within(common).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");
     for (const [title, href] of INVENTORY_LINKS) {
-      expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
+      expect(within(common).getByRole("link", { name: title }).getAttribute("href")).toBe(href);
     }
-    expect(within(nav).queryByRole("link", { name: "Godowns" })).toBeNull();
+    expect(within(common).queryByRole("link", { name: "Godowns" })).toBeNull();
     const logistics = screen.getByRole("navigation", { name: "Business masters" });
     await user.click(within(logistics).getByRole("button", { name: "Shared Logistics Masters" }));
     await user.click(within(logistics).getByRole("button", { name: "Storage Locations" }));
@@ -424,7 +437,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Module-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Company-wise Audit")).toBeNull();
     expect(within(nav).queryByText("Branch-wise Audit")).toBeNull();
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Master Audit")?.children?.map((g) => g.title)).toEqual([
+    expect(SETUP_MENUS.find((g) => g.title === "Master Audit")?.children?.map((g) => g.title)).toEqual([
       "User Wise",
       "Master Wise",
       "Branch Wise",
@@ -433,7 +446,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Business Category Wise",
       "Business Sub Category Wise",
     ]);
-    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Pending Approval")?.children?.map((g) => g.title)).toEqual([
+    expect(SETUP_MENUS.find((g) => g.title === "Pending Approval")?.children?.map((g) => g.title)).toEqual([
       "User Wise",
       "Master Wise",
       "Branch Wise",
@@ -459,11 +472,9 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Pending Approvals")).toBeNull();
     expect(within(nav).getByRole("button", { name: "Pending Approval" })).toBeTruthy();
     await user.click(within(nav).getByRole("button", { name: "Pending Approval" }));
-    expect(within(nav).getByRole("button", { name: "Master Audit" }).getAttribute("aria-expanded")).toBe("false");
     expect(within(nav).getByRole("button", { name: "Pending Approval" }).getAttribute("aria-expanded")).toBe("true");
-    expect(within(nav).queryByText("New")).toBeNull();
-    expect(within(nav).getAllByRole("button", { name: "User Wise" })).toHaveLength(1);
-    expect(within(nav).getAllByRole("button", { name: "Business Sub Category Wise" })).toHaveLength(1);
+    expect(within(nav).getAllByRole("button", { name: "User Wise" })).toHaveLength(2);
+    expect(within(nav).getAllByRole("button", { name: "Business Sub Category Wise" })).toHaveLength(2);
     expect(within(nav).queryByText("Change History")).toBeNull();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
   });
@@ -497,11 +508,13 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(admin).getByRole("link", { name: "Database Backup" }).getAttribute("href")).toBe("/c/c-sdfa/admin/backups");
     expect(within(admin).getByText("Device Registration")).toBeTruthy();
     expect(within(admin).queryByRole("button", { name: "System Configuration" })).toBeNull();
-    const nav = screen.getByRole("navigation", { name: "Setup" });
-    await user.click(within(nav).getByRole("button", { name: "Setup" }));
-    await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
-    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
-    expect(within(nav).getByRole("link", { name: "Items" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/items");
+    const nav = screen.getByRole("navigation", { name: "Audit Section" });
+    expect(within(nav).queryByRole("button", { name: "Setup" })).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Common Masters" })).toBeNull();
+    const common = screen.getByRole("navigation", { name: "Common Masters" });
+    await user.click(within(common).getByRole("button", { name: "Common Masters" }));
+    await user.click(within(common).getByRole("button", { name: "Inventory Master" }));
+    expect(within(common).getByRole("link", { name: "Items" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/items");
     expect(within(nav).queryByText("Change History")).toBeNull();
     expect(within(nav).getByRole("link", { name: "Recycle Bin" }).getAttribute("href")).toBe("/c/c-sdfa/admin/recycle-bin");
     expect(DESTINATIONS.filter((d) => d.business === "group")).toHaveLength(6);

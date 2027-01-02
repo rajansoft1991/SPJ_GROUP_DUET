@@ -319,8 +319,8 @@ const MODULE_GROUPS: (Omit<MenuGroup, "items"> & { business?: BusinessSection })
   { key: "manufacturing", title: "Manufacturing", module: "manufacturing", icon: Factory, sectionId: "modules" },
   { key: "pos", title: "Point of sale", module: "pos", icon: Store, sectionId: "modules" },
   { key: "finance", title: "Finance", module: "finance", icon: Landmark, sectionId: "modules" },
-  { key: "hr", title: "HR", module: "hr", icon: UserRound, sectionId: "modules" },
-  { key: "payroll", title: "Payroll", module: "payroll", icon: Wallet, sectionId: "modules" },
+  { key: "hr", title: "Human & Resources", module: "hr", icon: UserRound, sectionId: "modules" },
+  { key: "payroll", title: "Payrole Managment", module: "payroll", icon: Wallet, sectionId: "modules" },
   { key: "reports", title: "Reports", module: "reports", icon: ChartColumn, sectionId: "insights" },
   { key: "party", title: "Party Masters", module: "sales", icon: Users, sectionId: "setup" },
 ];
@@ -365,19 +365,19 @@ export const GEOGRAPHY_MENU_KEYS = new Set([
   "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.police-stations", "masters.ref.post-offices",
 ]);
 
-/** Inventory masters opened from Setup › Common Masters › Inventory Master. */
+/** Inventory masters opened from Master Dashboard › Common Masters › Inventory Master. */
 export const INVENTORY_SETUP_KEYS = new Set<string>([...INVENTORY_MASTER_KEYS, "inventory.items", "inventory.godowns", "masters.ref.adjustment-reasons", "masters.ref.brands"]);
 
-/** Party masters opened from Setup › Common Masters › Party Masters. */
+/** Party masters opened from Master Dashboard › Common Masters › Party Masters. */
 export const PARTY_SETUP_KEYS = new Set(["sales.customers", "purchase.suppliers", "masters.parties", "masters.ledgers"]);
 
 /** Tax lists opened from Administration Setting › Duties & Taxes Master. */
 export const TAX_SETUP_KEYS = new Set(["masters.ref.hsn-sac", "masters.ref.tds-sections", "masters.ref.tcs-sections"]);
 
-/** Bank lists and Payment modes opened from Setup › Common Masters › Accounting Masters. */
+/** Bank lists and Payment modes opened from Master Dashboard › Common Masters › Accounting Masters. */
 export const BANK_SETUP_KEYS = new Set(["masters.ref.banks", "masters.ref.bank-branches", "masters.ref.payment-modes"]);
 
-/** Chart of accounts and cost centres opened from Setup › Common Masters › Accounting Masters. */
+/** Chart of accounts and cost centres opened from Master Dashboard › Common Masters › Accounting Masters. */
 export const ACCOUNT_SETUP_KEYS = new Set(["finance.accounts", "finance.cost-centres"]);
 
 /** Pages opened from Administration Setting or Proposed Master Menu, not from the Modules or Business menus. */
@@ -435,7 +435,8 @@ export const MENU: MenuGroup[] = [...MODULE_GROUPS.map(({ business, ...g }) => {
 
 const BY_KEY = new Map(DESTINATIONS.map((x) => [x.key, x]));
 
-const MASTER_PATHS = ["masters", "sales/customers", "purchase/suppliers", "inventory/items", "inventory/godowns", "manufacturing/boms", "finance/accounts", "finance/cost-centres", "finance/years", "hr/employees", "payroll/settings"];
+const MASTER_PATHS = ["masters", "sales/customers", "purchase/suppliers", "inventory/items", "inventory/godowns", "finance/accounts", "finance/cost-centres"];
+const ADMIN_MASTER_PATHS = ["manufacturing/boms", "finance/years", "hr/employees", "payroll/settings"];
 
 /** Reporting registers that sit under Business Operations → Reports, with the other reports. */
 export const REPORT_REGISTERS = ["finance.daybook", "finance.tds", "inventory.godown-stock", "inventory.ledger"] as const;
@@ -477,7 +478,8 @@ export function areaOfPath(path: string): MenuArea {
   if (clean.startsWith("masters/ref/departments") || clean.startsWith("masters/ref/designations")) return "admin";
   if (clean.startsWith("masters/ref/countries") || clean.startsWith("masters/ref/states") || clean.startsWith("masters/ref/districts") || clean.startsWith("masters/ref/sub-districts") || clean.startsWith("masters/ref/blocks") || clean.startsWith("masters/ref/towns") || clean.startsWith("masters/ref/villages") || clean.startsWith("masters/ref/police-stations") || clean.startsWith("masters/ref/post-offices") || clean.startsWith("masters/ref/hsn-sac") || clean.startsWith("masters/ref/tds-sections") || clean.startsWith("masters/ref/tcs-sections")) return "admin";
   if (clean === "masters") return "masters";
-  if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "admin";
+  if (MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "masters";
+  if (ADMIN_MASTER_PATHS.some((p) => clean === p || clean.startsWith(`${p}/`))) return "admin";
   return "operations";
 }
 

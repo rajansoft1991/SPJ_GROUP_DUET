@@ -71,37 +71,40 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
   ]),
 ]);
 
-export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
-  group("Common Masters", [
-    group("Accounting Masters", [
-      link("Chart of Accounts", "finance/accounts", "finance.accounts"),
-      link("Cost Center", "finance/cost-centres", "finance.cost-centres"),
-      leaf("Common Ledger"),
-      leaf("Cash in Hand"),
-      link("Bank", "masters/ref/banks", "masters.ref.banks"),
-      link("Bank Ifsc Codes", "masters/ref/bank-branches", "masters.ref.bank-branches"),
-      leaf("Bank Accounts"),
-      link("MOP Of Receipt", "masters/ref/payment-modes", "masters.ref.payment-modes"),
-    ]),
-    group("Inventory Master", [
-      link("Units of measure", "masters/units", "masters.units"),
-      link("Product groups", "masters/product-groups", "masters.product-groups"),
-      link("Product sub-groups", "masters/product-sub-groups", "masters.product-sub-groups"),
-      link("Product categories", "masters/product-categories", "masters.product-categories"),
-      link("Manufacturers", "masters/manufacturers", "masters.manufacturers"),
-      link("Packing sizes", "masters/packing-sizes", "masters.packing-sizes"),
-      link("Products", "masters/products", "masters.products"),
-      link("Items", "inventory/items", "inventory.items"),
-      link("Adjustment Reason", "masters/ref/adjustment-reasons", "masters.ref.adjustment-reasons"),
-      link("Brand", "masters/ref/brands", "masters.ref.brands"),
-    ]),
-    group("Party Masters", [
-      link("Customers", "sales/customers", "sales.customers"),
-      link("Suppliers", "purchase/suppliers", "purchase.suppliers"),
-      link("Parties", "masters/parties", "masters.parties"),
-      link("Group ledgers", "masters/ledgers", "masters.ledgers"),
-    ]),
+/** Common Masters open from Master Dashboard. */
+export const COMMON_MASTERS: ProposedMenuNode = group("Common Masters", [
+  group("Accounting Masters", [
+    link("Chart of Accounts", "finance/accounts", "finance.accounts"),
+    link("Cost Center", "finance/cost-centres", "finance.cost-centres"),
+    leaf("Common Ledger"),
+    leaf("Cash in Hand"),
+    link("Bank", "masters/ref/banks", "masters.ref.banks"),
+    link("Bank Ifsc Codes", "masters/ref/bank-branches", "masters.ref.bank-branches"),
+    leaf("Bank Accounts"),
+    link("MOP Of Receipt", "masters/ref/payment-modes", "masters.ref.payment-modes"),
   ]),
+  group("Inventory Master", [
+    link("Units of measure", "masters/units", "masters.units"),
+    link("Product groups", "masters/product-groups", "masters.product-groups"),
+    link("Product sub-groups", "masters/product-sub-groups", "masters.product-sub-groups"),
+    link("Product categories", "masters/product-categories", "masters.product-categories"),
+    link("Manufacturers", "masters/manufacturers", "masters.manufacturers"),
+    link("Packing sizes", "masters/packing-sizes", "masters.packing-sizes"),
+    link("Products", "masters/products", "masters.products"),
+    link("Items", "inventory/items", "inventory.items"),
+    link("Adjustment Reason", "masters/ref/adjustment-reasons", "masters.ref.adjustment-reasons"),
+    link("Brand", "masters/ref/brands", "masters.ref.brands"),
+  ]),
+  group("Party Masters", [
+    link("Customers", "sales/customers", "sales.customers"),
+    link("Suppliers", "purchase/suppliers", "purchase.suppliers"),
+    link("Parties", "masters/parties", "masters.parties"),
+    link("Group ledgers", "masters/ledgers", "masters.ledgers"),
+  ]),
+]);
+
+/** Former Setup children, now direct Admin Dashboard menus. */
+export const SETUP_MENUS: ProposedMenuNode[] = [
   group("Opening & Verification", [
     group("Opening Balance", [
       leaf("Company Opening Balance"),
@@ -121,9 +124,9 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Master Audit", AUDIT_WISE.map(auditWise)),
   group("Pending Approval", AUDIT_WISE.map(auditWise)),
   link("Recycle Bin", "admin/recycle-bin", "admin.recycle-bin"),
-]);
+];
 
-/** Specific business masters. Shared Logistics stays on Admin Dashboard; the other four open from Master Dashboard. */
+/** Specific business masters. Shared Logistics and the other four open from Master Dashboard. */
 export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   group("Shared Logistics Masters", [
     group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), link("Godowns", "inventory/godowns", "inventory.godowns"), leaf("Vendor Centre")]),
@@ -210,10 +213,11 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
   ]),
 ];
 
-export const ADMIN_BUSINESS_MASTER_MENUS = BUSINESS_MASTER_MENUS.filter((g) => g.title === "Shared Logistics Masters");
-export const MASTER_DASHBOARD_BUSINESS_MENUS = BUSINESS_MASTER_MENUS.filter((g) => g.title !== "Shared Logistics Masters");
+export const ADMIN_BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [];
+export const MASTER_DASHBOARD_BUSINESS_MENUS = BUSINESS_MASTER_MENUS;
 
-export function proposedMenuLeaves(node: ProposedMenuNode = PROPOSED_MASTER_MENU): string[] {
+export function proposedMenuLeaves(node: ProposedMenuNode | ProposedMenuNode[] = SETUP_MENUS): string[] {
+  if (Array.isArray(node)) return node.flatMap((child) => proposedMenuLeaves(child));
   if (!node.children?.length) return [node.title];
-  return node.children.flatMap(proposedMenuLeaves);
+  return node.children.flatMap((child) => proposedMenuLeaves(child));
 }

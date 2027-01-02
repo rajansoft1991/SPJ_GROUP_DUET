@@ -11,13 +11,14 @@ import {
   FolderTree,
   Landmark,
   Scale,
+  Trash2,
   Truck,
   Warehouse,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { ADMINISTRATION_SETTING, ADMIN_BUSINESS_MASTER_MENUS, MASTER_DASHBOARD_BUSINESS_MENUS, PROPOSED_MASTER_MENU, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -35,6 +36,7 @@ const GROUP_ICON: Record<string, LucideIcon> = {
   "Opening & Verification": ClipboardCheck,
   "Master Audit": ClipboardCheck,
   "Pending Approval": ClipboardCheck,
+  "Recycle Bin": Trash2,
 };
 
 const itemBase =
@@ -51,36 +53,102 @@ function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["p
   return true;
 }
 
-/** Review menu. Linked Proposed items open their existing pages. */
-export function ProposedMasterMenu({ collapsed = false }: { collapsed?: boolean }) {
-  if (collapsed) {
-    return (
-      <DropdownMenu modal={false}>
-        <Tooltip content={PROPOSED_MASTER_MENU.title}>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label={PROPOSED_MASTER_MENU.title} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover")}>
-              <FolderTree className="size-[1.125rem]" />
-            </button>
-          </DropdownMenuTrigger>
-        </Tooltip>
-        <NavMenuContent side="right" align="start" sideOffset={14} className="max-h-[min(36rem,calc(100vh-4rem))] w-80 overflow-y-auto p-2">
-          <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} startOpen />
-        </NavMenuContent>
-      </DropdownMenu>
-    );
-  }
+function menuNode(title: string) {
+  return SETUP_MENUS.find((node) => node.title === title)!;
+}
 
+function SetupMenuItem({ title, collapsed = false }: { title: string; collapsed?: boolean }) {
+  const node = menuNode(title);
+  if (node.path && node.key) return <DirectMenuLink node={node} collapsed={collapsed} />;
+  return <ReviewMenu node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} />;
+}
+
+function SetupMenuBarItem({ title }: { title: string }) {
+  const node = menuNode(title);
+  if (node.path && node.key) return <DirectMenuBarLink node={node} />;
+  return <ReviewMenuBar node={node} icon={GROUP_ICON[node.title] ?? FolderTree} />;
+}
+
+/** Opening & Verification, directly below Administration Setting. */
+export function OpeningVerificationMenu({ collapsed = false }: { collapsed?: boolean }) {
+  return <SetupMenuItem title="Opening & Verification" collapsed={collapsed} />;
+}
+
+export function OpeningVerificationMenuBar() {
+  return <SetupMenuBarItem title="Opening & Verification" />;
+}
+
+/** Master Audit and Pending Approval, under the Audit heading. */
+export function AuditMenus({ collapsed = false }: { collapsed?: boolean }) {
   return (
-    <div className="space-y-1">
-      <p className="px-2.5 pb-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Review</p>
-      <ProposedTree node={PROPOSED_MASTER_MENU} depth={0} />
+    <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
+      <SetupMenuItem title="Master Audit" collapsed={collapsed} />
+      <SetupMenuItem title="Pending Approval" collapsed={collapsed} />
+      <SetupMenuItem title="Recycle Bin" collapsed={collapsed} />
     </div>
   );
 }
 
-/** Horizontal bar entry: a dropdown that holds the same expandable tree. */
-export function ProposedMasterMenuBar() {
-  return <ReviewMenuBar node={PROPOSED_MASTER_MENU} icon={FolderTree} />;
+export function AuditMenusBar() {
+  return (
+    <>
+      <SetupMenuBarItem title="Master Audit" />
+      <SetupMenuBarItem title="Pending Approval" />
+      <SetupMenuBarItem title="Recycle Bin" />
+    </>
+  );
+}
+
+function DirectMenuLink({ node, collapsed }: { node: ProposedMenuNode; collapsed: boolean }) {
+  const { href, perms, companyId } = useCompany();
+  const pathname = usePathname();
+  if (!node.path || !node.key) return null;
+  const dest = BY_KEY.get(node.key);
+  if (!dest || !mayOpen(perms, dest.module, dest)) return null;
+  const active = pathname === `/c/${companyId}/${node.path}` || pathname.startsWith(`/c/${companyId}/${node.path}/`);
+  const Icon = GROUP_ICON[node.title] ?? FolderTree;
+  if (collapsed) {
+    return (
+      <Tooltip content={node.title}>
+        <Link href={href(node.path)} aria-label={node.title} aria-current={active ? "page" : undefined} className={cn(itemBase, "justify-center px-0", active && "bg-hover")}>
+          <Icon className="size-[1.125rem]" />
+        </Link>
+      </Tooltip>
+    );
+  }
+  return (
+    <Link
+      href={href(node.path)}
+      aria-current={active ? "page" : undefined}
+      className={cn(itemBase, active && "bg-hover font-medium text-foreground")}
+    >
+      <Icon className="size-[1.125rem] shrink-0" />
+      <span className="flex-1 whitespace-normal break-words text-left leading-snug">{node.title}</span>
+    </Link>
+  );
+}
+
+function DirectMenuBarLink({ node }: { node: ProposedMenuNode }) {
+  const { href, perms, companyId } = useCompany();
+  const pathname = usePathname();
+  if (!node.path || !node.key) return null;
+  const dest = BY_KEY.get(node.key);
+  if (!dest || !mayOpen(perms, dest.module, dest)) return null;
+  const active = pathname === `/c/${companyId}/${node.path}` || pathname.startsWith(`/c/${companyId}/${node.path}/`);
+  const Icon = GROUP_ICON[node.title] ?? FolderTree;
+  return (
+    <Link
+      href={href(node.path)}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground [&_svg]:size-4",
+        active && "text-primary hover:text-primary",
+      )}
+    >
+      <Icon />
+      {node.title}
+    </Link>
+  );
 }
 
 /** Main-menu Administration Setting, moved out of Proposed Master Menu. */
@@ -112,16 +180,16 @@ function BusinessMasterMenusBar({ menus }: { menus: ProposedMenuNode[] }) {
   );
 }
 
-/** Shared Logistics Masters on Admin Dashboard. */
-export function AdminBusinessMasterMenus({ collapsed = false }: { collapsed?: boolean }) {
-  return <BusinessMasterMenus menus={ADMIN_BUSINESS_MASTER_MENUS} collapsed={collapsed} />;
+/** Common Masters on Master Dashboard. */
+export function CommonMastersMenu({ collapsed = false }: { collapsed?: boolean }) {
+  return <ReviewMenu node={COMMON_MASTERS} collapsed={collapsed} icon={Database} />;
 }
 
-export function AdminBusinessMasterMenusBar() {
-  return <BusinessMasterMenusBar menus={ADMIN_BUSINESS_MASTER_MENUS} />;
+export function CommonMastersMenuBar() {
+  return <ReviewMenuBar node={COMMON_MASTERS} icon={Database} />;
 }
 
-/** Petroleum, Distribution, H&T and Warehousing Masters on Master Dashboard. */
+/** Shared Logistics, Petroleum, Distribution, H&T and Warehousing Masters on Master Dashboard. */
 export function MasterDashboardBusinessMenus({ collapsed = false }: { collapsed?: boolean }) {
   return <BusinessMasterMenus menus={MASTER_DASHBOARD_BUSINESS_MENUS} collapsed={collapsed} />;
 }

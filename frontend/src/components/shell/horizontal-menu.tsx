@@ -10,7 +10,7 @@ import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/component
 import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
 import { useActiveItem, useIsActive } from "./nav-tree";
-import { AdministrationSettingMenuBar, AdminBusinessMasterMenusBar, MasterDashboardBusinessMenusBar, ProposedMasterMenuBar } from "./proposed-master-menu";
+import { AdministrationSettingMenuBar, AuditMenusBar, CommonMastersMenuBar, MasterDashboardBusinessMenusBar, OpeningVerificationMenuBar } from "./proposed-master-menu";
 import { BusinessContext } from "./menu-style";
 
 const tab =
@@ -23,8 +23,6 @@ export function HorizontalMenu() {
   const { menu } = useNav();
   const pathname = usePathname();
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
-  const showSetup = area === "admin";
-  const showAdminMasters = area === "admin";
   const showMasterDashboardMenus = area === "masters";
   const isActive = useIsActive();
   const current = useActiveItem(menu);
@@ -59,6 +57,14 @@ export function HorizontalMenu() {
             })}
           </NavMenuContent>
         </DropdownMenu>
+        {area === "admin" && (
+          <>
+            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Admin Section</span>
+            <AdministrationSettingMenuBar />
+            <OpeningVerificationMenuBar />
+            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Module Section</span>
+          </>
+        )}
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
           const Icon = g.icon;
@@ -115,9 +121,13 @@ export function HorizontalMenu() {
             </DropdownMenu>
           );
         })}
-        {showAdminMasters && <AdministrationSettingMenuBar />}
-        {showSetup && <ProposedMasterMenuBar />}
-        {showAdminMasters && <AdminBusinessMasterMenusBar />}
+        {area === "admin" && (
+          <>
+            <span className="px-2 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">Audit Section</span>
+            <AuditMenusBar />
+          </>
+        )}
+        {showMasterDashboardMenus && <CommonMastersMenuBar />}
         {showMasterDashboardMenus && <MasterDashboardBusinessMenusBar />}
       </div>
     </nav>

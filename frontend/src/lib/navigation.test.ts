@@ -37,8 +37,8 @@ const LEGACY = [
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/payments,finance/tds,finance/bank,finance/closing",
-  "HR:masters/ref/departments,masters/ref/designations,hr/employees,hr/attendance,hr/leave",
-  "Payroll:payroll/runs,payroll/payslips,payroll/settings",
+  "Human & Resources:masters/ref/departments,masters/ref/designations,hr/employees,hr/attendance,hr/leave",
+  "Payrole Managment:payroll/runs,payroll/payslips,payroll/settings",
   "Reports:reports/sales,reports/purchase,reports/receivable-ageing,reports/payable-ageing,reports/inventory,reports/finance,reports/gst,reports/consolidated,sales/einvoices,sales/ewaybills",
 ];
 
@@ -119,7 +119,10 @@ describe("one table of pages", () => {
     expect(admin).not.toContain("admin.audit");
     expect(admin).not.toContain("admin.recycle-bin");
     expect(areaOfPath("admin/recycle-bin")).toBe("admin");
-    expect(areaOfPath("inventory/items")).toBe("admin");
+    expect(areaOfPath("inventory/items")).toBe("masters");
+    expect(areaOfPath("inventory/godowns")).toBe("masters");
+    expect(areaOfPath("finance/accounts")).toBe("masters");
+    expect(areaOfPath("masters/units")).toBe("masters");
     expect(areaOfPath("manufacturing/boms")).toBe("admin");
     expect(areaOfPath("hr/employees")).toBe("admin");
     expect(areaOfPath("payroll/settings")).toBe("admin");
@@ -149,6 +152,7 @@ describe("one table of pages", () => {
     expect(operations).not.toContain("hr.employees");
     expect(operations).not.toContain("payroll.settings");
     expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["masters.ref.departments", "masters.ref.designations", "hr.employees"]);
+    expect(menuFor("modules", full(), { branchId: null }, "admin").map((g) => g.key)).toEqual(["manufacturing", "hr", "payroll"]);
     expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "manufacturing")!.items.map((i) => i.key)).toEqual(["manufacturing.boms"]);
     expect(menuFor("modules", full(), { branchId: null }, "admin").find((g) => g.key === "payroll")!.items.map((i) => i.key)).toEqual(["payroll.settings"]);
     expect(menuFor("modules", full(), { branchId: null }, "operations").find((g) => g.key === "hr")!.items.map((i) => i.key)).toEqual(["hr.attendance", "hr.leave"]);
@@ -187,7 +191,7 @@ describe("one table of pages", () => {
     expect(searchEntries(customerOnly, null).some((e) => e.item.key === "sales.customers")).toBe(true);
     expect(searchEntries(customerOnly, null).find((e) => e.item.key === "sales.customers")?.hint).toBe("Party Masters");
     expect(menuFor("modules", customerOnly, null, "admin")).toEqual([]);
-    expect(areaOfPath("sales/customers")).toBe("admin");
+    expect(areaOfPath("sales/customers")).toBe("masters");
   });
 
   it("Business groups daily work by purpose, frequent entries first", () => {

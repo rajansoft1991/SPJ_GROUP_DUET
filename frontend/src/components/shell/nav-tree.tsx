@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight, Plus } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
 import { adminDashboardOpen, masterDashboardOpen, navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -123,7 +123,7 @@ const itemBase =
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
-export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>> }) {
   const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
@@ -170,9 +170,11 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
         )}
       </div>
 
+      {afterHomes}
+
       {navSections(menu).map((section) => (
         <div key={section.id} className="space-y-1" data-section={section.id}>
-          {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{section.label}</SectionLabel>}
+          {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
           {section.groups.map((g) =>
             collapsed ? (
               <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
@@ -189,11 +191,13 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
           )}
         </div>
       ))}
+
+      {afterSections}
     </div>
   );
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
+export function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
     <p className="px-2.5 pb-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">{children}</p>
   );
