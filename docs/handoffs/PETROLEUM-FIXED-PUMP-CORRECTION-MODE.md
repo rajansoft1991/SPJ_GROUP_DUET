@@ -781,3 +781,29 @@ status endpoint beside the supported save and adds its checks to the amendment f
 ONLY: `TestPump*`, `TestBusinessModules`, `TestModules*` pass (90 s).
 
 Browser with two tabs and branch rights: NOT RUN (the remote browser cannot reach a local app here).
+
+## 28. Round 9 (3 Jan 2027, FP-35 and FP-36, reviewed head 4991b4ae)
+
+Refs read first: `duet-d3` `4991b4ae` (no commits since), #140 `25ab1d47`. Labels: ON PR, COMBINED
+ONLY, BLOCKED, NOT RUN. Kept from section 27: the remount baseline, the stale-edit review, the
+original request replay, the request-key lookup, and the standalone `amend_pending` guard.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| FP-35 hold Reclose through hard reload and status recovery | ON PR (form, hold, release endpoint); COMBINED ONLY (release finding a committed save) | `correctionform.tsx` exports `correctionHold` / `useCorrectionHold`: an attempt on its way or unknown, a marker of this operator's lost save, or a confirmed save whose shift is not on screen yet holds the shift. `pump.tsx` reads it from the first render: Reclose, Close, variance approval, the main Save and the other shift parts (fieldset) are held, and `closeBlock` names it. Set it aside is gone: dismissing never clears the marker. New `POST /pump/shifts/{id}/correction-release {requestKey, version}` (EDIT at the shift's branch) locks the shift: the operator's record with that key is answered as found; otherwise at the same version the version moves on by one with audit `pump.correction_released`, so the lost save, carrying the old version, is refused if it arrives; an older version changes nothing, a newer one is 409. The marker is read on every render and on the `storage` event, so a newer marker from another tab is looked up in its turn; the lookup starts again when the shift is no longer held or the EDIT right returns. | `fp35.test.tsx` (FP-35, 6): reload with found=false at v7 holds Reclose before the status answers and sends no close; Release moves to v8 and frees Reclose on the newer shift; a timed-out read keeps the hold and a late commit found on Check again finishes on the saved shift; another operator is neither held nor reads or clears the marker; without EDIT the lookup waits and runs by itself when EDIT returns; a newer marker written during the lookup is looked up and keeps the hold. `TestPumpCorrectionSaveGuard`: release ahead 409, release at the version moves it by one with one audit row, the late save is then refused `changed_meanwhile`, a second release and one without a version change nothing / 422. |
+| FP-36 finish a confirmed save once | ON PR | Check status finding the key drops that attempt at once (a later answer to Send again settles nothing), records the confirmed version, reads the current shift and hands it to the screen (`onSaved`), so the form starts from it with the confirmed edit acknowledged; an edit made since is kept (reconciled against the confirmed values). A failed read keeps the hold and offers Load the saved figures. Send again is disabled while Check status reads; Check status is disabled while Send again is on its way. A `changed_meanwhile` refusal reads the newer figures and offers no save until they are in (Read them again). Close, reclose and variance approval use APPROVE at `shift.branchId`, as the server's transaction does (it opens only the branches where the right is held). | `fp35.test.tsx` (FP-36, 7): expense 40 to 60 lost, found at v8: 0 changes, no stale note, Reclose free, one PUT; failed refetch holds and Load finishes; a shift already at v9 is taken without a stale warning; Send again during Check status sends nothing; a stale refusal blocks Save until the newer figures; APPROVE only at another branch blocks Reclose, Close and variance approval with nothing sent. 12 of the 13 new tests fail on `4991b4ae`. |
+
+Kept: Day Start, Shift Update and the twelve child menus as in section 26 (tests unchanged, pass),
+the refusal of unsupported lines beside a correction and of legacy recovery. Nothing is reposted as a
+correction.
+
+### Integration patch `docs/handoffs/patches/FP-35-combo-140.patch` (supersedes FP-33)
+
+Apply order as before: #140 `25ab1d47`, merge #126 head (take #140's side in Common-owned conflicts,
+keep both sides' keys in `ownership.json`), `git apply`, regenerate the module diagram and the route
+inventory. Checked with `git apply --check`. Over FP-33 it adds to `TestPumpCorrectionAmendFlow`: a
+release of the committed key finds it and changes nothing; a release of a key that never arrived
+moves the version on, and that save sent late at the old version is refused with nothing changed.
+COMBINED ONLY: `TestPump*`, `TestFPR*`, `TestBusinessModules`, `TestModules*` pass (94 s).
+
+Browser with two tabs and branch rights: see the final Round 9 section of the Moving Pump handoff.

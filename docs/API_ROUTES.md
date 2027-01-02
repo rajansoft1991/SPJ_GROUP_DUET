@@ -12,7 +12,7 @@ literal names the route (any method); paths built at run time may be missed, so 
 is a hint, not proof.
 
 <!-- apicontract:routes:begin -->
-780 routes are registered under /api/v1; 21 are in the contract. 80 frontend call sites name a path whose module could not be worked out and are not checked.
+781 routes are registered under /api/v1; 21 are in the contract. 81 frontend call sites name a path whose module could not be worked out and are not checked.
 
 | Area | Routes | In the contract | With a frontend caller found |
 |---|---|---|---|
@@ -32,7 +32,7 @@ is a hint, not proof.
 | c/pick-options | 1 | 0 | 1 |
 | c/places | 9 | 0 | 7 |
 | c/pos | 15 | 0 | 15 |
-| c/pump | 106 | 0 | 53 |
+| c/pump | 107 | 0 | 53 |
 | c/purchase | 57 | 0 | 46 |
 | c/recycle-bin | 2 | 0 | 2 |
 | c/reports | 18 | 0 | 15 |
@@ -563,6 +563,7 @@ is a hint, not proof.
 | POST | `/c/{companyID}/pump/shifts/{shiftID}/cash-handovers/day` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/shifts/{shiftID}/cash-options` | mfa-ready | company | yes | not yet | none found |
 | POST | `/c/{companyID}/pump/shifts/{shiftID}/close` | mfa-ready | company | yes | not yet | none found |
+| POST | `/c/{companyID}/pump/shifts/{shiftID}/correction-release` | mfa-ready | company | yes | not yet | none found |
 | GET | `/c/{companyID}/pump/shifts/{shiftID}/correction-status` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/pump/shifts/{shiftID}/declared` | mfa-ready | company | yes | not yet | none found |
 | PUT | `/c/{companyID}/pump/shifts/{shiftID}/header` | mfa-ready | company | yes | not yet | none found |
