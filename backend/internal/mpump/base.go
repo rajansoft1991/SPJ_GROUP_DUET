@@ -15,6 +15,7 @@ import (
 	"spjerp/internal/authz"
 	"spjerp/internal/db"
 	"spjerp/internal/httpx"
+	"spjerp/internal/idem"
 	"spjerp/internal/plugin"
 	"spjerp/internal/tax"
 )
@@ -163,4 +164,44 @@ func nilIfBlank(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// MP-07: a line or money entry may carry one Idempotency-Key. The same key with the same body is
+// one submission: a retry after a lost answer gets the first answer and saves nothing twice; the
+// same key with another body is refused. A request without a key is saved as before.
+func optionalKey(r *http.Request) (*uuid.UUID, error) {
+	if len(r.Header.Values("Idempotency-Key")) == 0 {
+		return nil, nil
+	}
+	k, msg := idem.CreateKey(r)
+	if msg != "" {
+		return nil, fieldErrors{"idempotencyKey": msg}
+	}
+	return &k, nil
+}
+
+// replayOf holds the key in the transaction and answers the first submission's id when this is a
+// replay of it.
+func replayOf(q *req, tx pgx.Tx, key *uuid.UUID) (uuid.UUID, bool, error) {
+	held, err := idem.HoldReq(q.ctx, tx, q.company, key, q.r, httpx.Raw(q.r))
+	if err != nil || !held {
+		return uuid.Nil, false, err
+	}
+	s, err := idem.Load(q.ctx, tx, q.company, *key)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return uuid.Nil, false, errors.New("the earlier submission left no answer")
+	}
+	return id, true, nil
+}
+
+// keepAnswer saves the new id as the key's answer.
+func keepAnswer(q *req, tx pgx.Tx, key *uuid.UUID, id uuid.UUID) error {
+	if key == nil {
+		return nil
+	}
+	return idem.Save(q.ctx, tx, q.company, *key, id.String())
 }

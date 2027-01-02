@@ -73,14 +73,27 @@ func (h *Handler) addLine(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
+	key, err := optionalKey(r)
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
 	q := begin(r)
 	var id uuid.UUID
+	status := http.StatusCreated
 	err = h.tx(q, ResShift, authz.Create, func(tx pgx.Tx) error {
-		branch, day, status, _, err := shiftOf(q, tx, shift, authz.Create, true)
+		branch, day, shiftStatus, _, err := shiftOf(q, tx, shift, authz.Create, true)
 		if err != nil {
 			return err
 		}
-		if !shiftEditable(status) {
+		// MP-07: a retry of the same submission answers the first one and saves nothing twice.
+		if first, again, err := replayOf(q, tx, key); err != nil {
+			return err
+		} else if again {
+			id, status = first, http.StatusOK
+			return nil
+		}
+		if !shiftEditable(shiftStatus) {
 			return problem(http.StatusConflict, "shift_closed", "This shift is closed.")
 		}
 		if _, ok := lineKinds[in.Kind]; !ok {
@@ -363,13 +376,13 @@ func (h *Handler) addLine(w http.ResponseWriter, r *http.Request) {
 		}
 		q.audit(tx, "line_added", "mpump_line", id.String(), map[string]any{"shift": shift, "kind": in.Kind, "unit": code, "qty": litres(qty), "to": to,
 			"amount": money("amount"), "billedAmount": money("billedAmount"), "difference": money("difference")})
-		return nil
+		return keepAnswer(q, tx, key, id)
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, map[string]string{"id": id.String()})
+	httpx.JSON(w, status, map[string]string{"id": id.String()})
 }
 
 func orDay(s string) string {
