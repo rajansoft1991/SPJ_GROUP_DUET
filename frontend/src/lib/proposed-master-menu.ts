@@ -128,7 +128,7 @@ export const SETUP_MENUS: ProposedMenuNode[] = [
 
 /** Specific business masters. Shared Logistics and the other four open from Master Dashboard. */
 export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
-  group("Shared Logistics Masters", [
+  group("Shared Master", [
     group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), link("Godowns", "inventory/godowns", "inventory.godowns"), leaf("Vendor Centre")]),
     group("Logistic Management", [
       leaf("Registered Transporter"),

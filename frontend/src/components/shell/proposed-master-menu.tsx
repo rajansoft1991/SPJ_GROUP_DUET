@@ -28,7 +28,7 @@ const GROUP_ICON: Record<string, LucideIcon> = {
   Setup: FolderTree,
   "Administration Setting": Building2,
   "Common Masters": Database,
-  "Shared Logistics Masters": Truck,
+  "Shared Master": Truck,
   "Petroleum Masters": Droplets,
   "Distribution Masters": Landmark,
   "H&T Masters": Scale,

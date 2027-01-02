@@ -128,14 +128,14 @@ describe("Administration Setting and Proposed Master Menu", () => {
     ]);
     expect(COMMON_MASTERS.title).toBe("Common Masters");
     expect(BUSINESS_MASTER_MENUS.map((g) => g.title)).toEqual([
-      "Shared Logistics Masters",
+      "Shared Master",
       "Petroleum Masters",
       "Distribution Masters",
       "H&T Masters",
       "Warehousing Masters",
     ]);
     expect(MASTER_DASHBOARD_BUSINESS_MENUS.map((g) => g.title)).toEqual([
-      "Shared Logistics Masters",
+      "Shared Master",
       "Petroleum Masters",
       "Distribution Masters",
       "H&T Masters",
@@ -190,24 +190,24 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Bank Accounts",
       "MOP Of Receipt",
     ]);
-    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.map((g) => g.title)).toEqual([
+    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Master")?.children?.map((g) => g.title)).toEqual([
       "Storage Locations",
       "Logistic Management",
       "Labour Management",
     ]);
-    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.find((g) => g.title === "Storage Locations")?.children?.map((g) => g.title)).toEqual([
+    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Master")?.children?.find((g) => g.title === "Storage Locations")?.children?.map((g) => g.title)).toEqual([
       "Rack Point",
       "Warehouse",
       "Godowns",
       "Vendor Centre",
     ]);
-    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.find((g) => g.title === "Logistic Management")?.children?.map((g) => g.title)).toEqual([
+    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Master")?.children?.find((g) => g.title === "Logistic Management")?.children?.map((g) => g.title)).toEqual([
       "Registered Transporter",
       "Local Transporter",
       "Truck / Vehicle",
       "Distance Mapping",
     ]);
-    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.find((g) => g.title === "Labour Management")?.children?.map((g) => g.title)).toEqual([
+    expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Master")?.children?.find((g) => g.title === "Labour Management")?.children?.map((g) => g.title)).toEqual([
       "Labour Group",
       "Labour Method",
       "Labour Charges",
@@ -421,7 +421,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     }
     expect(within(common).queryByRole("link", { name: "Godowns" })).toBeNull();
     const logistics = screen.getByRole("navigation", { name: "Business masters" });
-    await user.click(within(logistics).getByRole("button", { name: "Shared Logistics Masters" }));
+    await user.click(within(logistics).getByRole("button", { name: "Shared Master" }));
     await user.click(within(logistics).getByRole("button", { name: "Storage Locations" }));
     expect(within(logistics).getByRole("link", { name: "Godowns" }).getAttribute("href")).toBe("/c/c-sdfa/inventory/godowns");
     expect(within(logistics).queryByText("Godown")).toBeNull();
