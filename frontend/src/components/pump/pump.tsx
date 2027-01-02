@@ -1021,7 +1021,8 @@ export function PumpShiftView({ shiftId }: { shiftId: string }) {
   const [mounted, setMounted] = useState<number | null>(null);
   const version = q.data?.version;
   useEffect(() => {
-    if (version !== undefined && (mounted === null || (version !== mounted && !dirty.current))) setMounted(version);
+    // Only forward: an answer of an older version that lands after a save never takes the form back.
+    if (version !== undefined && (mounted === null || (version > mounted && !dirty.current))) setMounted(version);
   }, [version, mounted]);
   if (!allowed) return <NoAccess />;
   return (
@@ -1238,6 +1239,10 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
       {correcting && <Alert tone="info" title="Posted entries stay as posted" data-amend-pending="">
         The sale, money and meters of this shift are posted. They are corrected on the same vouchers once Common can amend a posted voucher (C-AMEND-1).
         Until then, correct Shift Details, declared reasons and handovers here, and reclose the shift.</Alert>}
+      {/* FP-16: while the main Save runs, the entries, Shift Details and Shift totals take no input, so
+          nothing typed before the server answers is dropped when the form starts again from the saved shift. */}
+      {save.isPending && <p className="text-xs text-muted-foreground print:hidden" data-saving-lock="">Saving the shift: editing waits until the server answers.</p>}
+      <fieldset disabled={save.isPending} aria-busy={save.isPending} className="m-0 min-w-0 space-y-4 border-0 p-0">
       {shift.header && <ShiftHeaderCard shift={shift} onSaved={sectionSaved} onSaving={markSaving("header")} onDirty={markChild("header")} />}
       <DeclaredTotalsCard shift={shift} recon={recon.data} onSaved={sectionSaved} onSaving={markSaving("declared")} onDirty={markChild("declared")} />
       <CorrectionHistory rounds={shift.corrections} />
@@ -1455,6 +1460,7 @@ function ShiftEditor({ shift, onDirty, onSaved }: { shift: Shift; onDirty?: (dir
           {fe.cashCount && <p className="text-sm text-destructive">{fe.cashCount}</p>}
         </div>
       </Card>
+      </fieldset>
     </div>
   );
 }
