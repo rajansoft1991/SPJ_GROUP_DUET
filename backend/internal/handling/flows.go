@@ -428,6 +428,27 @@ type draftPayment struct {
 	PaymentID uuid.UUID   `json:"paymentId"`
 	Date      string      `json:"date"`
 	Bills     []uuid.UUID `json:"bills"` // the labour bill ids it allocates to
+	// HT-05: the whole payment as Finance holds it, so it is shown in full before anyone approves
+	// it, and a retry resumes only a payment that matches the intent exactly.
+	Version     int               `json:"version"`
+	BranchID    uuid.UUID         `json:"branchId"`
+	PartyID     uuid.UUID         `json:"partyId"`
+	Party       string            `json:"party"`
+	AccountID   uuid.UUID         `json:"accountId"`
+	Account     string            `json:"account"`
+	Amount      string            `json:"amount"`
+	Mode        string            `json:"mode"`
+	Reference   string            `json:"reference"`
+	CreatedBy   string            `json:"createdBy"`
+	Allocations []draftAllocation `json:"allocations"`
+	Complete    bool              `json:"complete"` // every allocation is to a bill listed here
+}
+
+type draftAllocation struct {
+	DocID  uuid.UUID `json:"docId"`
+	BillNo string    `json:"billNo"`
+	Amount string    `json:"amount"`
+	Listed bool      `json:"listed"`
 }
 
 func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
@@ -534,8 +555,36 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out.Drafts = []draftPayment{}
+		listed := map[uuid.UUID]bool{}
+		for _, b := range out.Bills {
+			listed[b.BillID] = true
+		}
 		for _, id := range order {
-			out.Drafts = append(out.Drafts, *drafts[id])
+			d := drafts[id]
+			if err := tx.QueryRow(q.ctx, `SELECT p.version, p.branch_id, p.party_id, p.party_name, p.account_id, a.code || ' · ' || a.name, p.amount::text, p.mode, COALESCE(p.reference, ''), u.full_name
+				FROM payments p JOIN accounts a ON a.id = p.account_id JOIN users u ON u.id = p.created_by WHERE p.id = $1`, id).
+				Scan(&d.Version, &d.BranchID, &d.PartyID, &d.Party, &d.AccountID, &d.Account, &d.Amount, &d.Mode, &d.Reference, &d.CreatedBy); err != nil {
+				return err
+			}
+			rows, err := tx.Query(q.ctx, `SELECT a.doc_id, COALESCE(pb.bill_no, pb.id::text), a.amount::text FROM payment_allocations a LEFT JOIN purchase_bills pb ON pb.id = a.doc_id
+				WHERE a.payment_id = $1 ORDER BY a.doc_id`, id)
+			if err != nil {
+				return err
+			}
+			d.Allocations, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (draftAllocation, error) {
+				var x draftAllocation
+				err := r.Scan(&x.DocID, &x.BillNo, &x.Amount)
+				x.Listed = listed[x.DocID]
+				return x, err
+			})
+			if err != nil {
+				return err
+			}
+			d.Complete = d.BranchID == branch && d.PartyID == out.SupplierID
+			for _, a := range d.Allocations {
+				d.Complete = d.Complete && a.Listed
+			}
+			out.Drafts = append(out.Drafts, *d)
 		}
 		return nil
 	})

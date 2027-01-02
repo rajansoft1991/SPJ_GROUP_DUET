@@ -273,8 +273,14 @@ func TestHandlingFlows(t *testing.T) {
 			Allocations                           []struct{ PaymentID, Status, Amount string }
 		}
 		Drafts []struct {
-			PaymentID string
-			Bills     []string
+			PaymentID, Amount, Mode, Reference, CreatedBy, AccountID, PartyID, Account string
+			Version                                                                    int
+			Bills                                                                      []string
+			Complete                                                                   bool
+			Allocations                                                                []struct {
+				DocID, BillNo, Amount string
+				Listed                bool
+			}
 		}
 	}
 	var s settlement
@@ -323,6 +329,11 @@ func TestHandlingFlows(t *testing.T) {
 	read()
 	if len(s.Drafts) != 1 || s.Drafts[0].PaymentID != made.ID || s.Paid != small.Due {
 		t.Fatalf("draft payment after a lost approval: %+v", s)
+	}
+	// HT-05: the draft is shown whole, as Finance holds it, so it is approved only as shown.
+	if d := s.Drafts[0]; d.Version < 1 || d.Amount != big.Due || d.Mode != "cash" || d.Reference != "Synthetic week settlement" || d.CreatedBy == "" || d.AccountID != cash ||
+		d.PartyID != supGang || !d.Complete || len(d.Allocations) != 1 || d.Allocations[0].DocID != big.PurchaseBillID || d.Allocations[0].Amount != big.Due || !d.Allocations[0].Listed {
+		t.Fatalf("draft payment details: %+v", d)
 	}
 	for _, x := range s.Bills {
 		if x.PurchaseBillID != big.PurchaseBillID {

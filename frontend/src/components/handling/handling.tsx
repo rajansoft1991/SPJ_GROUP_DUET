@@ -2719,21 +2719,68 @@ function NewClaim({ branch }: { branch: string }) {
 
 // ---------- Gang weekly settlement ----------
 
-type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: { paymentId: string; date: string; bills: string[] }[];
+type DraftPay = { paymentId: string; date: string; bills: string[]; version?: number; branchId?: string; partyId?: string; party?: string; accountId?: string; account?: string; amount?: string;
+  mode?: string; reference?: string; createdBy?: string; allocations?: { docId: string; billNo: string; amount: string; listed: boolean }[]; complete?: boolean };
+type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: DraftPay[];
   bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; due: string; payments: string[];
     pending?: string; payable?: string }[] };
 
 /**
- * HT-01: one settlement intent keeps one idempotency key and, once made, its payment id, in this
- * browser's storage, so a retry after a lost answer, a failed read or approval, or a reload resumes
- * the same payment instead of making another.
+ * HT-01, HT-05, HT-06: a settlement intent keeps one idempotency key and, once made, its payment id.
+ * It is held in this page's memory and, where the browser allows, in its storage; only a fingerprint
+ * of the intent is kept, not the payment's details. A retry resumes only the payment that this very
+ * intent made, after Finance's own copy of it is checked field by field; anything else stops.
  */
 type PayIntent = { sig: string; key: string; paymentId?: string };
+const memoryIntents = new Map<string, PayIntent>();
 const intentStore = {
-  read: (k: string): PayIntent | null => { try { return JSON.parse(localStorage.getItem(k) ?? "null") as PayIntent | null; } catch { return null; } },
-  write: (k: string, v: PayIntent) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage off: the server's key check still stops a duplicate within this page */ } },
-  clear: (k: string) => { try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
+  read: (k: string): PayIntent | null => {
+    try { const v = JSON.parse(localStorage.getItem(k) ?? "null") as PayIntent | null; if (v) return v; } catch { /* storage off */ }
+    return memoryIntents.get(k) ?? null;
+  },
+  write: (k: string, v: PayIntent) => { memoryIntents.set(k, v); try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage off: the page's memory keeps it */ } },
+  clear: (k: string) => { memoryIntents.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
 };
+async function fingerprint(body: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  const sum = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(sum)).map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+type PaymentDoc = { id: string; status: string; version: number; branch: { id: string }; party: { id: string }; account: { id: string }; date: string; amount: string; mode: string; reference: string;
+  allocations: { docId: string; amount: string }[] };
+type PayBody = { branchId: string; partyId: string; accountId: string; date: string; amount: string; mode: string; reference: string; allocations: { docId: string; amount: string }[] };
+const paise = (v: string | number | undefined) => Math.round(Number(v ?? 0) * 100);
+const allocKey = (xs: { docId: string; amount: string }[]) => xs.map((x) => `${x.docId}:${paise(x.amount)}`).sort().join(",");
+
+/** Where Finance's copy of a payment differs from the intent (HT-05); empty when it is the same payment. */
+export function paymentDiffers(doc: PaymentDoc, body: PayBody): string[] {
+  const out: string[] = [];
+  if (doc.branch.id !== body.branchId) out.push("branch");
+  if (doc.party.id !== body.partyId) out.push("supplier");
+  if (doc.account.id !== body.accountId) out.push("account");
+  if (paise(doc.amount) !== paise(body.amount)) out.push("amount");
+  if (doc.date !== body.date) out.push("date");
+  if (doc.mode !== body.mode) out.push("mode");
+  if ((doc.reference ?? "") !== body.reference) out.push("reference");
+  if (allocKey(doc.allocations) !== allocKey(body.allocations)) out.push("bills allocated");
+  return out;
+}
+
+/** What changed between the settlement on screen and the one read now (HT-06); empty when nothing that matters did. */
+export function settlementChanges(shown: Settlement, fresh: Settlement, picked: string[]): string[] {
+  const out: string[] = [];
+  const byId = new Map(fresh.bills.map((b) => [b.id, b]));
+  for (const id of picked) {
+    const a = shown.bills.find((b) => b.id === id);
+    const b = byId.get(id);
+    if (!a || !b) { out.push(`bill ${a?.entryNo ?? id} is no longer in this week`); continue; }
+    if (paise(a.payable ?? a.due) !== paise(b.payable ?? b.due) || paise(a.due) !== paise(b.due)) out.push(`bill ${a.entryNo} is now due ₹${b.payable ?? b.due} (was ₹${a.payable ?? a.due})`);
+  }
+  const dk = (s: Settlement) => (s.drafts ?? []).map((d) => `${d.paymentId}:${d.version ?? ""}:${(d.allocations ?? []).map((x) => x.docId + x.amount).join("|")}`).sort().join(",");
+  if (dk(shown) !== dk(fresh)) out.push("draft payments for these bills changed");
+  return out;
+}
 
 const mondayOf = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); const n = (d.getUTCDay() + 6) % 7; return addDays(iso, -n); };
 
@@ -2754,46 +2801,99 @@ export function HandlingGangSettlementView() {
   const [mode, setMode] = useState("cash");
   const [ref, setRef] = useState("");
   const storeKey = `handling.gang-pay.${companyId}.${branch}.${gang}.${from}.${to}`;
-  // Approve a payment that is still a draft; one already approved is left as it is.
-  const approveOnce = async (paymentId: string) => {
-    const doc = await api<{ version: number; status: string }>(`/c/${companyId}/finance/payments/${paymentId}`);
-    if (doc.status === "draft") await api(`/c/${companyId}/finance/payments/${paymentId}/approve`, { method: "POST", body: { version: doc.version } });
-    else if (doc.status === "cancelled") throw new Error("That payment was cancelled in Finance. Tick the bills again to make a new one.");
+  // HT-06: dues read now, never a cached copy. A failed read stops the payment.
+  const readFresh = async () => {
+    const r = await q.refetch();
+    if (r.isError || !r.data) throw new Error("The dues could not be read again just now, so nothing was paid. Try again when the list loads.");
+    return r.data;
   };
+  const financeDoc = (id: string) => api<PaymentDoc>(`/c/${companyId}/finance/payments/${id}`);
+  // Approve exactly this payment at exactly this version; nothing is made in its place.
+  const approveExact = (id: string, version: number) => api(`/c/${companyId}/finance/payments/${id}/approve`, { method: "POST", body: { version } });
+  const busy = useRef(false);
+  // The intent's own body, held in this page only, so a retry resends exactly what was sent.
+  const lastBody = useRef<PayBody | null>(null);
+  const narration = (gangName: string, n: number) => `${gangName}: wages of ${n} rake bills, ${dmy(from)} to ${dmy(to)}`;
+  // Make (or, with the same key and body, get back) the intent's payment, check Finance's copy of it
+  // against the intent, and approve that payment only.
+  const makeAndApprove = async (intent: PayIntent, body: PayBody, gangName: string) => {
+    const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": intent.key },
+      body: { kind: "payment", ...body, narration: narration(gangName, body.allocations.length) } });
+    intentStore.write(storeKey, { ...intent, paymentId: made.id });
+    const doc = await financeDoc(made.id);
+    const diff = paymentDiffers(doc, body);
+    if (diff.length > 0) throw new Error(`Finance's payment differs in ${diff.join(", ")}; it was not approved. Check it in Finance.`);
+    if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new Error("That payment was cancelled in Finance; nothing was approved."); }
+    if (doc.status === "draft") await approveExact(doc.id, doc.version);
+    intentStore.clear(storeKey);
+  };
+  // Pay: make one payment for the ticked bills and approve that payment only (HT-05).
   const pay = useMutation({
     mutationFn: async (shown: Settlement) => {
-      // Dues as they stand now, not as the screen last read them: another operator may have paid.
-      const fresh = (await q.refetch()).data ?? shown;
-      const kept = intentStore.read(storeKey);
-      const drafts = fresh.drafts ?? [];
-      // A payment made earlier and not approved (a lost answer or a failed approval) is resumed.
-      if (drafts.length > 1) throw new Error(`${drafts.length} draft payments wait for these bills. Approve or cancel them in Finance first.`);
-      if (drafts.length === 1) {
-        await approveOnce(drafts[0].paymentId);
-        intentStore.clear(storeKey);
-        return { resumed: true };
+      if (busy.current) throw new Error("A payment is already being made.");
+      busy.current = true;
+      try {
+        const chosenIds = shown.bills.filter((b) => pick[b.id]).map((b) => b.id);
+        const kept = intentStore.read(storeKey);
+        // A retry of the intent that already made a payment resumes that payment only, once Finance's
+        // copy matches it; an approval that went through but whose answer was lost reads as done.
+        if (kept?.paymentId) {
+          const doc = await financeDoc(kept.paymentId);
+          if (doc.status === "posted") { intentStore.clear(storeKey); return { resumed: true }; }
+          if (doc.status === "cancelled") { intentStore.clear(storeKey); throw new Error("The payment made for these bills was cancelled in Finance. Nothing was approved; tick the bills again to make a new one."); }
+          const body = lastBody.current;
+          if (!body || await fingerprint(body) !== kept.sig || paymentDiffers(doc, body).length > 0) {
+            throw new Error(`A draft payment from an earlier try is waiting${body ? ` and differs in ${paymentDiffers(doc, body).join(", ")}` : ""}. It was not approved: check it in Finance.`);
+          }
+          await approveExact(doc.id, doc.version);
+          intentStore.clear(storeKey);
+          return { resumed: true };
+        }
+        // A create whose answer was lost: the same key and the very same body get the same payment back.
+        if (kept && lastBody.current && await fingerprint(lastBody.current) === kept.sig) {
+          await makeAndApprove(kept, lastBody.current, shown.gang);
+          return { resumed: true };
+        }
+        const fresh = await readFresh();
+        const changed = settlementChanges(shown, fresh, chosenIds);
+        if (changed.length > 0) throw new Error(`Nothing was paid: ${changed.join("; ")}. Check the list and tick again.`);
+        // A draft already allocated to a ticked bill is never approved from Pay: it is shown in full
+        // and approved only by its own button, or in Finance.
+        const touching = (fresh.drafts ?? []).filter((d) => d.bills.some((b) => chosenIds.includes(b)));
+        if (touching.length > 0) throw new Error("A draft payment already covers a ticked bill. Check it below and approve it there or in Finance; nothing was paid.");
+        const chosen = fresh.bills.filter((b) => chosenIds.includes(b.id) && Number(b.payable ?? b.due) > 0);
+        if (chosen.length === 0) throw new Error("Tick the bills to pay. Bills already paid meanwhile are left out.");
+        const amount = chosen.reduce((t, b) => t + paise(b.payable ?? b.due), 0) / 100;
+        const body: PayBody = { branchId: branch, partyId: fresh.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
+          allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.payable ?? b.due })) };
+        // One key for one unchanged intent: the server answers a repeat with the same payment.
+        const sig = await fingerprint(body);
+        const intent: PayIntent = kept && kept.sig === sig ? kept : { sig, key: crypto.randomUUID() };
+        intentStore.write(storeKey, intent);
+        lastBody.current = body;
+        await makeAndApprove(intent, body, fresh.gang);
+        return { resumed: false };
+      } finally {
+        busy.current = false;
       }
-      if (kept?.paymentId) {
-        // The stored payment is no longer a draft of these bills: approved meanwhile, or cancelled.
-        intentStore.clear(storeKey);
-      }
-      const chosen = fresh.bills.filter((b) => pick[b.id] && Number(b.payable ?? b.due) > 0);
-      if (chosen.length === 0) throw new Error("Tick the bills to pay. Bills already paid meanwhile are left out.");
-      const amount = chosen.reduce((s, b) => s + Math.round(Number(b.payable ?? b.due) * 100), 0) / 100;
-      const body = { kind: "payment", branchId: branch, partyId: fresh.supplierId, accountId: account, date: today(), amount: amount.toFixed(2), mode, reference: ref || `Gang settlement ${dmy(from)} to ${dmy(to)}`,
-        narration: `${fresh.gang}: wages of ${chosen.length} rake bills, ${dmy(from)} to ${dmy(to)}`, allocations: chosen.map((b) => ({ docId: b.purchaseBillId, amount: b.payable ?? b.due })) };
-      // One key for one unchanged intent: the server answers a repeat with the same payment.
-      const sig = JSON.stringify(body);
-      const intent: PayIntent = kept && kept.sig === sig && !kept.paymentId ? kept : { sig, key: crypto.randomUUID() };
-      intentStore.write(storeKey, intent);
-      const made = await api<{ id: string }>(`/c/${companyId}/finance/payments`, { method: "POST", headers: { "Idempotency-Key": intent.key }, body });
-      intentStore.write(storeKey, { ...intent, paymentId: made.id });
-      await approveOnce(made.id);
-      intentStore.clear(storeKey);
-      return { resumed: false };
     },
-    onSuccess: (r) => { toast.success(r.resumed ? "The waiting payment was approved." : "One payment made for the ticked bills."); setPick({}); refresh(); },
-    // A failure keeps the ticks and the stored intent: Pay again resumes the same payment.
+    onSuccess: (r) => { toast.success(r.resumed ? "The payment made for these bills is approved." : "One payment made for the ticked bills."); setPick({}); refresh(); },
+    // A failure keeps the ticks and the stored intent: Pay again resumes only that same payment.
+    onError: (e) => { toast.error(errorMessage(e)); refresh(); },
+  });
+  // Approve one draft shown in full: only if it is still there, at the same version, with the same
+  // details and wholly within this list; a draft that vanished is never replaced (HT-05).
+  const approveDraft = useMutation({
+    mutationFn: async ({ shown }: { shown: DraftPay }) => {
+      const fresh = await readFresh();
+      const now = (fresh.drafts ?? []).find((d) => d.paymentId === shown.paymentId);
+      if (!now) throw new Error("That draft payment is no longer waiting (cancelled or approved in Finance). Nothing was approved or made.");
+      if (now.version !== shown.version || now.amount !== shown.amount || allocKey(now.allocations ?? []) !== allocKey(shown.allocations ?? []) || now.accountId !== shown.accountId || now.mode !== shown.mode)
+        throw new Error("That draft payment changed since it was shown. Check it again; nothing was approved.");
+      if (!now.complete) throw new Error("That payment also covers bills not shown here. Approve it in Finance.");
+      await approveExact(now.paymentId, now.version ?? 0);
+    },
+    onSuccess: () => { toast.success("That payment is approved."); refresh(); },
     onError: (e) => { toast.error(errorMessage(e)); refresh(); },
   });
   if (!allowed) return <NoAccess />;
@@ -2827,9 +2927,22 @@ export function HandlingGangSettlementView() {
                   <Field label="Pay from" htmlFor="hgs-a"><Select id="hgs-a" value={account} onChange={(e) => setAccount(e.target.value)}><option value="">Choose</option>{cash.map((a) => <option key={a.id} value={a.id}>{a.code} · {a.name}</option>)}</Select></Field>
                   <Field label="Mode" htmlFor="hgs-m"><Select id="hgs-m" value={mode} onChange={(e) => setMode(e.target.value)}>{["cash", "transfer", "upi", "cheque"].map((m) => <option key={m} value={m}>{m}</option>)}</Select></Field>
                   <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} onChange={(e) => setRef(e.target.value)} /></Field>
-                  {(d.drafts ?? []).length > 0
-                    ? <Button loading={pay.isPending} disabled={pay.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Approve the waiting payment</Button>
-                    : <Button loading={pay.isPending} disabled={pay.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Pay ticked bills in one payment</Button>}
+                  <Button loading={pay.isPending} disabled={pay.isPending || approveDraft.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Pay ticked bills in one payment</Button>
+                </div>
+              )}
+              {(d.drafts ?? []).length > 0 && (
+                <div className="mt-3 space-y-2 border-t pt-3" data-draft-payments="">
+                  <h3 className="text-sm font-medium">Draft payments waiting for approval</h3>
+                  {(d.drafts ?? []).map((x) => (
+                    <div key={x.paymentId} className="rounded-md border p-2 text-sm" data-draft-payment={x.paymentId}>
+                      <div>₹{x.amount} to {x.party} from {x.account}, {x.mode}{x.reference ? `, ${x.reference}` : ""}, dated {dmy(x.date)}; made by {x.createdBy}.</div>
+                      <ul className="list-disc pl-5 text-xs">{(x.allocations ?? []).map((a) => <li key={a.docId}>Bill {a.billNo}: ₹{a.amount}{a.listed ? "" : " (not in this list)"}</li>)}</ul>
+                      {x.complete && canPay
+                        ? <Button size="sm" variant="outline" className="mt-1" loading={approveDraft.isPending} disabled={approveDraft.isPending || pay.isPending}
+                            onClick={() => { if (!approveDraft.isPending) approveDraft.mutate({ shown: x }); }}>Approve this payment</Button>
+                        : <p className="text-xs text-muted-foreground">It also covers bills not in this list, or another supplier or branch: approve or cancel it in <Link className="underline" href={href(`finance/payments/${x.paymentId}`)}>Finance</Link>.</p>}
+                    </div>
+                  ))}
                 </div>
               )}
             </Card>
