@@ -6,7 +6,7 @@
  * calls on its own (TestF21ModuleDecisionPath). Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
-import { ACTIONS_NEW, DESTINATIONS } from "./menu";
+import { ACTIONS_NEW, DESTINATIONS, PROPOSED_MENU_KEYS, mayOpen } from "./menu";
 import { menuFor, searchEntries, type MenuStyle } from "./navigation";
 import { can } from "./permissions";
 import type { Action, PermissionsResponse } from "./types";
@@ -60,7 +60,8 @@ describe("F21: one decision path for menus, search and selector views", () => {
         const found = searched(p, ctx);
         for (const k of base) expect(found).toContain(k);
         // Search offers nothing the menus do not.
-        const menuKeys = new Set([...pages(p, "modules", ctx), ...entries(p, "modules", ctx), "masters.dashboard", ...entries(p, "business", ctx)]);
+        const setup = DESTINATIONS.filter((x) => (PROPOSED_MENU_KEYS.has(x.key) || x.business === "group" || x.key === "admin.dashboard") && mayOpen(p, x.module, x)).map((x) => x.key);
+        const menuKeys = new Set([...pages(p, "modules", ctx), ...entries(p, "modules", ctx), "masters.dashboard", ...entries(p, "business", ctx), ...setup]);
         for (const k of found) expect(menuKeys.has(k)).toBe(true);
       }
     });

@@ -2,13 +2,15 @@
 
 import Link from "next/link";
 import { ChevronDown, Plus } from "lucide-react";
-import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading } from "@/lib/menu";
-import { adminMenu, masterMenu, orderedGroups } from "@/lib/navigation";
+import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, areaOfPath, menuHeading } from "@/lib/menu";
+import { adminDashboardOpen, masterDashboardOpen, orderedGroups } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+import { usePathname } from "next/navigation";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
 import { useCompany, useNav } from "./context";
 import { useActiveItem, useIsActive } from "./nav-tree";
+import { AdministrationSettingMenuBar, AuditMenusBar, CommonMastersMenuBar, MasterDashboardBusinessMenusBar, OpeningVerificationMenuBar } from "./proposed-master-menu";
 import { BusinessContext } from "./menu-style";
 
 const tab =
@@ -17,13 +19,16 @@ const tabActive = "text-primary hover:text-primary";
 
 /** Horizontal menu bar under the top bar: one dropdown per module, with a short description per page. */
 export function HorizontalMenu() {
-  const { href, perms } = useCompany();
+  const { href, perms, companyId } = useCompany();
   const { menu } = useNav();
+  const pathname = usePathname();
+  const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
+  const showMasterDashboardMenus = area === "masters";
   const isActive = useIsActive();
   const current = useActiveItem(menu);
   const DashIcon = DASHBOARD.icon;
-  const showMasters = !menu.some((g) => g.items.some((i) => i.path === "masters")) && masterMenu(perms).length > 0;
-  const showAdmin = !menu.some((g) => g.items.some((i) => i.path === "admin")) && adminMenu(perms).length > 0;
+  const showMasters = !menu.some((g) => g.items.some((i) => i.path === "masters")) && masterDashboardOpen(perms);
+  const showAdmin = !menu.some((g) => g.items.some((i) => i.path === "admin")) && adminDashboardOpen(perms);
   const homes = [DASHBOARD, ...(showAdmin ? [ADMIN_HOME] : []), ...(showMasters ? [MASTER_HOME] : []), OPERATIONS_HOME];
   const dashActive = homes.some((h) => isActive(h.path));
 
@@ -52,6 +57,12 @@ export function HorizontalMenu() {
             })}
           </NavMenuContent>
         </DropdownMenu>
+        {area === "admin" && (
+          <>
+            <AdministrationSettingMenuBar />
+            <OpeningVerificationMenuBar />
+          </>
+        )}
         <BusinessContext compact className="mx-2 max-w-[18rem] shrink-0" />
         {orderedGroups(menu).map((g) => {
           const Icon = g.icon;
@@ -108,6 +119,13 @@ export function HorizontalMenu() {
             </DropdownMenu>
           );
         })}
+        {area === "admin" && (
+          <>
+            <AuditMenusBar />
+          </>
+        )}
+        {showMasterDashboardMenus && <CommonMastersMenuBar />}
+        {showMasterDashboardMenus && <MasterDashboardBusinessMenusBar />}
       </div>
     </nav>
   );

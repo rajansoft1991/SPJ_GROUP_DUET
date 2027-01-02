@@ -220,7 +220,14 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 
 // Permissions returns enabled modules, the permission map and allowed branches for one company.
 func (h *Handler) Permissions(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, http.StatusOK, ScopeFrom(r.Context()).Perms.View())
+	body := ScopeFrom(r.Context()).Perms.View()
+	menus, err := h.engine.BusinessMenus(r.Context(), ScopeFrom(r.Context()).Perms.Company.ID)
+	if err != nil {
+		httpx.Internal(w, r, err)
+		return
+	}
+	body["businessMenus"] = menus
+	httpx.JSON(w, http.StatusOK, body)
 }
 
 // ProtectDownload is shared by Download, Print (including PDF), and backup routes.

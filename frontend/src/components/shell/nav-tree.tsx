@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { ChevronRight, Plus } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ADMIN_HOME, DASHBOARD, ENTRY_HINT, ENTRY_LABEL, MASTER_HOME, OPERATIONS_HOME, menuHeading, type MenuGroup, type MenuItem } from "@/lib/menu";
-import { adminMenu, masterMenu, navSections, resolveActive } from "@/lib/navigation";
+import { adminDashboardOpen, masterDashboardOpen, navSections, resolveActive } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -24,7 +24,7 @@ export function useIsActive() {
   const { href } = useCompany();
   return (path: string) => {
     const target = href(path);
-    return pathname === target || pathname.startsWith(`${target}/`);
+    return pathname === target;
   };
 }
 
@@ -123,7 +123,7 @@ const itemBase =
 const itemActive = "bg-primary/10 font-medium text-primary hover:bg-primary/12 hover:text-primary";
 
 /** Navigation used by the vertical sidebar (expanded or collapsed) and the mobile drawer. */
-export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
+export function NavTree({ collapsed = false, onNavigate, afterHomes, afterSections, sectionLabels, hideSectionLabels = false, compactAfterHomes = false }: { collapsed?: boolean; onNavigate?: () => void; afterHomes?: ReactNode; afterSections?: ReactNode; sectionLabels?: Partial<Record<string, string>>; hideSectionLabels?: boolean; compactAfterHomes?: boolean }) {
   const { href, perms } = useCompany();
   const { menu } = useNav();
   const isActive = useIsActive();
@@ -147,9 +147,9 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
     });
 
   const masterInMenu = menu.some((g) => g.items.some((i) => i.path === "masters"));
-  const showMasters = !masterInMenu && masterMenu(perms).length > 0;
+  const showMasters = !masterInMenu && masterDashboardOpen(perms);
   const adminInMenu = menu.some((g) => g.items.some((i) => i.path === "admin"));
-  const showAdmin = !adminInMenu && adminMenu(perms).length > 0;
+  const showAdmin = !adminInMenu && adminDashboardOpen(perms);
   const homes = [
     DASHBOARD,
     ...(showAdmin ? [ADMIN_HOME] : []),
@@ -170,30 +170,36 @@ export function NavTree({ collapsed = false, onNavigate }: { collapsed?: boolean
         )}
       </div>
 
-      {navSections(menu).map((section) => (
-        <div key={section.id} className="space-y-1" data-section={section.id}>
-          {collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{section.label}</SectionLabel>}
-          {section.groups.map((g) =>
-            collapsed ? (
-              <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
-            ) : (
-              <ExpandedGroup
-                key={g.key}
-                group={g}
-                current={active?.groupKey === g.key ? active.itemKey : null}
-                open={open.has(g.key)}
-                onToggle={() => toggle(g.key)}
-                onNavigate={onNavigate}
-              />
-            ),
-          )}
-        </div>
-      ))}
+      <div className={compactAfterHomes ? "space-y-1" : "space-y-5"}>
+        {afterHomes}
+
+        {navSections(menu).map((section) => (
+          <div key={section.id} className="space-y-1" data-section={section.id}>
+            {hideSectionLabels ? null : collapsed ? <div className="mx-auto mb-2 h-px w-6 bg-border" /> : <SectionLabel>{sectionLabels?.[section.id] ?? section.label}</SectionLabel>}
+            {section.groups.map((g) =>
+              collapsed ? (
+                <CollapsedGroup key={g.key} group={g} current={active?.groupKey === g.key ? active.itemKey : null} onNavigate={onNavigate} />
+              ) : (
+                <ExpandedGroup
+                  key={g.key}
+                  group={g}
+                  current={active?.groupKey === g.key ? active.itemKey : null}
+                  open={open.has(g.key)}
+                  onToggle={() => toggle(g.key)}
+                  onNavigate={onNavigate}
+                />
+              ),
+            )}
+          </div>
+        ))}
+
+        {afterSections}
+      </div>
     </div>
   );
 }
 
-function SectionLabel({ children }: { children: React.ReactNode }) {
+export function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
     <p className="px-2.5 pb-1 text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground/80">{children}</p>
   );

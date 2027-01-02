@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { adminMenu } from "@/lib/navigation";
+import { adminDashboardCards, adminDashboardOpen } from "@/lib/navigation";
 import { useAdmin, type CompanySettings } from "@/lib/admin";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import { buttonClass } from "@/components/ui/button";
@@ -16,8 +16,8 @@ import { PageHeader } from "@/components/shell/page-header";
 export function AdminDashboardView() {
   const { company, perms, href } = useCompany();
   useDocumentTitle(`Admin Dashboard · ${company.name} · SPJ GROUP ERP`);
-  const groups = adminMenu(perms);
-  if (groups.length === 0) {
+  const groups = adminDashboardCards(perms);
+  if (!adminDashboardOpen(perms) || groups.length === 0) {
     return (
       <Card className="mx-auto mt-10 max-w-lg">
         <CardBody className="py-12 text-center text-sm text-muted-foreground">You cannot open Admin Dashboard</CardBody>
@@ -36,7 +36,7 @@ export function AdminDashboardView() {
           <Card key={g.key} data-admin-group={g.key}>
             <CardHeader title={g.title} />
             <CardBody className="flex flex-wrap gap-2">
-              {g.items.filter((i) => i.path !== "admin").map((i) => (
+              {g.items.map((i) => (
                 <Link key={i.key} href={href(i.path)} className={buttonClass("outline", "sm")}>
                   {i.title}
                 </Link>
@@ -55,7 +55,7 @@ export function BusinessModulesView() {
   return (
     <AdminPage
       resource="admin.company"
-      title="Business Modules"
+      title="Business Module"
       description="Install a business module, switch it on or off for this company, or remove it from the project. A switch grants no right. Off or removed, that module's screens and calls stop."
     >
       <div className="space-y-4">

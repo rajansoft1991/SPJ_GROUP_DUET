@@ -35,7 +35,7 @@ export function AdminPage({
   description,
   crumbs,
   actions,
-  section = "Administration",
+  section = "Administration Setting",
   children,
 }: {
   resource: string;

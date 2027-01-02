@@ -3,9 +3,7 @@
 import Link from "next/link";
 import { ArrowUpRight, Boxes, Building2, KeyRound, LayoutGrid, MapPin, Palette, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useState } from "react";
-import { MENU } from "@/lib/menu";
-import { adminMenu, masterMenu } from "@/lib/navigation";
-import { can } from "@/lib/permissions";
+import { adminDashboardOpen, authorizedScreenCount, masterDashboardOpen, moduleCount } from "@/lib/navigation";
 import { BRANCH_KIND_LABEL, LEVEL_LABEL } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import { cn, formatDateTime, timeAgo } from "@/lib/utils";
@@ -33,9 +31,10 @@ export function DashboardView() {
   }, []);
 
   const firstName = me.user.fullName.split(" ")[0];
-  const screens = MENU.flatMap((g) => g.items).filter((i) => can(perms, i.resource, "VIEW")).length;
+  const screens = authorizedScreenCount(perms);
+  const modules = moduleCount(perms);
   const stats = [
-    { label: "Modules enabled", value: perms.modules.length, of: new Set(MENU.map((g) => g.module)).size, icon: LayoutGrid },
+    { label: "Modules enabled", value: modules.enabled, of: modules.available, icon: LayoutGrid },
     { label: "Branches you can use", value: company.branches.length, icon: MapPin },
     { label: "Screens you can open", value: screens, icon: Boxes },
     { label: "Roles that apply here", value: company.grants.length, icon: ShieldCheck },
@@ -68,7 +67,7 @@ export function DashboardView() {
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(16rem,1fr))]">
-        {masterMenu(perms).length > 0 && (
+        {masterDashboardOpen(perms) && (
           <Card className="p-5">
             <p className="font-medium">Master Dashboard</p>
             <p className="mt-1 text-sm text-muted-foreground">Party Masters and the other master records.</p>
@@ -80,7 +79,7 @@ export function DashboardView() {
           <p className="mt-1 text-sm text-muted-foreground">Vouchers, approvals and reports, grouped by module.</p>
           <Link href={href("operations")} className={buttonClass("outline", "sm", "mt-3")}>Open Business Dashboard</Link>
         </Card>
-        {adminMenu(perms).length > 0 && (
+        {adminDashboardOpen(perms) && (
           <Card className="p-5">
             <p className="font-medium">Admin Dashboard</p>
             <p className="mt-1 text-sm text-muted-foreground">Organisation, users, roles, audit, backup and modules.</p>
@@ -112,7 +111,13 @@ export function DashboardView() {
         <Card className="xl:col-span-2">
           <CardHeader title="Your modules" description="Open a module to see the pages your roles allow." />
           <CardBody className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {menu.length === 0 && <p className="text-sm text-muted-foreground">No module pages are open to you in this company yet.</p>}
+            {menu.length === 0 && !masterDashboardOpen(perms) && !adminDashboardOpen(perms) && <p className="text-sm text-muted-foreground">No module pages are open to you in this company yet.</p>}
+            {menu.length === 0 && masterDashboardOpen(perms) && (
+              <p className="text-sm text-muted-foreground">Master pages are open from <Link href={href("masters")} className="text-primary hover:underline">Master Dashboard</Link>.</p>
+            )}
+            {menu.length === 0 && adminDashboardOpen(perms) && (
+              <p className="text-sm text-muted-foreground">Admin pages are open from <Link href={href("admin")} className="text-primary hover:underline">Admin Dashboard</Link>.</p>
+            )}
             {menu.map((g) => {
               const Icon = g.icon;
               return (

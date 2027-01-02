@@ -38,7 +38,7 @@ export function RolesView() {
     <AdminPage
       resource="admin.role"
       title="Roles"
-      description="A role is a set of permissions. Give it to people on Users and access, for the whole group, a business type, this company or one branch."
+      description="A role is a set of permissions. Give it to people on Access Control, for the whole group, a business type, this company or one branch."
       actions={
         roles.data?.canCreate && (
           <Button onClick={() => setCreating(true)}>

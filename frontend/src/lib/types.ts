@@ -67,6 +67,27 @@ export type Company = {
 
 export type MeResponse = { user: Profile; companies: Company[] };
 
+/** Stable business-master group. A type id alone does not choose one of these. */
+export type BusinessGroupKey = "shared" | "petroleum" | "distribution" | "ht" | "warehousing";
+
+/** One explicit type-to-group row. Labels are not part of the mapping. */
+export type BusinessMenuMapping = {
+  typeId: string;
+  group: "petroleum" | "distribution" | "ht" | "warehousing";
+  setup?: "fixed" | "moving";
+  /** Installed module code, when the group depends on one. Omitted when no such module exists. */
+  module?: string;
+};
+
+/** Read-only business-master mapping for the signed-in company. */
+export type BusinessMenuContract = {
+  status: "ready" | "unavailable";
+  reason?: string;
+  mappings: BusinessMenuMapping[];
+  /** Effective module codes for each company type id. */
+  typeModules?: Record<string, string[]>;
+};
+
 export type PermissionsResponse = {
   company: Company;
   version: string;
@@ -74,6 +95,8 @@ export type PermissionsResponse = {
   /** Holds company settings at the group itself: may open the group setup. */
   groupAdmin: boolean;
   modules: string[];
+  /** Present when the permissions response includes the business-master mapping. */
+  businessMenus?: BusinessMenuContract;
   permissions: Record<string, Action[]>;
   branchPermissions: Record<string, Record<string, Action[]>>;
   /** The same rights counting only grants whose place is stated (company, group, branch, user exception). */

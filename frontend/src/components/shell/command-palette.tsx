@@ -3,8 +3,8 @@
 import { useRouter } from "next/navigation";
 import { Building2, CornerDownLeft, LayoutGrid, Monitor, Moon, PanelLeft, PanelTop, Search, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DASHBOARD } from "@/lib/menu";
-import { adminMenu, BUSINESS_ICON, masterMenu, searchEntries } from "@/lib/navigation";
+import { DASHBOARD, DESTINATIONS } from "@/lib/menu";
+import { adminDashboardOpen, BUSINESS_ICON, masterDashboardOpen, SEARCH_ALIASES, searchEntries } from "@/lib/navigation";
 import { usePreferences } from "@/lib/preferences";
 import { confirmLeave } from "@/lib/unsaved";
 import { rememberCompany } from "@/lib/session";
@@ -42,13 +42,22 @@ export function CommandPalette() {
     const go = (path: string) => () => router.push(path);
     const list: Command[] = [
       { id: "dash", group: "Pages", title: DASHBOARD.title, icon: DASHBOARD.icon, run: go(href(DASHBOARD.path)) },
-      ...(masterMenu(perms).length ? [{ id: "masters-home", group: "Pages", title: "Master Dashboard", icon: DASHBOARD.icon, run: go(href("masters")) }] : []),
       { id: "operations", group: "Pages", title: "Business Dashboard", icon: DASHBOARD.icon, run: go(href("operations")) },
-      ...(adminMenu(perms).length ? [{ id: "admin-home", group: "Pages", title: "Admin Dashboard", icon: DASHBOARD.icon, run: go(href("admin")) }] : []),
     ];
+    const seen = new Set(list.map((c) => c.id));
     // Every page and new-entry form once, whatever menu style is shown (same table as both menus).
     for (const { item, hint } of searchEntries(perms, { branchId })) {
+      const id = item.create ? item.key : item.path;
+      if (seen.has(id) || seen.has(item.key)) continue;
+      seen.add(id);
+      seen.add(item.key);
       list.push({ id: item.key, group: item.create ? "New entry" : "Pages", title: item.title, hint, icon: item.icon, run: go(href(item.path)) });
+    }
+    if (masterDashboardOpen(perms) && !seen.has("masters")) {
+      list.splice(1, 0, { id: "masters.dashboard", group: "Pages", title: "Master Dashboard", icon: DASHBOARD.icon, run: go(href("masters")) });
+    }
+    if (adminDashboardOpen(perms) && !seen.has("admin")) {
+      list.splice(1, 0, { id: "admin.dashboard", group: "Pages", title: "Admin Dashboard", icon: DASHBOARD.icon, run: go(href("admin")) });
     }
     for (const c of me.companies) {
       if (c.id === company.id) continue;
@@ -80,7 +89,11 @@ export function CommandPalette() {
   }, [perms, branchId, href, me.companies, company.id, router, update, prefs.layout, style, setStyle]);
 
   const q = query.trim();
-  const results = q ? commands.filter((c) => matchesSearch(q, { name: `${c.title} ${c.hint ?? ""} ${c.group}` })) : commands;
+  const results = q ? commands.filter((c) => {
+    const legacy = DESTINATIONS.find((d) => d.key === c.id)?.title ?? "";
+    const aliases = (SEARCH_ALIASES[c.id] ?? []).join(" ");
+    return matchesSearch(q, { name: `${c.title} ${legacy} ${aliases} ${c.hint ?? ""} ${c.group}` });
+  }) : commands;
 
   const close = () => {
     setPaletteOpen(false);

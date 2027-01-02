@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowRight, Database } from "lucide-react";
 import { MASTER_RESOURCES, useMasters, type MasterDashboard, type MasterRights } from "@/lib/masters";
 import { COMMON_MODULES, DESTINATIONS, GROUP_MASTER_RESOURCES, MASTER_CARD_ORDER, mayOpen } from "@/lib/menu";
+import { MENU_LABELS } from "@/lib/proposed-master-menu";
 import { moduleEnabled } from "@/lib/permissions";
 import type { RefCatalogueRow } from "@/lib/refcat";
 import { useDocumentTitle } from "@/lib/use-document-title";
@@ -40,7 +41,7 @@ export function MasterDashboardView() {
       title="Master Dashboard"
       description="Masters kept once for the whole group and shared by every company in it."
     >
-      <DashboardBody />
+      <DashboardBody keepMoved />
     </MasterPage>
   );
 }
@@ -71,6 +72,8 @@ const COMPANY_SECTIONS: { title: string; keys: string[]; testId: string }[] = [
   { title: "Party Masters", keys: ["masters.parties", "sales.customers", "purchase.suppliers", "masters.ledgers"], testId: "party-masters" },
   { title: "Product masters", keys: ["inventory.items", "manufacturing.boms"], testId: "product-masters" },
   { title: "Company masters", keys: ["inventory.godowns", "finance.accounts", "finance.cost-centres", "finance.years", "hr.employees", "payroll.settings"], testId: "company-masters" },
+  { title: "Inventory Master", keys: ["masters.ref.brands", "masters.ref.adjustment-reasons"], testId: "inventory-master" },
+  { title: "Geographical Masters", keys: ["masters.geography-import", "masters.ref.countries", "masters.ref.states", "masters.ref.districts", "masters.ref.sub-districts", "masters.ref.blocks", "masters.ref.towns", "masters.ref.villages", "masters.ref.post-offices", "masters.ref.police-stations"], testId: "geographical-masters" },
 ];
 
 const KNOWN_MASTER = new Set(COMPANY_SECTIONS.flatMap((s) => s.keys));
@@ -92,10 +95,10 @@ function CompanyMasterSections({ href }: { href: (path: string) => string }) {
             <div className="grid gap-4 sm:grid-cols-2">
               {rows.map((r) => (
                 <Card key={r!.path}>
-                  <CardHeader title={r!.title} description={r!.description} />
+                  <CardHeader title={MENU_LABELS[r!.key] ?? r!.title} description={r!.description} />
                   <CardBody>
                     <Link href={href(r!.path)} className={buttonClass("outline", "sm")}>
-                      Open {r!.title}
+                      Open {MENU_LABELS[r!.key] ?? r!.title}
                       <ArrowRight />
                     </Link>
                   </CardBody>
@@ -127,7 +130,7 @@ function CompanyMasterSections({ href }: { href: (path: string) => string }) {
   );
 }
 
-function DashboardBody({ hide = [] }: { hide?: string[] }) {
+function DashboardBody({ hide = [], keepMoved = false }: { hide?: string[]; keepMoved?: boolean }) {
   const query = useMasters<MasterDashboard>("");
   const { href } = useMasterScope();
   return (
@@ -170,7 +173,8 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
               ))}
             </div>
           )}
-          <ReferenceLists />
+          <PeopleLists />
+          <ReferenceLists keepMoved={keepMoved} />
         </div>
         );
       }}
@@ -178,17 +182,46 @@ function DashboardBody({ hide = [] }: { hide?: string[] }) {
   );
 }
 
-/** The reference catalogues (Duet D2.2) the user may view, by section. */
-function ReferenceLists() {
+/** Departments and designations, moved out of Reference lists into HR. */
+function PeopleLists() {
   const query = useMasters<{ catalogues: RefCatalogueRow[] }>("ref");
   const { href } = useMasterScope();
-  const rows = query.data?.catalogues ?? [];
+  const rows = (query.data?.catalogues ?? []).filter((r) => r.section === "People");
+  if (!rows.length) return null;
+  return (
+    <div className="space-y-3" data-testid="hr-lists">
+      <h2 className="text-sm font-semibold">HR</h2>
+      <Card>
+        <CardHeader title="HR" />
+        <CardBody>
+          <ul className="space-y-1.5 text-sm">
+            {rows.map((r) => (
+              <li key={r.key} className="flex items-center justify-between gap-2">
+                <Link href={href(`masters/ref/${r.key}`)} className="text-primary hover:underline">
+                  {r.title}
+                </Link>
+                <span className="text-[0.75rem] tabular-nums text-muted-foreground">{r.count}</span>
+              </li>
+            ))}
+          </ul>
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
+/** The reference catalogues (Duet D2.2) the user may view, by section. */
+function ReferenceLists({ keepMoved = false }: { keepMoved?: boolean }) {
+  const query = useMasters<{ catalogues: RefCatalogueRow[] }>("ref");
+  const { href } = useMasterScope();
+  const moved = new Set(["brands", "adjustment-reasons", "countries", "states", "districts", "sub-districts", "blocks", "towns", "villages", "post-offices", "police-stations"]);
+  const rows = (query.data?.catalogues ?? []).filter((r) => r.section !== "People" && (keepMoved || !moved.has(r.key)));
   if (!rows.length) return null;
   const sections = [...new Set(rows.map((r) => r.section))];
   return (
     <div className="space-y-3" data-testid="reference-lists">
       <h2 className="text-sm font-semibold">Reference lists</h2>
-      {rows.some((r) => r.resource === "master.geography") && (
+      {keepMoved && rows.some((r) => r.resource === "master.geography") && (
         <Link href={href("masters/geography-import")} className="text-sm text-primary hover:underline" data-testid="geo-import-link">
           India geography import: preview and apply the package
         </Link>

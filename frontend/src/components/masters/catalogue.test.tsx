@@ -15,7 +15,7 @@ import {
   CATALOGUES, baseFactorProblem, catalogue, catalogueChanges, entryCodeProblem, exactProduct, packQuantityProblem, unitChanges,
   type CatalogueEntry, type MasterRights,
 } from "@/lib/masters";
-import { MENU } from "@/lib/menu";
+import { DESTINATIONS } from "@/lib/menu";
 import { resolveListDates } from "@/lib/list-dates";
 import { CATALOGUE_FIELDS, labelOf } from "@/lib/fields";
 import type { Action } from "@/lib/types";
@@ -86,9 +86,8 @@ describe("Master Dashboard with UM-01 masters", () => {
   });
 
   it("lists each UM-01 master in the menu on its own right", () => {
-    const items = MENU.flatMap((g) => g.items);
     for (const c of CATALOGUES) {
-      const item = items.find((i) => i.path === `masters/${c.key}`);
+      const item = DESTINATIONS.find((i) => i.path === `masters/${c.key}`);
       expect(item?.resource).toBe(c.resource);
     }
   });
