@@ -156,12 +156,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Tanker Reading"),
       leaf("Tanker Totalizer"),
     ]),
-    group("Operational Personnel", [
-      leaf("Pump Manager Assignment"),
-      leaf("Shift Supervisor Assignment"),
-      leaf("DSM Assignment"),
-      leaf("Driver / Operator Assignment"),
-    ]),
+    leaf("Operational Personnel"),
     group("Petroleum Commercial Settings", [
       leaf("Product Rate Master"),
       leaf("MOP of Receipt Configuration"),
