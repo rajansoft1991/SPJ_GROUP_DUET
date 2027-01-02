@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { MpBranchPick, MpDraftContext, MpNoAccess, useDraft, useMp, useMpAllowed, useMpCall, type MpDraft, type MpDrafts } from "./shared";
+import { MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, unsavedOf, useDraft, useMp, useMpAllowed, useMpCall, useMpDraftStore } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -118,12 +118,18 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
   useEffect(() => { latestEdits.current = edits; }, [edits]);
   const [voucher, setVoucher] = useState<string | null>(null);
   const [breakdown, setBreakdown] = useState(false);
-  // The money and tanker line forms' unsaved input (MP-01): kept across tabs and tankers, and it holds the close.
-  const [drafts, setDrafts] = useState<Record<string, MpDraft>>({});
-  const draftRef = useRef(drafts);
-  useEffect(() => { draftRef.current = drafts; }, [drafts]);
-  const draftCtx = useMemo<MpDrafts>(() => ({ get: (k) => draftRef.current[k]?.value,
-    put: (k, d) => setDrafts((cur) => { if (!d && !(k in cur)) return cur; const n = { ...cur }; if (d) n[k] = d; else delete n[k]; return n; }) }), []);
+  // The money and tanker line forms' unsaved input and unanswered submissions (MP-01, MP-06, MP-07):
+  // kept here across tabs and tankers, keyed by shift, and they hold the close. Opening a draft's
+  // key shows its tanker and tab, or its money voucher.
+  const [voucherTab, setVoucherTab] = useState("test");
+  const [moneyTab, setMoneyTab] = useState("mop");
+  const openDraft = useCallback((key: string) => {
+    const [, kind, a, b] = key.split("|");
+    if (kind === "line") { setVoucher(a); setVoucherTab(b); }
+    if (kind === "entry") { setVoucher(null); setMoneyTab(a); }
+  }, []);
+  const draftCtx = useMpDraftStore(openDraft);
+  const held = unsavedOf(draftCtx.store).filter((d) => d.key.startsWith(`${shiftId}|`));
   const save = useMutation({
     mutationFn: (x: { s: MpShift; sent: Record<string, { closing: string; driverId: string }>; version: number }) => call<{ version: number }>(`shifts/${shiftId}/tankers`, "PUT", { version: x.version,
       lines: x.s.tankers.map((t) => ({ unitId: t.unitId, closing: x.sent[t.unitId]?.closing ?? t.closing ?? "", driverId: x.sent[t.unitId]?.driverId ?? t.driverId ?? "" })) }),
@@ -145,7 +151,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
         const v = (t: Tanker) => edits[t.unitId] ?? { closing: t.closing ?? "", driverId: t.driverId ?? "" };
         const tankerDirty = Object.keys(edits).length > 0;
         const stale = tankerDirty && editBase !== null && s.version > editBase;
-        const unsaved = [...(tankerDirty ? ["Tanker Detail"] : []), ...Object.values(drafts).map((d) => d.label)];
+        const unsaved = [...(tankerDirty ? ["Tanker Detail"] : []), ...held.map((d) => `${d.label} (${d.what})`)];
         const blocked = save.isPending ? "Wait until the Tanker Detail save finishes."
           : stale ? "Someone saved this shift after you changed Tanker Detail. Reload it first; your values are kept here."
           : unsaved.length > 0 ? `Save or clear your unsaved entries first: ${unsaved.join(", ")}.` : null;
@@ -203,10 +209,10 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
               {stale && <p className="text-xs text-destructive" data-tanker-stale="">Someone saved this shift after you changed Tanker Detail here. Your values are kept; saving them is refused until you reload.</p>}
               {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate({ s, sent: edits, version: editBase ?? s.version })}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
             </Card>
-            {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} onClose={() => setVoucher(null)} />}
+            {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} tab={voucherTab} setTab={setVoucherTab} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
-            {!voucher && <MpShiftMoney shift={s} edit={edit} />}
-            {!voucher && <MpShiftClose shift={s} blocked={blocked} />}
+            {!voucher && <MpShiftMoney shift={s} edit={edit} tab={moneyTab} setTab={setMoneyTab} />}
+            {!voucher && <MpShiftClose shift={s} blocked={blocked} held={held} onOpen={openDraft} />}
           </div>
           </MpDraftContext.Provider>
         );
@@ -226,11 +232,14 @@ const TABS: [string, string][] = [["test", "Pump Test"], ["transfer", "Transfer 
 const RATE_LABEL = Object.fromEntries(RATE_TYPES);
 
 /** A tanker's transfer voucher: its meter and what is allocated, then the four tabs. */
-function TankerVoucher({ shift, unitId, edit, onClose }: { shift: MpShift; unitId: string; edit: boolean; onClose: () => void }) {
+function TankerVoucher({ shift, unitId, edit, tab, setTab, onClose }: { shift: MpShift; unitId: string; edit: boolean; tab: string; setTab: (t: string) => void; onClose: () => void }) {
   const q = useMp<Voucher>(`shifts/${shift.id}/units/${unitId}`);
   const { call, refresh } = useMpCall();
-  const [tab, setTab] = useState("test");
+  const drafts = useContext(MpDraftContext);
+  // MP-07: a cancel on its way is kept by the shift's store, so it survives switching and holds the close.
   const cancel = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => call(`lines/${id}/cancel`, "POST", { reason }),
+    onMutate: ({ id }) => drafts.update((s) => ({ ...s, cancelling: { ...s.cancelling, [`${shift.id}|cancel|${id}`]: "Line cancel" } })),
+    onSettled: (_r, _e, { id }) => drafts.update((s) => { const c = { ...s.cancelling }; delete c[`${shift.id}|cancel|${id}`]; return { ...s, cancelling: c }; }),
     onSuccess: () => { toast.success("Line cancelled."); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
   return (
     <Card className="space-y-3 p-3" data-tanker-voucher={unitId}>
@@ -271,7 +280,7 @@ function TankerVoucher({ shift, unitId, edit, onClose }: { shift: MpShift; unitI
                       <TD className="text-right text-xs tabular-nums">{l.billedQty} L × ₹{l.billedRate} ({RATE_LABEL[l.billedRateType ?? ""]}) = ₹{l.billedAmount}</TD>
                       <TD className="text-right tabular-nums">{l.differenceAmount}</TD><TD>{l.challan}</TD></>}
                     <TD>{l.remarks}{l.qtyReason ? ` (quantity: ${l.qtyReason})` : ""}{l.cancelReason ? ` · Cancelled: ${l.cancelReason}` : ""}</TD>
-                    <TD>{edit && l.status === "active" && <Button variant="ghost" size="sm" onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.mutate({ id: l.id, reason }); }}>Cancel</Button>}</TD>
+                    <TD>{edit && l.status === "active" && <Button variant="ghost" size="sm" disabled={`${shift.id}|cancel|${l.id}` in drafts.store.cancelling} onClick={() => { const reason = window.prompt("Why is this line cancelled?"); if (reason) cancel.mutate({ id: l.id, reason }); }}>Cancel</Button>}</TD>
                   </TR>
                 ))}
               </tbody>
@@ -288,14 +297,16 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
   const { perms } = useCompany();
   const { call, refresh } = useMpCall();
   // MP-01: the typed line is a draft of the shift, kept by tanker and tab.
-  const { f, set: setF, confirm } = useDraft(`line:${tanker.unitId}:${tab}`, `${tanker.code} ${TABS.find(([k]) => k === tab)?.[1] ?? tab}`, { opening: "", closing: "", qty: "", qtyReason: "",
+  const { f, set: setF, submit, confirm, fail, discard, pending } = useDraft(`${shift.id}|line|${tanker.unitId}|${tab}`, `${tanker.code} ${TABS.find(([k]) => k === tab)?.[1] ?? tab}`, { opening: "", closing: "", qty: "", qtyReason: "",
     toUnitId: "", category: "customer", partyId: "", vehicleNo: "", rateType: "day", rate: "", billedRateType: "day", billedRate: "", billedQty: "", billedAmount: "", challan: "", remarks: "",
     status: "shortage", disposal: "returned" });
   const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category === "customer" ? "customer" : f.category}`, tab === "delivery");
   const setup = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`setup?branch=${shift.branchId}`, tab === "transfer" && can(perms, "mpump.setup", "VIEW"));
   const stock = useMp<{ units: { id: string; code: string; name: string; kind: string; itemId: string | null; active: boolean }[] }>(`stock?branch=${shift.branchId}`, tab === "transfer" && !can(perms, "mpump.setup", "VIEW"));
+  // MP-07: one logical Add is one request key; a retry of an unconfirmed Add resends it with the same
+  // key, so the server saves it once. The answer works on the shift's store, not on this form.
   const add = useMutation({
-    mutationFn: (f: Record<string, string>) => {
+    mutationFn: ({ sent: f, key }: { sent: Record<string, string>; key: string }) => {
       const kind = tab === "variance" ? f.status : tab;
       const body: Record<string, unknown> = { kind, unitId: tanker.unitId, remarks: f.remarks };
       if (tab !== "variance") Object.assign(body, { opening: f.opening, closing: f.closing });
@@ -304,9 +315,10 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
       if (tab === "transfer") body.toUnitId = f.toUnitId;
       if (tab === "delivery") Object.assign(body, { category: f.category, partyId: f.partyId, vehicleNo: f.vehicleNo, itemId: tanker.itemId, rateType: f.rateType, rate: f.rateType === "manual" ? f.rate : "",
         billedRateType: f.billedRateType, billedRate: f.billedRateType === "manual" ? f.billedRate : "", billedQty: f.billedQty, billedAmount: f.billedAmount, challan: f.challan });
-      return call("shifts/" + shift.id + "/lines", "POST", body);
+      return call("shifts/" + shift.id + "/lines", "POST", body, { "Idempotency-Key": key });
     },
-    onSuccess: (_r, sent) => { toast.success("Line added."); refresh(); confirm(sent, { opening: sent.closing, closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" }); },
+    onSuccess: (_r, { sent }) => { toast.success("Line added."); refresh(); confirm(sent, { opening: sent.closing, closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" }); },
+    onError: (e) => fail(e),
   });
   const fe = fieldErrors(add.error);
   const set = (p: Record<string, string>) => setF({ ...f, ...p });
@@ -375,8 +387,7 @@ function LineForm({ tab, shift, tanker, voucher }: { tab: string; shift: MpShift
         </>)}
         <Field label="Remarks" htmlFor="lf-rem" error={fe.remarks}><Input id="lf-rem" maxLength={250} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
       </div>
-      <div className="flex gap-2"><Button size="sm" loading={add.isPending} onClick={() => add.mutate(f)}>Add</Button>
-        <Button size="sm" variant="outline" onClick={() => setF({ ...f, opening: "", closing: "", qty: "", qtyReason: "", vehicleNo: "", billedQty: "", billedAmount: "", challan: "", remarks: "" })}>Clear</Button></div>
+      <SubmitBar pending={pending} what="line" onAdd={() => add.mutate({ sent: f, key: submit(f) })} onRetry={() => pending && add.mutate({ sent: pending.sent, key: pending.key })} onDiscard={discard} />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
@@ -13,7 +13,7 @@ import { useCompany } from "@/components/shell/context";
 import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RATE_TYPES } from "@/components/pump/correction";
-import { MpBranchPick, MpNoAccess, useDraft, useMp, useMpAllowed, useMpCall } from "./shared";
+import { MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, useDraft, useMpDrafts, useMp, useMpAllowed, useMpCall } from "./shared";
 import type { MpShift } from "./shift";
 
 /**
@@ -200,12 +200,17 @@ export const ENTRY_TABS: [string, string][] = [["mop", "Sales By MOP"], ["fleet_
 const SUMMARY: [string, string][] = [["nozzleSale", "Nozzle Sale (actual)"], ["billedSale", "Billed"], ["rateDifference", "Invoice Rate Difference"], ["cashLoading", "Cash Loading"],
   ["duesReceipt", "Dues Receipt"], ["collection", "Collection Total"], ["paymentMade", "Payment Made"], ["grandTotal", "Shift Grand Total"], ["netLoading", "Net Loading"]];
 
-export function MpShiftMoney({ shift, edit }: { shift: MpShift; edit: boolean }) {
+export function MpShiftMoney({ shift, edit, tab: shown, setTab: setShown }: { shift: MpShift; edit: boolean; tab?: string; setTab?: (t: string) => void }) {
   const q = useMp<ShiftMoney>(`shifts/${shift.id}/entries`);
   const mm = useMp<MoneyMasters>(`money-masters?branch=${shift.branchId}`);
-  const [tab, setTab] = useState("mop");
+  // The shift screen may hold the tab, so a close blocker can open the voucher that holds a draft.
+  const [own, setOwn] = useState("mop");
+  const tab = shown ?? own;
+  const setTab = setShown ?? setOwn;
   const [preview, setPreview] = useState(false);
+  const drafts = useMpDrafts();
   return (
+    <MpDraftContext.Provider value={drafts}>
     <Card className="space-y-3 p-3" data-shift-money>
       <div className="flex items-center justify-between"><h2 className="font-medium">Shift money</h2>
         <Button variant="outline" size="sm" onClick={() => setPreview(!preview)}>{preview ? "Hide posting preview" : "Posting preview"}</Button></div>
@@ -219,27 +224,30 @@ export function MpShiftMoney({ shift, edit }: { shift: MpShift; edit: boolean })
               {ENTRY_TABS.map(([k, l]) => <Button key={k} role="tab" aria-selected={tab === k} size="sm" variant={tab === k ? "primary" : "outline"} onClick={() => setTab(k)}>{l} · ₹{d.totals[k]}</Button>)}
             </div>
             {edit && mm.data && <EntryForm key={tab} kind={tab} shift={shift} money={d} masters={mm.data} />}
-            <EntryList kind={tab} entries={d.entries.filter((e) => e.kind === tab)} edit={edit} />
+            <EntryList kind={tab} shiftId={shift.id} entries={d.entries.filter((e) => e.kind === tab)} edit={edit} />
           </div>
         )}
       </Loaded>
       {preview && <PostingPreview shiftId={shift.id} />}
     </Card>
+    </MpDraftContext.Provider>
   );
 }
 
 function EntryForm({ kind, shift, money, masters }: { kind: string; shift: MpShift; money: ShiftMoney; masters: MoneyMasters }) {
   const { call, refresh } = useMpCall();
   // MP-01: the typed entry is a draft of the shift: it survives switching tab or tanker and holds the close.
-  const { f, set: setF, confirm } = useDraft(`entry:${kind}`, ENTRY_TABS.find(([k]) => k === kind)?.[1] ?? kind, { amount: "", mopId: "", cardNo: "", cardName: "", vehicleNo: "",
+  const { f, set: setF, submit, confirm, fail, discard, pending } = useDraft(`${shift.id}|entry|${kind}`, ENTRY_TABS.find(([k]) => k === kind)?.[1] ?? kind, { amount: "", mopId: "", cardNo: "", cardName: "", vehicleNo: "",
     itemId: shift.rates[0]?.itemId ?? "", rateType: "day", rate: "", qty: "", category: money.categoriesFor[kind]?.[0] ?? "", partyId: "", expenseItemId: "", sourceEntryId: "",
     deliveryLineId: "", challan: "", remarks: "" });
   const set = (p: Record<string, string>) => setF({ ...f, ...p });
   const cats = money.categoriesFor[kind];
   const people = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${shift.branchId}&role=${f.category}`, !!cats && f.category !== "" && f.category !== "mode");
-  const add = useMutation({ mutationFn: (sent: Record<string, string>) => call(`shifts/${shift.id}/entries`, "POST", { kind, ...sent }),
-    // Only what the server confirmed is cleared; typing since the request went stays (MP-01).
-    onSuccess: (_r, sent) => { toast.success("Entry added."); refresh(); confirm(sent, { amount: "", qty: "", vehicleNo: "", cardNo: kind === "net_loading" ? "" : sent.cardNo, challan: "", remarks: "", partyId: "" }); } });
+  // MP-07: one logical Add is one request key, reused by a retry of the same entry; the answer clears
+  // only what the server confirmed, on what the shift's store holds now (typing since stays).
+  const add = useMutation({ mutationFn: ({ sent, key }: { sent: Record<string, string>; key: string }) => call(`shifts/${shift.id}/entries`, "POST", { kind, ...sent }, { "Idempotency-Key": key }),
+    onSuccess: (_r, { sent }) => { toast.success("Entry added."); refresh(); confirm(sent, { amount: "", qty: "", vehicleNo: "", cardNo: kind === "net_loading" ? "" : sent.cardNo, challan: "", remarks: "", partyId: "" }); },
+    onError: (e) => fail(e) });
   const fe = fieldErrors(add.error);
   const fuel = kind === "fleet_customer" || kind === "fleet_own" || kind === "apna";
   const needMop = kind === "mop" || kind === "credit_receipt" || kind === "payment" || kind === "net_loading";
@@ -285,16 +293,21 @@ function EntryForm({ kind, shift, money, masters }: { kind: string; shift: MpShi
         </>)}
         <Field label="Remarks" htmlFor="ef-rem" error={fe.remarks}><Input id="ef-rem" value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} /></Field>
       </div>
-      <Button size="sm" loading={add.isPending} onClick={() => add.mutate(f)}>Add</Button>
+      <SubmitBar pending={pending} what="entry" onAdd={() => add.mutate({ sent: f, key: submit(f) })} onRetry={() => pending && add.mutate({ sent: pending.sent, key: pending.key })} onDiscard={discard} />
     </div>
   );
 }
 
-function EntryList({ kind, entries, edit }: { kind: string; entries: Entry[]; edit: boolean }) {
+function EntryList({ kind, shiftId, entries, edit }: { kind: string; shiftId: string; entries: Entry[]; edit: boolean }) {
   const { call, refresh } = useMpCall();
+  const drafts = useContext(MpDraftContext);
   const [reason, setReason] = useState<Record<string, string>>({});
-  const cancel = useMutation({ mutationFn: (id: string) => call(`entries/${id}/cancel`, "POST", { reason: reason[id] ?? "" }), onSuccess: () => { toast.success("Entry cancelled."); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)) });
+  // MP-07: a cancel on its way is kept by the shift's store, so it survives switching and holds the close.
+  const ck = (id: string) => `${shiftId}|cancel|${id}`;
+  const cancel = useMutation({ mutationFn: (id: string) => call(`entries/${id}/cancel`, "POST", { reason: reason[id] ?? "" }),
+    onMutate: (id) => drafts.update((s) => ({ ...s, cancelling: { ...s.cancelling, [ck(id)]: "Entry cancel" } })),
+    onSettled: (_r, _e, id) => drafts.update((s) => { const c = { ...s.cancelling }; delete c[ck(id)]; return { ...s, cancelling: c }; }),
+    onSuccess: () => { toast.success("Entry cancelled."); refresh(); }, onError: (e) => toast.error(errorMessage(e)) });
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">No {ENTRY_TABS.find(([k]) => k === kind)?.[1]} entries yet.</p>;
   return (
     <Table data-entries={kind}>
@@ -310,7 +323,7 @@ function EntryList({ kind, entries, edit }: { kind: string; entries: Entry[]; ed
             <TD><Badge tone={e.status === "active" ? "success" : "neutral"}>{e.status}</Badge></TD>
             <TD>{edit && e.status === "active" && <div className="flex gap-1">
               <Input aria-label={`Reason to cancel ${e.id}`} className="w-32" placeholder="Reason" value={reason[e.id] ?? ""} onChange={(x) => setReason({ ...reason, [e.id]: x.target.value })} />
-              <Button size="sm" variant="ghost" loading={cancel.isPending} onClick={() => cancel.mutate(e.id)}>Cancel</Button></div>}</TD>
+              <Button size="sm" variant="ghost" loading={ck(e.id) in drafts.store.cancelling} disabled={ck(e.id) in drafts.store.cancelling} onClick={() => cancel.mutate(e.id)}>Cancel</Button></div>}</TD>
           </TR>
         ))}
       </tbody>
@@ -347,7 +360,7 @@ type Recon = { blockers: string[]; missing: string[]; unaccounted: string; money
   postings: { round: number; kind: string; docNo: string | null; what: string; amount: string | null; reversedAt: string | null }[];
   corrections: { round: number; reason: string; by: string | null; at: string; reclosedAt: string | null }[] };
 
-export function MpShiftClose({ shift, blocked = null }: { shift: MpShift; blocked?: string | null }) {
+export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shift: MpShift; blocked?: string | null; held?: { key: string; label: string; what: string }[]; onOpen?: (key: string) => void }) {
   const { perms } = useCompany();
   const q = useMp<Recon>(`shifts/${shift.id}/reconciliation`);
   const { call, refresh } = useMpCall();
@@ -374,6 +387,9 @@ export function MpShiftClose({ shift, blocked = null }: { shift: MpShift; blocke
             {close.error && <Alert tone="error" title="Not closed">{errorMessage(close.error)}</Alert>}
             {/* MP-01: no close while anything typed on this shift is unsaved, saving or stale. */}
             {open && blocked && <p className="text-xs text-muted-foreground" data-close-blocked="">{blocked}</p>}
+            {/* MP-06: each draft that holds the close opens its own tanker and tab, or money voucher. */}
+            {open && onOpen && held.some((h) => !h.key.includes("|cancel|")) && <div className="flex flex-wrap gap-1" data-close-drafts="">
+              {held.filter((h) => !h.key.includes("|cancel|")).map((h) => <Button key={h.key} size="sm" variant="outline" onClick={() => onOpen(h.key)}>Open {h.label}</Button>)}</div>}
             {open && approve && <Button disabled={d.blockers.length > 0 || blocked !== null} title={blocked ?? undefined} loading={close.isPending}
               onClick={() => { if (blocked === null && d.blockers.length === 0 && !close.isPending) close.mutate(shift.version); }}>{shift.status === "correction" ? "Reclose shift" : "Close shift"}</Button>}
             {shift.status === "closed" && approve && (
