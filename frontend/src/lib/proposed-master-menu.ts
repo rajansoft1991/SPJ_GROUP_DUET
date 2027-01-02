@@ -196,7 +196,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Godown Mapping"),
       leaf("Vendor Center Mapping"),
     ]),
-    group("Warehousing Party Settings", [leaf("Warehousing Customer"), leaf("Warehousing Vendor")]),
     group("Storage Contract Settings", [
       leaf("Warehousing Contract"),
       leaf("Storage Capacity Configuration"),
