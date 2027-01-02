@@ -463,3 +463,25 @@ with `git apply --check` on that merge. COMBINED ONLY: `TestMovingPump*`, `TestP
 `TestBusinessModules`, `TestModules*` pass (125 s).
 
 Browser with two tabs and branch rights: NOT RUN (the remote browser cannot reach a local app here).
+
+## Round 9 (3 Jan 2027, MP-23 and MP-24, reviewed head 06dcb9ae)
+
+Refs read first: `duet-petroleum-moving-pump` `06dcb9ae`, base `duet-d3` now `834eaa68` (FP-35, FP-36),
+merged in (`Merge duet-d3 834eaa68`, one conflict in the generated `docs/API_ROUTES.md`, regenerated).
+Kept from Round 8: the frozen first request, the branch-specific manual-rate protection, the locked
+billed quantity and the voucher/shift snapshot check. Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| MP-23 a held delivery correction is reachable and isolated | ON PR | `shared.tsx`: `MpCorrection` records company, branch, tanker, tab and line; `correctionKey` scopes it by shift, tanker, tab, line, company, operator and correction round; `ownCorrections` keeps another operator's kept correction out of this operator's close hold and view (it stays in memory as it was, and starting one never replaces it). `shift.tsx`: Open from the close list goes to the tanker, the Net Sale Qty tab and the row (focused). `CorrectionRecovery` lists this operator's corrections that cannot be reached on screen (earlier round, no answer, edit right withdrawn, shift no longer in correction) and settles each by its exact key with the new `GET /mpump/lines/{id}/correction-status` (view right at the shift's branch, the operator's own record): found says saved (and in which round); a moved version or round or an inactive line says not saved and cannot be; otherwise not known yet and the hold stays; a correction never sent is discarded. Tanker edits (`CREATE`), close and reopen (`APPROVE`) and the correction (`EDIT`) use the rights at `shift.branchId`. | `mp23.test.tsx` (6): another operator's unknown round-2 correction neither holds nor shows for a second operator in round 3 and survives the second operator starting one; two tankers with a pending line each, Open goes to TB, Net Sale Qty and row l2; an earlier round's unknown correction settled as not saved by key, close freed; edit right withdrawn, settled as saved by the status read; a line no longer active settles as not saved and one never sent is discarded, nothing sent; rights only at another branch give no tanker edit, no correction, no reclose and nothing sent. All six fail on `06dcb9ae` (the key helper and the recovery do not exist there). `TestMovingPumpCorrectionKept`: the status endpoint finds the operator's record, answers not found with the shift's version and round for an unknown key, and shows another operator nothing. |
+| MP-24 round and replay semantics | ON PR (checked with synthetic stored records); COMBINED ONLY (real save, reclose, reopen) | `correction_mode.go`: the current round is read, under the shift's lock, before the replay check. A retry is the same request only for the same operator, line, figures and the round it was saved in (`request_conflict` otherwise); a key saved in an earlier round answers `409 earlier_round` naming both rounds, with nothing changed, and the screen drops that correction with the message. A record stored before Round 8 (identity with version and round) is still recognised by that legacy identity, so its genuine retry is a replay, not a conflict. | `TestMovingPumpCorrectionKept` (ON PR): a synthetic record with the Round 7 identity is replayed once (200, `replay: true`) with no new audit row, version or record (fails on `06dcb9ae` with `request_conflict`); with the shift emulated in round 2 the round-1 key answers `earlier_round` and, sent as round 2, `request_conflict`; nothing changes. COMBINED ONLY (`combinedLineCorrection`): after the reclose that amends the same invoice to 98 L × ₹105 = ₹10,290 (kept), the shift is reopened into round 2 and the saved round-1 key answers `earlier_round` with no version, audit, amendment or invoice change; its status shows saved in round 1, now round 2. Same-round replay after a newer version still answers the saved result once. |
+
+### Integration patch `docs/handoffs/patches/MP-23-combo-140.patch` (supersedes MP-21)
+
+Apply order: #140 `25ab1d47`, merge #126 head, `FP-35-combo-140.patch`, merge #137 head (union of
+`ownership.json` keys; take the merged side of the generated docs), `git apply`, regenerate the module
+diagram and the route inventory. Checked with `git apply --check`. COMBINED ONLY: `TestMovingPump*`,
+`TestPump*`, `TestBusinessModules`, `TestModules*` pass (133 s).
+
+Checks on this head: vitest 839 (full run), eslint and tsc clean, `go test ./...`, DB `TestMovingPump*`,
+`TestPump*`, `TestBusinessModules`, `TestModules*` pass (100 s).
