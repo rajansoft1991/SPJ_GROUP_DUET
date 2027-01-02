@@ -238,7 +238,7 @@ func TestCNFWarehouse(t *testing.T) {
 	if pv.Taxable != "9100.00" || len(pv.Lines) != 2 { // + MOP 5 MT received (200) and dispatched (300)
 		t.Fatalf("bill preview: %+v", pv)
 	}
-	bill := w.must(201, "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)})
+	bill := w.must(201, "POST", base+"/bills", cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)}))
 	if total := w.field(bill, "total"); total != "10738.00" {
 		t.Fatalf("bill total %s", total)
 	}
@@ -248,7 +248,7 @@ func TestCNFWarehouse(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM journal_entries WHERE source_id = (SELECT invoice_id FROM cnf_bills)`); n != 1 {
 		t.Fatalf("fee invoice journal entries: %d", n)
 	}
-	refuse(409, "Nothing of Synthetic Fertilisers Ltd is left to bill", "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)})
+	refuse(409, "Nothing of Synthetic Fertilisers Ltd is left to bill", "POST", base+"/bills", cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)}))
 	// An entry dated in the billed period but entered late is taken by the next bill, not lost.
 	w.must(201, "POST", base+"/receipts", map[string]any{"branchId": br, "principalId": pr, "godownId": gd, "productId": mop, "receiptDate": day(-10),
 		"quantity": "2", "source": "Late synthetic challan", "receivedBy": "Synthetic in-charge"})

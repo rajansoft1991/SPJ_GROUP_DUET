@@ -165,11 +165,12 @@ func TestCNFFocused(t *testing.T) {
 	codes := make([]int, 2)
 	bodies := make([][]byte, 2)
 	var wg sync.WaitGroup
+	reviewed := cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(-6)})
 	for i := range codes {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			codes[i], bodies[i] = w.call("POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(-6)})
+			codes[i], bodies[i] = w.call("POST", base+"/bills", reviewed)
 		}(i)
 	}
 	wg.Wait()
@@ -177,14 +178,16 @@ func TestCNFFocused(t *testing.T) {
 	if codes[0] != 201 {
 		first = 1
 	}
-	if codes[first] != 201 || codes[1-first] != 409 || !strings.Contains(string(bodies[1-first]), "Nothing of") {
+	// The second, sent from the same preview, finds the entries billed: it is refused as changed
+	// since it was reviewed, and posts nothing (CNF-05).
+	if codes[first] != 201 || codes[1-first] != 409 || !strings.Contains(string(bodies[1-first]), "preview_changed") {
 		t.Fatalf("two bill requests at once: %v %s %s", codes, bodies[0], bodies[1])
 	}
 	b1 := w.field(bodies[first], "invoiceId")
 	if total := w.field(bodies[first], "total"); total != "8850.00" {
 		t.Fatalf("bill 1 total %s", total)
 	}
-	refuse(409, "Nothing of", "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(-6)})
+	refuse(409, "Nothing of", "POST", base+"/bills", cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(-6)}))
 	// A new fee from day -5; a receipt dated day -8 (in bill 1's days) is entered late.
 	w.must(201, "POST", base+"/agreements", map[string]any{"branchId": br, "principalId": pr, "validFrom": day(-5), "receiptRate": "50", "dispatchRate": "70", "itemId": fee})
 	late := receipt(g2, urea, day(-8), "10", 200, "CH-5")
@@ -201,7 +204,7 @@ func TestCNFFocused(t *testing.T) {
 	if pv.Taxable != "3000.00" || len(pv.Lines) != 3 || pv.Lines[0].Rate != "40.00" || pv.Lines[0].Earlier != 1 || pv.Lines[0].Quantity != "10.000" {
 		t.Fatalf("bill 2 preview: %+v", pv)
 	}
-	bill2 := w.must(201, "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-5), "periodTo": day(0)})
+	bill2 := w.must(201, "POST", base+"/bills", cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-5), "periodTo": day(0)}))
 	if total := w.field(bill2, "total"); total != "3540.00" {
 		t.Fatalf("bill 2 total %s", total)
 	}
@@ -212,7 +215,7 @@ func TestCNFFocused(t *testing.T) {
 	if n := w.count(`SELECT count(*) FROM cnf_receipts WHERE id = '` + late + `' AND bill_id = (SELECT id FROM cnf_bills WHERE invoice_id = '` + w.field(bill2, "invoiceId") + `')`); n != 1 {
 		t.Fatalf("late receipt on bill 2: %d", n)
 	}
-	refuse(409, "Nothing of", "POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)})
+	refuse(409, "Nothing of", "POST", base+"/bills", cnfPreviewed(t, w, base, map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-30), "periodTo": day(0)}))
 	if n := w.count(`SELECT count(*) FROM cnf_receipts WHERE cancelled_at IS NULL AND bill_id IS NULL`) + w.count(`SELECT count(*) FROM cnf_liftings WHERE cancelled_at IS NULL AND bill_id IS NULL`); n != 0 {
 		t.Fatalf("entries left unbilled: %d", n)
 	}

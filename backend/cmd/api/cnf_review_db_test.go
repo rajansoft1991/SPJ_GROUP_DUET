@@ -54,7 +54,8 @@ func TestCNFBillRace(t *testing.T) {
 		b  []byte
 	}
 	billDone := make(chan res, 1)
-	go func() { st, b := w.call("POST", base+"/bills", period); billDone <- res{st, b} }()
+	reviewed := cnfPreviewed(t, w, base, period)
+	go func() { st, b := w.call("POST", base+"/bills", reviewed); billDone <- res{st, b} }()
 	waitFor := func(what, sql string) {
 		t.Helper()
 		for i := 0; i < 200; i++ {
@@ -118,7 +119,7 @@ func TestCNFBillRace(t *testing.T) {
 	}
 
 	// The next bill takes the late receipt once: 10 MT at 40 = 400 + GST 18% = 472.
-	next := w.must(201, "POST", base+"/bills", period)
+	next := w.must(201, "POST", base+"/bills", cnfPreviewed(t, w, base, period))
 	if total := w.field(next, "total"); total != "472.00" {
 		t.Fatalf("next bill total %s", total)
 	}
@@ -133,7 +134,7 @@ func TestCNFBillRace(t *testing.T) {
 		CREATE TRIGGER cnf_fail_line BEFORE INSERT ON sales_invoice_lines FOR EACH ROW EXECUTE FUNCTION cnf_fail_line()`); err != nil {
 		t.Fatal(err)
 	}
-	st, fb := w.call("POST", base+"/bills", period)
+	st, fb := w.call("POST", base+"/bills", cnfPreviewed(t, w, base, period))
 	if _, err := w.pool.Exec(ctx, `DROP TRIGGER cnf_fail_line ON sales_invoice_lines; DROP FUNCTION cnf_fail_line()`); err != nil {
 		t.Fatal(err)
 	}
@@ -243,4 +244,25 @@ func TestCNFBookPhysical(t *testing.T) {
 	if books() != booksBefore {
 		t.Fatalf("the principal's goods made company stock documents or journals: %d to %d", booksBefore, books())
 	}
+}
+
+// cnfPreviewed adds the preview's token to a fee bill request, as the screen does: the bill posts
+// only what that preview showed (CNF-05).
+func cnfPreviewed(t *testing.T, w *billingWorld, base string, body map[string]any) map[string]any {
+	t.Helper()
+	st, b := w.call("GET", base+"/bills/preview?branchId="+body["branchId"].(string)+"&principalId="+body["principalId"].(string)+
+		"&periodFrom="+body["periodFrom"].(string)+"&periodTo="+body["periodTo"].(string), nil)
+	if st != 200 {
+		t.Fatalf("bill preview: %d %s", st, b)
+	}
+	var pv struct{ Token string }
+	if err := json.Unmarshal(b, &pv); err != nil || pv.Token == "" {
+		t.Fatalf("bill preview token: %s %v", b, err)
+	}
+	out := map[string]any{}
+	for k, v := range body {
+		out[k] = v
+	}
+	out["previewToken"] = pv.Token
+	return out
 }

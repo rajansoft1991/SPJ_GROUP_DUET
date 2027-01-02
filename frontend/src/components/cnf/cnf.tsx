@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, Warehouse } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/lib/api";
+import { ApiError, api, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { EmptyState, Select, Table, TD, TH, THead, TR } from "@/components/ui/controls";
 import { Alert, Badge, Card } from "@/components/ui/display";
@@ -617,6 +617,9 @@ export function CNFAdjustmentsView() {
 
 // ---------- Fee bills ----------
 
+type Preview = { lines: { kind: string; agreementFrom: string; quantity: string; entries: number; earlier: number; rate: string; amount: string }[]; taxable: string; token: string; postable: boolean;
+  zeroSources: { kind: string; id: string; no: string; date: string; quantity: string }[] };
+
 export function CNFBillsView() {
   const { perms } = useCompany();
   const allowed = useAllowed("cnf.bill");
@@ -625,14 +628,26 @@ export function CNFBillsView() {
   const [from, setFrom] = useState(today().slice(0, 8) + "01");
   const [to, setTo] = useState(today());
   const ch = useChoices(branch);
-  const preview = useCNF<{ lines: { kind: string; agreementFrom: string; quantity: string; entries: number; earlier: number; rate: string; amount: string }[]; taxable: string }>(
-    `bills/preview?branchId=${branch}&principalId=${principal}&periodFrom=${from}&periodTo=${to}`, allowed && !!branch && !!principal);
+  const preview = useCNF<Preview>(`bills/preview?branchId=${branch}&principalId=${principal}&periodFrom=${from}&periodTo=${to}`, allowed && !!branch && !!principal);
   const list = useCNF<Row[]>(`bills?branch=${branch}`, allowed && !!branch);
   const { call, refresh } = useCNFCall();
+  // CNF-05: the post names the preview it was made from; if the entries, fees or dates behind it
+  // changed meanwhile, the server refuses it and answers the fresh preview, which must be reviewed
+  // and posted again.
+  const [changed, setChanged] = useState<string | null>(null);
   const bill = useMutation({
-    mutationFn: () => call<{ invoiceNo: string; total: string }>("bills", "POST", { branchId: branch, principalId: principal, periodFrom: from, periodTo: to }),
-    onSuccess: (r) => { toast.success(`Invoice ${r.invoiceNo} posted, ₹${r.total}.`); refresh(); },
-    onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: (token: string) => call<{ invoiceNo: string; total: string }>("bills", "POST", { branchId: branch, principalId: principal, periodFrom: from, periodTo: to, previewToken: token }),
+    onSuccess: (r) => { setChanged(null); toast.success(`Invoice ${r.invoiceNo} posted, ₹${r.total}.`); refresh(); },
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === "preview_changed") {
+        const was = preview.data?.taxable;
+        const now = (e.details as Preview | undefined)?.taxable;
+        setChanged(`Nothing was posted. The bill changed after you reviewed it${was && now ? `: ₹${was} before GST then, ₹${now} now` : ""}. Check the amounts below and post again.`);
+        preview.refetch();
+        return;
+      }
+      toast.error(errorMessage(e));
+    },
   });
   if (!allowed) return <NoAccess />;
   return (
@@ -653,8 +668,15 @@ export function CNFBillsView() {
               <Rows rows={p.lines.map((l, i) => ({ ...l, id: i, kind: l.kind === "receipt" ? "Receipt handling" : "Dispatch handling (LC)" }))} empty="Nothing left to bill."
                 cols={[["kind", "Fee"], ["agreementFrom", "Agreement from"], ["entries", "Entries"], ["earlier", "Dated earlier"], ["quantity", "MT"], ["rate", "₹/MT"], ["amount", "Amount ₹"]]} />
               {p.lines.some((l) => l.earlier > 0) && <p className="mt-1 text-xs text-muted-foreground">Some entries are dated before these dates and were entered after their period was billed; this bill takes them.</p>}
+              {/* CNF-07: zero-fee entries are explained. Alone they make no invoice and stay free to cancel;
+                  beside charged entries the bill links them too (demo policy) and they can no longer be cancelled. */}
+              {p.zeroSources.length > 0 && (p.postable
+                ? <Alert tone="info" title="No-charge entries this bill also takes">These are at a zero fee. Posting links them to this bill, and after that they can no longer be cancelled:
+                    <ul className="mt-1 list-disc pl-5" data-zero-sources="">{p.zeroSources.map((z) => <li key={z.id}>{z.kind === "receipt" ? "Receipt" : "Lifting certificate"} {z.no || "(no number)"}, {dmy(z.date)}, {z.quantity} MT</li>)}</ul></Alert>
+                : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
+              {changed && <Alert tone="error" title="The bill changed"><span data-preview-changed="">{changed}</span></Alert>}
               <div className="mt-2 flex items-center gap-3"><span className="text-sm">Before GST ₹{p.taxable}</span>
-                {can(perms, "cnf.bill", "APPROVE") && p.lines.length > 0 && <Button size="sm" loading={bill.isPending} onClick={() => bill.mutate()}>Post fee invoice</Button>}</div>
+                {can(perms, "cnf.bill", "APPROVE") && p.postable && <Button size="sm" loading={bill.isPending} disabled={bill.isPending || preview.isFetching} onClick={() => bill.mutate(p.token)}>Post fee invoice</Button>}</div>
             </Card>
           )}
         </Loaded>

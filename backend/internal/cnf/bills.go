@@ -1,6 +1,8 @@
 package cnf
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,8 @@ type feeLine struct {
 	Amount    string `json:"amount"`
 	qty, rate int64
 }
+
+var errPreviewChanged = errors.New("cnf bill: preview changed")
 
 type billReq struct {
 	branch, principal uuid.UUID
@@ -144,6 +148,71 @@ func feeLines(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]f
 	return out, rows.Err()
 }
 
+// CNF-05 and CNF-07: the exact source set a bill would take, each entry with its fee, and a
+// fingerprint of it. The preview shows the fingerprint; the post recomputes it under the bill's locks
+// and refuses when it differs, so nothing is posted that the user did not review.
+type feeSource struct {
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	No       string `json:"no"`
+	Date     string `json:"date"`
+	Quantity string `json:"quantity"`
+	Rate     string `json:"rate"`
+	rateP    int64
+	line     string
+}
+
+func feeSources(q *req, tx pgx.Tx, b billReq, receipts, liftings []uuid.UUID) ([]feeSource, error) {
+	rows, err := tx.Query(q.ctx, feeEntries+` SELECT ea.kind, ea.id::text, COALESCE(CASE ea.kind WHEN 'receipt' THEN (SELECT receipt_no FROM cnf_receipts WHERE id = ea.id) ELSE (SELECT doc_no FROM cnf_liftings WHERE id = ea.id) END, ''),
+		to_char(ea.day, 'YYYY-MM-DD'), trim_scale(ea.quantity)::text, COALESCE((ea.rate * 100)::bigint, 0), COALESCE(ea.agreement::text, '') || '|' || COALESCE(to_char(ea.valid_from, 'YYYY-MM-DD'), '')
+		FROM ea ORDER BY ea.kind, ea.id`, b.branch, b.principal, b.from, b.to, receipts, liftings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []feeSource{}
+	for rows.Next() {
+		var x feeSource
+		if err := rows.Scan(&x.Kind, &x.ID, &x.No, &x.Date, &x.Quantity, &x.rateP, &x.line); err != nil {
+			return nil, err
+		}
+		x.Rate = money(x.rateP)
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// sourceToken fingerprints the period and every source with its date, quantity, agreement and fee.
+func sourceToken(b billReq, src []feeSource) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%s|%s|%s\n", b.branch, b.principal, b.from.Format("2006-01-02"), b.to.Format("2006-01-02"))
+	for _, x := range src {
+		fmt.Fprintf(h, "%s|%s|%s|%s|%d|%s\n", x.Kind, x.ID, x.Date, x.Quantity, x.rateP, x.line)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// previewOf answers what the preview screen shows: the fee lines, the total before GST, the token,
+// whether anything can be invoiced, and the no-charge entries a bill would link (CNF-07).
+func previewOf(lines []feeLine, src []feeSource, token string) map[string]any {
+	if lines == nil {
+		lines = []feeLine{}
+	}
+	var total int64
+	postable := false
+	for _, l := range lines {
+		total += tax.MulDiv(l.qty, l.rate, 1, 1000)
+		postable = postable || l.rate > 0
+	}
+	zero := []feeSource{}
+	for _, x := range src {
+		if x.rateP == 0 {
+			zero = append(zero, x)
+		}
+	}
+	return map[string]any{"lines": lines, "taxable": money(total), "token": token, "postable": postable, "zeroSources": zero}
+}
+
 func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	b, f := readBillReq(func(k string) string { return qs.Get(k) })
@@ -156,27 +225,24 @@ func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lines []feeLine
+	var src []feeSource
 	err := h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
 		var err error
-		lines, err = feeLines(q, tx, b, nil, nil)
+		if lines, err = feeLines(q, tx, b, nil, nil); err != nil {
+			return err
+		}
+		src, err = feeSources(q, tx, b, nil, nil)
 		return err
 	})
 	if err != nil {
 		reply(w, r, err)
 		return
 	}
-	if lines == nil {
-		lines = []feeLine{}
-	}
-	var total int64
-	for _, l := range lines {
-		total += tax.MulDiv(l.qty, l.rate, 1, 1000)
-	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"lines": lines, "taxable": money(total)})
+	httpx.JSON(w, http.StatusOK, previewOf(lines, src, sourceToken(b, src)))
 }
 
 func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, PrincipalID, PeriodFrom, PeriodTo string }
+	var in struct{ BranchID, PrincipalID, PeriodFrom, PeriodTo, PreviewToken string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -185,6 +251,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	if len(f) == 0 && !q.branchAllowed(ResBill, authz.Approve, b.branch) {
 		f["branchId"] = "Choose a branch where you may approve fee bills."
+	}
+	if len(f) == 0 && in.PreviewToken == "" {
+		f["previewToken"] = "Open the preview of this bill and post from it."
 	}
 	if len(f) > 0 {
 		reply(w, r, f)
@@ -196,6 +265,7 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		InvoiceNo string    `json:"invoiceNo"`
 		Total     string    `json:"total"`
 	}
+	var stale map[string]any
 	err := h.tx(q, ResBill, authz.Approve, func(tx pgx.Tx) error {
 		// One bill at a time per branch and principal, so two clicks cannot bill the same entries.
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-bill:' || $1::text || ':' || $2::text, 0))`, b.branch, b.principal); err != nil {
@@ -216,6 +286,15 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		lines, err := feeLines(q, tx, b, receipts, liftings)
 		if err != nil {
 			return err
+		}
+		// CNF-05: under the locks, the bill is exactly what was reviewed, or nothing is posted.
+		src, err := feeSources(q, tx, b, receipts, liftings)
+		if err != nil {
+			return err
+		}
+		if token := sourceToken(b, src); token != in.PreviewToken {
+			stale = previewOf(lines, src, token)
+			return errPreviewChanged
 		}
 		var billable []feeLine
 		var rq, dq int64
@@ -265,6 +344,12 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		q.audit(tx, "bill_created", "cnf_bill", out.ID.String(), map[string]any{"invoice": no, "total": total, "from": in.PeriodFrom, "to": in.PeriodTo})
 		return nil
 	})
+	if errors.Is(err, errPreviewChanged) {
+		// Nothing was posted or linked; the answer carries the preview as it stands now.
+		httpx.FailDetails(w, http.StatusConflict, "preview_changed",
+			"The bill changed since you reviewed it (an entry was added, cancelled or billed, or a fee changed). Check the new preview and post again; nothing was posted.", stale)
+		return
+	}
 	if err != nil {
 		reply(w, r, err)
 		return
