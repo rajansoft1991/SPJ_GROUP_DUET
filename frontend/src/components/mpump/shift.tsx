@@ -16,7 +16,7 @@ import { Loaded, fieldErrors, formError } from "@/components/admin/shared";
 import { can } from "@/lib/permissions";
 import { RecordsTable, dmy, istTime, type RecordCol } from "@/components/pump/records";
 import { RATE_TYPES, STATE_TONE, rateFor } from "@/components/pump/correction";
-import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpDraftStore } from "./shared";
+import { type MpAttempt, MpBranchPick, MpDraftContext, MpNoAccess, SubmitBar, CancelState, unsavedOf, useGuardedCancel, useDraft, useMp, useMpAllowed, useMpCall, useMpClose, useMpDraftStore } from "./shared";
 import type { MpDay } from "./daily";
 import { MpShiftClose, MpShiftMoney } from "./money";
 
@@ -105,6 +105,9 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
   const q = useMp<MpShift>(`shifts/${shiftId}`, allowed);
   const drivers = useMp<{ options: { id: string; name: string }[] }>(`people?branch=${q.data?.branchId}&role=driver`, allowed && !!q.data);
   const { call, refresh } = useMpCall();
+  // MP-13: while a close of this shift is on its way, being read back or unknown, nothing on the
+  // shift is edited, on any tab, even where the close panel is not shown (a tanker's voucher).
+  const closeHold = useMpClose(shiftId).hold;
   const [edits, setEditsRaw] = useState<Record<string, { closing: string; driverId: string }>>({});
   // MP-01: Tanker Detail edits are bound to the version they were typed against; a save sends that
   // version (the server refuses it if someone saved meanwhile) and adopts only the version it answers.
@@ -147,7 +150,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
   return (
     <Loaded query={q}>
       {(s) => {
-        const edit = (s.status === "open" || s.status === "correction") && can(perms, "mpump.shift", "CREATE");
+        const edit = (s.status === "open" || s.status === "correction") && can(perms, "mpump.shift", "CREATE") && closeHold === null;
         const v = (t: Tanker) => edits[t.unitId] ?? { closing: t.closing ?? "", driverId: t.driverId ?? "" };
         const tankerDirty = Object.keys(edits).length > 0;
         const stale = tankerDirty && editBase !== null && s.version > editBase;
@@ -209,6 +212,7 @@ export function MpShiftView({ shiftId }: { shiftId: string }) {
               {stale && <p className="text-xs text-destructive" data-tanker-stale="">Someone saved this shift after you changed Tanker Detail here. Your values are kept; saving them is refused until you reload.</p>}
               {edit && <div className="flex gap-2"><Button loading={save.isPending} onClick={() => save.mutate({ s, sent: edits, version: editBase ?? s.version })}>Save</Button><Button variant="outline" onClick={() => setEdits({})}>Clear</Button></div>}
             </Card>
+            {closeHold && <p className="text-xs text-muted-foreground" data-close-held="">{closeHold === "unknown" ? "Close status unknown: nothing on this shift can be changed until Check status on Shift Final Reconciliation settles it." : "A close of this shift is waiting for its answer; nothing on it can be changed meanwhile."}</p>}
             {voucher && <TankerVoucher shift={s} unitId={voucher} edit={edit} tab={voucherTab} setTab={setVoucherTab} onClose={() => setVoucher(null)} />}
             {breakdown && <Breakdown shiftId={s.id} />}
             {!voucher && <MpShiftMoney shift={s} edit={edit} tab={moneyTab} setTab={setMoneyTab} />}

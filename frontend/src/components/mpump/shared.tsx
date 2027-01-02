@@ -104,11 +104,32 @@ const cancelSubs = new Set<() => void>();
 const setCancelHolds = (v: CancelHolds) => { cancelHolds = v; cancelSubs.forEach((f) => f()); };
 const subscribeCancels = (f: () => void) => { cancelSubs.add(f); return () => { cancelSubs.delete(f); }; };
 const readCancels = () => cancelHolds;
-/** MP-10: a close with no answer, and its note, kept by shift so a remount or tab change keeps them. */
-export const closeHolds = new Map<string, "checking" | "unknown">();
-export const closeNotes = new Map<string, string>();
+/**
+ * MP-10, MP-13: a close on its way, being read back or unknown, and its note, kept by shift outside
+ * the screen and subscribed to, so a tab change to Tanker Detail, a remount or a second view of the
+ * same shift sees the close held from the press until its answer or read-back settles it, and an
+ * answer that arrives while the close panel is not shown still settles it everywhere.
+ */
+export type MpCloseHold = "sending" | "checking" | "unknown";
+type CloseEntry = { hold: MpCloseHold | null; note: string | null; attempt: number };
+let closeStore: Record<string, CloseEntry> = {};
+const closeSubs = new Set<() => void>();
+const noClose: CloseEntry = { hold: null, note: null, attempt: 0 };
+const subscribeCloses = (f: () => void) => { closeSubs.add(f); return () => { closeSubs.delete(f); }; };
+export const readClose = (shiftId: string): CloseEntry => closeStore[shiftId] ?? noClose;
+export const setClose = (shiftId: string, patch: Partial<CloseEntry>) => {
+  const cur = readClose(shiftId);
+  const next = { ...cur, ...patch };
+  if (next.hold === cur.hold && next.note === cur.note && next.attempt === cur.attempt) return;
+  closeStore = { ...closeStore, [shiftId]: next };
+  closeSubs.forEach((f) => f());
+};
+/** The close state of one shift, re-read whenever any view of it changes. */
+export function useMpClose(shiftId: string): CloseEntry {
+  return useSyncExternalStore(subscribeCloses, () => readClose(shiftId), () => readClose(shiftId));
+}
 /** For tests: forget every cancel and close hold, as a reload does. */
-export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeHolds.clear(); closeNotes.clear(); };
+export const resetMpCancelHolds = () => { setCancelHolds({ cancelling: {}, cancelState: {} }); closeStore = {}; closeSubs.forEach((f) => f()); };
 
 /** The shift screen's draft store. */
 export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
