@@ -96,6 +96,13 @@ func shiftSnapshot(q *req, tx pgx.Tx, id uuid.UUID) (map[string]any, error) {
 		return nil, err
 	}
 	out["stockMoves"] = moves
+	// FP-17: each document's party, date and amount, and the record's generation, so a later check
+	// verifies them against Common and knows every list is required.
+	facts, err := shiftDocFacts(q, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	out["docs"], out["evidence"] = facts, evidenceGen
 	out["lines"] = map[string]int{"tenders": len(v.Tenders), "slips": len(v.Slips), "fleetLines": len(v.FleetLines), "cashLines": len(v.CashLines), "adjustments": len(v.Adjustments)}
 	// Every row of every section, field by field, so a round's record shows what was added, deleted
 	// and changed, not totals alone.
