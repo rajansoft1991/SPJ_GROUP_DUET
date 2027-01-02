@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -208,6 +209,69 @@ func TestMovingPumpCorrectionKept(t *testing.T) {
 	if st, b := elsewhere("POST", m.base+"/lines/"+d1+"/correct", newManual); st != 422 || !strings.Contains(string(b), "rateType") {
 		t.Fatalf("APPROVE on another branch, manual changed here: %d %s", st, b)
 	}
+	// MP-24: a retry is recognised by the operator, line, figures and the round it was saved in. A
+	// record stored before Round 8 (its identity named the version and round; emulated here with a
+	// synthetic row, as this build saves none) is answered once as a replay, with no second audit row,
+	// version or record. A key of an earlier round is never answered as an edit of this round.
+	op, opID := mpOperatorUser(t, w, map[uuid.UUID][]string{w.br: {"VIEW", "EDIT", "APPROVE"}})
+	k := uuid.New()
+	v0 := version()
+	retry := map[string]any{"rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "reason": "Kept as billed", "version": v0, "round": 1, "requestKey": k.String()}
+	legacy, _ := json.Marshal(map[string]any{"line": uuid.MustParse(d1), "rateType": "manual", "rate": "110", "billedRateType": "manual", "billedRate": "110", "billedQty": "", "billedAmount": "",
+		"reason": "Kept as billed", "version": v0, "round": 1})
+	w.run(`INSERT INTO mpump_line_corrections (company_id, branch_id, request_key, line_id, shift_id, round, actor, payload_hash, result) VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8::jsonb)`,
+		w.co, w.br, k, d1, sh, opID, fmt.Sprintf("%x", sha256.Sum256(legacy)), fmt.Sprintf(`{"id": %q, "rate": "110.00", "version": %d, "round": 1}`, d1, v0))
+	audits := func() int { return w.count(`SELECT count(*) FROM audit_log WHERE action = 'mpump.line_corrected'`) }
+	a0 := audits()
+	st, b := op("POST", m.base+"/lines/"+d1+"/correct", retry)
+	if st != 200 || !strings.Contains(string(b), `"replay":true`) || version() != v0 || audits() != a0 || w.count(`SELECT count(*) FROM mpump_line_corrections`) != 1 {
+		t.Fatalf("a retry of a record stored before Round 8: %d %s", st, b)
+	}
+	var cs struct {
+		Found      bool
+		SavedRound int
+		Round      int
+		Version    int
+		LineActive bool
+	}
+	json.Unmarshal(func() []byte {
+		_, b := op("GET", m.base+"/lines/"+d1+"/correction-status?requestKey="+k.String(), nil)
+		return b
+	}(), &cs)
+	if !cs.Found || cs.SavedRound != 1 {
+		t.Fatalf("status of the stored correction: %+v", cs)
+	}
+	cs = struct {
+		Found      bool
+		SavedRound int
+		Round      int
+		Version    int
+		LineActive bool
+	}{}
+	json.Unmarshal(func() []byte {
+		_, b := op("GET", m.base+"/lines/"+d1+"/correction-status?requestKey="+uuid.NewString(), nil)
+		return b
+	}(), &cs)
+	if cs.Found || cs.Round != 1 || cs.Version != v0 || !cs.LineActive {
+		t.Fatalf("status of an unknown key: %+v", cs)
+	}
+	if st, b := editor("GET", m.base+"/lines/"+d1+"/correction-status?requestKey="+k.String(), nil); st != 200 || strings.Contains(string(b), `"found":true`) {
+		t.Fatalf("another operator reads no one else's record: %d %s", st, b)
+	}
+	// The shift moved on to round 2 (emulated): the round-1 key is answered as saved then, not now.
+	w.run(`UPDATE mpump_shifts SET correction_round = 2 WHERE id = $1`, sh)
+	if st, b := op("POST", m.base+"/lines/"+d1+"/correct", retry); st != 409 || !strings.Contains(string(b), "earlier_round") {
+		t.Fatalf("a round-1 key in round 2: %d %s", st, b)
+	}
+	retry["round"] = 2
+	if st, b := op("POST", m.base+"/lines/"+d1+"/correct", retry); st != 409 || !strings.Contains(string(b), "request_conflict") {
+		t.Fatalf("a round-1 key sent as round 2: %d %s", st, b)
+	}
+	w.run(`UPDATE mpump_shifts SET correction_round = 1 WHERE id = $1`, sh)
+	if version() != v0 || audits() != a0 {
+		t.Fatalf("the refused retries changed something: version %d audits %d", version(), audits())
+	}
+	w.run(`DELETE FROM mpump_line_corrections WHERE request_key = $1`, k)
 	// A round whose postings were reversed (an older reopen, emulated on synthetic data) is not corrected line by line.
 	var keptJSON string
 	if err := w.pool.QueryRow(t.Context(), `SELECT reversed::text FROM mpump_corrections WHERE record_id = $1 AND round = 1`, sh).Scan(&keptJSON); err != nil {
@@ -252,6 +316,13 @@ var mpOperators int
 // (branch-level role assignments) and answers a caller for that operator.
 func mpOperator(t *testing.T, w *billingWorld, rights map[uuid.UUID][]string) func(method, path string, body any) (int, []byte) {
 	t.Helper()
+	c, _ := mpOperatorUser(t, w, rights)
+	return c
+}
+
+// mpOperatorUser is mpOperator that also answers the operator's user id.
+func mpOperatorUser(t *testing.T, w *billingWorld, rights map[uuid.UUID][]string) (func(method, path string, body any) (int, []byte), uuid.UUID) {
+	t.Helper()
 	mpOperators++
 	n := mpOperators
 	uid := uuid.New()
@@ -277,7 +348,7 @@ func mpOperator(t *testing.T, w *billingWorld, rights map[uuid.UUID][]string) fu
 	}
 	return func(method, path string, body any) (int, []byte) {
 		return call(t, cl, w.baseURL, method, path, body, map[string]string{"X-Branch-ID": w.br.String()})
-	}
+	}, uid
 }
 
 // mpSecondBranch adds a second synthetic branch of the world's company.

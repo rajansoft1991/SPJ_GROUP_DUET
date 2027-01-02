@@ -80,7 +80,18 @@ export type MpStore = { drafts: Record<string, MpDraft>; bases: Record<string, R
  * change, Back or a remount keeps an unresolved one.
  */
 export type MpCorrection = { label: string; actor: string; state: "editing" | "sending" | "unknown"; version: number; round: number;
-  line: Record<string, string>; f: Record<string, string>; sent?: Record<string, unknown>; error?: string };
+  line: Record<string, string>; f: Record<string, string>; sent?: Record<string, unknown>; error?: string;
+  /** MP-23: where it belongs and where it is opened: company, branch, tanker, tab and line. */
+  company: string; branch: string; unitId: string; tab: string; lineId: string };
+/**
+ * MP-23: one correction's key, by shift, tanker, tab, line, company, operator and correction round, so
+ * a correction of another operator or round is never taken for this one, nor replaced by starting one.
+ */
+export const correctionKey = (c: { shiftId: string; unitId: string; tab: string; lineId: string; company: string; actor: string; round: number }) =>
+  `${c.shiftId}|correct|${c.unitId}|${c.tab}|${c.lineId}|${c.company}|${c.actor}|${c.round}`;
+/** The corrections that are this operator's in this company: only these hold this operator's close or show. */
+export const ownCorrections = (all: Record<string, MpCorrection>, company: string, actor: string) =>
+  Object.fromEntries(Object.entries(all).filter(([, c]) => c.actor === actor && c.company === company));
 let corrections: Record<string, MpCorrection> = {};
 const corrSubs = new Set<() => void>();
 const subscribeCorrections = (f: () => void) => { corrSubs.add(f); return () => { corrSubs.delete(f); }; };

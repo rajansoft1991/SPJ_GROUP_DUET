@@ -97,6 +97,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResShift, authz.Create)).Post("/shifts/{shiftID}/lines", h.addLine)
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/lines/{lineID}/cancel", h.cancelLine)
 		r.With(authz.Require(ResShift, authz.Edit)).Post("/lines/{lineID}/correct", h.correctLine)
+		r.With(authz.Require(ResShift, authz.View)).Get("/lines/{lineID}/correction-status", h.correctionStatus)
 		r.With(authz.Require(ResShift, authz.View)).Get("/shifts/{shiftID}/breakdown", h.breakdown)
 		// Stage 3: the money masters, the shift's money vouchers and the posting preview
 		r.With(authz.Require(ResSetup, authz.Edit)).Put("/branches/{branchID}/accounts", h.saveAccounts)

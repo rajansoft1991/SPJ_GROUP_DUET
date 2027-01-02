@@ -411,7 +411,7 @@ export function MpShiftClose({ shift, blocked = null, held = [], onOpen }: { shi
     : closeState === "confirming" ? "The close has an answer; the screen is showing the shift as the server has it now." : null;
   const holdClose = blocked ?? closeBlocked;
   const reopen = useMutation({ mutationFn: () => call(`shifts/${shift.id}/reopen`, "POST", { reason }), onSuccess: () => { toast.success("Shift opened for correction."); setReason(""); refresh(); } });
-  const approve = can(perms, "mpump.shift", "APPROVE");
+  const approve = can(perms, "mpump.shift", "APPROVE", shift.branchId); // MP-23: at the shift's branch
   const open = shift.status === "open" || shift.status === "correction";
   // MP-08: when the reconciliation and the shift answer different revisions, read both again.
   const reconVersion = q.data?.version;

@@ -281,6 +281,12 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		"billedRate": strings.TrimSpace(string(in.BilledRate)), "billedQty": strings.TrimSpace(string(in.BilledQty)), "billedAmount": strings.TrimSpace(string(in.BilledAmount)),
 		"reason": reason})
 	hash := fmt.Sprintf("%x", sha256.Sum256(payload))
+	// MP-24: a record saved before Round 8 named the version and round in its identity; a retry of it
+	// (the same frozen request) is still recognised by that identity.
+	legacyPayload, _ := json.Marshal(map[string]any{"line": id, "rateType": orDay(in.RateType), "rate": strings.TrimSpace(string(in.Rate)), "billedRateType": orDay(in.BilledRateType),
+		"billedRate": strings.TrimSpace(string(in.BilledRate)), "billedQty": strings.TrimSpace(string(in.BilledQty)), "billedAmount": strings.TrimSpace(string(in.BilledAmount)),
+		"reason": reason, "version": *in.Version, "round": *in.Round})
+	legacy := fmt.Sprintf("%x", sha256.Sum256(legacyPayload))
 	q := begin(r)
 	var out map[string]any
 	err = h.tx(q, ResShift, authz.Edit, func(tx pgx.Tx) error {
@@ -293,26 +299,32 @@ func (h *Handler) correctLine(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		var round int
+		if err := tx.QueryRow(q.ctx, `SELECT correction_round FROM mpump_shifts WHERE id = $1`, shift).Scan(&round); err != nil {
+			return err
+		}
 		var prior struct {
 			actor uuid.UUID
 			hash  string
 			line  uuid.UUID
+			round int
 			res   []byte
 		}
-		switch err := tx.QueryRow(q.ctx, `SELECT actor, payload_hash, line_id, result FROM mpump_line_corrections WHERE company_id = $1 AND request_key = $2`, q.company, key).
-			Scan(&prior.actor, &prior.hash, &prior.line, &prior.res); {
+		switch err := tx.QueryRow(q.ctx, `SELECT actor, payload_hash, line_id, round, result FROM mpump_line_corrections WHERE company_id = $1 AND request_key = $2`, q.company, key).
+			Scan(&prior.actor, &prior.hash, &prior.line, &prior.round, &prior.res); {
 		case err == nil:
-			if prior.actor != q.p.UserID || prior.hash != hash || prior.line != id {
+			// MP-24: a retry is the same request: the same operator, line, figures and the round it
+			// was saved in. A key of an earlier round is never answered as a new edit of this round.
+			if prior.actor != q.p.UserID || (prior.hash != hash && prior.hash != legacy) || prior.line != id || prior.round != *in.Round {
 				return problem(http.StatusConflict, "request_conflict", "This request key was already used for another correction. Nothing was changed.")
+			}
+			if prior.round != round {
+				return problem(http.StatusConflict, "earlier_round", fmt.Sprintf("This correction was saved earlier, in correction round %d; the shift is now in round %d. Nothing was changed now: the delivery shows what was saved then.", prior.round, round))
 			}
 			_ = json.Unmarshal(prior.res, &out)
 			out["replay"] = true
 			return nil
 		case !errors.Is(err, pgx.ErrNoRows):
-			return err
-		}
-		var round int
-		if err := tx.QueryRow(q.ctx, `SELECT correction_round FROM mpump_shifts WHERE id = $1`, shift).Scan(&round); err != nil {
 			return err
 		}
 		if shiftStatus != "correction" {
@@ -409,4 +421,58 @@ func amendedJournalExists(q *req, tx pgx.Tx, shift uuid.UUID) (bool, error) {
 	var ok bool
 	err := tx.QueryRow(q.ctx, `SELECT EXISTS (SELECT 1 FROM mpump_postings WHERE shift_id = $1 AND kind = 'journal' AND reversed_at IS NULL)`, shift).Scan(&ok)
 	return ok, err
+}
+
+// correctionStatus (MP-23) answers what became of a delivery correction whose answer was lost, by its
+// exact request key, for the operator who sent it, with the view right at the shift's branch (the
+// screen must be able to settle a hold even after the edit right was withdrawn). It changes nothing.
+// found is the record with that key (the round it was saved in and its result); otherwise the shift's
+// version and round and the line's status show whether it can still be saved: a correction is sent at
+// one version and round, so once either moved, or the line is no longer an active delivery, it was not,
+// and will not be, saved.
+func (h *Handler) correctionStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "lineID"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	key, err := uuid.Parse(r.URL.Query().Get("requestKey"))
+	if err != nil {
+		reply(w, r, problem(http.StatusUnprocessableEntity, "invalid", "Send the request key of the correction as a UUID."))
+		return
+	}
+	q := begin(r)
+	out := map[string]any{"found": false}
+	err = h.tx(q, ResShift, authz.View, func(tx pgx.Tx) error {
+		var shift uuid.UUID
+		var status, kind string
+		if err := tx.QueryRow(q.ctx, `SELECT shift_id, status, kind FROM mpump_lines WHERE id = $1 AND company_id = $2`, id, q.company).Scan(&shift, &status, &kind); err != nil {
+			return err
+		}
+		_, _, shiftStatus, version, err := shiftOf(q, tx, shift, authz.View, false)
+		if err != nil {
+			return err
+		}
+		var round int
+		if err := tx.QueryRow(q.ctx, `SELECT correction_round FROM mpump_shifts WHERE id = $1`, shift).Scan(&round); err != nil {
+			return err
+		}
+		out["version"], out["round"], out["shiftStatus"], out["lineActive"] = version, round, shiftStatus, status == "active" && kind == "delivery"
+		var savedRound int
+		var res json.RawMessage
+		err = tx.QueryRow(q.ctx, `SELECT round, result FROM mpump_line_corrections WHERE company_id = $1 AND request_key = $2 AND actor = $3 AND line_id = $4`, q.company, key, q.p.UserID, id).Scan(&savedRound, &res)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out["found"], out["savedRound"], out["result"] = true, savedRound, res
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
