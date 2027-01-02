@@ -66,7 +66,7 @@ export function Sidebar() {
           </nav>
         )}
         {showMasterDashboardMenus && (
-          <nav aria-label="Business masters" className={cn("mt-5", collapsed && "flex justify-center")}>
+          <nav aria-label="Business masters" className={cn("mt-1", collapsed && "flex justify-center")}>
             <MasterDashboardBusinessMenus collapsed={collapsed} />
           </nav>
         )}
@@ -140,7 +140,7 @@ export function MobileNav() {
           />
         </nav>
         {showMasterDashboardMenus && (
-          <nav aria-label="Common Masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
+          <nav aria-label="Common Masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-1">
             <CommonMastersMenu />
           </nav>
         )}
