@@ -16,6 +16,14 @@ const AUDIT_WISE = ["User Wise", "Master Wise", "Branch Wise", "Company Wise", "
 
 /** Main-menu Administration Setting: the former Proposed Administration & System Settings tree. */
 export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Setting", [
+  group("Accounting Group", [
+    leaf("Group Category"),
+    leaf("Primary Group"),
+    leaf("Sub-Group"),
+    leaf("Additional Group"),
+    leaf("Child Group"),
+    link("Financial Year", "finance/years", "finance.years"),
+  ]),
   group("Geographical Masters", [
     link("India Geography Import", "masters/geography-import", "masters.geography-import"),
     link("Countries", "masters/ref/countries", "masters.ref.countries"),
@@ -49,21 +57,11 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
     leaf("Business Wise Permissions"),
     leaf("Module Wise Permissions"),
   ]),
-  group("Accounting Group", [
-    leaf("Group Category"),
-    leaf("Primary Group"),
-    leaf("Sub-Group"),
-    leaf("Additional Group"),
-    leaf("Child Group"),
-  ]),
   group("Duties And Taxes", [
     leaf("Duties And Taxes"),
     link("HSN & SAC Codes", "masters/ref/hsn-sac", "masters.ref.hsn-sac"),
     link("TDS Section", "masters/ref/tds-sections", "masters.ref.tds-sections"),
     link("TCS Section", "masters/ref/tcs-sections", "masters.ref.tcs-sections"),
-  ]),
-  group("Financial Configuration", [
-    link("Financial Year", "finance/years", "finance.years"),
   ]),
   link("Audit log", "admin/audit", "admin.audit"),
   leaf("Change History"),
