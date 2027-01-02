@@ -11,6 +11,7 @@ import { useCompany, useShell } from "./context";
 import { ContextSelector } from "./context-selector";
 import { Logo } from "./logo";
 import { NavTree } from "./nav-tree";
+import { filterProposedTree, ADMINISTRATION_SETTING, COMMON_MASTERS, SETUP_MENUS, visibleBusinessMenus, MASTER_DASHBOARD_BUSINESS_MENUS } from "@/lib/proposed-master-menu";
 import { AdministrationSettingMenu, AuditMenus, CommonMastersMenu, MasterDashboardBusinessMenus, OpeningVerificationMenu } from "./proposed-master-menu";
 import { BusinessContext, MenuStyleSwitch } from "./menu-style";
 
@@ -20,12 +21,16 @@ export const SIDEBAR_WIDTH_COLLAPSED = "lg:pl-[4.5rem]";
 /** Vertical navigation for desktop. Collapses to an icon rail; the choice is saved in preferences. */
 export function Sidebar() {
   const { prefs, update } = usePreferences();
-  const { href, companyId } = useCompany();
+  const { href, companyId, company, perms } = useCompany();
   const pathname = usePathname();
   const collapsed = prefs.sidebarCollapsed;
   const area = areaOfPath(pathname.replace(`/c/${companyId}/`, ""));
   const showSetup = area === "admin";
   const showMasterDashboardMenus = area === "masters";
+  const showAdminMenus = showSetup && (!!filterProposedTree(ADMINISTRATION_SETTING, company, perms) || !!filterProposedTree(SETUP_MENUS[0], company, perms));
+  const showAuditMenus = showSetup && (!!filterProposedTree(SETUP_MENUS[1], company, perms) || !!filterProposedTree(SETUP_MENUS[2], company, perms) || !!filterProposedTree(SETUP_MENUS[3], company, perms));
+  const showCommonMasters = showMasterDashboardMenus && !!filterProposedTree(COMMON_MASTERS, company, perms);
+  const showBusinessMenus = showMasterDashboardMenus && visibleBusinessMenus(MASTER_DASHBOARD_BUSINESS_MENUS, company, perms).length > 0;
 
   return (
     <aside
@@ -45,7 +50,7 @@ export function Sidebar() {
         {!collapsed && <BusinessContext className="mb-4" />}
         <NavTree
           collapsed={collapsed}
-          afterHomes={showSetup ? (
+          afterHomes={showAdminMenus ? (
             <nav aria-label="Administration Setting" className={cn(collapsed && "flex flex-col items-center")}>
               <AdministrationSettingMenu collapsed={collapsed} />
               <OpeningVerificationMenu collapsed={collapsed} />
@@ -53,19 +58,19 @@ export function Sidebar() {
           ) : null}
           hideSectionLabels={showSetup}
           compactAfterHomes={showSetup}
-          afterSections={showSetup ? (
+          afterSections={showAuditMenus ? (
             <nav aria-label="Audit Section" className={cn(collapsed && "flex flex-col items-center")}>
               <AuditMenus collapsed={collapsed} />
             </nav>
           ) : null}
         />
-        {showMasterDashboardMenus && (
-          <nav aria-label="Common Masters" className={cn("mt-5", collapsed && "flex justify-center")}>
+        {showCommonMasters && (
+          <nav aria-label="Common Masters" className={cn("mt-5", collapsed && "flex flex-col items-center")}>
             <CommonMastersMenu collapsed={collapsed} />
           </nav>
         )}
-        {showMasterDashboardMenus && (
-          <nav aria-label="Business masters" className={cn("mt-1", collapsed && "flex justify-center")}>
+        {showBusinessMenus && (
+          <nav aria-label="Business masters" className={cn("mt-1", collapsed && "flex flex-col items-center")}>
             <MasterDashboardBusinessMenus collapsed={collapsed} />
           </nav>
         )}
@@ -94,13 +99,17 @@ export function Sidebar() {
 /** The same navigation in a drawer, for phones and tablets (any menu layout). */
 export function MobileNav() {
   const { mobileNavOpen, setMobileNavOpen } = useShell();
-  const { href, companyId } = useCompany();
+  const { href, companyId, company, perms } = useCompany();
   const pathname = usePathname();
   const path = pathname.replace(`/c/${companyId}/`, "");
   const hideCompanyYear = hidesCompanyYearSwitch(path);
   const area = areaOfPath(path);
   const showSetup = area === "admin";
   const showMasterDashboardMenus = area === "masters";
+  const showAdminMenus = showSetup && (!!filterProposedTree(ADMINISTRATION_SETTING, company, perms) || !!filterProposedTree(SETUP_MENUS[0], company, perms));
+  const showAuditMenus = showSetup && (!!filterProposedTree(SETUP_MENUS[1], company, perms) || !!filterProposedTree(SETUP_MENUS[2], company, perms) || !!filterProposedTree(SETUP_MENUS[3], company, perms));
+  const showCommonMasters = showMasterDashboardMenus && !!filterProposedTree(COMMON_MASTERS, company, perms);
+  const showBusinessMenus = showMasterDashboardMenus && visibleBusinessMenus(MASTER_DASHBOARD_BUSINESS_MENUS, company, perms).length > 0;
   return (
     <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
       <SheetContent side="left" title="Navigation" hideHeader className="max-w-[18rem] bg-sidebar">
@@ -122,7 +131,7 @@ export function MobileNav() {
           <BusinessContext className="mb-4" />
           <NavTree
             onNavigate={() => setMobileNavOpen(false)}
-            afterHomes={showSetup ? (
+            afterHomes={showAdminMenus ? (
               <nav aria-label="Administration Setting">
                 <AdministrationSettingMenu onNavigate={() => setMobileNavOpen(false)} />
                 <OpeningVerificationMenu onNavigate={() => setMobileNavOpen(false)} />
@@ -130,19 +139,19 @@ export function MobileNav() {
             ) : null}
             hideSectionLabels={showSetup}
             compactAfterHomes={showSetup}
-            afterSections={showSetup ? (
+            afterSections={showAuditMenus ? (
               <nav aria-label="Audit Section">
                 <AuditMenus onNavigate={() => setMobileNavOpen(false)} />
               </nav>
             ) : null}
           />
         </nav>
-        {showMasterDashboardMenus && (
+        {showCommonMasters && (
           <nav aria-label="Common Masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-1">
             <CommonMastersMenu onNavigate={() => setMobileNavOpen(false)} />
           </nav>
         )}
-        {showMasterDashboardMenus && (
+        {showBusinessMenus && (
           <nav aria-label="Business masters" className="scrollbar-thin max-h-[35%] shrink-0 overflow-y-auto px-3 pb-4">
             <MasterDashboardBusinessMenus onNavigate={() => setMobileNavOpen(false)} />
           </nav>

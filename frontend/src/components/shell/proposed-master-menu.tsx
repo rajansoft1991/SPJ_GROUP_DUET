@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useState, type KeyboardEvent } from "react";
 import { DESTINATIONS, mayOpen } from "@/lib/menu";
-import { ADMINISTRATION_SETTING, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, businessGroupVisible, visibleBusinessMenus, type ProposedMenuNode } from "@/lib/proposed-master-menu";
+import { ADMINISTRATION_SETTING, COMMON_MASTERS, MASTER_DASHBOARD_BUSINESS_MENUS, SETUP_MENUS, filterProposedTree, visibleBusinessMenus, type ProposedMenuNode } from "@/lib/proposed-master-menu";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuTrigger, Tooltip } from "@/components/ui/overlay";
 import { NavMenuContent } from "./nav-menu-content";
@@ -52,18 +52,13 @@ function nodeActive(node: ProposedMenuNode, pathname: string, companyId: string)
   return (node.children ?? []).some((child) => nodeActive(child, pathname, companyId));
 }
 
-function canShow(node: ProposedMenuNode, perms: ReturnType<typeof useCompany>["perms"], company: ReturnType<typeof useCompany>["company"], displayOnly = true): boolean {
-  if (node.key && !businessGroupVisible(node.key, company, perms)) return false;
-  if (node.path && node.key) {
-    const dest = BY_KEY.get(node.key);
-    return !!dest && mayOpen(perms, dest.module, dest);
-  }
-  if (node.children?.length) return node.children.some((child) => canShow(child, perms, company, displayOnly));
-  return displayOnly;
-}
-
 function menuNode(title: string) {
   return SETUP_MENUS.find((node) => node.title === title)!;
+}
+
+function useFilteredMenu(node: ProposedMenuNode, allowDisplay?: boolean) {
+  const { perms, company } = useCompany();
+  return filterProposedTree(node, company, perms, allowDisplay);
 }
 
 function SetupMenuItem({ title, collapsed = false, onNavigate }: { title: string; collapsed?: boolean; onNavigate?: () => void }) {
@@ -173,10 +168,11 @@ export function AdministrationSettingMenuBar() {
 function BusinessMasterMenus({ menus, collapsed = false, onNavigate }: { menus: ProposedMenuNode[]; collapsed?: boolean; onNavigate?: () => void }) {
   const { perms, company } = useCompany();
   const shown = visibleBusinessMenus(menus, company, perms);
+  if (!shown.length) return null;
   return (
     <div className={cn("space-y-1", collapsed && "flex flex-col items-center")}>
       {shown.map((node) => (
-        <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} onNavigate={onNavigate} />
+        <ReviewMenu key={node.title} node={node} collapsed={collapsed} icon={GROUP_ICON[node.title] ?? FolderTree} onNavigate={onNavigate} allowDisplay />
       ))}
     </div>
   );
@@ -187,7 +183,7 @@ function BusinessMasterMenusBar({ menus }: { menus: ProposedMenuNode[] }) {
   return (
     <>
       {visibleBusinessMenus(menus, company, perms).map((node) => (
-        <ReviewMenuBar key={node.title} node={node} icon={GROUP_ICON[node.title] ?? FolderTree} />
+        <ReviewMenuBar key={node.title} node={node} icon={GROUP_ICON[node.title] ?? FolderTree} allowDisplay />
       ))}
     </>
   );
@@ -211,40 +207,44 @@ export function MasterDashboardBusinessMenusBar() {
   return <BusinessMasterMenusBar menus={MASTER_DASHBOARD_BUSINESS_MENUS} />;
 }
 
-function ReviewMenu({ node, collapsed, icon: Icon, onNavigate }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon; onNavigate?: () => void }) {
+function ReviewMenu({ node, collapsed, icon: Icon, onNavigate, allowDisplay }: { node: ProposedMenuNode; collapsed: boolean; icon: LucideIcon; onNavigate?: () => void; allowDisplay?: boolean }) {
   const [open, setOpen] = useState(false);
   const { companyId } = useCompany();
   const pathname = usePathname();
-  const active = nodeActive(node, pathname, companyId);
+  const shown = useFilteredMenu(node, allowDisplay);
+  const active = shown ? nodeActive(shown, pathname, companyId) : false;
   const close = () => {
     setOpen(false);
     onNavigate?.();
   };
+  if (!shown) return null;
   if (collapsed) {
     return (
       <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
         <Tooltip content={node.title}>
           <DropdownMenuTrigger asChild>
-            <button type="button" aria-label={node.title} aria-current={active ? "page" : undefined} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover", active && "bg-hover text-foreground")}>
+            <button type="button" aria-label={node.title} className={cn(itemBase, "justify-center px-0 data-[state=open]:bg-hover", active && "bg-hover text-foreground")}>
               <Icon className="size-[1.125rem]" />
             </button>
           </DropdownMenuTrigger>
         </Tooltip>
         <NavMenuContent side="right" align="start" sideOffset={14} className="max-h-[min(36rem,calc(100vh-4rem))] w-80 overflow-y-auto p-2">
-          <ProposedTree node={node} depth={0} startOpen onNavigate={close} />
+          <ProposedTree node={shown} depth={0} startOpen onNavigate={close} />
         </NavMenuContent>
       </DropdownMenu>
     );
   }
   return (
     <div className="space-y-1">
-      <ProposedTree node={node} depth={0} onNavigate={onNavigate} />
+      <ProposedTree node={shown} depth={0} onNavigate={onNavigate} />
     </div>
   );
 }
 
-function ReviewMenuBar({ node, icon: Icon }: { node: ProposedMenuNode; icon: LucideIcon }) {
+function ReviewMenuBar({ node, icon: Icon, allowDisplay }: { node: ProposedMenuNode; icon: LucideIcon; allowDisplay?: boolean }) {
   const [open, setOpen] = useState(false);
+  const shown = useFilteredMenu(node, allowDisplay);
+  if (!shown) return null;
   return (
     <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-hover hover:text-foreground data-[state=open]:bg-hover data-[state=open]:text-foreground [&_svg]:size-4">
@@ -253,7 +253,7 @@ function ReviewMenuBar({ node, icon: Icon }: { node: ProposedMenuNode; icon: Luc
         <ChevronRight className="!size-3.5 rotate-90 opacity-60" />
       </DropdownMenuTrigger>
       <NavMenuContent align="start" sideOffset={8} className="max-h-[min(36rem,calc(100vh-6rem))] w-96 overflow-y-auto p-2">
-        <ProposedTree node={node} depth={0} startOpen onNavigate={() => setOpen(false)} />
+        <ProposedTree node={shown} depth={0} startOpen onNavigate={() => setOpen(false)} />
       </NavMenuContent>
     </DropdownMenu>
   );
@@ -274,16 +274,20 @@ function ProposedTree({
   onExpandedChange?: (open: boolean) => void;
   onNavigate?: () => void;
 }) {
-  const { companyId: activeCompanyId } = useCompany();
-  const activePath = usePathname();
-  const [localOpen, setLocalOpen] = useState(startOpen || nodeActive(node, activePath, activeCompanyId));
-  const [openChild, setOpenChild] = useState<string | null>(null);
-  const open = (expanded ?? localOpen) || nodeActive(node, activePath, activeCompanyId);
-  const [seenOpen, setSeenOpen] = useState(open);
-  if (open !== seenOpen) {
-    setSeenOpen(open);
-    if (!open) setOpenChild(null);
+  const { companyId: activeCompanyId, href, perms, companyId } = useCompany();
+  const pathname = usePathname();
+  const children = node.children ?? [];
+  const active = nodeActive(node, pathname, activeCompanyId);
+  const activeChild = children.find((child) => nodeActive(child, pathname, activeCompanyId))?.title ?? null;
+  const [localOpen, setLocalOpen] = useState(startOpen || active);
+  const [openChild, setOpenChild] = useState<string | null>(activeChild);
+  const [seenPath, setSeenPath] = useState(pathname);
+  if (pathname !== seenPath) {
+    setSeenPath(pathname);
+    if (active) setLocalOpen(true);
+    if (activeChild) setOpenChild(activeChild);
   }
+  const open = expanded ?? localOpen;
   const setOpen = (next: boolean) => {
     if (onExpandedChange) onExpandedChange(next);
     else setLocalOpen(next);
@@ -291,56 +295,55 @@ function ProposedTree({
   };
   const moveTreeFocus = (event: KeyboardEvent<HTMLDivElement>) => {
     if (depth !== 0) return;
-    if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+    if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End", "Escape"].includes(event.key)) return;
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button, a[href]")];
     const index = items.indexOf(document.activeElement as HTMLElement);
     if (index < 0) return;
     event.preventDefault();
     event.stopPropagation();
     const focusAt = (next: number) => items[Math.max(0, Math.min(items.length - 1, next))]?.focus();
+    const current = items[index];
+    const parentButton = () => {
+      let nodeEl: HTMLElement | null = current.parentElement;
+      while (nodeEl && nodeEl !== event.currentTarget) {
+        const button = nodeEl.querySelector<HTMLElement>(":scope > button[aria-expanded]");
+        if (button && button !== current) return button;
+        nodeEl = nodeEl.parentElement;
+      }
+      return null;
+    };
     if (event.key === "ArrowDown") focusAt(index + 1);
     if (event.key === "ArrowUp") focusAt(index - 1);
     if (event.key === "Home") focusAt(0);
     if (event.key === "End") focusAt(items.length - 1);
-    const current = items[index];
     if (event.key === "ArrowRight") {
       if (current.getAttribute("aria-expanded") === "false") current.click();
-      else focusAt(index + 1);
-    }
-    if (event.key === "ArrowLeft") {
-      if (current.getAttribute("aria-expanded") === "true") current.click();
-      else {
-        for (let i = index - 1; i >= 0; i--) {
-          if (items[i].hasAttribute("aria-expanded")) {
-            items[i].focus();
-            break;
-          }
-        }
+      else if (current.getAttribute("aria-expanded") === "true") {
+        const child = current.parentElement?.querySelector<HTMLElement>(":scope > div button, :scope > div a[href]");
+        child?.focus();
       }
+    }
+    if (event.key === "ArrowLeft" || event.key === "Escape") {
+      if (current.getAttribute("aria-expanded") === "true") current.click();
+      else parentButton()?.focus();
+      if (event.key === "Escape") onNavigate?.();
     }
   };
   const Icon = GROUP_ICON[node.title];
-  const { href, perms, company, companyId } = useCompany();
-  const pathname = usePathname();
-  if (node.key && !businessGroupVisible(node.key, company, perms)) return null;
-  const preview = perms.groupAdmin || perms.superAdmin;
-  const businessTree = node.key === "shared" || node.key === "petroleum" || node.key === "distribution" || node.key === "ht" || node.key === "warehousing" || !!node.key?.startsWith("petroleum.");
-  const children = (node.children ?? []).filter((child) => canShow(child, perms, company, preview || businessTree));
-  if ((node.children?.length ?? 0) > 0 && children.length === 0) return null;
 
   if (children.length === 0) {
     if (node.path && node.key) {
       const dest = BY_KEY.get(node.key);
       if (!dest || !mayOpen(perms, dest.module, dest)) return null;
-      const active = pathname === `/c/${companyId}/${node.path}` || pathname.startsWith(`/c/${companyId}/${node.path}/`);
+      const current = pathname === `/c/${companyId}/${node.path}` || pathname.startsWith(`/c/${companyId}/${node.path}/`);
       return (
         <Link
           href={href(node.path)}
           onClick={onNavigate}
-          aria-current={active ? "page" : undefined}
+          aria-current={current ? "page" : undefined}
           className={cn(
             "flex min-h-[calc(var(--nav-item-h)-0.25rem)] items-center rounded-md px-2 py-1 text-[0.84375rem] text-sidebar-foreground hover:bg-hover hover:text-foreground",
-            active && "bg-hover font-medium text-foreground",
+            current && "bg-hover font-medium text-foreground",
           )}
           style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
         >
@@ -364,8 +367,7 @@ function ProposedTree({
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        aria-current={nodeActive(node, pathname, companyId) ? "true" : undefined}
-        className={cn(itemBase, depth > 0 && "text-[0.84375rem]", nodeActive(node, pathname, companyId) && "bg-hover font-medium text-foreground")}
+        className={cn(itemBase, depth > 0 && "text-[0.84375rem]", active && "bg-hover font-medium text-foreground")}
         style={{ paddingLeft: `${0.5 + depth * 0.2}rem` }}
       >
         {Icon ? <Icon className="size-[1.125rem] shrink-0" /> : <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />}

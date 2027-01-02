@@ -3,6 +3,7 @@
  * Labels, translated names and unmapped ids never decide the group. Synthetic data only.
  */
 import { describe, expect, it } from "vitest";
+import { DESTINATIONS } from "./menu";
 import { ADMINISTRATION_SETTING, BUSINESS_MASTER_MENUS, COMMON_MASTERS, SETUP_MENUS, businessGroupVisible, proposedMenuLinks, visibleBusinessMenus } from "./proposed-master-menu";
 import type { BusinessMenuMapping, PermissionsResponse } from "./types";
 import { company, perms, T, world } from "@/test/world";
@@ -24,6 +25,8 @@ describe("business master visibility", () => {
     expect(rows).toHaveLength(51);
     expect(new Set(rows.map((row) => row.key)).size).toBe(51);
     expect(new Set(rows.map((row) => row.path)).size).toBe(51);
+    const dest = new Map(DESTINATIONS.map((row) => [row.key, row.path]));
+    for (const row of rows) expect(dest.get(row.key)).toBe(row.path);
   });
 
   it("does not guess a group from category, subcategory or type labels", () => {
@@ -110,6 +113,25 @@ describe("business master visibility", () => {
     const movingMenu = visibleBusinessMenus(BUSINESS_MASTER_MENUS, moving.company, moving.perms, false).find((n) => n.key === "petroleum");
     expect(fixedMenu?.children?.map((n) => n.title)).toEqual(["Fixed Pump Setup", "Fuel Tanker Setup", "Pump Commercial Setup"]);
     expect(movingMenu?.children?.map((n) => n.title)).toEqual(["Moving Pump Setup", "Fuel Tanker Setup", "Pump Commercial Setup"]);
+    const both = ctx([{ ...T.mfms, typeId: "t-both", type: "Neutral" }], {
+      businessMenus: { status: "ready", mappings: [mapped("t-both", "petroleum", "fixed"), mapped("t-both", "petroleum", "moving")] },
+    });
+    const bothMenu = visibleBusinessMenus(BUSINESS_MASTER_MENUS, both.company, both.perms, false).find((n) => n.key === "petroleum");
+    expect(bothMenu?.children?.map((n) => n.title)).toEqual(["Fixed Pump Setup", "Moving Pump Setup", "Fuel Tanker Setup", "Pump Commercial Setup"]);
+  });
+
+  it("hides a mapped group for create-only and unrelated unit rights", () => {
+    const types = [{ ...T.mfms, typeId: "t-ht", type: "Neutral" }];
+    const created = ctx(types, {
+      permissions: { "inventory.godown": ["CREATE"] },
+      businessMenus: { status: "ready", mappings: [mapped("t-ht", "ht")] },
+    });
+    expect(businessGroupVisible("ht", created.company, created.perms, false)).toBe(false);
+    const units = ctx(types, {
+      permissions: { "master.uom": ["VIEW"] },
+      businessMenus: { status: "ready", mappings: [{ typeId: "t-ht", group: "ht", module: "inventory" }], typeModules: { "t-ht": ["inventory"] } },
+    });
+    expect(businessGroupVisible("ht", units.company, units.perms, false)).toBe(false);
   });
 
   it("keeps unmapped display-only groups in owner preview and hides them from a user with no grants", () => {

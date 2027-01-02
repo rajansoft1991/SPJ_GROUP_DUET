@@ -248,22 +248,31 @@ function previewOf(perms: PermissionsResponse) {
   return perms.groupAdmin || perms.superAdmin;
 }
 
-function hasAnyView(perms: PermissionsResponse) {
-  if (Object.values(perms.permissions).some((acts) => acts.includes("VIEW"))) return true;
-  if (Object.values(perms.branchPermissions).some((screens) => Object.values(screens).some((acts) => acts.includes("VIEW")))) return true;
-  return Object.values(perms.branchTypePermissions ?? {}).some((types) => Object.values(types).some((screens) => Object.values(screens).some((acts) => acts.includes("VIEW"))));
+/** A right the user can actually open. Create-only and a group-master right the user cannot open do not count. */
+function hasUsableView(perms: PermissionsResponse) {
+  if (DESTINATIONS.some((dest) => dest.scope !== "group-master" && dest.scope !== "group" && dest.scope !== "platform" && dest.key !== "masters.dashboard" && dest.key !== "admin.dashboard" && mayOpen(perms, dest.module, dest))) return true;
+  const views = (screens: Record<string, string[]>) => Object.values(screens).some((acts) => acts.includes("VIEW"));
+  if (Object.values(perms.branchPermissions).some(views)) return true;
+  return Object.values(perms.branchTypePermissions ?? {}).some((types) => Object.values(types).some(views));
 }
 
-/** Type ids this user may use in the company. Company-wide access keeps the union; a type grant keeps only those types. */
+/**
+ * Type ids this user may use in the company.
+ * Company-wide access keeps the union. A branch grant keeps that branch's types.
+ * A type grant keeps only the named types. Type rights merged into branchPermissions do not widen a branch.
+ */
 export function permittedTypeIds(company: Company, perms: PermissionsResponse): Set<string> {
   const companyTypes = new Set(company.types.map((t) => t.typeId));
   if (perms.superAdmin || perms.groupAdmin || company.scopedAll) return companyTypes;
   const typed = perms.branchTypePermissions ?? {};
-  const typedIds = new Set<string>();
+  const ids = new Set<string>();
   for (const branch of company.branches) {
-    for (const typeId of Object.keys(typed[branch.id] ?? {})) if (companyTypes.has(typeId)) typedIds.add(typeId);
+    if (branch.scoped) {
+      for (const typeId of branch.types) if (companyTypes.has(typeId)) ids.add(typeId);
+    }
+    for (const typeId of Object.keys(typed[branch.id] ?? {})) if (companyTypes.has(typeId)) ids.add(typeId);
   }
-  if (typedIds.size) return typedIds;
+  if (ids.size) return ids;
   if (!company.allBranches) {
     const branchTypes = new Set(company.branches.flatMap((b) => b.types).filter((id) => companyTypes.has(id)));
     if (branchTypes.size) return branchTypes;
@@ -271,11 +280,11 @@ export function permittedTypeIds(company: Company, perms: PermissionsResponse): 
   return companyTypes;
 }
 
-function moduleOn(perms: PermissionsResponse, company: Company, typeId: string, module?: string) {
+function moduleOn(perms: PermissionsResponse, _company: Company, typeId: string, module?: string) {
   if (!module) return true;
   if (!perms.modules.includes(module)) return false;
   const typeModules = perms.businessMenus?.typeModules?.[typeId];
-  return !typeModules || typeModules.includes(module);
+  return Array.isArray(typeModules) && typeModules.includes(module);
 }
 
 function mappingRows(company: Company, perms: PermissionsResponse) {
@@ -294,7 +303,7 @@ export function businessGroupVisible(key: string, company: Company, perms: Permi
     return !!godowns && mayOpen(perms, godowns.module, godowns);
   }
   if (preview) return true;
-  if (!hasAnyView(perms) && !company.scopedAll) return false;
+  if (!hasUsableView(perms)) return false;
   return mappingRows(company, perms).some((row) => row.group === key);
 }
 
@@ -308,15 +317,41 @@ function petroleumSetups(company: Company, perms: PermissionsResponse, preview: 
 }
 
 function filterPetroleum(node: ProposedMenuNode, setups: Set<string>, preview: boolean): ProposedMenuNode {
-  if (preview || setups.size === 0) return node;
+  if (preview) return node;
   return {
     ...node,
     children: (node.children ?? []).filter((child) => {
       if (child.key === "petroleum.fixed") return setups.has("fixed");
       if (child.key === "petroleum.moving") return setups.has("moving");
+      if (child.key === "petroleum.shared") return setups.has("fixed") || setups.has("moving");
       return true;
     }),
   };
+}
+
+const BUSINESS_ROOT = new Set(["shared", "petroleum", "distribution", "ht", "warehousing"]);
+
+/** Drop every group that has no visible child, and every link the user cannot open. */
+export function filterProposedTree(
+  node: ProposedMenuNode,
+  company: Company,
+  perms: PermissionsResponse,
+  allowDisplay = previewOf(perms),
+): ProposedMenuNode | null {
+  if (node.key && BUSINESS_ROOT.has(node.key) && !businessGroupVisible(node.key, company, perms)) return null;
+  if (node.children?.length) {
+    const childDisplay = allowDisplay || (!!node.key && (BUSINESS_ROOT.has(node.key) || node.key.startsWith("petroleum.")));
+    const children = node.children
+      .map((child) => filterProposedTree(child, company, perms, childDisplay))
+      .filter((child): child is ProposedMenuNode => child !== null);
+    if (!children.length) return null;
+    return { ...node, children };
+  }
+  if (node.path && node.key) {
+    const dest = BY_DEST.get(node.key);
+    return dest && mayOpen(perms, dest.module, dest) ? node : null;
+  }
+  return allowDisplay ? node : null;
 }
 
 /** Business master trees the user may see. Unmapped display-only groups stay in owner preview. */
@@ -325,19 +360,9 @@ export function visibleBusinessMenus(menus: ProposedMenuNode[], company: Company
   return menus.flatMap((node) => {
     const key = node.key ?? "";
     if (!businessGroupVisible(key, company, perms, preview)) return [];
-    if (key === "petroleum") return [filterPetroleum(node, setups, preview)];
-    if (key === "shared" && !preview) {
-      const children = (node.children ?? []).map((child) => ({
-        ...child,
-        children: (child.children ?? []).filter((leafNode) => {
-          if (!leafNode.path || !leafNode.key) return false;
-          const dest = BY_DEST.get(leafNode.key);
-          return !!dest && mayOpen(perms, dest.module, dest);
-        }),
-      })).filter((child) => (child.children ?? []).length > 0);
-      return children.length ? [{ ...node, children }] : [];
-    }
-    return [node];
+    const source = key === "petroleum" ? filterPetroleum(node, setups, preview) : node;
+    const shown = filterProposedTree(source, company, perms, preview || key !== "shared");
+    return shown ? [shown] : [];
   });
 }
 
