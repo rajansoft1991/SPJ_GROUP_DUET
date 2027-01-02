@@ -501,7 +501,12 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		Paid    string    `json:"paid"`
 		// HT-12: Finance's own rule for what a bill still owes: its total less what payments settled
 		// (TDS withheld on a payment is part of what it settled) and less what debit notes credited.
-		Credited string   `json:"credited"`
+		Credited string `json:"credited"`
+		// HT-13: tax withheld on the bill itself, which Finance also takes off what it owes. On this
+		// build a purchase bill carries none (withholding is on the payment, inside Paid); the
+		// integration with Common (#140) reads its purchase-of-goods withholding, never set on a
+		// labour bill, which is a service.
+		Withheld string   `json:"withheld"`
 		Due      string   `json:"due"`
 		Payments []string `json:"payments"`
 		// HT-01: each live allocation with its payment's state, so a draft (created, not yet approved)
@@ -565,6 +570,7 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 			total, paid, credited = total+t, paid+p, credited+cr
 			due := max(t-p-cr, 0)
 			x.Total, x.Paid, x.Credited, x.Due, x.Pending = tax.Money(t), tax.Money(p), tax.Money(cr), tax.Money(due), tax.Money(pend)
+			x.Withheld = tax.Money(0)
 			x.Payable = tax.Money(max(due-pend, 0))
 			return x, nil
 		})

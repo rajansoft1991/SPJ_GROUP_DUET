@@ -186,12 +186,9 @@ describe("H&T gang settlement approves only the payment chosen (HT-05)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Gang"), "g1");
     expect(await screen.findByText(/LB-OTHER-WEEK: ₹500.00 \(not in this list\)/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve this payment" })).toBeNull();
-    // Paying a ticked bill that the draft covers stops too.
-    await userEvent.click(screen.getByLabelText("Pay LB-2"));
-    await screen.findByRole("option", { name: "1100 · Cash" });
-    await userEvent.selectOptions(screen.getByLabelText("Pay from"), "cash1");
-    await userEvent.click(screen.getByRole("button", { name: "Pay ticked bills in one payment" }));
-    await new Promise((r) => setTimeout(r, 80));
+    // HT-14: a bill wholly reserved by the draft cannot be ticked, so no payment can be made over it.
+    expect(screen.queryByLabelText("Pay LB-2")).toBeNull();
+    expect(screen.getByLabelText("Pay LB-1")).toBeTruthy();
     expect(approves()).toHaveLength(0);
     expect(creates()).toHaveLength(0);
   });

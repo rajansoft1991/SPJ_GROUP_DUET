@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -417,5 +418,61 @@ func TestHandlingFlows(t *testing.T) {
 	}
 	if !found || len(raw.Drafts) != 1 || raw.Drafts[0].PaymentID != d80.ID || raw.Drafts[0].RequestKey == nil || *raw.Drafts[0].RequestKey != dkey {
 		t.Fatalf("HT-11 own draft identity: %+v", raw.Drafts)
+	}
+	// HT-13: on this build a purchase bill carries no withholding of its own (TDS on a labour bill is
+	// withheld on the payment, inside Paid), so each bill answers withheld 0.00 and its due is
+	// Finance's outstanding: total less settled less credited.
+	var withheld struct {
+		Bills []struct {
+			PurchaseBillID string `json:"purchaseBillId"`
+			Withheld, Due  string
+		}
+	}
+	decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &withheld)
+	for _, x := range withheld.Bills {
+		if x.Withheld != "0.00" {
+			t.Fatalf("HT-13 withheld on a labour bill: %+v", x)
+		}
+	}
+	// HT-14: two operators each make a draft for the 600 still free on that bill and approve at once:
+	// Finance posts exactly one; the other is refused and stays a draft. One authorised payment.
+	mk := func(ref string) (string, int) {
+		var d struct {
+			ID      string
+			Version int
+		}
+		decode(w.mustH(201, "POST", w.base+"/finance/payments", map[string]any{"kind": "payment", "branchId": br, "partyId": supGang, "accountId": cash, "date": today,
+			"amount": "600.00", "mode": "cash", "reference": ref, "narration": "HT-14", "allocations": []map[string]any{{"docId": big.PurchaseBillID, "amount": "600.00"}}}, uuid.NewString()), &d)
+		if d.Version == 0 {
+			var doc struct{ Version int }
+			decode(w.must(200, "GET", w.base+"/finance/payments/"+d.ID, nil), &doc)
+			d.Version = doc.Version
+		}
+		return d.ID, d.Version
+	}
+	opA, av := mk("Operator A")
+	opB, bv := mk("Operator B")
+	var wg sync.WaitGroup
+	codes := map[string]int{}
+	var mu sync.Mutex
+	for id, v := range map[string]int{opA: av, opB: bv} {
+		wg.Add(1)
+		go func(id string, v int) {
+			defer wg.Done()
+			st, _ := w.call("POST", w.base+"/finance/payments/"+id+"/approve", map[string]any{"version": v})
+			mu.Lock()
+			codes[id] = st
+			mu.Unlock()
+		}(id, v)
+	}
+	wg.Wait()
+	if (codes[opA] < 300) == (codes[opB] < 300) {
+		t.Fatalf("two approvals over one bill's 600: %v", codes)
+	}
+	if n := w.count(`SELECT count(*) FROM payments WHERE id IN ('` + opA + `', '` + opB + `') AND status = 'posted'`); n != 1 {
+		t.Fatalf("posted payments over one bill's 600: %d", n)
+	}
+	if n := w.count(`SELECT count(*) FROM purchase_bills WHERE id = '` + big.PurchaseBillID + `' AND amount_paid + amount_credited > total`); n != 0 {
+		t.Fatal("a bill was paid beyond its total")
 	}
 }

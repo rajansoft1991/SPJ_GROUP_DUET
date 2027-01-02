@@ -2724,7 +2724,7 @@ type DraftPay = { paymentId: string; date: string; bills: string[]; version?: nu
   /** HT-11: the draft's request key, answered only to the user who made it. */
   requestKey?: string };
 type Settlement = { gang: string; supplierId: string; total: string; paid: string; due: string; drafts?: DraftPay[];
-  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; credited?: string; due: string; payments: string[];
+  bills: { id: string; purchaseBillId: string; entryNo: string; rakeNo: number; rrNo: string; purchaseBillNo: string | null; date: string; total: string; paid: string; credited?: string; withheld?: string; due: string; payments: string[];
     pending?: string; payable?: string; awaiting?: boolean }[]; financeHidden?: boolean; canPay?: boolean };
 
 /**
@@ -2822,6 +2822,8 @@ export function settlementChanges(shown: Settlement, fresh: Settlement, picked: 
 
 /** A stop the settlement screen explains itself: its own words reach the user, not a generic line. */
 class PayStop extends Error {}
+/** HT-14: a press refused because another payment action is running; it touches nothing, not even the list. */
+class BusyStop extends PayStop {}
 const payMessage = (e: unknown) => (e instanceof PayStop ? e.message : errorMessage(e));
 
 const mondayOf = (iso: string) => { const d = new Date(`${iso}T00:00:00Z`); const n = (d.getUTCDay() + 6) % 7; return addDays(iso, -n); };
@@ -2879,7 +2881,7 @@ export function HandlingGangSettlementView() {
   // Pay: make one payment for the bills ticked now and approve that payment only (HT-05, HT-07).
   const pay = useMutation({
     mutationFn: async (shown: Settlement) => {
-      if (busy.current) throw new PayStop("A payment is already being made.");
+      if (busy.current) throw new BusyStop("A payment is already being made.");
       if (!actor) throw new PayStop("Your sign-in could not be read just now, so nothing was paid. Try again.");
       busy.current = true;
       try {
@@ -2944,7 +2946,7 @@ export function HandlingGangSettlementView() {
     },
     onSuccess: (r) => { toast.success(r.resumed ? "The payment made for these bills is approved." : "One payment made for the ticked bills."); setPick({}); refresh(); },
     // A failure keeps the ticks and the stored intent: Pay again with the same ticks resumes that payment only.
-    onError: (e) => { toast.error(payMessage(e)); refresh(); },
+    onError: (e) => { toast.error(payMessage(e)); if (!(e instanceof BusyStop)) refresh(); },
   });
   // HT-10: before an earlier payment is finished, its bills are read again. It goes ahead only if the
   // supplier, the account and every bill are as it was prepared, each bill still owes at least what it
@@ -2977,7 +2979,7 @@ export function HandlingGangSettlementView() {
   // body it sent (this page only), never the bills ticked now.
   const resume = useMutation({
     mutationFn: async (gangName: string) => {
-      if (busy.current) throw new PayStop("A payment is already being made.");
+      if (busy.current) throw new BusyStop("A payment is already being made.");
       busy.current = true;
       try {
         const kept = intentStore.read(storeKey, actor);
@@ -3016,7 +3018,7 @@ export function HandlingGangSettlementView() {
       }
     },
     onSuccess: (m) => { toast.success(m); refresh(); bump((n) => n + 1); },
-    onError: (e) => { toast.error(payMessage(e)); refresh(); bump((n) => n + 1); },
+    onError: (e) => { toast.error(payMessage(e)); if (!(e instanceof BusyStop)) { refresh(); bump((n) => n + 1); } },
   });
   const earlier = actor ? intentStore.read(storeKey, actor) : null;
   const earlierBody = earlier ? memoryBodies.get(storeKey) : undefined;
@@ -3024,6 +3026,10 @@ export function HandlingGangSettlementView() {
   // details and wholly within this list; a draft that vanished is never replaced (HT-05).
   const approveDraft = useMutation({
     mutationFn: async ({ shown }: { shown: DraftPay }) => {
+      // HT-14: Pay, Resume and Approve share one guard, claimed at once, so no two run together.
+      if (busy.current) throw new BusyStop("A payment is already being made.");
+      busy.current = true;
+      try {
       const fresh = await readFresh();
       const now = (fresh.drafts ?? []).find((d) => d.paymentId === shown.paymentId);
       if (!now) throw new PayStop("That draft payment is no longer waiting (cancelled or approved in Finance). Nothing was approved or made.");
@@ -3036,9 +3042,12 @@ export function HandlingGangSettlementView() {
       await checkStillDue({ branchId: branch, partyId: now.partyId ?? "", accountId: now.accountId ?? "", date: now.date, amount: now.amount ?? "0", mode: now.mode ?? "cash",
         instrumentNo: now.instrumentNo ?? "", instrumentDate: now.instrumentDate ?? "", reference: now.reference ?? "", allocations: (now.allocations ?? []).map((a) => ({ docId: a.docId, amount: a.amount })) }, { id: now.paymentId });
       await approveExact(now.paymentId, now.version ?? 0);
+      } finally {
+        busy.current = false;
+      }
     },
     onSuccess: () => { toast.success("That payment is approved."); refresh(); },
-    onError: (e) => { toast.error(payMessage(e)); refresh(); },
+    onError: (e) => { toast.error(payMessage(e)); if (!(e instanceof BusyStop)) refresh(); },
   });
   if (!allowed) return <NoAccess />;
   // HT-10: while a payment is being made or resumed, what it was made from stays as sent.
@@ -3063,11 +3072,16 @@ export function HandlingGangSettlementView() {
               <Table>
                 <THead><tr><TH /><TH>Date</TH><TH>Rake</TH><TH>Bill</TH><TH>Amount ₹</TH><TH>Paid ₹</TH><TH>Due ₹</TH><TH>Payments</TH></tr></THead>
                 <tbody>{d.bills.length === 0 ? <TR><TD colSpan={8} className="text-muted-foreground">No wage bill in these dates.</TD></TR> : d.bills.map((b) => (
-                  <TR key={b.id} data-gang-bill={b.entryNo}><TD>{Number(b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} disabled={frozen} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
+                  <TR key={b.id} data-gang-bill={b.entryNo}><TD>{/* HT-14: a bill wholly reserved by a draft payment is not ticked again. */}
+                    {Number(b.payable ?? b.due) > 0 && <input type="checkbox" aria-label={`Pay ${b.entryNo}`} disabled={frozen} checked={!!pick[b.id]} onChange={(e) => setPick({ ...pick, [b.id]: e.target.checked })} />}</TD>
                     <TD>{dmy(b.date)}</TD><TD>Rake {b.rakeNo} · {b.rrNo}</TD><TD><Link className="underline" href={href(`purchase/bills/${b.purchaseBillId}`)}>{b.purchaseBillNo ?? b.entryNo}</Link></TD>
                     <TD className="tabular-nums">{b.total}</TD><TD className="tabular-nums">{b.paid}</TD><TD className="tabular-nums">{b.due}{Number(b.pending ?? 0) > 0 ? <span className="block text-xs text-amber-600" data-pending={b.entryNo}>₹{b.pending} in a draft payment, not yet paid</span>
                       : b.awaiting && d.financeHidden ? <span className="block text-xs text-amber-600" data-awaiting={b.entryNo}>A payment waits for approval</span> : null}</TD>
-                    <TD className="text-xs">{b.payments.join("; ") || "—"}</TD></TR>
+                    <TD className="text-xs">{b.payments.join("; ") || "—"}
+                      {/* HT-13: how the due is made, as Finance reckons it. */}
+                      {(Number(b.credited ?? 0) > 0 || Number(b.withheld ?? 0) > 0 || Number(b.pending ?? 0) > 0) && <span className="block text-muted-foreground" data-breakdown={b.entryNo}>
+                        ₹{b.total} − paid ₹{b.paid}{Number(b.credited ?? 0) > 0 ? ` − credit notes ₹${b.credited}` : ""}{Number(b.withheld ?? 0) > 0 ? ` − withheld on the bill ₹${b.withheld}` : ""} = due ₹{b.due}
+                        {b.payable !== undefined && b.payable !== "" ? `; in drafts ₹${b.pending ?? "0.00"}, free to pay ₹${b.payable}` : ""}</span>}</TD></TR>
                 ))}</tbody>
               </Table>
               {canPay && d.canPay !== false && earlier && (
@@ -3078,8 +3092,8 @@ export function HandlingGangSettlementView() {
                     return <li key={a.docId}>{b ? `${b.purchaseBillNo ?? b.entryNo} (rake ${b.rakeNo})` : "A bill no longer listed"}: ₹{a.amount}</li>;
                   })}</ul>}
                   <div className="flex gap-2">
-                    <Button size="sm" variant="outline" loading={resume.isPending} disabled={resume.isPending || pay.isPending} onClick={() => { if (!resume.isPending) resume.mutate(d.gang); }}>Resume previous payment</Button>
-                    <Button size="sm" variant="ghost" disabled={resume.isPending || pay.isPending} onClick={() => { intentStore.clear(storeKey); bump((n) => n + 1); }}>Forget it</Button>
+                    <Button size="sm" variant="outline" loading={resume.isPending} disabled={frozen} onClick={() => { if (!busy.current) resume.mutate(d.gang); }}>Resume previous payment</Button>
+                    <Button size="sm" variant="ghost" disabled={frozen} onClick={() => { if (!busy.current) { intentStore.clear(storeKey); bump((n) => n + 1); } }}>Forget it</Button>
                   </div>
                 </div>
               )}
@@ -3092,7 +3106,7 @@ export function HandlingGangSettlementView() {
                     <Field label={mode === "cheque" ? "Cheque date" : "Instrument date"} htmlFor="hgs-id"><Input id="hgs-id" type="date" value={instDate} disabled={frozen} onChange={(e) => setInstDate(e.target.value)} /></Field>
                   </>}
                   <Field label="Reference" htmlFor="hgs-r"><Input id="hgs-r" value={ref} disabled={frozen} onChange={(e) => setRef(e.target.value)} /></Field>
-                  <Button loading={pay.isPending} disabled={pay.isPending || approveDraft.isPending} onClick={() => { if (!pay.isPending) pay.mutate(d); }}>Pay ticked bills in one payment</Button>
+                  <Button loading={pay.isPending} disabled={frozen} onClick={() => { if (!busy.current) pay.mutate(d); }}>Pay ticked bills in one payment</Button>
                 </div>
               )}
               {(d.drafts ?? []).length > 0 && (
@@ -3103,8 +3117,8 @@ export function HandlingGangSettlementView() {
                       <div>₹{x.amount} to {x.party} from {x.account}, {x.mode}{instrumentText(x)}{x.reference ? `, ${x.reference}` : ""}, dated {dmy(x.date)}; made by {x.createdBy}.</div>
                       <ul className="list-disc pl-5 text-xs">{(x.allocations ?? []).map((a) => <li key={a.docId}>Bill {a.billNo}: ₹{a.amount}{a.listed ? "" : " (not in this list)"}</li>)}</ul>
                       {x.complete && canPay && d.canPay !== false
-                        ? <Button size="sm" variant="outline" className="mt-1" loading={approveDraft.isPending} disabled={approveDraft.isPending || pay.isPending}
-                            onClick={() => { if (!approveDraft.isPending) approveDraft.mutate({ shown: x }); }}>Approve this payment</Button>
+                        ? <Button size="sm" variant="outline" className="mt-1" loading={approveDraft.isPending} disabled={frozen}
+                            onClick={() => { if (!busy.current) approveDraft.mutate({ shown: x }); }}>Approve this payment</Button>
                         : <p className="text-xs text-muted-foreground">It also covers bills not in this list, or another supplier or branch: approve or cancel it in <Link className="underline" href={href(`finance/payments/${x.paymentId}`)}>Finance</Link>.</p>}
                     </div>
                   ))}
