@@ -120,3 +120,23 @@ Not run: browser walkthrough (BLOCKED: no browser here can open the local app an
 Open for Rajan (demo default, not a defect): an entry whose fee is 0 is marked billed on the next fee bill (no invoice line), so it can no longer be cancelled; confirm or ask for zero-fee entries to stay unbilled.
 
 Cursor dependencies unchanged: C-INV-1, C-NUM-3 (section 6), C-NOTE-1 (credit note correction for a billed entry).
+
+## 8. Round 2 review (2 Jan 2027, CNF-05 to CNF-07, reviewed head 10f2bf77)
+
+Kept: exact source-id locking, `TestCNFBillRace` and `TestCNFBookPhysical` (both pass, now posting
+from a preview).
+
+| Item | Found on 10f2bf77 | Change | Evidence |
+|---|---|---|---|
+| CNF-05 post what was reviewed | Confirmed from the code: the POST sent only branch, principal and dates, and the bill took whatever was unbilled at post time, so a preview of 100 MT at ₹10 (₹1,000) could post ₹1,200 after another operator added 20 MT. | The preview answers a token: a fingerprint of the period and every source (kind, id, date, quantity, agreement and fee). The post must send it. Under the bill's existing locks the server recomputes the source set and token; if they differ it refuses with `preview_changed` and the refreshed preview (HTTP 409), and makes no invoice, journal or link. The screen then shows the fresh amounts with the reason ("₹1,000 then, ₹1,200 now") and the user posts again from them. A legitimate late entry is still taken by the next bill, once. | `TestCNFReviewedPost` (DB): a post without a preview is refused; 20 MT added, an entry cancelled, an entry replaced at an equal total, an agreement changed and a backdated receipt each refuse the stale post with the right fresh total and no record change; the fresh preview posts ₹1,534 (₹1,300 + GST). Two approvers from one preview: one bill, the other refused as changed (`TestCNFFocused`). A failed invoice links nothing (`TestCNFBillRace`). `feebill.test.tsx`: refused post shows the fresh preview and the second click sends the new token. |
+| CNF-06 lock order | Yes. Editing a lifting certificate locked the certificate, then its gate pass; cancelling locked the gate pass, then the certificate. Held together behind a gate pass lock and released, they deadlocked: the edit failed with HTTP 500 in 3 of 3 runs. | One order everywhere: the gate pass first, then its voucher, re-read under its own lock after the wait (certificate edit, delivery challan edit and cancel now match every other voucher). | `TestCNFReviewedPost`: cancel and edit released from a deterministic barrier finish without a deadlock (cancel 204; the edit saves or is refused as cancelled), the certificate ends cancelled. |
+| CNF-07 zero-fee transparency | Yes. The screen offered Post whenever the preview had lines, while the server needs a line with a fee; a zero-only period showed Post and then failed. | The preview says whether anything can be invoiced (`postable`) and lists the zero-fee sources. Zero-only: no Post, and "Nothing to invoice… the entries stay unbilled and can still be cancelled". Mixed: the no-charge entries the bill would link are listed with the note that they can no longer be cancelled once linked. The demo policy (zero-fee entries in a mixed bill are linked) is unchanged and still waits on Rajan. | `TestCNFReviewedPost`: zero-only preview is not postable and lists its certificate, and its post is refused with no record change; a mixed preview lists the certificate, the bill links it, and its cancel is refused. `feebill.test.tsx` (zero-only and mixed screens). |
+
+Visual acceptance: NOT RUN here (no browser can open a local address; no reachable preview). On an
+owner PC: `.\scripts\petro-demo.ps1` with Warehouse (CNF) on, then Warehouse > Receipt, Sale Order/DO
+and its child screens, Gate Pass, LC, Packing Slip, Delivery Challan, Fee Bill, Stock and
+Reconciliation: LC-first and packing-first (100 → GP 60 → LC 40 → pack 25 → pack 15, 20 back on
+short close), MT and bags, two godowns with a restricted clerk.
+
+Open for Rajan (unchanged): whether zero-fee entries should stay unbilled instead of being linked in
+a mixed bill. Cursor dependencies unchanged: C-INV-1, C-NUM-3, C-NOTE-1.
