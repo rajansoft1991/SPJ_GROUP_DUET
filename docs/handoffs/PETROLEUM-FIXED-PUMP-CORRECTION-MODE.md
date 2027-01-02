@@ -637,3 +637,82 @@ Not covered, still open:
 2. **#138 `00113_channel_settings`** uses the same core number as Duet's `00113`.
 3. **INFRA-01, run 53281944364** ("Shell and compose checks", offsite fixture): Cursor's
    infrastructure; not a business failure; retention rules and checks not changed.
+
+## 25. Round 6 (2 Jan 2027): FP-28 to FP-30
+
+Refs read before the work: #126 `e0b04b5a` (base `demo`), #140 `d1fbfa21`, then `25ab1d47` (docs only,
+`docs/handoffs/DUET-COMMON-FOUR.md`; no code change). Evidence labels: ON PR, COMBINED BUILD ONLY,
+BLOCKED, NOT RUN.
+
+| Item | Label | What changed | Proof |
+|---|---|---|---|
+| FP-28 correction screen | ON PR (form, guard, row ids); COMBINED BUILD ONLY (the save) | `frontend/src/components/pump/correctionform.tsx`, shown in `ShiftEditor` for a shift in correction. It names each posted row by id (summary sale by `invoiceId`, tender by `receiptId`, expense by cash line `id`, nozzle, tank), shows posted and corrected values side by side, the summary sales, receipts and expenses totals and each product's meter, billed plus summary, and tank litres worked out again, and sends only the changed rows: `PUT /pump/shifts/{id}` with `version` and `corrections {requestKey, reason, summarySales, receipts, expenses, readings, allocations, countedCash}`. A refusal is shown next to the row it names (the server's `list.index.field` is mapped back to the row sent) and keeps what was typed; `changed_meanwhile` says nothing was saved. A save whose answer did not arrive is kept (by shift, across a remount) with its key, version and body, the form is frozen, and Send again sends it unchanged; the answer's `amended.replay` says whether the server had already saved it. A double press sends one save. Server: `shiftView.correctionSave {supported, reason}`; `tenderView.receiptId`, `cashView.id`; `shiftInput.corrections`. On this branch alone `correctionSave.supported` is false with the reason (C-AMEND-1 not in this build): the form is read only and sends nothing, and a correction sent anyway is `409 amend_pending` with nothing changed; an open shift refuses a correction (`422 not_in_correction`). | ON PR: `fp28.test.tsx` (6): guard read only, no PUT; 10 L to 15 L then to 8 L through the screen with the exact bodies (only changed rows, version 7 then 8, new key); lost answer, remount, Send again with the identical body, "Already saved"; field error next to the expense row; `changed_meanwhile`; meters, tanks and litres locked on an earlier shift. `TestPumpCorrectionSaveGuard` (DB). COMBINED: the same form with `supported: true`, pump frontend tests 57/57. |
+| FP-29 lost answer with the original version | COMBINED BUILD ONLY | `saveShift` looks up the committed request (company, shift, key) before the version check. It answers the first result only for the same operator, the same correction round and the same body (payload hash); otherwise `409 request_conflict` (another operator, another round, other values). The answer carries the latest view and `amended {replay: true, result}`. | `TestPumpCorrectionRetryAndRows`: two identical saves at once give one amendment, one stock effect (15 L) and one version step; the same save resent with the old version answers 200 replay with the newest version and changes nothing; same key with other values, another operator's key and a round-1 key in round 2 refused; a new key at an old version is `changed_meanwhile`. |
+| FP-30 lock and row checks | COMBINED BUILD ONLY | `amendInPlace` checks every row before it changes anything: each nozzle and tank must be this shift's, each id once; with later shifts following, readings, allocations and any change of litres are refused; each UPDATE must touch exactly one row (`row_changed` otherwise); after a change of litres the meters, bills plus summary sales and variances, and tanks must agree for every product (`422 litres_unbalanced`). | Same test: a missing nozzle id, a tank of no shift, a nozzle twice, a receipt twice and a bad last expense line after valid lines are each 422 naming the field, with no amendment, audit, request, version, allocation or reading changed; a tank-only change is `litres_unbalanced` with nothing kept; on the locked shift allocation-only, reading-only and litre changes are refused and a money-only correction (rate 110, receipt ₹1,650) saves. `TestPumpCorrectionAmendFlow` adapted: its 10 to 15 L save now carries the meter and tank, as FP-30 requires. |
+
+The twelve Shift Update functions, by state (PR = this branch; COMBINED = with the patch below):
+
+| Function | Open | Closed | Correction, PR | Correction, COMBINED | Earlier-shift lock |
+|---|---|---|---|---|---|
+| 01 Nozzle Sale | edited | read only | `amend_pending` | closing by `nozzleId`; litres must reconcile | refused |
+| 02 Sales By MOP | edited | read only | `amend_pending` | receipt amount by `receiptId` (same receipt, allocations cut or grown) | money allowed |
+| 03 Credit Customer | edited | read only | `amend_pending` | refused first (`correction_lines_unsupported`) | refused |
+| 04 Fleet Sale Customer | edited | read only | `amend_pending` | refused first | refused |
+| 05 Fleet Sale Own Party | edited | read only | `amend_pending` | refused first | refused |
+| 06 Apna Card Reconcile | edited | read only | `amend_pending` | refused first | refused |
+| 07 DSM Shortage | edited | read only | `amend_pending` | refused first (no employee charged from a correction) | refused |
+| 08 Shift Expenses | edited | read only | `amend_pending` | amount by cash line `id`, same journal entry | money allowed |
+| 09 Credit Receipt | edited | read only | `amend_pending` | refused first | refused |
+| 10 Payment Made | edited | read only | `amend_pending` | refused first | refused |
+| 11 Net Loading (and Cash Loading) | edited | read only | `amend_pending` | refused first | refused |
+| 12 Shift Final Reconciliation | read only | read only | read only | read only, worked out again after a save | read only |
+
+Summary sales (litres and rate by `invoiceId`, same invoice id and number) and counted cash are
+corrected in the combination as well. Shift Details, declared totals and handovers are corrected on
+both builds. Role permissions are unchanged: `pump.shift` EDIT saves, `pump.day` APPROVE reopens.
+
+Lines the correction does not take (credit slips, fleet and Own Party, Apna card, Net Loading, cash
+loading, credit receipts, bill-wise supplier payment, refund, advance, recovery): the form does not
+offer them, and in the combination a correction sent with any of them is refused before anything
+changes (`422 correction_lines_unsupported`, proved for slips, fleet and payment lines in
+`TestPumpCorrectionRetryAndRows`). BLOCKED on Common: #140 has no contract to amend a posted credit
+slip invoice with its customer, a posted fleet or Own Party receivable, a posted party payment, refund
+or advance, or an approved employee recovery (owner: Cursor, #140). A new-post API cannot amend them.
+
+### Integration patch `docs/handoffs/patches/FP-28-combo-140.patch` (supersedes FP-27)
+
+Apply order, from the repository root:
+
+1. `git checkout 25ab1d47` (#140; `d1fbfa21` gives the same tree but its handoff doc).
+2. `git merge <#126 head>`. Take #140's side in the 17 Common-owned files that conflict. For
+   `backend/internal/archcheck/ownership.json` keep both sides' keys (Duet's module tables and
+   #140's entries).
+3. `git apply docs/handoffs/patches/FP-28-combo-140.patch` (checked with `git apply --check` on that
+   merge, tree `a663c1c9` locally).
+
+It holds FP-27 (the real caller over `sales.AmendSalesInvoice`, `finance.AmendReceipt`,
+`ledger.AmendJournal`; pump migration `00010`; module 1.9.0), FP-29, FP-30, `correctionSaveOf`
+answering supported, the ownership rows for `pump_shift_amendments` and `pump_shift_amend_requests`
+and the pump calls into accounting, sales and organisation, one `moduleadmin` mount, the guarded pump
+`00001`, and `modules_db_test.go` at 1.9.0 / schema 10 reading #140's "That module is not installed"
+refusal.
+
+Integration checks (COMBINED BUILD ONLY, 2 Jan 2027, synthetic databases):
+
+- All `TestPump*`, `TestBusinessModules` and `TestModules*` DB tests pass (50 s).
+- Fresh install: core to 00126, pump to 10, `pump.shift`, `pump.settlement`, `pump.claim`,
+  `pump.cashdiff` in `journal_sources`, `pump_handover_requests` and `pump_shift_amend_requests` present.
+- Upgrade: a database released at this branch (core 110 to 113 with Duet's `00113`, pump 9) upgraded
+  with the combination: core 116 to 126 applied, 113 kept, 114 and 115 not applied, pump 10 applied.
+- One `moduleadmin` mount (`router.go:195`); one `modguard.PurchaseBill` constant (`modguard.go:54`).
+- `internal/archcheck`: three findings remain, `upward-call: inventory (layer 4) -> accounting`,
+  `-> organisation`, `-> sales`. #140's layer map places plug-in modules (ownership `inventory`) at
+  layer 4 beside the modules they call. Owner: Cursor (#140 layer map). Not disabled.
+
+Still BLOCKED:
+
+- Pump `00001` rewrites `journal_entries_source_check`; on #140 (`00117` replaces it with
+  `journal_sources`) an unguarded fresh install of the pump module fails. The patch guards it where
+  `journal_sources` exists. Changing the released `00001` itself needs Rajan's word (it is applied on
+  demo databases). Reproduce: fresh database at #140, apply pump `00001` from this branch.
+- Browser walkthrough of the form: NOT RUN (the remote browser cannot reach a local server).

@@ -1,0 +1,68 @@
+//go:build !commononly
+
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// TestPumpCorrectionSaveGuard is FP-28 on this branch's own base: the shift in correction tells the
+// screen that its correction save is not supported here and why, and names the rows a correction
+// would change (the invoice of each summary sale, the receipt of each tender, each cash line). A save
+// carrying a correction is refused as amend_pending with nothing changed; an open shift refuses a
+// correction outright.
+func TestPumpCorrectionSaveGuard(t *testing.T) {
+	f := newFPRWorld(t)
+	w := f.w
+	day := f.day(t, 3)
+	sh := f.openShift(t, day, map[string]string{f.nozM: "0", f.nozD: "0"})
+	if st, b := w.call("PUT", f.base+"/shifts/"+sh, map[string]any{"version": shiftVersion(t, w, f.base, sh),
+		"corrections": map[string]any{"requestKey": "synthetic", "reason": "x", "countedCash": "1"}}); st != 422 || !strings.Contains(string(b), "not_in_correction") {
+		t.Fatalf("a correction on an open shift: %d %s", st, b)
+	}
+	f.sell(t, sh, "10", "0", 10, 0)
+	type view struct {
+		Version        int
+		CorrectionSave struct {
+			Supported bool
+			Reason    string
+		}
+		Resolutions []struct{ InvoiceID *string }
+		Tenders     []struct{ ReceiptID *string }
+	}
+	var closed view
+	json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &closed)
+	if closed.CorrectionSave.Reason != "" || closed.CorrectionSave.Supported {
+		t.Fatalf("a closed shift offers no correction save: %+v", closed.CorrectionSave)
+	}
+	w.must(200, "POST", f.base+"/shifts/"+sh+"/reopen", map[string]any{"reason": "Meter slip read wrong"})
+	var v view
+	json.Unmarshal(w.must(200, "GET", f.base+"/shifts/"+sh, nil), &v)
+	if v.CorrectionSave.Supported || !strings.Contains(v.CorrectionSave.Reason, "C-AMEND-1") {
+		t.Fatalf("the guard: %+v", v.CorrectionSave)
+	}
+	if len(v.Resolutions) == 0 || v.Resolutions[0].InvoiceID == nil || len(v.Tenders) == 0 || v.Tenders[0].ReceiptID == nil {
+		t.Fatalf("the rows a correction names: %+v %+v", v.Resolutions, v.Tenders)
+	}
+	var before string
+	if err := w.pool.QueryRow(t.Context(), `SELECT (SELECT string_agg(total::text || ':' || version, ',') FROM sales_invoices WHERE company_id = $1) || '|' ||
+		(SELECT version FROM pump_shifts WHERE id = $2)::text`, w.co, sh).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"version": v.Version, "corrections": map[string]any{"requestKey": "8f3b2d4e-0000-4000-8000-000000000001", "reason": "Meter slip corrected",
+		"summarySales": []map[string]any{{"invoiceId": *v.Resolutions[0].InvoiceID, "litres": "15", "rate": "100"}},
+		"receipts":     []map[string]any{{"receiptId": *v.Tenders[0].ReceiptID, "amount": "1500"}}}}
+	if st, b := w.call("PUT", f.base+"/shifts/"+sh, body); st != 409 || !strings.Contains(string(b), "amend_pending") {
+		t.Fatalf("a correction save here: %d %s", st, b)
+	}
+	var after string
+	if err := w.pool.QueryRow(t.Context(), `SELECT (SELECT string_agg(total::text || ':' || version, ',') FROM sales_invoices WHERE company_id = $1) || '|' ||
+		(SELECT version FROM pump_shifts WHERE id = $2)::text`, w.co, sh).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("the refused save changed something: %s vs %s", before, after)
+	}
+}
