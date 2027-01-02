@@ -7,6 +7,7 @@ import { useMutation } from "@tanstack/react-query";
 import { ChevronRight, Search, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useAdmin, useAdminCall, type AdminUser, type GrantOptions, type UsersResponse } from "@/lib/admin";
+import { matchesSearch } from "@/lib/search";
 import { timeAgo } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { EmptyState, FormDialog, Table, TD, TH, THead, TR } from "@/components/ui/controls";
@@ -53,11 +54,11 @@ function UserTable({ data, onInvite }: { data: UsersResponse; onInvite: () => vo
   const { href } = useCompany();
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
-  const q = useDeferredValue(search.trim().toLowerCase());
+  const q = useDeferredValue(search.trim());
 
   const count = (f: Filter) => data.users.filter((u) => matchesFilter(u, f)).length;
   const rows = data.users.filter(
-    (u) => matchesFilter(u, filter) && (!q ||u.fullName.toLowerCase().includes(q) || u.email.includes(q) || u.grants.some((g) => g.role.toLowerCase().includes(q))),
+    (u) => matchesFilter(u, filter) && matchesSearch(q, { code: u.email, name: u.fullName, letters: u.grants.map((g) => g.role).join(" ") }),
   );
 
   return (

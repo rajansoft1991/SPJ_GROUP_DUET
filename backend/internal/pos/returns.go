@@ -126,9 +126,8 @@ func (h *Handler) listReturns(w http.ResponseWriter, r *http.Request) {
 	var amount string
 	counts := map[string]int{}
 	err := h.tx(q, resSale, authz.View, func(tx pgx.Tx) error {
-		where := ` WHERE ($1 = '' OR d.return_no ILIKE '%' || $1 || '%' OR x.sale_no ILIKE '%' || $1 || '%' OR d.customer_name ILIKE '%' || $1 || '%'
-			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.return_no AND r.old_no ILIKE '%' || $1 || '%')
-			  OR d.customer_phone LIKE '%' || $1 || '%')
+		where := ` WHERE ($1 = '' OR search_match($1, d.return_no, d.customer_name, coalesce(d.customer_phone, '') || ' ' || coalesce(x.sale_no, ''))
+			OR EXISTS (SELECT 1 FROM voucher_number_rewrites r WHERE r.company_id = d.company_id AND r.new_no = d.return_no AND search_match($1, r.old_no, '')))
 			AND ($2 = '' OR d.return_date >= $2::date) AND ($3 = '' OR d.return_date <= $3::date) AND ($4::uuid IS NULL OR d.branch_id = $4)
 			AND ($5::uuid IS NULL OR d.session_id = $5) AND ($6::uuid IS NULL OR d.sale_id = $6)`
 		args := []any{search, from, to, q.pickBranch(v.Get("branch")), sessionID, saleID}

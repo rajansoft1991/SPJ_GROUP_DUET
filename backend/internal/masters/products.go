@@ -185,7 +185,7 @@ func (h *Handler) listProducts(w http.ResponseWriter, r *http.Request) {
 		approval = ""
 	}
 	where := ` WHERE p.group_id = $1 AND ($2 = 'all' OR p.is_active = ($2 = 'active')) AND ($4 = '' OR p.approval_status = $4)
-	   AND ($3 = '' OR p.code ILIKE $3 || '%' OR p.name ILIKE '%' || $3 || '%' OR p.hsn_code LIKE $3 || '%'
+	   AND ($3 = '' OR search_match($3, p.code, p.name, p.hsn_code)
 	        OR EXISTS (SELECT 1 FROM product_codes pc WHERE pc.product_id = p.id AND pc.is_active AND pc.code = upper($3)))
 	   AND ($5 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $5::date)
 	   AND ($6 = '' OR (p.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $6::date)`
@@ -832,7 +832,7 @@ func (h *Handler) linkReview(w http.ResponseWriter, r *http.Request) {
 	var total int
 	err := h.tx(q, func(tx pgx.Tx) error {
 		where := ` FROM items i WHERE i.company_id = $1 AND i.product_id IS NULL AND i.is_active
-			AND ($2 = '' OR i.code ILIKE $2 || '%' OR i.name ILIKE '%' || $2 || '%')`
+			AND ($2 = '' OR search_match($2, i.code, i.name))`
 		if err := tx.QueryRow(q.ctx, `SELECT count(*)`+where, q.company, search).Scan(&total); err != nil {
 			return err
 		}

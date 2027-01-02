@@ -17,6 +17,7 @@ import {
   type ScopeMode,
 } from "@/lib/operational-context";
 import { rememberCompany } from "@/lib/session";
+import { matchesSearch } from "@/lib/search";
 import type { Branch, Company, NavCompany, NavigationResponse, TypePath } from "@/lib/types";
 import { confirmLeave, confirmSwitch } from "@/lib/unsaved";
 import { cn } from "@/lib/utils";
@@ -389,7 +390,7 @@ const STEP_NAME: Record<Step, string> = {
   company: "companies", branch: "branches", type: "lines of business",
 };
 
-const matches = (q: string, ...texts: string[]) => !q || texts.join(" ").toLowerCase().includes(q.trim().toLowerCase());
+const matches = (q: string, ...texts: string[]) => matchesSearch(q, { code: texts[0] ?? "", name: texts.slice(1).join(" ") || texts[0] || "" });
 
 function StepRows({
   view,
@@ -412,8 +413,8 @@ function StepRows({
 }) {
   const rows = list.filter((c) => {
     if (c.label !== undefined) return matches(query, c.label, c.detail ?? "");
-    if (step === "company") return matches(query, c.company!.name, c.company!.code, c.company!.legalName);
-    if (step === "branch") return c.branch ? matches(query, c.branch.name, c.branch.code, c.company!.name, c.company!.code) : matches(query, "company level all branches");
+    if (step === "company") return matches(query, c.company!.code, c.company!.name, c.company!.legalName);
+    if (step === "branch") return c.branch ? matches(query, c.branch.code, c.branch.name, c.company!.name, c.company!.code) : matches(query, "company level all branches");
     return matches(query, c.type!.type, c.type!.subCategory, c.type!.category);
   });
   return (

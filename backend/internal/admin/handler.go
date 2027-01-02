@@ -71,6 +71,10 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(need("admin.branch", authz.Edit)).Put("/branches/{branchID}/voucher-category", h.saveBranchCategory)
 		r.With(need("admin.company", authz.Edit)).Put("/company/einvoice", h.saveEInvoice)
 		r.With(need("admin.company", authz.Edit)).Put("/company/ewaybill", h.saveEWayBill)
+		r.With(need("admin.company", authz.View)).Get("/channels", h.getChannels)
+		r.With(need("admin.company", authz.Edit)).Put("/channels/email", h.saveEmailChannel)
+		r.With(need("admin.company", authz.Edit)).Put("/channels/sms", h.saveSMSChannel)
+		r.With(need("admin.company", authz.Edit)).Put("/channels/whatsapp", h.saveWhatsAppChannel)
 
 		r.With(need("admin.audit", authz.View)).Get("/audit", h.listAudit)
 

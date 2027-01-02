@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArchiveRestore, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { matchesSearch } from "@/lib/search";
 import { useAdmin, useAdminCall } from "@/lib/admin";
 import { formatAmount } from "@/lib/documents";
 import { GROUP_LEVEL, type BinItem, type GroupBinItem } from "@/lib/recyclebin";
@@ -51,7 +52,8 @@ export function RecycleBinView() {
 }
 
 function matches(q: string, ...parts: (string | null)[]) {
-  return !q || parts.some((p) => p?.toLowerCase().includes(q));
+  const [code, name, ...rest] = parts;
+  return matchesSearch(q, { code: code ?? "", name: name ?? "", letters: rest.filter(Boolean).join(" ") });
 }
 
 function CompanyBin({ group, q }: { group: "voucher" | "master"; q: string }) {

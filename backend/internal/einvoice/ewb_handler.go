@@ -611,8 +611,7 @@ func (h *Handler) ewbList(w http.ResponseWriter, r *http.Request) {
 			rows AS (SELECT *, COALESCE(e_status, 'pending') AS st, value > $4::numeric AS required FROM docs
 			          WHERE (e_status IS NOT NULL OR (doc_status = 'posted' AND value > $4::numeric AND $5))
 			            AND ($1::uuid IS NULL OR branch_id = $1)
-			            AND ($2 = '' OR no ILIKE '%' || $2 || '%' OR party ILIKE '%' || $2 || '%' OR ewb_no ILIKE '%' || $2 || '%'
-			                 OR vehicle_no ILIKE '%' || $2 || '%')
+			            AND ($2 = '' OR search_match($2, no, party, coalesce(ewb_no, '') || ' ' || coalesce(vehicle_no, ''), vehicle_no))
 			            AND $3::text IS NOT DISTINCT FROM $3::text
 			            AND $6::uuid[] IS NOT DISTINCT FROM $6::uuid[] AND $7::uuid[] IS NOT DISTINCT FROM $7::uuid[])`
 		args := []any{branch, search, status, s.Threshold, s.Enabled, invIDs, trIDs}

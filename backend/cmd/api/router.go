@@ -62,7 +62,7 @@ func newServer(cfg config.Config, pool *pgxpool.Pool, lockWait time.Duration, ru
 	navH := navigation.New(pool, engine)
 	placesH := places.New(pool) // Duet D2.5: godowns, bins, cost centres
 	adminH := admin.NewHandler(pool, engine, authSvc)
-	salesH := sales.NewHandler(pool, mail.New(cfg))
+	salesH := sales.NewHandler(pool, mail.New(cfg), authSvc.OpenChannelSecret)
 	purchaseH := purchase.NewHandler(pool)
 	inventoryH := inventory.NewHandler(pool)
 	intercompanyH := intercompany.NewHandler(pool)

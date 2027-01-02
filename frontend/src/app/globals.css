@@ -125,6 +125,16 @@ html[data-density="compact"] { font-size: 14.5px; --nav-item-h: 2.05rem; }
   to { opacity: 1; transform: none; }
 }
 
+@keyframes mode-flip {
+  from { transform: rotateY(0deg); }
+  to { transform: rotateY(360deg); }
+}
+
+.animate-mode-flip {
+  animation: mode-flip 0.45s ease-in-out;
+  transform-style: preserve-3d;
+}
+
 @layer base {
   * { border-color: var(--border); }
   /* Contain absolute screen-reader labels in the scrollable table.

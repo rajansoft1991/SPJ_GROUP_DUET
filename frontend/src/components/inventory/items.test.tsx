@@ -19,7 +19,7 @@ const { ItemsView } = await import("./items");
 
 const item = (extra: Partial<Item> = {}): Item => ({
   id: "i1", code: "ITM001", name: "PPC Cement", kind: "goods", hsn: "2523", unit: "KGS", salePrice: "350.00", purchasePrice: "300.00",
-  gstRate: "18.00", reorderLevel: "0.000", branchLevels: {}, isActive: true, onHand: "0.000", low: false, moved: false,
+  gstRate: "18.00", altUnit: "", altFactor: "", reorderLevel: "0.000", branchLevels: {}, isActive: true, onHand: "0.000", low: false, moved: false,
   product: null, createdAt: "2026-12-24T10:00:00Z", createdBy: "Synthetic admin", updatedAt: null, updatedBy: null, ...extra,
 });
 const sugar: GroupProductChoice = { id: "p-SUG", code: "SUGAR", name: "Sugar", kind: "goods", hsn: "1701", gstRate: "5.00", unit: "KGS" };

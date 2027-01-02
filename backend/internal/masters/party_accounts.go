@@ -97,7 +97,7 @@ func (h *Handler) accountReview(w http.ResponseWriter, r *http.Request) {
 	var canConfirm bool
 	err := h.tx(q, func(tx pgx.Tx) error {
 		where := ` FROM ` + ro.table + ` a WHERE a.company_id = $1 AND a.party_id IS NULL AND a.is_active AND a.gstin IS NOT NULL
-			AND ($2 = '' OR a.code ILIKE $2 || '%' OR a.name ILIKE '%' || $2 || '%' OR a.gstin ILIKE '%' || $2 || '%')`
+			AND ($2 = '' OR search_match($2, a.code, a.name, a.gstin, a.gstin))`
 		if err := tx.QueryRow(q.ctx, `SELECT count(*)`+where, q.company, search).Scan(&total); err != nil {
 			return err
 		}

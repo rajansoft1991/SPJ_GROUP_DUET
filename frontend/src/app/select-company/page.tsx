@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Building2, Clock, Database, LogOut, MapPin, Search, ShieldCheck, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { lastCompany, rememberCompany, useMe, useSignOut } from "@/lib/session";
+import { matchesSearch } from "@/lib/search";
 import { LEVEL_LABEL, type Company } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -42,16 +43,15 @@ export default function SelectCompanyPage() {
     else if (me.data?.user.mfaSetupRequired) router.replace("/setup-two-step");
   }, [me.data, router]);
 
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   const filtered = useMemo(
     () =>
-      (me.data?.companies ?? []).filter(
-        (c) =>
-          !q ||
-          [c.name, c.legalName, c.code, ...c.types.flatMap((t) => [t.type, t.subCategory, t.category])]
-            .join(" ")
-            .toLowerCase()
-            .includes(q),
+      (me.data?.companies ?? []).filter((c) =>
+        matchesSearch(q, {
+          code: c.code,
+          name: `${c.name} ${c.legalName}`,
+          letters: c.types.flatMap((t) => [t.type, t.subCategory, t.category]).join(" "),
+        }),
       ),
     [me.data, q],
   );

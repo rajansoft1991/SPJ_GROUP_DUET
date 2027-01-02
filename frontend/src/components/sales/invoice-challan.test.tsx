@@ -92,15 +92,19 @@ describe("invoice from a delivery challan", () => {
     const u = userEvent.setup();
     show(<InvoiceFormView challanId="dc1" />);
     expect((await screen.findByTestId("from-challan")).textContent).toContain("OVPLDC2627000001");
-    expect((screen.getByLabelText("Line 1 description") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText("Line 1 quantity") as HTMLInputElement).value).toBe("3");
+    expect(screen.getByTestId("saved-lines").textContent).toContain("Synthetic cement");
+    expect(screen.getByTestId("saved-lines").textContent).toContain("3");
+    expect(screen.queryByLabelText("New line description")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Data line" })).toBeNull();
     expect((await screen.findByTestId("maker-locked")).textContent).toContain("Maker A, Bag");
     await u.click(screen.getByRole("button", { name: /save draft/i }));
     await waitFor(() => expect(server.mutations().length).toBeGreaterThan(0));
     const post = server.mutations().find((c) => c.method === "POST" && c.path.endsWith("/sales/invoices"));
     expect(post?.body).toMatchObject({ branchId: "b-pl", customerId: "cu1", challanId: "dc1",
       lines: [{ itemId: "i1", quantity: "3", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+    expect(post?.body).not.toHaveProperty("lineDraft");
+    expect(JSON.stringify(post?.body)).not.toContain("lineDraft");
   });
 
   it("lets the user choose the approved manufacturer and pack for an older challan line saved without them", async () => {
@@ -155,6 +159,8 @@ describe("invoice from a delivery challan", () => {
     const put = server.mutations().find((c) => c.method === "PUT");
     expect(put?.body).toMatchObject({ challanId: "dc1", version: 2,
       lines: [{ itemId: "i1", challanLineNo: 1, godownId: "g1", manufacturerId: "m1", packId: "k1" }] });
+    expect(put?.body).not.toHaveProperty("lineDraft");
+    expect(JSON.stringify(put?.body)).not.toContain("lineDraft");
   });
 
   it("lets a draft made from an order take the manufacturer and pack on its existing line", async () => {

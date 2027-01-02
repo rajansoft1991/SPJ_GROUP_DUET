@@ -367,8 +367,8 @@ func readRefQuery(r *http.Request) (refQuery, error) {
 const refWhere = ` WHERE e.group_id = $1 AND e.catalogue = $2
 	AND (($3 = 'active' AND e.deleted_at IS NULL AND e.is_active) OR ($3 = 'inactive' AND e.deleted_at IS NULL AND NOT e.is_active)
 	     OR ($3 = 'deleted' AND e.deleted_at IS NOT NULL) OR ($3 = 'all' AND e.deleted_at IS NULL))
-	AND ($4 = '' OR e.code ILIKE $4 || '%' OR e.name ILIKE '%' || $4 || '%' OR e.short_code ILIKE $4 || '%' OR e.lgd_code = $4
-	     OR EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE a ILIKE '%' || $4 || '%'))
+	AND ($4 = '' OR search_match($4, e.code, e.name, e.lgd_code, e.short_code)
+	     OR (NOT search_digits_only($4) AND EXISTS (SELECT 1 FROM unnest(e.aliases) a WHERE a ILIKE '%' || $4 || '%')))
 	AND ($5::uuid IS NULL OR e.parent_id = $5)
 	AND ($6 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $6::date)
 	AND ($7 = '' OR (e.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $7::date)`
@@ -563,7 +563,7 @@ func (h *Handler) refParents(c RefCatalogue) http.HandlerFunc {
 			err := h.tx(q, func(tx pgx.Tx) error {
 				rows, err := tx.Query(q.ctx, `SELECT id, code, name, is_active FROM reference_entries
 					WHERE group_id = $1 AND catalogue = $2 AND deleted_at IS NULL AND is_active
-					  AND ($3 = '' OR code ILIKE $3 || '%' OR name ILIKE '%' || $3 || '%') ORDER BY code LIMIT 500`, q.group, c.Parent, search)
+					  AND ($3 = '' OR search_match($3, code, name)) ORDER BY code LIMIT 500`, q.group, c.Parent, search)
 				if err != nil {
 					return err
 				}
