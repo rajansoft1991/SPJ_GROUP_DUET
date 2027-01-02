@@ -135,9 +135,30 @@ describe("Administration Setting and Proposed Master Menu", () => {
       "Transporter",
     ]);
     expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.map((g) => g.title)).toEqual([
+      "Accounting Group",
+      "Duties And Taxes",
       "Accounting Masters",
       "Inventory Master",
       "Party Masters",
+    ]);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Duties And Taxes")?.children?.map((g) => g.title)).toEqual([
+      "Duties And Taxes",
+    ]);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Accounting Group")?.children?.map((g) => g.title)).toEqual([
+      "Group Category",
+      "Primary Group",
+      "Sub-Group",
+      "Additional Group",
+      "Child Group",
+    ]);
+    expect(PROPOSED_MASTER_MENU.children?.find((g) => g.title === "Common Masters")?.children?.find((g) => g.title === "Accounting Masters")?.children?.map((g) => g.title)).toEqual([
+      "Common Ledger",
+      "Cash in Hand",
+      "Bank Accounts",
+      "Virtual Payment Accounts",
+      "Transaction Modes / MOP",
+      "Income Heads",
+      "Expense Heads",
     ]);
     expect(BUSINESS_MASTER_MENUS.find((g) => g.title === "Shared Logistics Masters")?.children?.map((g) => g.title)).toEqual([
       "Storage Locations",
@@ -304,6 +325,8 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByRole("button", { name: "Administration Setting" })).toBeNull();
     expect(within(nav).queryByRole("button", { name: "Administration & System Settings" })).toBeNull();
     await user.click(within(nav).getByRole("button", { name: "Common Masters" }));
+    expect(within(nav).getByRole("button", { name: "Accounting Group" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Duties And Taxes" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Inventory Master" })).toBeTruthy();
     expect(within(nav).queryByRole("button", { name: "Inventory" })).toBeNull();
@@ -319,10 +342,21 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).queryByText("Transporters")).toBeNull();
     expect(within(nav).queryByText("Franchisees")).toBeNull();
     expect(within(nav).queryByText("Other Parties")).toBeNull();
-    await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
+    await user.click(within(nav).getByRole("button", { name: "Accounting Group" }));
     expect(within(nav).getByText("Group Category")).toBeTruthy();
-    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
+    expect(within(nav).getByText("Primary Group")).toBeTruthy();
+    expect(within(nav).getByText("Sub-Group")).toBeTruthy();
+    expect(within(nav).getByText("Additional Group")).toBeTruthy();
+    expect(within(nav).getByText("Child Group")).toBeTruthy();
+    await user.click(within(nav).getByRole("button", { name: "Duties And Taxes" }));
     expect(within(nav).queryByText("Group Category")).toBeNull();
+    expect(within(nav).getAllByText("Duties And Taxes").length).toBeGreaterThan(1);
+    expect(within(nav).getByRole("button", { name: "Accounting Group" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(nav).getByRole("button", { name: "Accounting Masters" }));
+    expect(within(nav).getByText("Common Ledger")).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Duties And Taxes" }).getAttribute("aria-expanded")).toBe("false");
+    await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
+    expect(within(nav).queryByText("Common Ledger")).toBeNull();
     expect(within(nav).getByRole("button", { name: "Accounting Masters" }).getAttribute("aria-expanded")).toBe("false");
     for (const [title, href] of INVENTORY_LINKS) {
       expect(within(nav).getByRole("link", { name: title }).getAttribute("href")).toBe(href);

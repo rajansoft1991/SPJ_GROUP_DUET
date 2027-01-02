@@ -58,13 +58,17 @@ export const ADMINISTRATION_SETTING: ProposedMenuNode = group("Administration Se
 
 export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Common Masters", [
-    group("Accounting Masters", [
+    group("Accounting Group", [
       leaf("Group Category"),
       leaf("Primary Group"),
       leaf("Sub-Group"),
       leaf("Additional Group"),
       leaf("Child Group"),
-      leaf("Duties and Taxes"),
+    ]),
+    group("Duties And Taxes", [
+      leaf("Duties And Taxes"),
+    ]),
+    group("Accounting Masters", [
       leaf("Common Ledger"),
       leaf("Cash in Hand"),
       leaf("Bank Accounts"),
