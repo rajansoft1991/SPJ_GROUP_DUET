@@ -56,15 +56,33 @@ func TestPumpCorrectionScope(t *testing.T) {
 		{"Sales By MOP", func(b map[string]any) {
 			b["tenders"] = []map[string]any{{"mode": "upi", "amount": "1000", "reference": "SYN-UPI-1", "salesman": "Synthetic salesman"}}
 		}},
-		{"Credit Customer", func(b map[string]any) { b["slips"] = []map[string]any{{"customerId": w.cust, "itemId": f.ms, "litres": "5", "rate": "100"}} }},
-		{"Fleet Sale Customer", func(b map[string]any) { b["fleetLines"] = []map[string]any{{"kind": "fleet_customer", "cardNo": "SYN0001", "amount": "100"}} }},
-		{"Fleet Sale Own Party", func(b map[string]any) { b["fleetLines"] = []map[string]any{{"kind": "fleet_own", "cardNo": "SYN0002", "amount": "100"}} }},
-		{"Apna Card Reconcile", func(b map[string]any) { b["fleetLines"] = []map[string]any{{"kind": "apna", "category": "customer", "partyId": w.cust, "amount": "100"}} }},
-		{"Net Loading", func(b map[string]any) { b["fleetLines"] = []map[string]any{{"kind": "net_loading", "cardNo": "SYN0003", "amount": "100"}} }},
-		{"DSM Shortage", func(b map[string]any) { b["cashLines"] = []map[string]any{{"kind": "shortage", "amount": "50", "note": "Short", "employeeId": pumpSup(t, w)}} }},
-		{"Shift Expenses", func(b map[string]any) { b["cashLines"] = []map[string]any{{"kind": "expense", "amount": "10", "note": "Tea"}} }},
-		{"Credit Receipt", func(b map[string]any) { b["cashLines"] = []map[string]any{{"kind": "receipt", "amount": "100", "customerId": w.cust}} }},
-		{"Payment Made", func(b map[string]any) { b["cashLines"] = []map[string]any{{"kind": "payment", "amount": "100", "note": "Synthetic supplier"}} }},
+		{"Credit Customer", func(b map[string]any) {
+			b["slips"] = []map[string]any{{"customerId": w.cust, "itemId": f.ms, "litres": "5", "rate": "100"}}
+		}},
+		{"Fleet Sale Customer", func(b map[string]any) {
+			b["fleetLines"] = []map[string]any{{"kind": "fleet_customer", "cardNo": "SYN0001", "amount": "100"}}
+		}},
+		{"Fleet Sale Own Party", func(b map[string]any) {
+			b["fleetLines"] = []map[string]any{{"kind": "fleet_own", "cardNo": "SYN0002", "amount": "100"}}
+		}},
+		{"Apna Card Reconcile", func(b map[string]any) {
+			b["fleetLines"] = []map[string]any{{"kind": "apna", "category": "customer", "partyId": w.cust, "amount": "100"}}
+		}},
+		{"Net Loading", func(b map[string]any) {
+			b["fleetLines"] = []map[string]any{{"kind": "net_loading", "cardNo": "SYN0003", "amount": "100"}}
+		}},
+		{"DSM Shortage", func(b map[string]any) {
+			b["cashLines"] = []map[string]any{{"kind": "shortage", "amount": "50", "note": "Short", "employeeId": pumpSup(t, w)}}
+		}},
+		{"Shift Expenses", func(b map[string]any) {
+			b["cashLines"] = []map[string]any{{"kind": "expense", "amount": "10", "note": "Tea"}}
+		}},
+		{"Credit Receipt", func(b map[string]any) {
+			b["cashLines"] = []map[string]any{{"kind": "receipt", "amount": "100", "customerId": w.cust}}
+		}},
+		{"Payment Made", func(b map[string]any) {
+			b["cashLines"] = []map[string]any{{"kind": "payment", "amount": "100", "note": "Synthetic supplier"}}
+		}},
 		{"unchanged body", func(map[string]any) {}},
 	}
 	for _, c := range changes {
