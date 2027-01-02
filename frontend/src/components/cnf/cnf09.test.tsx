@@ -26,6 +26,7 @@ const p1200 = { lines: [line("120.000", "1200.00")], taxable: "1200.00", token: 
 let server: ReturnType<typeof installServer>;
 let current: unknown;
 beforeEach(() => {
+  localStorage.clear();
   server = installServer();
   current = p1000;
   server.on("GET", /\/cnf\/choices/, { principals: [{ id: "pr1", code: "SYNP", name: "Synthetic Principal Ltd", active: true }], godowns: [], products: [], parties: [], transporters: [], agreements: [] });
@@ -121,9 +122,8 @@ describe("CNF fee bill answers and controls (CNF-09)", () => {
     await pick();
     await screen.findByText("Before GST ₹1000.00");
     await userEvent.click(screen.getByRole("button", { name: "Post fee invoice" }));
-    await waitFor(() => expect(document.querySelector("[data-preview-changed]")?.textContent).toContain("may or may not have made an invoice"));
-    // The first post went through (the entries are billed): the fresh preview offers nothing to post.
-    await waitFor(() => expect(screen.getByText("Before GST ₹0.00")).toBeTruthy());
+    // CNF-10: the lost answer leaves the Post's status unknown; nothing is inferred from a new preview.
+    await waitFor(() => expect(document.querySelector("[data-post-unknown]")?.textContent).toContain("may or may not have made an invoice"));
     expect(screen.queryByRole("button", { name: "Post fee invoice" })).toBeNull();
     expect(posts()).toHaveLength(1);
   });

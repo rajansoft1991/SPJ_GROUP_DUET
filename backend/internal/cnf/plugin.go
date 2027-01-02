@@ -39,7 +39,7 @@ import (
 var migrationFiles embed.FS
 
 // Version is the Warehouse (CNF) package's version.
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 // Code is the module's code in the modules table.
 const Code = "cnf"
@@ -113,6 +113,7 @@ func (h *Handler) Routes(r chi.Router) {
 		r.With(authz.Require(ResBill, authz.View)).Get("/bills", h.listBills)
 		r.With(authz.Require(ResBill, authz.View)).Get("/bills/preview", h.previewBill)
 		r.With(authz.Require(ResBill, authz.Approve)).Post("/bills", h.createBill)
+		r.With(authz.Require(ResBill, authz.View)).Get("/bills/requests/{requestKey}", h.billStatus)
 		// Reports
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/stock", h.stockStatement)
 		r.With(authz.Require(ResStock, authz.View)).Get("/reports/reconciliation", h.reconciliation)

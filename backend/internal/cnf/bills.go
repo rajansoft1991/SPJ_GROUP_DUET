@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -288,7 +290,7 @@ func (h *Handler) previewBill(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
-	var in struct{ BranchID, PrincipalID, PeriodFrom, PeriodTo, PreviewToken string }
+	var in struct{ BranchID, PrincipalID, PeriodFrom, PeriodTo, PreviewToken, RequestKey string }
 	if !httpx.Decode(w, r, &in) {
 		return
 	}
@@ -301,6 +303,16 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 	if len(f) == 0 && in.PreviewToken == "" {
 		f["previewToken"] = "Open the preview of this bill and post from it."
 	}
+	// CNF-10: the request's own identity. Sent again after an unanswered Post, it returns the bill that
+	// request made, or posts once; the status lookup finds it by the same key.
+	var reqKey *uuid.UUID
+	if s := strings.TrimSpace(in.RequestKey); s != "" {
+		if k, err := uuid.Parse(s); err != nil {
+			f["requestKey"] = "The request identity is not valid."
+		} else {
+			reqKey = &k
+		}
+	}
 	if len(f) > 0 {
 		reply(w, r, f)
 		return
@@ -312,10 +324,22 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		Total     string    `json:"total"`
 	}
 	var stale map[string]any
+	replay := false
 	err := h.tx(q, ResBill, authz.Approve, func(tx pgx.Tx) error {
 		// One bill at a time per branch and principal, so two clicks cannot bill the same entries.
 		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-bill:' || $1::text || ':' || $2::text, 0))`, b.branch, b.principal); err != nil {
 			return err
+		}
+		if reqKey != nil {
+			found, err := billByRequest(q, tx, *reqKey, b)
+			if err != nil {
+				return err
+			}
+			if found != nil {
+				out.ID, out.InvoiceID, out.InvoiceNo, out.Total = found.ID, found.InvoiceID, found.InvoiceNo, found.Total
+				replay = true
+				return nil
+			}
 		}
 		var pname string
 		if err := tx.QueryRow(q.ctx, `SELECT name FROM cnf_principals WHERE id = $1 FOR SHARE`, b.principal).Scan(&pname); err != nil {
@@ -377,9 +401,9 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		for _, l := range billable {
 			taxable += tax.MulDiv(l.qty, l.rate, 1, 1000)
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_bills (id, company_id, branch_id, principal_id, period_from, period_to, receipt_mt, dispatch_mt, amount, invoice_id, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10, $11)`,
-			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID); err != nil {
+		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_bills (id, company_id, branch_id, principal_id, period_from, period_to, receipt_mt, dispatch_mt, amount, invoice_id, created_by, request_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10, $11, $12)`,
+			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID, reqKey); err != nil {
 			return err
 		}
 		// Exactly the entries priced on the invoice (zero-fee ones included, as before) are linked; they
@@ -410,7 +434,82 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		reply(w, r, err)
 		return
 	}
+	if replay {
+		httpx.JSON(w, http.StatusOK, out)
+		return
+	}
 	httpx.JSON(w, http.StatusCreated, out)
+}
+
+type billFound struct {
+	ID        uuid.UUID `json:"id"`
+	InvoiceID uuid.UUID `json:"invoiceId"`
+	InvoiceNo string    `json:"invoiceNo"`
+	Total     string    `json:"total"`
+	Status    string    `json:"invoiceStatus"`
+}
+
+// billByRequest finds the bill a request posted, for this branch, principal and dates only.
+func billByRequest(q *req, tx pgx.Tx, key uuid.UUID, b billReq) (*billFound, error) {
+	var f billFound
+	var branch, principal uuid.UUID
+	var from, to time.Time
+	err := tx.QueryRow(q.ctx, `SELECT x.id, x.invoice_id, COALESCE(s.invoice_no, ''), s.total::text, s.status, x.branch_id, x.principal_id, x.period_from, x.period_to
+		FROM cnf_bills x JOIN sales_invoices s ON s.id = x.invoice_id WHERE x.company_id = $1 AND x.request_key = $2`, q.company, key).
+		Scan(&f.ID, &f.InvoiceID, &f.InvoiceNo, &f.Total, &f.Status, &branch, &principal, &from, &to)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if branch != b.branch || principal != b.principal || !from.Equal(b.from) || !to.Equal(b.to) {
+		return nil, problem(http.StatusConflict, "request_other_bill", "That request posted a bill for another branch, principal or dates.")
+	}
+	return &f, nil
+}
+
+// billStatus (CNF-10) settles an unanswered Post: it waits for any post of this branch and principal
+// still running (the same lock the post takes), then answers whether that request posted a bill, with
+// its invoice. "not_posted" is final for the request: the same key sent again posts once.
+func (h *Handler) billStatus(w http.ResponseWriter, r *http.Request) {
+	key, err := uuid.Parse(chi.URLParam(r, "requestKey"))
+	if err != nil {
+		reply(w, r, pgx.ErrNoRows)
+		return
+	}
+	b, f := readBillReq(r.URL.Query().Get)
+	q := begin(r)
+	if len(f) == 0 && !q.branchAllowed(ResBill, authz.View, b.branch) {
+		f["branchId"] = "Choose a branch where you may see fee bills."
+	}
+	if len(f) > 0 {
+		reply(w, r, f)
+		return
+	}
+	var out struct {
+		Status string     `json:"status"`
+		Bill   *billFound `json:"bill,omitempty"`
+	}
+	err = h.tx(q, ResBill, authz.View, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx, `SELECT pg_advisory_xact_lock(hashtextextended('cnf-bill:' || $1::text || ':' || $2::text, 0))`, b.branch, b.principal); err != nil {
+			return err
+		}
+		found, err := billByRequest(q, tx, key, b)
+		if err != nil {
+			return err
+		}
+		out.Status, out.Bill = "not_posted", found
+		if found != nil {
+			out.Status = "posted"
+		}
+		return nil
+	})
+	if err != nil {
+		reply(w, r, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) listBills(w http.ResponseWriter, r *http.Request) {
