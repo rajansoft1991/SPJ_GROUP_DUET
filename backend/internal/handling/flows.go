@@ -485,8 +485,11 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		// HT-01: each live allocation with its payment's state, so a draft (created, not yet approved)
 		// is never shown or counted as paid, and a retry resumes it instead of making another.
 		Allocations []payAllocation `json:"allocations"`
-		Pending     string          `json:"pending"` // allocated by draft payments: not paid, not due again
-		Payable     string          `json:"payable"` // due less pending: what a new payment may take
+		Pending     string          `json:"pending,omitempty"` // allocated by draft payments: not paid, not due again
+		Payable     string          `json:"payable,omitempty"` // due less pending: what a new payment may take
+		// Awaiting: a payment for this bill waits for approval (HT-08: all a viewer without the
+		// Finance payment right at this branch learns of it).
+		Awaiting bool `json:"awaiting"`
 	}
 	var out struct {
 		Gang string `json:"gang"`
@@ -498,12 +501,21 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 		Total      string         `json:"total"`
 		Paid       string         `json:"paid"`
 		Due        string         `json:"due"`
+		// HT-08: what this user may see and do with Finance's payments at this branch.
+		FinanceHidden bool `json:"financeHidden"`
+		CanPay        bool `json:"canPay"`
 	}
 	q := begin(r)
 	err = h.tx(q, ResLabour, authz.View, func(tx pgx.Tx) error {
 		if !q.branchAllowed(ResLabour, authz.View, branch) {
 			return errNoAccess
 		}
+		// HT-08: payment numbers, drafts, accounts, amounts in drafts and who made them are Finance's;
+		// they are answered only to a user with the Finance payment right at this branch. Anyone
+		// else sees each bill's amount, paid and due, and whether a payment awaits approval.
+		finView := q.branchAllowed("finance.payment", authz.View, branch) || q.branchAllowed("finance.payment", authz.Approve, branch)
+		out.CanPay = q.branchAllowed("finance.payment", authz.Approve, branch) && q.branchAllowed("finance.payment", authz.Create, branch)
+		out.FinanceHidden = !finView
 		var gb uuid.UUID
 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code || ' ' || name, supplier_id FROM handling_gangs WHERE id = $1`, gang).Scan(&gb, &out.Gang, &out.SupplierID); err != nil || gb != branch {
 			return fieldErrors{"gang": "Choose a gang of this branch."}
@@ -537,6 +549,17 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		out.Total, out.Paid, out.Due = tax.Money(total), tax.Money(paid), tax.Money(total-paid)
+		for i := range out.Bills {
+			out.Bills[i].Awaiting = out.Bills[i].Pending != "0.00"
+		}
+		if !finView {
+			for i := range out.Bills {
+				out.Bills[i].Payments, out.Bills[i].Allocations = []string{}, []payAllocation{}
+				out.Bills[i].Pending, out.Bills[i].Payable = "", ""
+			}
+			out.Drafts = []draftPayment{}
+			return nil
+		}
 		// The draft payments of these bills, each once, with the bills it allocates to.
 		drafts := map[uuid.UUID]*draftPayment{}
 		order := []uuid.UUID{}

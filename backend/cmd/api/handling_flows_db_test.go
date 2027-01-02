@@ -343,6 +343,8 @@ func TestHandlingFlows(t *testing.T) {
 			t.Fatalf("bill with a draft payment: %+v", x)
 		}
 	}
+	// HT-08: who sees Finance's details of that waiting draft.
+	checkSettlementScope(t, w, base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, uuid.MustParse(br), made.ID)
 	approve(made.ID)
 	read()
 	if s.Due != "0.00" || s.Paid != "2800.00" || len(s.Drafts) != 0 {
