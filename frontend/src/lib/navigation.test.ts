@@ -34,7 +34,7 @@ const LEGACY = [
   "Sales:sales/quotations,sales/orders,sales/invoices,sales/delivery-challans,sales/credit-notes",
   "Purchase:purchase/orders,purchase/receipts,purchase/bills,purchase/debit-notes",
   "Inventory:inventory/transfers,inventory/adjustments,inventory/packs,inventory/godown-transfers,inventory/godown-stock,inventory/ledger",
-  "Reference lists:masters/geography-import,masters/ref/payment-modes,masters/ref/adjustment-reasons,masters/ref/brands",
+  "Reference lists:masters/geography-import,masters/ref/adjustment-reasons,masters/ref/brands",
   "Manufacturing:manufacturing/boms,manufacturing/production",
   "Point of sale:pos/sales,pos/returns,pos/sessions",
   "Finance:finance/journals,finance/day-book,finance/accounts,finance/cost-centres,finance/years,finance/payments,finance/tds,finance/bank,finance/closing",
@@ -171,7 +171,7 @@ describe("one table of pages", () => {
     expect(masters.note).toMatch(/this company's/);
     expect(masters.items.filter((i) => i.scope === "group-master").map((i) => i.key)).toEqual([
       "masters.geography-import",
-      "masters.ref.payment-modes", "masters.ref.adjustment-reasons",
+      "masters.ref.adjustment-reasons",
       "masters.ref.brands",
     ]);
     expect(b.find((g) => g.title === "HR & payroll")!.items.map((i) => i.key)).toEqual(expect.arrayContaining(["hr.attendance", "hr.leave", "masters.ref.departments", "masters.ref.designations"]));
@@ -473,8 +473,11 @@ describe("UM-01: the Master Dashboard opens on VIEW of any one group master, in 
     expect(keys(menuFor("modules", geo, null, "masters"))).not.toContain("masters.units");
     expect(searchEntries(ref, null).some((e) => e.item.key === "masters.dashboard")).toBe(true);
     expect(searchEntries(ref, null).some((e) => e.item.key === "masters.ref.payment-modes")).toBe(true);
-    expect(keys(menuFor("modules", ref, null, "masters"))).toContain("masters.ref.payment-modes");
-    expect(keys(menuFor("business", ref, null, "masters"))).toContain("masters.ref.payment-modes");
+    expect(searchEntries(ref, null).find((e) => e.item.key === "masters.ref.payment-modes")?.hint).toBe("Accounting Masters");
+    expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.ref.payment-modes");
+    expect(keys(menuFor("business", ref, null, "masters"))).not.toContain("masters.ref.payment-modes");
+    expect(keys(menuFor("modules", ref, null, "masters"))).toContain("masters.ref.adjustment-reasons");
+    expect(keys(menuFor("business", ref, null, "masters"))).toContain("masters.ref.adjustment-reasons");
     expect(keys(menuFor("modules", ref, null, "masters"))).not.toContain("masters.units");
   });
 

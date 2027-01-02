@@ -371,6 +371,7 @@ describe("Administration Setting and Proposed Master Menu", () => {
     expect(within(nav).getByText("Common Ledger")).toBeTruthy();
     expect(within(nav).getByRole("link", { name: "Bank" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/banks");
     expect(within(nav).getByRole("link", { name: "Bank Ifsc Codes" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/bank-branches");
+    expect(within(nav).getByRole("link", { name: "MOP Of Receipt" }).getAttribute("href")).toBe("/c/c-sdfa/masters/ref/payment-modes");
     expect(within(nav).getByRole("button", { name: "Duties And Taxes" }).getAttribute("aria-expanded")).toBe("false");
     await user.click(within(nav).getByRole("button", { name: "Inventory Master" }));
     expect(within(nav).queryByText("Common Ledger")).toBeNull();

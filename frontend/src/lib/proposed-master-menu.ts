@@ -77,7 +77,7 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
       link("Bank", "masters/ref/banks", "masters.ref.banks"),
       link("Bank Ifsc Codes", "masters/ref/bank-branches", "masters.ref.bank-branches"),
       leaf("Bank Accounts"),
-      leaf("MOP Of Receipt"),
+      link("MOP Of Receipt", "masters/ref/payment-modes", "masters.ref.payment-modes"),
     ]),
     group("Inventory Master", [
       link("Units of measure", "masters/units", "masters.units"),
