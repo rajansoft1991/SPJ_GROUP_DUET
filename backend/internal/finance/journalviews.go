@@ -100,7 +100,7 @@ func (h *Handler) loadJournal(q *req, tx pgx.Tx, id uuid.UUID) (*journalView, er
 	if refundID != nil {
 		v.RefundOf = &ref{ID: *refundID, Name: refundNo}
 	}
-	v.SourceLabel = sourceLabels[v.Source]
+	v.SourceLabel = sourceLabel(v.Source)
 	switch v.VoucherType {
 	case voucherCT:
 		v.SourceLabel = sourceLabels[sourceContra]
@@ -288,7 +288,9 @@ func (h *Handler) readJournalFilter(r *http.Request, q *req) (journalFilter, map
 		bad["status"] = "Unknown status."
 	}
 	if _, ok := sourceLabels[f.source]; !ok && f.source != "" {
-		bad["source"] = "Unknown type."
+		if _, plugin := ledger.SourceLabel(f.source); !plugin {
+			bad["source"] = "Unknown type."
+		}
 	}
 	for k, dt := range map[string]string{"from": f.from, "to": f.to} {
 		if dt != "" {
@@ -352,6 +354,9 @@ func sourceList() []map[string]string {
 	for _, s := range []string{ledger.SourceManual, ledger.SourceSales, ledger.SourcePurchase, ledger.SourceAdjustment, ledger.SourceTransfer,
 		sourceContra, sourceRefund, ledger.SourcePayment, ledger.SourceCreditNote, ledger.SourceDebitNote, ledger.SourceReceipt, ledger.SourcePayroll, ledger.SourceProduction, ledger.SourcePOSSale, ledger.SourcePOSSession, ledger.SourceClosing, ledger.SourceAllocation} {
 		out = append(out, map[string]string{"value": s, "label": sourceLabels[s]})
+	}
+	for _, s := range ledger.PluginSources() {
+		out = append(out, map[string]string{"value": s, "label": sourceLabel(s)})
 	}
 	return out
 }

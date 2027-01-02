@@ -16,6 +16,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
 	"spjerp/internal/tax"
 	"spjerp/internal/taxref"
 )
@@ -853,6 +854,11 @@ func (h *Handler) cancelPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved receipts and payments can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.Payment, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_owned", msg)
 		}
 		if effective.Before(s.date) {
 			return invalid(map[string]string{"date": fmt.Sprintf("The cancellation cannot take effect before the %s's own date, %s.",

@@ -18,6 +18,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
 	"spjerp/internal/opscope"
 	"spjerp/internal/stock"
 	"spjerp/internal/tax"
@@ -1055,6 +1056,11 @@ func (d *docs) cancel(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", fmt.Sprintf("Only approved %s can be cancelled. A draft can be deleted.", d.plural()))
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.StockDoc, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_owned", msg)
 		}
 		overrode, err := d.checkCancelStock(q, tx, id, s, in.OverrideNegativeStock)
 		if err != nil {

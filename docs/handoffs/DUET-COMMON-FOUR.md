@@ -1,0 +1,37 @@
+# Duet Common work for four businesses
+
+Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Proposed-menu work is not on this branch.
+
+## Migration numbers
+
+| Number | File | Owner |
+| --- | --- | --- |
+| 00112 | `00112_plugin_registry.sql` | Common, unchanged |
+| 00113 | `00113_channel_settings.sql` | Cursor PR #138, reserved |
+| 00114 | `00114_item_alt_unit.sql` | Cursor PR #138, reserved |
+| 00115 | `00115_search_match.sql` | Cursor PR #138, reserved |
+| 00116 | `00116_plugin_registry_business.sql` | This branch. Same business-registry shape as Duet `00113_plugin_registry_business.sql` |
+| 00117 | `00117_journal_source_registry.sql` | This branch. Replaces the rewritten journal source CHECK |
+
+A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
+
+Duet module migrations that rewrite `journal_entries_source_check` must stop doing that. After 00117 the allowed sources live in `journal_sources`. Insert the module source there, and skip the rewrite when the CHECK is already gone.
+
+## Call sites for Duet
+
+- `sales.PostPluginInvoice` and `sales.CancelPluginInvoice` in `backend/internal/sales/plugin_invoice.go`
+- `ledger.PostJournal`, `ledger.RegisterSource`, `ledger.RecordSource`
+- `modguard.CheckCancel` on sales invoice, payment, purchase bill, goods receipt and stock document cancel
+- `plugin.ApplyRequested` and release adoption
+
+CNF voucher codes WR, GP, LC, PK and WA stay owner decisions. They are not issued yet.
+
+## Proof so far
+
+Disposable database `spj_duet_common_test` only.
+
+- `TestBusinessRegistryMigration`, `TestDuetBusinessRegistryAdoptsTo00116`, `TestUnknownBusinessRegistryStops`
+- `TestJournalSourceRegistry`
+- `TestPluginInvoicePostsOnceAndCancels`
+
+Not finished in this checkpoint: backup-before-remove dashboard, Common-only build, party credit, payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run, INFRA-01 date fixture.

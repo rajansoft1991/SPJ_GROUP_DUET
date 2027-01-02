@@ -19,6 +19,7 @@ import (
 	"spjerp/internal/httpx"
 	"spjerp/internal/idem"
 	"spjerp/internal/ledger"
+	"spjerp/internal/modguard"
 	"spjerp/internal/listbranch"
 	"spjerp/internal/listcols"
 	"spjerp/internal/opscope"
@@ -785,6 +786,11 @@ func (h *Handler) cancelInvoice(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.status != "posted" {
 			return conflict("not_posted", "Only approved invoices can be cancelled. A draft can be deleted.")
+		}
+		if msg, err := modguard.CheckCancel(q.ctx, tx, modguard.SalesInvoice, id); err != nil {
+			return err
+		} else if msg != "" {
+			return conflict("module_owned", msg)
 		}
 		if irn, err := einvoice.Active(q.ctx, tx, einvoice.DocInvoice, id); err != nil {
 			return err

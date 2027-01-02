@@ -61,6 +61,10 @@ func (h *Handler) changePlugin(w http.ResponseWriter, r *http.Request, install b
 			invalid(w, map[string]string{"code": "That business module is already removed."})
 		case "on":
 			invalid(w, map[string]string{"code": "Switch this business module off in every company, then remove it."})
+		case "backup":
+			invalid(w, map[string]string{"code": "This module keeps its own records: remove it on its Business Modules page, which checks the backup taken first."})
+		case "newer":
+			invalid(w, map[string]string{"code": "The database holds a newer schema of this module than this build carries; deploy that version or later."})
 		default:
 			httpx.Internal(w, r, err)
 		}

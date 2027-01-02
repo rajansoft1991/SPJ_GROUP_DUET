@@ -347,6 +347,9 @@ func CheckOpen(ctx context.Context, tx pgx.Tx, company uuid.UUID, date time.Time
 
 // post writes an approved document's entry. A document whose lines are all zero posts nothing.
 func post(ctx context.Context, tx pgx.Tx, e entry, userID uuid.UUID) error {
+	if err := knownSource(ctx, tx, e.source); err != nil {
+		return err
+	}
 	if err := CheckOpen(ctx, tx, e.company, e.date); err != nil {
 		return err
 	}

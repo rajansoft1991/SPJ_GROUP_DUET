@@ -460,6 +460,18 @@ var sourceLabels = map[string]string{
 	sourceRefund:            "Refund",
 }
 
+// sourceLabel names a journal source. A plug-in module's RegisterSource label is used when Common
+// has none of its own.
+func sourceLabel(code string) string {
+	if s := sourceLabels[code]; s != "" {
+		return s
+	}
+	if s, ok := ledger.SourceLabel(code); ok {
+		return s
+	}
+	return code
+}
+
 // sourceContra and sourceRefund are not posting sources: they name a manual entry marked CT (a
 // contra) or RF (a refund) in labels and in the journal list's type filter, where "manual" then
 // means journal vouchers only.
