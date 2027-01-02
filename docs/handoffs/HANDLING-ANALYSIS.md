@@ -307,3 +307,5 @@ mapping, reverse charge, bill of supply and receipt TDS, and one payment over tw
 HT-12 figures above.
 
 Browser: NOT RUN (no browser reaches a local app here).
+
+CI note (Round 5): the first PR run of this round (53289655082) failed only in archcheck, `pump_handover_requests has no owning module`, a table the Fixed Pump base added (FP-26). It is fixed on `duet-d3` (`e0b04b5a`), not copied here; this push starts a run on that base.
