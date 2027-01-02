@@ -51,6 +51,7 @@ const (
 	SalesInvoice = "sales_invoice"
 	Payment      = "payment"
 	StockDoc     = "stock_doc"
+	PurchaseBill = "purchase_bill" // an expense bill a business module posted (H&T gang, truck, railway)
 )
 
 // CancelGuard says why a voucher of the kind cannot be cancelled, or "" when it can.

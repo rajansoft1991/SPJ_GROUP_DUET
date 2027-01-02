@@ -1,0 +1,74 @@
+diff --git a/backend/cmd/api/handling_flows_db_test.go b/backend/cmd/api/handling_flows_db_test.go
+index a69ef68b..ba5596b4 100644
+--- a/backend/cmd/api/handling_flows_db_test.go
++++ b/backend/cmd/api/handling_flows_db_test.go
+@@ -444,7 +444,34 @@ func TestHandlingFlows(t *testing.T) {
+ 		if x.Withheld != "0.00" {
+ 			t.Fatalf("HT-13 withheld on a labour bill: %+v", x)
+ 		}
++		_ = x.Due
++	}
++	// HT-13 on the combination with #140: a purchase bill may carry purchase-of-goods withholding
++	// (194Q), which Finance takes off what it owes. A labour bill is a service, so H&T never sets it:
++	// every bill H&T posted has none. Set on one bill here by hand (synthetic, to prove the reading):
++	// total 1000, paid 200 (no TDS on the payment), credited 100, withheld on the bill 20, a draft of
++	// 80: due 680, free to pay 600, the same as Finance's outstanding.
++	if n := w.count(`SELECT count(*) FROM purchase_bills p JOIN handling_labour_bills lb ON lb.purchase_bill_id = p.id WHERE p.tds_section IS NOT NULL OR p.tds_amount <> 0`); n != 0 {
++		t.Fatalf("H&T labour bills with bill withholding: %d", n)
++	}
++	w.run(`UPDATE purchase_bills SET amount_paid = 200, tds_section = '194Q', tds_rate = 2, tds_base = 1000, tds_amount = 20 WHERE id = $1`, big.PurchaseBillID)
++	var fin struct {
++		Bills []struct {
++			PurchaseBillID                                         string `json:"purchaseBillId"`
++			Total, Paid, Credited, Withheld, Due, Pending, Payable string
++		}
++	}
++	decode(w.must(200, "GET", base+"/gang-settlement?branch="+br+"&gang="+gang+"&from="+yesterday+"&to="+today, nil), &fin)
++	for _, x := range fin.Bills {
++		if x.PurchaseBillID == big.PurchaseBillID && (x.Withheld != "20.00" || x.Due != "680.00" || x.Pending != "80.00" || x.Payable != "600.00") {
++			t.Fatalf("HT-13 with bill withholding: %+v", x)
++		}
++	}
++	var outstanding string
++	if err := w.pool.QueryRow(ctx, `SELECT GREATEST(total - amount_paid - amount_credited - tds_amount, 0)::text FROM purchase_bills WHERE id = $1`, big.PurchaseBillID).Scan(&outstanding); err != nil || outstanding != "680.00" {
++		t.Fatalf("Finance's outstanding: %s %v", outstanding, err)
+ 	}
++	w.run(`UPDATE purchase_bills SET amount_paid = 220, tds_section = NULL, tds_rate = 0, tds_base = 0, tds_amount = 0 WHERE id = $1`, big.PurchaseBillID)
+ 	// HT-14: two operators each make a draft for the 600 still free on that bill and approve at once:
+ 	// Finance posts exactly one; the other is refused and stays a draft. One authorised payment.
+ 	mk := func(ref string) (string, int) {
+diff --git a/backend/internal/handling/flows.go b/backend/internal/handling/flows.go
+index c875cb61..3c013681 100644
+--- a/backend/internal/handling/flows.go
++++ b/backend/internal/handling/flows.go
+@@ -547,7 +547,7 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
+ 		if err := tx.QueryRow(q.ctx, `SELECT branch_id, code || ' ' || name, supplier_id FROM handling_gangs WHERE id = $1`, gang).Scan(&gb, &out.Gang, &out.SupplierID); err != nil || gb != branch {
+ 			return fieldErrors{"gang": "Choose a gang of this branch."}
+ 		}
+-		rows, err := tx.Query(q.ctx, `SELECT lb.id, p.id, lb.entry_no, j.job_no, j.rr_no, p.bill_no, p.bill_date::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint, (p.amount_credited * 100)::bigint,
++		rows, err := tx.Query(q.ctx, `SELECT lb.id, p.id, lb.entry_no, j.job_no, j.rr_no, p.bill_no, p.bill_date::text, (p.total * 100)::bigint, (p.amount_paid * 100)::bigint, (p.amount_credited * 100)::bigint, (p.tds_amount * 100)::bigint,
+ 			COALESCE((SELECT array_agg(CASE WHEN pm.status = 'draft' THEN 'Draft, not approved' ELSE COALESCE(pm.payment_no, '') END || ' ' || to_char(pm.payment_date, 'DD/MM/YYYY') || ' Rs ' || a.amount ORDER BY pm.payment_date, pm.id)
+ 			            FROM payment_allocations a JOIN payments pm ON pm.id = a.payment_id WHERE a.doc_id = p.id AND pm.status <> 'cancelled' AND pm.deleted_at IS NULL), '{}'),
+ 			COALESCE((SELECT json_agg(json_build_object('paymentId', pm.id, 'paymentNo', pm.payment_no, 'status', pm.status, 'date', pm.payment_date::text, 'amount', a.amount::text) ORDER BY pm.payment_date, pm.id)
+@@ -563,14 +563,16 @@ func (h *Handler) gangSettlement(w http.ResponseWriter, r *http.Request) {
+ 		var total, paid, credited int64
+ 		out.Bills, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (bill, error) {
+ 			var x bill
+-			var t, p, cr, pend int64
+-			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &cr, &x.Payments, &x.Allocations, &pend); err != nil {
++			var t, p, cr, wh, pend int64
++			if err := r.Scan(&x.ID, &x.BillID, &x.EntryNo, &x.RakeNo, &x.RRNo, &x.BillNo, &x.Date, &t, &p, &cr, &wh, &x.Payments, &x.Allocations, &pend); err != nil {
+ 				return x, err
+ 			}
+-			total, paid, credited = total+t, paid+p, credited+cr
+-			due := max(t-p-cr, 0)
++			// HT-13 (integration with #140): Finance's outstanding also takes off what was withheld on
++			// the bill itself (purchase-of-goods withholding), so the same is taken off here.
++			total, paid, credited = total+t, paid+p, credited+cr+wh
++			due := max(t-p-cr-wh, 0)
+ 			x.Total, x.Paid, x.Credited, x.Due, x.Pending = tax.Money(t), tax.Money(p), tax.Money(cr), tax.Money(due), tax.Money(pend)
+-			x.Withheld = tax.Money(0)
++			x.Withheld = tax.Money(wh)
+ 			x.Payable = tax.Money(max(due-pend, 0))
+ 			return x, nil
+ 		})

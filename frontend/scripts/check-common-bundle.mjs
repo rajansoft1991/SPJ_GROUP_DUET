@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 const root = ".next";
-const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Petroleum masters", "Shift and day closing", "Sample yard", "yard/notes"];
+const markers = ["Pump days and shifts", "Fuel On Call", "pump/days", "pump/orders", "Tank dips", "Petroleum masters", "Shift and day closing", "Sample yard", "yard/notes", "H&T masters", "Rake Handling", "handling/rakes", "Labour charges", "Custody and deliveries"];
 const found = [];
 const walk = (dir) => {
   for (const name of readdirSync(dir)) {
@@ -13,7 +13,7 @@ const walk = (dir) => {
     if (name === "cache") continue;
     const st = statSync(p);
     if (st.isDirectory()) {
-      if (/[\\/]app[\\/]c[\\/]\[companyId\][\\/](pump|yard)$/.test(p)) found.push(`route ${p}`);
+      if (/[\\/]app[\\/]c[\\/]\[companyId\][\\/](pump|yard|handling)$/.test(p)) found.push(`route ${p}`);
       walk(p);
     } else if (!p.endsWith(".map") && st.size < 20_000_000) {
       const text = readFileSync(p, "utf8");
@@ -30,4 +30,4 @@ if (found.length) {
   console.error("The Common-only build carries module code:\n" + found.slice(0, 20).join("\n"));
   process.exit(1);
 }
-console.log("Common-only build: no Fuel station or Sample yard route, screen or menu entry.");
+console.log("Common-only build: no Fuel station, Sample yard or H&T route, screen or menu entry.");

@@ -171,7 +171,8 @@
   "internal/tax": "shared-libraries",
   "internal/testdb": "platform",
   "internal/xlsx": "reports",
-  "cmd/petrodemo": "operations"
+  "cmd/petrodemo": "operations",
+  "internal/handling": "sales"
  },
  "tables": {
   "accounts": "ledger-engine",
@@ -372,7 +373,40 @@
   "pump_shift_corrections": "inventory",
   "pump_shift_declared": "inventory",
   "pump_staff_roles": "inventory",
-  "pump_expense_items": "inventory"
+  "pump_expense_items": "inventory",
+  "handling_services": "sales",
+  "handling_sites": "sales",
+  "handling_gangs": "sales",
+  "handling_contracts": "sales",
+  "handling_contract_rates": "sales",
+  "handling_branches": "sales",
+  "handling_jobs": "sales",
+  "handling_wagons": "sales",
+  "handling_labour_bills": "sales",
+  "handling_unloads": "sales",
+  "handling_loads": "sales",
+  "handling_distances": "sales",
+  "handling_gang_types": "sales",
+  "handling_labour_rates": "sales",
+  "handling_vehicles": "sales",
+  "handling_hire_bills": "sales",
+  "handling_railway_charges": "sales",
+  "handling_transporters": "sales",
+  "handling_truck_rates": "sales",
+  "handling_job_expenses": "sales",
+  "handling_job_extras": "sales",
+  "handling_job_rates": "sales",
+  "handling_claims": "sales",
+  "handling_job_files": "sales",
+  "handling_rake_lookups": "sales",
+  "handling_rake_products": "sales",
+  "handling_admin_charges": "sales",
+  "handling_distributions": "sales",
+  "handling_parties": "sales",
+  "handling_challans": "sales",
+  "handling_challan_wagons": "sales",
+  "handling_distribution_godowns": "sales",
+  "handling_rake_papers": "sales"
  },
  "frontend": {
   "app/(auth)/change-password": "identity",
@@ -522,7 +556,11 @@
   "test": "client-shell",
   "lib/menu-pump.ts": "inventory",
   "lib/modules-build.ts": "client-shell",
-  "lib/modules-build.test.ts": "client-shell"
+  "lib/modules-build.test.ts": "client-shell",
+  "app/c/[companyId]/handling": "sales",
+  "components/handling": "sales",
+  "lib/menu-handling.ts": "sales",
+  "lib/menu-handling.test.ts": "sales"
  },
  "calls": [
   {
@@ -1441,15 +1479,6 @@
   },
   {
    "from": "operations",
-   "to": "sales",
-   "via": "release backfill and demo seed checks",
-   "tables": [
-    "customers",
-    "sales_invoices"
-   ]
-  },
-  {
-   "from": "operations",
    "to": "stock-engine",
    "via": "release backfill and demo seed checks",
    "tables": [
@@ -1658,25 +1687,6 @@
    "via": "item details and stock documents",
    "tables": [
     "items"
-   ]
-  },
-  {
-   "from": "sales",
-   "to": "ledger-engine",
-   "via": "journal and account balances",
-   "tables": [
-    "journal_entries"
-   ]
-  },
-  {
-   "from": "sales",
-   "to": "organisation",
-   "via": "company, branch and business type context",
-   "tables": [
-    "branches",
-    "business_types",
-    "companies",
-    "voucher_number_rewrites"
    ]
   },
   {
@@ -1957,6 +1967,77 @@
    "tables": [
     "actions",
     "resources"
+   ]
+  },
+  {
+   "from": "operations",
+   "to": "sales",
+   "via": "release backfill and demo seed checks",
+   "tables": [
+    "customers",
+    "handling_jobs",
+    "sales_invoices"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "ledger-engine",
+   "via": "journal and account balances",
+   "tables": [
+    "accounts",
+    "journal_entries"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "organisation",
+   "via": "company, branch and business type context",
+   "tables": [
+    "branches",
+    "business_types",
+    "companies",
+    "plugin_branches",
+    "voucher_number_rewrites"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "purchase",
+   "via": "H&T (local demo): gang, truck and railway expense bills and their party ledgers",
+   "tables": [
+    "purchase_bills",
+    "suppliers"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "tax-compliance",
+   "via": "H&T (local demo): the company's e-way bill limit for trucks and deliveries",
+   "tables": [
+    "ewaybill_settings"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "accounting",
+   "via": "H&T (local demo): gang weekly settlement lists the Common payments allocated to each gang wage bill",
+   "tables": [
+    "payment_allocations",
+    "payments"
+   ]
+  },
+  {
+   "from": "sales",
+   "to": "masters",
+   "via": "Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit; the Rack Movement party pickers read a linked group Party's code, PAN, current address (State, District, Block, PIN from the geography catalogue) and main contact, PAN and contact only with the Party master's view right",
+   "tables": [
+    "manufacturers",
+    "packing_sizes",
+    "parties",
+    "party_addresses",
+    "party_contacts",
+    "reference_entries",
+    "units_of_measure"
    ]
   }
  ],
@@ -2420,6 +2501,46 @@
    "package": "internal/plugin",
    "table": "plugin_installs",
    "reason": "Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema"
+  },
+  {
+   "package": "internal/handling",
+   "table": "number_series",
+   "reason": "Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series."
+  },
+  {
+   "package": "internal/handling",
+   "table": "purchase_bills",
+   "reason": "H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does."
+  },
+  {
+   "package": "internal/handling",
+   "table": "purchase_bill_lines",
+   "reason": "H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "manufacturers",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "packing_sizes",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "product_groups",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "products",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database."
+  },
+  {
+   "package": "cmd/petrodemo",
+   "table": "parties",
+   "reason": "H&T demo walkthrough (synthetic data only): seeds approved synthetic group Parties for the Rack Movement party pickers to link, as the party tests do; their addresses and contacts go through the Party master API; never run on a real database."
   }
  ],
  "dynamic_writers": [

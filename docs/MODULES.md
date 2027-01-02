@@ -320,9 +320,9 @@ flowchart TD
 
 **Sales and point of sale** (`sales`, layer 4). Customers, sales invoices, document mail and point-of-sale sessions, sales and returns.
 
-- Go packages: `internal/pos`, `internal/sales`
-- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
-- Frontend: `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/pos`, `components/sales`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
+- Go packages: `internal/handling`, `internal/pos`, `internal/sales`
+- Tables: `customers`, `delivery_challan_lines`, `delivery_challans`, `document_emails`, `handling_admin_charges`, `handling_branches`, `handling_challan_wagons`, `handling_challans`, `handling_claims`, `handling_contract_rates`, `handling_contracts`, `handling_distances`, `handling_distribution_godowns`, `handling_distributions`, `handling_gang_types`, `handling_gangs`, `handling_hire_bills`, `handling_job_expenses`, `handling_job_extras`, `handling_job_files`, `handling_job_rates`, `handling_jobs`, `handling_labour_bills`, `handling_labour_rates`, `handling_loads`, `handling_parties`, `handling_railway_charges`, `handling_rake_lookups`, `handling_rake_papers`, `handling_rake_products`, `handling_services`, `handling_sites`, `handling_transporters`, `handling_truck_rates`, `handling_unloads`, `handling_vehicles`, `handling_wagons`, `pos_return_lines`, `pos_returns`, `pos_sale_lines`, `pos_sales`, `pos_sessions`, `sales_invoice_lines`, `sales_invoices`
+- Frontend: `app/c/[companyId]/handling`, `app/c/[companyId]/pos`, `app/c/[companyId]/sales`, `components/handling`, `components/pos`, `components/sales`, `lib/menu-handling.test.ts`, `lib/menu-handling.ts`, `lib/pos-money.test.ts`, `lib/pos-receipt-parity.test.tsx`, `lib/pos-refund.test.ts`, `lib/pos.ts`, `lib/sales.ts`
 
 **Orders and notes** (`trade-documents`, layer 4). Quotations, sales and purchase orders, and credit and debit notes against sales and purchase documents.
 
@@ -483,7 +483,6 @@ flowchart TD
 | operations | ledger-engine | accounts, journal_entries | release backfill and demo seed checks |
 | operations | organisation | branches, business_categories, business_sub_categories, business_types, companies, company_groups, locations, modules, plugin_branches, plugin_installs | company, branch and business type context |
 | operations | purchase | suppliers | release backfill and demo seed checks |
-| operations | sales | customers, sales_invoices | release backfill and demo seed checks |
 | operations | stock-engine | stock_moves | release backfill and demo seed checks |
 | organisation | accounting | payments | read-only voucher rewrite preflight |
 | organisation | hr | payroll_runs | read-only voucher rewrite preflight |
@@ -507,8 +506,6 @@ flowchart TD
 | reports | trade-documents | note_lines, notes | report data |
 | sales | identity | users | user names on documents and audit views |
 | sales | inventory | items | item details and stock documents |
-| sales | ledger-engine | journal_entries | journal and account balances |
-| sales | organisation | branches, business_types, companies, voucher_number_rewrites | company, branch and business type context |
 | stock-engine | inventory | godown_transfer_lines, godown_transfers, item_branch_levels, items, production_order_lines, production_order_outputs, production_orders, stock_doc_lines, stock_docs | stock sources: reads the documents it turns into stock moves |
 | stock-engine | organisation | branch_business_types, branches, companies, negative_stock_exemptions | company, branch and business type context |
 | stock-engine | purchase | goods_receipt_lines, goods_receipts, purchase_bill_lines, purchase_bills | stock sources: reads the documents it turns into stock moves |
@@ -538,6 +535,13 @@ flowchart TD
 | operations | hr | employees | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | operations | accounting | payments | Duet D3 Petroleum demo tool (cmd/petrodemo): checks a synthetic _demo database stands where the walkthrough needs it |
 | shared-libraries | identity | actions, resources | Common #131 plug-in registry: Install adds a business module's screens and actions to the catalogue (internal/plugin is shared so business modules can register on it) |
+| operations | sales | customers, handling_jobs, sales_invoices | release backfill and demo seed checks |
+| sales | ledger-engine | accounts, journal_entries | journal and account balances |
+| sales | organisation | branches, business_types, companies, plugin_branches, voucher_number_rewrites | company, branch and business type context |
+| sales | purchase | purchase_bills, suppliers | H&T (local demo): gang, truck and railway expense bills and their party ledgers |
+| sales | tax-compliance | ewaybill_settings | H&T (local demo): the company's e-way bill limit for trucks and deliveries |
+| sales | accounting | payment_allocations, payments | H&T (local demo): gang weekly settlement lists the Common payments allocated to each gang wage bill |
+| sales | masters | manufacturers, packing_sizes, parties, party_addresses, party_contacts, reference_entries, units_of_measure | Duet H&T Rack Receive: a rake product line names the item master's manufacturer and pack, and its alternate quantity (MT) comes from the pack's weight unit; the Rack Movement party pickers read a linked group Party's code, PAN, current address (State, District, Block, PIN from the geography catalogue) and main contact, PAN and contact only with the Party master's view right |
 
 ### Existing cross-module writes (reviewed exceptions)
 
@@ -635,6 +639,14 @@ flowchart TD
 | internal/plugin | company_modules | organisation | Common #131: Install and reinstall leave every company off until an admin turns the module on; a new company is held off |
 | internal/plugin | modules | organisation | Common #131: Install puts the business module's row in the module list |
 | internal/plugin | plugin_installs | organisation | Common #131 and Duet: Install and Remove change the module's install state; the release step marks a module with its own schema installed once it has applied that schema |
+| internal/handling | number_series | organisation | Shared numbering table owned by organisation; each module reserves its own document numbers in the same transaction. Handling services (local demo): billing a closed rake numbers its sales invoice in the shared series. |
+| internal/handling | purchase_bills | purchase | H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does. |
+| internal/handling | purchase_bill_lines | purchase | H&T (local demo, Handling & Transporting): closing a rake books gang wages and truck hire, and a railway demurrage or wharfage entry books its charge, as purchase bills to the party's ledger, inserted and posted in the same transaction through the shared ledger and stock engines as the purchase module does. |
+| cmd/petrodemo | manufacturers | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
+| cmd/petrodemo | packing_sizes | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
+| cmd/petrodemo | product_groups | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
+| cmd/petrodemo | products | masters | H&T demo walkthrough (synthetic data only): seeds one synthetic manufacturer, 50 kg bag and approved cement product for the Rack Receive product line, as the product tests do; never run on a real database. |
+| cmd/petrodemo | parties | masters | H&T demo walkthrough (synthetic data only): seeds approved synthetic group Parties for the Rack Movement party pickers to link, as the party tests do; their addresses and contacts go through the Party master API; never run on a real database. |
 
 ### Writes whose table is chosen at run time
 
