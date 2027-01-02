@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -283,6 +286,45 @@ func TestCNFWarehouse(t *testing.T) {
 	}
 	if kinds["Stock receipt"] != 4 || kinds["Stock adjustment"] != 1 || kinds["Packing slip"] < 5 || kinds["Lifting certificate"] < 6 {
 		t.Fatalf("register: %v", kinds)
+	}
+	// CNF-20: every series this test issued (WR, GP, LC, PK, WA, and the module's own WO and WD) holds
+	// distinct numbers whose serials run 1, 2, 3… with no gap and no repeat, in whichever form this
+	// build issues (the module's own <branch>/<tag>/<FY>/<n>, or Common's 16 characters).
+	for _, sr := range []struct{ tag, table, col string }{{"WR", "cnf_receipts", "receipt_no"}, {"GP", "cnf_gate_passes", "gp_no"}, {"LC", "cnf_liftings", "lc_no"},
+		{"PK", "cnf_packing_slips", "ps_no"}, {"WA", "cnf_adjustments", "adj_no"}, {"WO", "cnf_orders", "receipt_no"}, {"WD", "cnf_challans", "dc_no"}} {
+		rows, err := w.pool.Query(context.Background(), `SELECT `+sr.col+` FROM `+sr.table+` WHERE branch_id = $1 AND `+sr.col+` IS NOT NULL`, w.br)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var serials []int
+		seen := map[string]bool{}
+		for rows.Next() {
+			var no string
+			rows.Scan(&no)
+			if seen[no] {
+				t.Fatalf("%s: number %s issued twice", sr.tag, no)
+			}
+			seen[no] = true
+			if !strings.Contains(no, sr.tag) {
+				t.Fatalf("%s: number %s is not in its series", sr.tag, no)
+			}
+			tail := no[strings.LastIndex(no, "/")+1:]
+			if !strings.Contains(no, "/") {
+				tail = no[len(no)-6:]
+			}
+			n, err := strconv.Atoi(tail)
+			if err != nil {
+				t.Fatalf("%s: number %s has no serial", sr.tag, no)
+			}
+			serials = append(serials, n)
+		}
+		rows.Close()
+		sort.Ints(serials)
+		for i, n := range serials {
+			if n != i+1 {
+				t.Fatalf("%s: serials %v do not run from 1 without a gap", sr.tag, serials)
+			}
+		}
 	}
 }
 

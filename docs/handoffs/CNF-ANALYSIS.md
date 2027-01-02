@@ -268,3 +268,16 @@ modules (#140's layer map, owner Cursor).
 Not on the PR: without Common the PR keeps its own fee invoice path (GST, numbering and cancel guard
 as before); the patch is not a usable PR feature. Browser: **NOT RUN** (no browser reaches a local
 app here).
+
+## 13. Round 7 review (2 Jan 2027, CNF-18 to CNF-20, reviewed head 1655a5bf)
+
+Refs read first: this branch, `duet-d3` `4fb392f7` (merged in), #140 `25ab1d47`. Labels: ON PR,
+COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| CNF-18 a completed attempt stays completed | ON PR | `cnf.tsx` `attemptStore.settle(k, key, token, actor, next)`: settles only an attempt that is still stored and is this operator's with the same key and token. A storage read that succeeds and finds nothing means another tab settled it: nothing is written back, whatever the late answer says. Where storage cannot be read, this page's memory is the record. A status check starts only if it can claim the live attempt. | `cnf18.test.tsx` (CNF-18, 4): a late `not_posted` and a late lost answer after another tab cleared A leave it cleared, with no Retry; a late answer for A leaves the newer B; replies in reversed order (the reloaded page's check says posted, the old page's late one says not posted) leave it settled. 3 of the 4 fail on `1655a5bf`. |
+| CNF-19 Retry bound to its preview | ON PR | Retry rereads the attempt as stored now and sends it only if it is still this operator's not-posted attempt and the preview on screen has the same token. With the entries changed, the old request is not sent with the new preview: the attempt (which the server said posted nothing) is set aside, the change is shown, the preview is read again, and a new Post is a separate, deliberate press. An unknown attempt offers only Check status, outside the preview. | `cnf18.test.tsx` (CNF-19, 2): with the preview now ₹1,200, Retry sends nothing, shows the change and offers Post; a Retry for an attempt another tab replaced sends nothing. Both fail on `1655a5bf`. |
+| CNF-20 regression coverage | ON PR (numbering, standalone invoice path); COMBINED ONLY (Common invoice path) | `TestCNFWarehouse` now checks every series it issues: WR, GP, LC, PK, WA and the module's own WO and WD hold distinct numbers whose serials run from 1 with no gap or repeat, in whichever form the build issues. `TestCNFNumberContinuity` (Round 6) covers holes, malformed suffixes, the first issue three at once, eight at once and a refused save. | Standalone fee path (the module's own invoice, this branch): `TestCNFBillRace`, `TestCNFBookPhysical`, the CNF-07 and CNF-09 tests (mixed free and charged slips, all-zero preview unposted, cancellation of unbilled zero-fee entries), `TestCNFOneDataset` (late entries), `TestCNFPostStatus` (same request once) all pass; credit hold, partial credit note and receipt TDS are not on this branch's path. Common path (`CNF-17-combo-140.patch`, PostPluginInvoice): `TestCNFFeeThroughCommon` and `TestCNFCommonConsumer` in the combination (credit hold refusal, one invoice, GST, no stock move, partial credit note, 194C TDS receipt, Sales cancel refused). |
+
+Browser: NOT RUN (no browser reaches a local app here).

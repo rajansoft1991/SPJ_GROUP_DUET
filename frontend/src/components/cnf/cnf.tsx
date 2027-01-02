@@ -686,17 +686,23 @@ const attemptStore = {
     try { localStorage.setItem(k, JSON.stringify(v)); memoryOnly.delete(k); } catch { memoryOnly.add(k); /* memory keeps it */ }
   },
   clear: (k: string) => { memoryAttempts.delete(k); memoryOnly.delete(k); try { localStorage.removeItem(k); } catch { /* nothing kept */ } },
-  /** CNF-15: settles or replaces the attempt under k only while it is still the operation that finished. */
-  settle: (k: string, key: string, token: string, next: BillAttempt | null): boolean => {
+  /**
+   * CNF-15, CNF-18: settles or replaces the attempt under k only while it is still there and is the
+   * operation that finished: the same operator, request key and token. An attempt another tab removed
+   * (a storage read that succeeds and finds nothing) stays removed: a late answer never brings it back.
+   * Where storage cannot be read, this page's memory is the record.
+   */
+  settle: (k: string, key: string, token: string, actor: string, next: BillAttempt | null): boolean => {
     let cur: BillAttempt | null = null;
-    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { cur = null; }
-    if (cur === null && (memoryOnly.has(k) || !storageReadable())) cur = memoryAttempts.get(k) ?? null;
-    if (cur !== null && (cur.key !== key || cur.token !== token)) return false; // a newer operation owns it
+    let readable = true;
+    try { cur = JSON.parse(localStorage.getItem(k) ?? "null") as BillAttempt | null; } catch { readable = false; }
+    if (!readable || memoryOnly.has(k)) cur = memoryAttempts.get(k) ?? null;
+    if (cur === null) { memoryAttempts.delete(k); return false; } // settled or cleared elsewhere
+    if (cur.key !== key || cur.token !== token || cur.actor !== actor) return false; // a newer operation owns it
     if (next) attemptStore.write(k, next); else attemptStore.clear(k);
     return true;
   },
 };
-const storageReadable = () => { try { localStorage.getItem("cnf.probe"); return true; } catch { return false; } };
 /** For tests: forget this page's memory of Post attempts (storage is cleared by the test). */
 export const resetBillAttempts = () => { memoryAttempts.clear(); inflightAttempts.clear(); memoryOnly.clear(); };
 
@@ -725,7 +731,7 @@ export function CNFBillsView() {
   const attempt = actor ? attemptStore.read(attemptKey(params), actor) : null;
   // CNF-15: a finishing request settles its own attempt only: by the storage key it was made under
   // (company, operator, branch, principal, dates) and its request key and token; anything newer stays.
-  const settleOwn = (sk: string, key: string, token: string, next: BillAttempt | null) => { const done = attemptStore.settle(sk, key, token, next); bumpAttempt((n) => n + 1); return done; };
+  const settleOwn = (sk: string, key: string, token: string, next: BillAttempt | null) => { const done = attemptStore.settle(sk, key, token, actor, next); bumpAttempt((n) => n + 1); return done; };
   // Another tab's attempt changes show here too.
   useEffect(() => {
     const on = (e: StorageEvent) => { if (e.key?.startsWith("cnf.bill-attempt.")) bumpAttempt((n) => n + 1); };
@@ -739,8 +745,9 @@ export function CNFBillsView() {
     const sk = attemptKey(ps);
     const a = attemptStore.read(sk, actor);
     if (!a || inflightAttempts.has(a.key)) return;
+    // CNF-18: a check starts only for the live attempt of this operator (key and token as stored now).
+    if (!settleOwn(sk, a.key, a.token, { ...a, state: "checking", actor })) return;
     inflightAttempts.add(a.key);
-    settleOwn(sk, a.key, a.token, { ...a, state: "checking", actor });
     const b = bodyOf(ps);
     try {
       const r = await read<{ status: string; bill?: { invoiceNo: string; total: string } }>(
@@ -794,6 +801,22 @@ export function CNFBillsView() {
       preview.refetch();
     },
   });
+  // CNF-19: Retry rereads the attempt as stored now and sends it only if it is still this operator's
+  // not-posted attempt and the preview on screen is the one it was made from (same token). Where the
+  // entries changed since, the old request is not sent with the new preview: the attempt, which the
+  // server said posted nothing, is set aside and the changes are shown; a new Post is a deliberate step.
+  const retry = (p: Preview) => {
+    if (bill.isPending) return;
+    const sk = attemptKey(params);
+    const cur = attemptStore.read(sk, actor);
+    if (!cur || cur.state !== "not_posted" || inflightAttempts.has(cur.key)) { bumpAttempt((n) => n + 1); return; }
+    if (p.token !== cur.token) {
+      if (settleOwn(sk, cur.key, cur.token, null)) setChanged({ params, at: preview.dataUpdatedAt, text: ["the entries or fees changed since that Post, so it was not sent again"] });
+      preview.refetch();
+      return;
+    }
+    bill.mutate({ params, token: cur.token, shown: p, key: cur.key, sk });
+  };
   const held = attempt !== null && attempt.state !== "not_posted";
   const paramsRef = useRef(params);
   useEffect(() => { paramsRef.current = params; }, [params]);
@@ -833,7 +856,7 @@ export function CNFBillsView() {
                 : <Alert tone="info" title="Nothing to invoice">Every entry in these dates is at a zero fee, so there is no invoice to post. The entries stay unbilled and can still be cancelled.</Alert>)}
               {attempt?.state === "not_posted" && <Alert tone="info" title="Not posted"><span data-post-not-posted="">The server has no invoice from the last Post. Retry sends that same request, so it can post once at most; if the entries changed meanwhile, it is refused and the new preview is shown.</span>
                 {can(perms, "cnf.bill", "APPROVE") && <Button size="sm" className="ml-2" data-retry-post="" loading={bill.isPending} disabled={bill.isPending}
-                  onClick={() => { if (!bill.isPending) bill.mutate({ params, token: attempt.token, shown: p, key: attempt.key, sk: attemptKey(params) }); }}>Retry post</Button>}</Alert>}
+                  onClick={() => retry(p)}>Retry post</Button>}</Alert>}
               {confirmed && confirmed.params === params && <Alert tone="success" title="Posted"><span data-post-confirmed="">{confirmed.text}</span></Alert>}
               {shownChange && <Alert tone="error" title="Nothing was posted"><span data-preview-changed="">Since you reviewed this bill: {shownChange.text.join("; ")}. Check the preview below and post again.</span></Alert>}
               {shownChange && !freshEnough && <p className="mt-1 text-xs text-muted-foreground" data-preview-stale="">{preview.isError ? "The preview could not be read again, so Post waits until it loads." : "Reading the preview again…"}</p>}
