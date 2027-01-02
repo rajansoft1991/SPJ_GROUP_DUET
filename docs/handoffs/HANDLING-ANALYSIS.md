@@ -286,3 +286,24 @@ Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC rout
 settlement. Journeys: (1) mode cheque with no number: refused, nothing paid; (2) cheque with number:
 one payment, draft shows the cheque; (3) stop the server after Pay, pay one bill from Finance, then
 Resume previous payment: refused with the bill's new due.
+
+## 19. Round 5 review (review of c9c71438, 2 Jan 2027): HT-11 and HT-12
+
+| Item | Reproduced on c9c71438 | Change | Proof |
+|---|---|---|---|
+| HT-11 payment identity | Yes. Resume and the still-due check took a draft as "its own" when its amount, bills, account, mode, instrument and reference were equal (`sameDraft`), so someone else's equal draft was not counted against it and a second payment was made and approved beside it. Pay with a kept intent and no id posted first and checked competing drafts after. | `flows.go`: each draft carries its `requestKey`, answered only to the user who made it. `handling.tsx`: a draft is this payment only by its payment id or that request key (`isOwn`); `sameDraft` is gone. Resume with an unknown id finds its own draft by the original key and approves exactly that payment, sending nothing; otherwise it checks the bills, then sends the original key (Finance returns the payment if that key made one). Pay stops before anything is sent when any draft other than its own covers a ticked bill. Approve this payment runs the same check: its bills still owe what it allocates and no other draft covers them. | `ht11.test.tsx` (HT-11, 4): an equal draft by someone else stops Resume with nothing made or approved; the draft with this screen's key is approved exactly with no second create; Pay sends nothing beside an equal draft; Approve this payment is refused while another draft covers its bill. 3 of 4 fail on c9c71438 (the Pay case was already safe because the bill shows nothing payable). `ht09.test.tsx` updated: its own draft is found by key. `TestHandlingFlows` (DB): the maker's draft carries its request key. |
+| HT-12 due semantics | Yes. A bill's due was its total less payments only; debit notes were ignored, so a credited bill showed too much due and a payment could over-allocate. | `flows.go`: due is Finance's own rule, total less what payments settled (TDS withheld on a payment is part of it) less what notes credited; available (`payable`) is that less what drafts hold; each bill answers `credited`. `handling.tsx`: a real calendar date is required for the instrument (`realDate`, 2027-02-30 is refused); branch, gang and week stay disabled while a payment is being made, resumed or approved. | `TestHandlingFlows` (DB): gross 1000, settled 220 (200 paid, 20 TDS), credited 100, a draft of 80: due 680, available 600. Fails on c9c71438 (780). `ht11.test.tsx` (HT-12, 2): the impossible date is refused with nothing made; branch, gang and week are disabled during a payment. Both fail on c9c71438. |
+
+### Against Cursor's #140 (disposable combination)
+
+Refs and apply order: the Fixed Pump integration (Fixed Pump handoff section 24: #140 `e65d6e59` +
+#126 `cc3a7d12` + `FP-27-combo-140.patch`), merge this branch's head (4 conflicts:
+`purchase/bills.go`, `archcheck/ownership.json`, `docs/API_ROUTES.md`, `docs/MODULES.md`; keep the
+combination's side, where `bills.go` already calls `modguard.CheckCancel`), then
+`git apply docs/handoffs/patches/HT-11-combo-140.patch` (one `modguard.PurchaseBill`).
+All `Handling` DB tests pass there (25 s), including `TestHandlingCommonContracts`, which covers the
+combination checks asked for: claim journals naming the party, partial notes, service bills by expense
+mapping, reverse charge, bill of supply and receipt TDS, and one payment over two bills; and the
+HT-12 figures above.
+
+Browser: NOT RUN (no browser reaches a local app here).

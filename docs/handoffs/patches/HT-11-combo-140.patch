@@ -1,0 +1,12 @@
+diff --git a/backend/internal/modguard/modguard.go b/backend/internal/modguard/modguard.go
+index bba2ebcb..38192887 100644
+--- a/backend/internal/modguard/modguard.go
++++ b/backend/internal/modguard/modguard.go
+@@ -53,7 +53,6 @@ const (
+ 	Payment      = "payment"
+ 	PurchaseBill = "purchase_bill"
+ 	StockDoc     = "stock_doc"
+-	PurchaseBill = "purchase_bill" // an expense bill a business module posted (H&T gang, truck, railway)
+ )
+ 
+ // CancelGuard says why a voucher of the kind cannot be cancelled, or "" when it can.
