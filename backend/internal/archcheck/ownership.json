@@ -312,6 +312,7 @@
   "party_contacts": "masters",
   "party_aliases": "masters",
   "party_credit_overrides": "sales",
+  "voucher_amendments": "ledger-engine",
   "tax_reference_rules": "masters",
   "product_manufacturers": "masters",
   "product_manufacturer_packs": "masters",
@@ -1157,6 +1158,7 @@
    "to": "accounting",
    "via": "posting sources: reads the documents it turns into journals",
    "tables": [
+    "bank_clearances",
     "company_financial_years",
     "fiscal_closings",
     "payment_allocations",

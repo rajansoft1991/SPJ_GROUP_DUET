@@ -13,6 +13,7 @@ Cursor branch `cursor/duet-common-four-9bfb`, from Common main `5fe469e6`. Propo
 | 00116 | `00116_plugin_registry_business.sql` | This branch. Same business-registry shape as Duet `00113_plugin_registry_business.sql` |
 | 00117 | `00117_journal_source_registry.sql` | This branch. Replaces the rewritten journal source CHECK |
 | 00118 | `00118_party_credit_hold.sql` | This branch. Party credit hold, limit, 60-day overdue and one-bill override |
+| 00119 | `00119_voucher_amendments.sql` | This branch. In-place correction history for a posted invoice, receipt or journal |
 
 A Duet database that recorded `00113_plugin_registry_business.sql` is adopted by file name and checksum `d35f4200c0c118cc011136a11c65629349ac939a2c0d93628a1fc1368ad7b624`. The release archives that record, then applies 00116, which leaves the existing business tables in place. Known older Duet registries 00104, 00105 and 00108 are adopted the same way. An unknown name or checksum stops the release. #138 can later fill 00113 to 00115 because production migrate allows a missing earlier number.
 
@@ -21,6 +22,7 @@ Duet module migrations that rewrite `journal_entries_source_check` must stop doi
 ## Call sites for Duet
 
 - `sales.PostPluginInvoice` and `sales.CancelPluginInvoice` in `backend/internal/sales/plugin_invoice.go`
+- `sales.AmendSalesInvoice`, `finance.AmendReceipt` and `ledger.AmendJournal`. Same id, number, date and party. Pass company, user, request key, reason, expected version, and the pump shift and round. A repeated request key returns the first amendment.
 - `ledger.PostJournal`, `ledger.RegisterSource`, `ledger.RecordSource`
 - `modguard.CheckCancel` on sales invoice, payment, purchase bill, goods receipt and stock document cancel
 - `plugin.ApplyRequested` and release adoption
@@ -38,6 +40,8 @@ Disposable database `spj_duet_common_test` only.
 - `TestVerifiedBackupBeforeRemove`: missing, unreadable, stale and incomplete backups are refused; a verified backup removes the module and keeps the row; reinstall shows it again
 - `TestCommonOnlyBuild` with `-tags commononly`
 - `TestPartyCreditHold`: 60 vs 61 days, partial settlement, limit, manual block, cash customer, override once, concurrent bills
+- `TestAmendPostedSaleInPlace`: 10 L to 15 L to 8 L, same number, two histories, retry, rate-only stock unchanged, forced failure rolls back, stale version and cancelled invoice refused
+- `TestAmendReceiptInPlace`: same receipt number, amount and allocation corrected, over-allocation refused
 
 ## Numbering inventory (C-NUM-3)
 
@@ -47,4 +51,4 @@ INFRA-01: `deploy/production/tests/offsite-tests.sh` failed once on 2 January 20
 
 Party credit call sites: sales invoice draft and approve, sales order, `sales.PostPluginInvoice`, and `party_credit_hold` for a Duet module. POS cash sales are not checked.
 
-Not finished in this checkpoint: payroll recovery, posted-sale amendment, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run.
+Not finished in this checkpoint: payroll recovery, bill-wise Payment Made, Petroleum tax checks, H&T claim parties, receipt TDS, sales reverse charge, Moving Pump consumer run, CNF consumer run. Legacy reversed-shift recovery stays an owner decision where the original voucher cannot be proved. Moving Pump keeps its current reversal and fresh posting until the owner directs otherwise.

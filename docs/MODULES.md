@@ -261,7 +261,7 @@ flowchart TD
 **Ledger engine** (`ledger-engine`, layer 3). Posts balanced journals for every module and keeps the chart of accounts and journal tables.
 
 - Go packages: `internal/ledger`
-- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`
+- Tables: `accounts`, `journal_entries`, `journal_lines`, `journal_sources`, `voucher_amendments`
 - Frontend: none
 
 **Shared masters** (`masters`, layer 3). Group-wide master definitions, starting with units of measure.
@@ -461,7 +461,7 @@ flowchart TD
 | inventory | ledger-engine | journal_entries | journal and account balances |
 | inventory | organisation | branches, companies, voucher_number_rewrites | company, branch and business type context |
 | inventory | stock-engine | stock_costs, stock_layers, stock_moves | stock quantities and costs |
-| ledger-engine | accounting | company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
+| ledger-engine | accounting | bank_clearances, company_financial_years, fiscal_closings, payment_allocations, payments | posting sources: reads the documents it turns into journals |
 | ledger-engine | hr | payroll_runs, payslips | posting sources: reads the documents it turns into journals |
 | ledger-engine | inventory | items, production_orders, stock_doc_lines, stock_docs | posting sources: reads the documents it turns into journals |
 | ledger-engine | organisation | branches, companies | company, branch and business type context |
