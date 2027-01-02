@@ -176,8 +176,6 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
       leaf("Dealer Authorization"),
     ]),
     group("Additional Settings", [
-      leaf("Product Distribution Mapping"),
-      leaf("Territory / Area Mapping"),
       leaf("MFMS Configuration"),
       leaf("Dealer Authorization"),
     ]),
