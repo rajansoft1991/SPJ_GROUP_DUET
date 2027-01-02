@@ -198,3 +198,43 @@ Browser journeys: NOT RUN (no browser reaches the local app here). Owner-PC rout
 Handling fee bills. Journeys: (1) stop the server, press Post: Posting status unknown, Post held;
 start it, Check status: the invoice and amount; (2) change the dates and back: the unknown stays
 with its own dates; (3) reload the page: it is still held.
+
+## 11. Round 5 review (2 Jan 2027, CNF-12 to CNF-14, reviewed head 2b84a74e)
+
+| Item | Reproduced on 2b84a74e | Change | Proof |
+|---|---|---|---|
+| CNF-12 recovery after a reload | Yes. An attempt kept in storage as sending or checking, read after a hard reload, showed no alert (sending) or "Checking…" with no button (checking), and Post stayed hidden: the screen was stuck. The attempt was kept per company only, so another operator on the same browser saw it; another tab did not see it until a remount. | `cnf.tsx`: requests this page itself has on their way are tracked in memory; an attempt read as sending or checking that this page is not running reads as unknown, with Check status. Nothing is sent by itself. Attempts are kept per company, operator, branch, principal and dates, and read only for that operator; a `storage` event from another tab shows its attempt. | `cnf12.test.tsx` (CNF-12, 3): reload during the Post: unknown with Check status, no second Post; Check reads not posted, Retry sends the same request key; reload during the status check: Check status usable, it reads posted and shows the invoice; another operator sees nothing, a second tab sees it by the storage event. All 3 fail on 2b84a74e. |
+| CNF-13 request bound to its preview; actual invoice status | Yes. The same request key sent with another preview token answered the first bill as if it were the same request; a request whose invoice was cancelled since was reported as posted. | Migration `cnf/migrations/00004_bill_request_payload.sql` (forward only, module 0.4.0): the bill keeps its preview token and a fingerprint of the request (branch, principal, dates, token). The same key with another preview is `request_conflict` (409), nothing posted. The status answers the invoice's actual status (posted, or cancelled after it was posted), and a replay carries `invoiceStatus`. Bills made before the migration have no fingerprint and are answered as before. `cnf.tsx`: a cancelled invoice is reported as such and the attempt is dropped; a conflict drops it with the server's words. | `TestCNFPostStatus` (DB): same key, other token: 409 `request_conflict`, nothing more posted; the token and a 64-character fingerprint are stored; after the invoice is cancelled, the status is `cancelled` and a replay answers it with `invoiceStatus: cancelled`, posting nothing. `cnf12.test.tsx` (CNF-13, 2). The backend case and the cancelled report fail on 2b84a74e. |
+| CNF-14 numbering and Common checks | On this base Common's registry does not list the warehouse series; the module keeps its own `<branch>/<tag>/<FY>/<n>` numbers. | No change here. The real caller is in the integration patch below. | See below. |
+
+### CNF-14 against Cursor's #140 (integration patch, not in this branch)
+
+Refs and apply order: the Fixed Pump integration (Fixed Pump handoff section 24: #140 `e65d6e59` +
+#126 `cc3a7d12` + `FP-27-combo-140.patch`), merge this branch's head (3 conflicts:
+`archcheck/ownership.json`, `docs/API_ROUTES.md`, `docs/MODULES.md`; keep the combination's side),
+then `git apply docs/handoffs/patches/CNF-11-combo-140.patch` and
+`git apply docs/handoffs/patches/CNF-14-combo-140.patch`.
+
+- `plugin.go` `nextNo`: WR, GP, LC, PK and WA (the approved series in #140's registry) are issued with
+  `codes.IssueNumber` from Common's `number_series` (doc type `cnf.<tag>`), per branch and financial
+  year, one at a time under the series row's lock. The series starts after any number the branch
+  already issued that year in either form, so nothing is issued twice or renumbered. WO and WD are not
+  in the registry and keep the module's own numbers. `peekNo` previews the same way.
+- `bills.go` `postFee`: a fee bill on credit asks `sales.PartyCreditHold` in the post's transaction; a
+  held customer posts nothing.
+
+Tests in the combination (all `CNF` DB tests pass there, 26 s):
+
+- `TestCNFCommonConsumer` (updated): a held credit customer: the fee bill is refused with nothing left,
+  then posts once released; GST and round off reconcile to a whole rupee; no stock move or goods line;
+  both receipts linked once and the next preview empty; Common's `PostPluginInvoice` gives the same
+  total; Common's cancel is refused by the module's guard; WR/GP/LC/PK/WA are in the registry and
+  WO/WD are not; receipts numbered `DIBRWR2627000001`, `…000002`; eight receipts posted at once get
+  eight distinct numbers, ending at `…000010`; an issued number does not change.
+- `TestCNFWarehouse` adapted to the 16-character WR number in the combination. The existing
+  CNF-07 and CNF-09 tests (mixed zero-fee rows linked with the bill, an all-zero preview unposted,
+  partial and cancelled entries) pass there unchanged. No cancel or unlink policy was added.
+- Stable operation identity (CNF-10, CNF-13) and receipt TDS and partial notes (Common's
+  `TestHandlingCommonContracts`, run in the H&T combination) pass.
+
+Browser: NOT RUN (no browser reaches a local app here).
