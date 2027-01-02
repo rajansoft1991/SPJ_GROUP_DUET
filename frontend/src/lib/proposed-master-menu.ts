@@ -94,8 +94,6 @@ export const PROPOSED_MASTER_MENU: ProposedMenuNode = group("Setup", [
   group("Opening & Verification", [
     group("Opening Balance", [
       leaf("Company Opening Balance"),
-      leaf("Franchisee Opening Balance"),
-      leaf("Customer Opening Balance"),
       leaf("H&T Warehousing Opening Balance"),
     ]),
     group("Opening Stock", [
