@@ -423,3 +423,25 @@ in the Common files and joining `ownership.json`; `git apply docs/handoffs/patch
 Moving Pump screen tests 100/100; archcheck keeps the three known `upward-call` findings (Cursor).
 
 NOT RUN: browser walkthrough (the remote browser cannot reach a local server).
+
+## Round 7 (2 Jan 2027): MP-18 to MP-20
+
+Reviewed head `5f641ca1`; refs read first: this branch, `duet-d3` `4fb392f7` (merged in), #140
+`25ab1d47`. Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | What changed | Proof |
+|---|---|---|---|
+| MP-18 serialized line correction | ON PR (locking, version, round, key, refusals); COMBINED ONLY (a correction that saves, its replay and the race) | `correction_mode.go` `correctLine`: reads only the line's shift id, locks the shift (`shiftOf … FOR UPDATE`, the order every shift change uses), then rereads the line `FOR UPDATE` with `shift_id` = that shift. The request must name `version`, `round` and `requestKey`; a version or round that moved is `409 changed_meanwhile`; a cancelled or non-delivery line `not_correctable`; a round whose postings were reversed (legacy) `not_kept_round`; a closed shift `not_in_correction`. The key is bound to the operator and a SHA-256 of the payload in `mpump_line_corrections` (module migration `00005`, module 0.5.0, RLS like the other module tables): the same retry answers the stored result once (`replay: true`, no version step); another payload or operator `409 request_conflict`. The line update must touch exactly one row (`row_changed`), and the line, the version step, the key record and the audit commit in one transaction. | ON PR: `TestMovingPumpCorrectionKept`: no key, an older version and another round refused with no record and no line change; a reversed round `not_kept_round`; the reclosed shift `not_in_correction`. COMBINED: the same test continues (`combinedLineCorrection`): two corrections at once on one version, exactly one 200 and one 409; the winner sent again answers `"replay":true` with the version unchanged; the same key with another rate is `request_conflict`. |
+| MP-19 UI matches authorization | ON PR | `shift.tsx` `DeliveryCorrect`: offered on `mpump.shift` EDIT (not CREATE); the rate type lists Manual only with APPROVE; the line's own rate types (day, up, down) are kept and sent as such, with the rate only for Manual; billed litres shown locked with the reason; the body carries `version`, `round` and a key kept for Send again after a lost answer and dropped after a refusal. | `mp19.test.tsx` (4): create-only sees no Correct rate; EDIT without APPROVE keeps Up/Down, has no Manual, litres locked, sends day with no manual rate; lost answer then Send again with the identical body; a stale version refused and the next Save uses a new key. `mp15.test.tsx` updated. |
+| MP-20 save matches reclose | ON PR (read errors); COMBINED ONLY (the dry run) | `amendedJournalExists` returns its read error instead of false. Combination: `checkKept` runs the reclose's own amendment (`amendRound`) on the final plan inside a savepoint and rolls it back, so a change the reclose would refuse (an invoice that cannot read the billed amount, a journal the first close did not post, a journal left with no lines, a reclass Common refuses) is refused at save with nothing kept, and a saved change always recloses. | COMBINED: `TestMovingPumpAmendInPlace`: billing ₹100.00 for 1 L sold at ₹100.40 is refused at save ("journal the first close did not post"); 1 L at ₹100.10 → ₹100.40 on the same invoice; the empty-journal case still refused at save. `combinedLineCorrection`: 100 L actual, 98 L billed, ₹110 → ₹105: the same invoice id and number now ₹10,290 for 98 L, due in 15 days, one amendment, stock unchanged, Net Sales − Delivered − Shortage + Excess 0, journals balanced. `TestMovingPumpCreditHoldAmend` (concurrent credit bill) passes with the key. |
+
+Integration patch `docs/handoffs/patches/MP-18-combo-140.patch` supersedes MP-15. Apply order: #140
+`25ab1d47`, merge #126 head, apply `FP-31-combo-140.patch`, merge this branch's head (keep both
+sides' keys in `ownership.json`; keep the combination's `API_ROUTES.md` and `MODULES.md`), apply this
+patch, then regenerate with `go test ./internal/archcheck -run TestModulesDocDiagram -update` and
+`go test ./cmd/api -run TestRouteInventory -update`. COMBINED ONLY: `TestMovingPump*`, `TestPump*`,
+`TestBusinessModules`, `TestModules*` pass (123 s).
+
+BLOCKED (owner Cursor): a litre correction (billed or actual quantity, flush, shortage, excess) needs
+a Common contract to amend a posted stock adjustment and the unit's stock; until then it is refused
+(`stock_amend_missing`). Browser: NOT RUN.
