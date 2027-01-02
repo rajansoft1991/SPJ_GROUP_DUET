@@ -307,7 +307,8 @@ tests, tsc and the pump and Moving Pump component tests (64) pass. Nothing of #1
 
 ### MP-11 against Cursor's #140 (disposable combination, not in this branch)
 
-Combination: `/tmp/combo-fp` (#126 `0ae6340f` + #140 `40fbab9f`, see the Fixed Pump handoff section 23)
+Combination: `/tmp/combo-fp` (#126 `0ae6340f` + #140 `40fbab9f`, see the Fixed Pump handoff section 23;
+#140 is now at `6da7b50e`, which only adds the CNF voucher codes and notes)
 merged with `4bfb7b91`: `dca9943c` (3 conflicts, all docs or the ownership list; Common's side kept),
 then this round's changes `ea0bab72` and the consumer test `d0816931`. Patch:
 `docs/handoffs/patches/MP-11-combo-140.patch`. Moving Pump's own migration 00004 is safe on #140
@@ -322,9 +323,11 @@ Reconciliation > Close shift):
   (6,000 less 107 L sold and the 5 L flush = 5,888); the credit site is billed at billed rate
   (₹11,000 for 100 L at ₹110 against ₹100 actual, difference to Invoice Rate Difference); Common's
   `sales.CancelPluginInvoice` refuses the Moving Pump bill through this branch's cancel guard.
-- **Missing contract 1 (Cursor, C-HOLD-1):** the close does not ask `party_credit_hold`; with the
-  credit site blocked, its ₹11,000 credit bill still posted. `PostPluginInvoice` would refuse it.
-- **Missing contract 2 (Cursor):** `sales.PostPluginInvoice` moves stock by the invoiced quantity. A
+- **Missing caller 1 (Duet, once #140 is the base):** the close does not ask the credit hold; with the
+  credit site blocked, its ₹11,000 credit bill still posted. #140 offers `sales.PartyCreditHold`, which
+  the close can call on each credit bill without moving to `PostPluginInvoice` (#140's handoff at
+  6da7b50e lists this call site). It is not in this branch's base, so it is not wired here.
+- **Missing contract 2 (Cursor, only if the module moves to PostPluginInvoice):** `sales.PostPluginInvoice` moves stock by the invoiced quantity. A
   98 L bill for 100 L delivered moved 98 L (DIBRSI…, ₹10,780). Rajan's approved rule 1 bills the
   billed quantity and moves stock by actual litres, so the module cannot move to `PostPluginInvoice`
   until it offers a stock quantity apart from the billed quantity (or a "no stock move" flag with
