@@ -123,6 +123,7 @@ export const BUSINESS_MASTER_MENUS: ProposedMenuNode[] = [
     group("Storage Locations", [leaf("Rack Point"), leaf("Warehouse"), leaf("Godown"), leaf("Vendor Centre")]),
     group("Transportation", [
       leaf("Registered Transporter"),
+      leaf("Local Transporter"),
       leaf("Truck / Vehicle"),
       leaf("Distance Mapping"),
     ]),
