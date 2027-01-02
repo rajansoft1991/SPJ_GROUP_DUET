@@ -322,6 +322,8 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		InvoiceID uuid.UUID `json:"invoiceId"`
 		InvoiceNo string    `json:"invoiceNo"`
 		Total     string    `json:"total"`
+		// CNF-13: the invoice's status as it stands now (posted, or cancelled after it was posted).
+		Status string `json:"invoiceStatus"`
 	}
 	var stale map[string]any
 	replay := false
@@ -336,7 +338,11 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			if found != nil {
-				out.ID, out.InvoiceID, out.InvoiceNo, out.Total = found.ID, found.InvoiceID, found.InvoiceNo, found.Total
+				// CNF-13: the same request is the same preview; another preview under this key is a conflict.
+				if found.hash != "" && found.hash != payloadHash(b, in.PreviewToken) {
+					return problem(http.StatusConflict, "request_conflict", "This request already posted a bill from another preview. Reload the preview; nothing more was posted.")
+				}
+				out.ID, out.InvoiceID, out.InvoiceNo, out.Total, out.Status = found.ID, found.InvoiceID, found.InvoiceNo, found.Total, found.Status
 				replay = true
 				return nil
 			}
@@ -401,9 +407,10 @@ func (h *Handler) createBill(w http.ResponseWriter, r *http.Request) {
 		for _, l := range billable {
 			taxable += tax.MulDiv(l.qty, l.rate, 1, 1000)
 		}
-		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_bills (id, company_id, branch_id, principal_id, period_from, period_to, receipt_mt, dispatch_mt, amount, invoice_id, created_by, request_key)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10, $11, $12)`,
-			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID, reqKey); err != nil {
+		out.Status = "posted"
+		if _, err := tx.Exec(q.ctx, `INSERT INTO cnf_bills (id, company_id, branch_id, principal_id, period_from, period_to, receipt_mt, dispatch_mt, amount, invoice_id, created_by, request_key, preview_token, payload_hash)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8::numeric, $9::numeric, $10, $11, $12, $13, $14)`,
+			out.ID, q.company, b.branch, b.principal, b.from, b.to, q3(rq), q3(dq), money(taxable), inv, q.p.UserID, reqKey, in.PreviewToken, payloadHash(b, in.PreviewToken)); err != nil {
 			return err
 		}
 		// Exactly the entries priced on the invoice (zero-fee ones included, as before) are linked; they
@@ -447,6 +454,13 @@ type billFound struct {
 	InvoiceNo string    `json:"invoiceNo"`
 	Total     string    `json:"total"`
 	Status    string    `json:"invoiceStatus"`
+	hash      string
+}
+
+// payloadHash is the fingerprint of a Post request (CNF-13): what it bills and the preview it was made from.
+func payloadHash(b billReq, token string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s", b.branch, b.principal, b.from.Format("2006-01-02"), b.to.Format("2006-01-02"), token)))
+	return fmt.Sprintf("%x", sum)
 }
 
 // billByRequest finds the bill a request posted, for this branch, principal and dates only.
@@ -454,9 +468,9 @@ func billByRequest(q *req, tx pgx.Tx, key uuid.UUID, b billReq) (*billFound, err
 	var f billFound
 	var branch, principal uuid.UUID
 	var from, to time.Time
-	err := tx.QueryRow(q.ctx, `SELECT x.id, x.invoice_id, COALESCE(s.invoice_no, ''), s.total::text, s.status, x.branch_id, x.principal_id, x.period_from, x.period_to
+	err := tx.QueryRow(q.ctx, `SELECT x.id, x.invoice_id, COALESCE(s.invoice_no, ''), s.total::text, s.status, x.branch_id, x.principal_id, x.period_from, x.period_to, COALESCE(x.payload_hash, '')
 		FROM cnf_bills x JOIN sales_invoices s ON s.id = x.invoice_id WHERE x.company_id = $1 AND x.request_key = $2`, q.company, key).
-		Scan(&f.ID, &f.InvoiceID, &f.InvoiceNo, &f.Total, &f.Status, &branch, &principal, &from, &to)
+		Scan(&f.ID, &f.InvoiceID, &f.InvoiceNo, &f.Total, &f.Status, &branch, &principal, &from, &to, &f.hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -499,9 +513,13 @@ func (h *Handler) billStatus(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// CNF-13: the invoice's actual status: posted, or posted by that request and cancelled since.
 		out.Status, out.Bill = "not_posted", found
 		if found != nil {
 			out.Status = "posted"
+			if found.Status != "posted" {
+				out.Status = found.Status
+			}
 		}
 		return nil
 	})

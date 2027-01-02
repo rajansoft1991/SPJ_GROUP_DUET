@@ -73,6 +73,17 @@ func TestCNFPostStatus(t *testing.T) {
 	if again.ID != made.ID || again.InvoiceNo != made.InvoiceNo || count() != before {
 		t.Fatalf("replay: %+v, records %s to %s", again, before, count())
 	}
+	// CNF-13: the same key with another preview token is a conflict, not the first bill; nothing more.
+	body["previewToken"] = pv.Token + "-other"
+	if st, b := w.call("POST", base+"/bills", body); st != 409 || !strings.Contains(string(b), "request_conflict") || count() != before {
+		t.Fatalf("same key, other preview: %d %s", st, b)
+	}
+	body["previewToken"] = pv.Token
+	var storedToken, storedHash string
+	w.pool.QueryRow(ctx, `SELECT COALESCE(preview_token, ''), COALESCE(payload_hash, '') FROM cnf_bills WHERE id = $1`, made.ID).Scan(&storedToken, &storedHash)
+	if storedToken != pv.Token || len(storedHash) != 64 {
+		t.Fatalf("durable request fingerprint: %q %q", storedToken, storedHash)
+	}
 	// A new key from the stale preview is refused as changed; nothing is posted.
 	body["requestKey"] = uuid.NewString()
 	if st, b := w.call("POST", base+"/bills", body); st != 409 || !strings.Contains(string(b), "preview_changed") || count() != before {
@@ -88,5 +99,17 @@ func TestCNFPostStatus(t *testing.T) {
 	}
 	if st, b := w.call("POST", base+"/bills", map[string]any{"branchId": br, "principalId": pr, "periodFrom": day(-10), "periodTo": day(0), "previewToken": pv.Token, "requestKey": "x"}); st != 422 || !strings.Contains(string(b), "requestKey") {
 		t.Fatalf("a malformed request key: %d %s", st, b)
+	}
+	// CNF-13: the invoice that request made is cancelled in Common; the status says so, and the same
+	// request again answers that invoice with its status, posting nothing.
+	w.run(`UPDATE sales_invoices SET status = 'cancelled' WHERE id = (SELECT invoice_id FROM cnf_bills WHERE id = $1)`, made.ID)
+	if s := statusOf(key, period); s.Status != "cancelled" || s.Bill == nil || s.Bill.InvoiceStatus != "cancelled" {
+		t.Fatalf("status after the invoice was cancelled: %+v", s)
+	}
+	body["requestKey"] = key
+	var replayed struct{ InvoiceNo, InvoiceStatus string }
+	json.Unmarshal(w.must(200, "POST", base+"/bills", body), &replayed)
+	if replayed.InvoiceNo != made.InvoiceNo || replayed.InvoiceStatus != "cancelled" || count() != before {
+		t.Fatalf("replay of a cancelled invoice: %+v", replayed)
 	}
 }
