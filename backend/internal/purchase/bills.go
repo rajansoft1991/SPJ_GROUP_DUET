@@ -928,6 +928,9 @@ func (h *Handler) approveBill(w http.ResponseWriter, r *http.Request) {
 		}
 		// And the books: stock or expenses, input GST, and what the supplier is owed.
 		if err := ledger.PurchaseBill(q.ctx, tx, id, q.p.UserID); err != nil {
+			if strings.Contains(err.Error(), "expense account mapped") {
+				return conflict("expense_mapping", "The expense account mapped to a service on this bill is missing, closed or not an expense.")
+			}
 			return err
 		}
 		q.audit(tx, "purchase.bill_approved", "purchase_bill", id.String(), map[string]any{

@@ -37,22 +37,23 @@ type itemProduct struct {
 }
 
 type item struct {
-	ID            uuid.UUID         `json:"id"`
-	Code          string            `json:"code"`
-	Name          string            `json:"name"`
-	Kind          string            `json:"kind"`
-	HSN           string            `json:"hsn"`
-	Unit          string            `json:"unit"`
-	SalePrice     string            `json:"salePrice"`
-	PurchasePrice string            `json:"purchasePrice"`
-	GSTRate       string            `json:"gstRate"`
-	GSTSupply     string            `json:"gstSupply"`
-	ReorderLevel  string            `json:"reorderLevel"`
-	BranchLevels  map[string]string `json:"branchLevels"` // branch id: level, where a branch overrides the item's level
-	IsActive      bool              `json:"isActive"`
-	OnHand        *string           `json:"onHand"` // nil for services
-	Low           bool              `json:"low"`    // at or below the reorder level at a branch in view
-	Moved         bool              `json:"moved"`  // has stock movements: kind and unit are fixed
+	ID             uuid.UUID         `json:"id"`
+	Code           string            `json:"code"`
+	Name           string            `json:"name"`
+	Kind           string            `json:"kind"`
+	HSN            string            `json:"hsn"`
+	Unit           string            `json:"unit"`
+	SalePrice      string            `json:"salePrice"`
+	PurchasePrice  string            `json:"purchasePrice"`
+	GSTRate        string            `json:"gstRate"`
+	GSTSupply      string            `json:"gstSupply"`
+	ExpenseAccount *uuid.UUID        `json:"expenseAccountId"`
+	ReorderLevel   string            `json:"reorderLevel"`
+	BranchLevels   map[string]string `json:"branchLevels"` // branch id: level, where a branch overrides the item's level
+	IsActive       bool              `json:"isActive"`
+	OnHand         *string           `json:"onHand"` // nil for services
+	Low            bool              `json:"low"`    // at or below the reorder level at a branch in view
+	Moved          bool              `json:"moved"`  // has stock movements: kind and unit are fixed
 	// Product is the group product the item is linked to (PM-01). Its name, kind, HSN, GST rate and
 	// unit are then set in Product Master. nil when not linked.
 	Product   *itemProduct `json:"product"`
@@ -218,16 +219,17 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) {
 }
 
 type itemInput struct {
-	Code          string  `json:"code"`
-	Name          string  `json:"name"`
-	Kind          string  `json:"kind"`
-	HSN           string  `json:"hsn"`
-	Unit          string  `json:"unit"`
-	SalePrice     tax.Dec `json:"salePrice"`
-	PurchasePrice tax.Dec `json:"purchasePrice"`
-	GSTRate       tax.Dec `json:"gstRate"`
-	GSTSupply     string  `json:"gstSupply"`
-	ReorderLevel  tax.Dec `json:"reorderLevel"`
+	Code           string     `json:"code"`
+	Name           string     `json:"name"`
+	Kind           string     `json:"kind"`
+	HSN            string     `json:"hsn"`
+	Unit           string     `json:"unit"`
+	SalePrice      tax.Dec    `json:"salePrice"`
+	PurchasePrice  tax.Dec    `json:"purchasePrice"`
+	GSTRate        tax.Dec    `json:"gstRate"`
+	GSTSupply      string     `json:"gstSupply"`
+	ExpenseAccount *uuid.UUID `json:"expenseAccountId"`
+	ReorderLevel   tax.Dec    `json:"reorderLevel"`
 	// BranchLevels overrides the reorder level at some branches: branch id to level, where 0 means
 	// not watched there. Branches left out use the item's level. nil leaves the overrides as they are.
 	BranchLevels map[string]tax.Dec `json:"branchLevels"`
@@ -483,10 +485,10 @@ func (h *Handler) createItem(w http.ResponseWriter, r *http.Request) {
 			code = fmt.Sprintf("%s%03d", prefix, n)
 		}
 		if _, err := tx.Exec(q.ctx, `
-			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, gst_supply, reorder_level, created_by, product_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11, $12::numeric, $13, $14)`,
+			INSERT INTO items (id, company_id, code, name, kind, hsn_code, unit, sale_price, purchase_price, gst_rate, gst_supply, reorder_level, created_by, product_id, expense_account_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9::numeric, $10::numeric, $11, $12::numeric, $13, $14, $15)`,
 			id, q.company, code, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
-			tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID, in.ProductID); err != nil {
+			tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), q.p.UserID, in.ProductID, p.in.ExpenseAccount); err != nil {
 			return err
 		}
 		details := map[string]any{"item": p.in.Name, "code": code, "kind": p.in.Kind}
@@ -540,16 +542,16 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 	q := begin(r)
 	err := h.companyTx(q, resItem, authz.Edit, func(tx pgx.Tx) error {
 		var old struct {
-			name, kind, hsn, unit, sale, purchase, gst, supply, rorl string
-			active, moved                                            bool
-			product                                                  *string
+			name, kind, hsn, unit, sale, purchase, gst, supply, rorl, expense string
+			active, moved                                                     bool
+			product                                                           *string
 		}
 		if err := tx.QueryRow(q.ctx, `
-			SELECT name, kind, hsn_code, unit, sale_price::text, purchase_price::text, gst_rate::text, gst_supply, reorder_level::text, is_active,
+			SELECT name, kind, hsn_code, unit, sale_price::text, purchase_price::text, gst_rate::text, gst_supply, reorder_level::text, COALESCE(expense_account_id::text, ''), is_active,
 			       EXISTS (SELECT 1 FROM stock_moves m WHERE m.item_id = items.id),
 			       (SELECT p.code FROM products p WHERE p.id = items.product_id)
 			  FROM items WHERE id = $1 FOR UPDATE`, id).
-			Scan(&old.name, &old.kind, &old.hsn, &old.unit, &old.sale, &old.purchase, &old.gst, &old.supply, &old.rorl, &old.active, &old.moved, &old.product); err != nil {
+			Scan(&old.name, &old.kind, &old.hsn, &old.unit, &old.sale, &old.purchase, &old.gst, &old.supply, &old.rorl, &old.expense, &old.active, &old.moved, &old.product); err != nil {
 			return err
 		}
 		// PM-01: an item linked to a group product keeps the product's name, kind, HSN, GST rate and
@@ -603,17 +605,18 @@ func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) {
 		same := old.name == p.in.Name && old.kind == p.in.Kind && old.hsn == p.in.HSN && old.unit == p.in.Unit &&
 			old.sale == tax.Money(p.sale) && old.purchase == tax.Money(p.purchase) &&
 			old.gst == tax.FormatFixed(p.gst, tax.ScalePct) && old.supply == p.in.GSTSupply && old.rorl == tax.FormatFixed(p.rorl, tax.ScaleQty) &&
-			old.active == active
+			old.expense == expenseText(p.in.ExpenseAccount) && old.active == active
 		if same && p.levels == nil {
 			return nil
 		}
 		if !same {
 			if _, err := tx.Exec(q.ctx, `
 			UPDATE items SET name = $2, kind = $3, hsn_code = $4, unit = $5, sale_price = $6::numeric, purchase_price = $7::numeric,
-			       gst_rate = $8::numeric, gst_supply = $9, reorder_level = $10::numeric, is_active = $11, updated_by = $12, updated_at = now()
+			       gst_rate = $8::numeric, gst_supply = $9, reorder_level = $10::numeric, is_active = $11, updated_by = $12, updated_at = now(),
+			       expense_account_id = $13
 			 WHERE id = $1`,
 				id, p.in.Name, p.in.Kind, p.in.HSN, p.in.Unit, tax.Money(p.sale), tax.Money(p.purchase),
-				tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), active, q.p.UserID); err != nil {
+				tax.FormatFixed(p.gst, tax.ScalePct), p.in.GSTSupply, tax.FormatFixed(p.rorl, tax.ScaleQty), active, q.p.UserID, p.in.ExpenseAccount); err != nil {
 				return err
 			}
 		}
@@ -809,4 +812,11 @@ func (h *Handler) listGroupProducts(w http.ResponseWriter, r *http.Request) {
 		list = []groupProductChoice{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"products": list})
+}
+
+func expenseText(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
 }

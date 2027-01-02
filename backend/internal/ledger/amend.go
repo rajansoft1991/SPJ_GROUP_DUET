@@ -227,8 +227,12 @@ func paymentEntry(ctx context.Context, tx pgx.Tx, paymentID uuid.UUID) (entry, e
 	bank := line{account: account, branch: b}
 	if kind == "receipt" {
 		e.narration = fmt.Sprintf("Receipt %s from %s", e.number, partyName)
-		bank.debit = amount
+		bank.debit = amount - tds
 		e.lines = []line{bank, cr(KeyReceivables, b, amount).party("customer", partyID, partyName)}
+		if tds > 0 {
+			e.lines = append(e.lines, dr(KeyTDSReceivable, b, tds).party("customer", partyID, partyName))
+			e.narration += fmt.Sprintf(", tax %s withheld by the customer", tax.Rupees(tds))
+		}
 	} else {
 		e.narration = fmt.Sprintf("Payment %s to %s", e.number, partyName)
 		bank.credit = amount - tds

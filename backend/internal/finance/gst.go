@@ -519,7 +519,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 	sql := `
 		SELECT i.id, COALESCE(i.invoice_no, ''), i.invoice_date, COALESCE(i.customer->>'gstin', ''), COALESCE(i.customer->>'name', ''),
 		       COALESCE(i.customer->>'stateCode', ''), i.place_of_supply, i.supply_type = 'inter', (i.total * 100)::bigint, false,
-		       false, '', i.invoice_date, 0::bigint,
+		       i.reverse_charge, '', i.invoice_date, 0::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
 		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
 		  FROM sales_invoices i JOIN sales_invoice_lines l ON l.invoice_id = i.id
@@ -542,7 +542,7 @@ func loadGSTLines(q *req, tx pgx.Tx, g gstQuery, sales bool) ([]gstLine, error) 
 		 WHERE r.status = 'posted' AND r.return_date BETWEEN $1 AND $2 AND p.sale_date >= DATE '2017-07-01' AND r.branch_id = ANY($3)
 		UNION ALL
 		SELECT n.id, COALESCE(n.note_no, ''), n.note_date, COALESCE(n.party->>'gstin', ''), COALESCE(n.party->>'name', ''),
-		       COALESCE(n.party->>'stateCode', ''), n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, false,
+		       COALESCE(n.party->>'stateCode', ''), 		       n.place_of_supply, n.supply_type = 'inter', (n.total * 100)::bigint, n.reverse_charge,
 		       true, COALESCE(i.invoice_no, ''), i.invoice_date, (i.total * 100)::bigint,
 		       l.hsn_code, l.unit, (l.quantity * 1000)::bigint, (l.gst_rate * 100)::bigint,
 		       (l.taxable * 100)::bigint, (l.igst * 100)::bigint, (l.cgst * 100)::bigint, (l.sgst * 100)::bigint, l.gst_supply
@@ -880,6 +880,8 @@ func buildGSTR3BFrom(sales, purchases []gstLine, bf [3]int64) gstr3b {
 			e.taxable += l.taxable
 		case supplyClass(l) != "taxable":
 			c.taxable += l.taxable
+		case l.reverse:
+			a.taxable += l.taxable
 		default:
 			a.add(l.amt)
 			if l.partyGSTIN == "" && l.inter {

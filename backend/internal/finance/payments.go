@@ -63,6 +63,7 @@ type paymentInput struct {
 	TDSRate        tax.Dec           `json:"tdsRate"`
 	TDSBase        tax.Dec           `json:"tdsBase"`
 	TDSAmount      tax.Dec           `json:"tdsAmount"`
+	TDSCertificate string            `json:"tdsCertificate"`
 }
 
 type allocation struct {
@@ -481,12 +482,12 @@ func (h *Handler) createPayment(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO payments (id, company_id, branch_id, kind, party_type, party_id, party_name, account_id, payment_date, amount,
 			                      mode, instrument_no, instrument_date, reference, narration, idempotency_key, created_by,
-			                      tds_section, tds_rate, tds_base, tds_amount, party_pan)
+			                      tds_section, tds_rate, tds_base, tds_amount, party_pan, tds_certificate)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::numeric, $11, NULLIF($12, ''), $13, NULLIF($14, ''), $15, $16, $17,
-			        NULLIF($18, ''), $19::numeric, $20::numeric, $21::numeric, NULLIF($22, ''))`,
+			        NULLIF($18, ''), $19::numeric, $20::numeric, $21::numeric, NULLIF($22, ''), NULLIF($23, ''))`,
 			id, q.company, p.branch.ID, p.kind, p.partyType, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
 			p.mode, p.instNo, p.instDate, p.ref, p.narration, key, q.p.UserID,
-			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN, strings.TrimSpace(p.in.TDSCertificate)); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {
@@ -609,10 +610,11 @@ func (h *Handler) updatePayment(w http.ResponseWriter, r *http.Request) {
 			       mode = $8, instrument_no = NULLIF($9, ''), instrument_date = $10, reference = NULLIF($11, ''), narration = $12,
 			       version = version + 1, updated_by = $13, updated_at = now(),
 			       tds_section = NULLIF($14, ''), tds_rate = $15::numeric, tds_base = $16::numeric, tds_amount = $17::numeric, party_pan = NULLIF($18, ''),
+			       tds_certificate = NULLIF($19, ''),
 			       party_snapshot = document_account_party(company_id, party_type, $3, $6)
 			 WHERE id = $1`, id, p.branch.ID, p.in.PartyID, p.partyName, p.in.AccountID, p.date, tax.Money(p.amount),
 			p.mode, p.instNo, p.instDate, p.ref, p.narration, q.p.UserID,
-			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN); err != nil {
+			p.tdsSection, tax.FormatFixed(p.tdsRate, 2), tax.Money(p.tdsBase), tax.Money(p.tdsAmount), p.partyPAN, strings.TrimSpace(p.in.TDSCertificate)); err != nil {
 			return err
 		}
 		if err := h.writeAllocations(q, tx, id, p.docType, p.allocs); err != nil {

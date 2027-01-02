@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,6 +39,7 @@ type PluginInvoice struct {
 	Reference      string
 	IdempotencyKey uuid.UUID
 	Lines          []PluginLine
+	TaxTreatment   string
 }
 
 // PostedInvoice is the invoice PostPluginInvoice wrote, or the one a repeated key already wrote.
@@ -186,7 +188,23 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	if hold != nil {
 		return PostedInvoice{}, refuse("billing_held", *hold)
 	}
-	totals := tax.ComputeTotals(taxLines)
+	treatment := strings.TrimSpace(in.TaxTreatment)
+	if treatment == "" {
+		treatment = "taxable"
+	}
+	reverse := treatment == "reverse_charge"
+	if treatment == "bill_of_supply" || treatment == "exempt" {
+		for i := range lines {
+			lines[i].amt.CGST, lines[i].amt.SGST, lines[i].amt.IGST = 0, 0, 0
+			lines[i].amt.Total = lines[i].amt.Taxable
+			lines[i].gst = 0
+			taxLines[i] = lines[i].amt
+		}
+	}
+	if treatment != "taxable" && treatment != "exempt" && treatment != "reverse_charge" && treatment != "bill_of_supply" && treatment != "mixed" {
+		return PostedInvoice{}, refuse("validation", "Choose taxable, exempt, reverse charge, bill of supply or mixed.")
+	}
+	totals := tax.ComputeTotalsRC(taxLines, reverse || treatment == "bill_of_supply" || treatment == "exempt")
 	due := day.AddDate(0, 0, cust.creditDays)
 	if CreditBill(day, due) {
 		hold, err := PartyCreditHold(ctx, tx, in.Company, in.Customer, day, totals.Total, in.IdempotencyKey, true)
@@ -207,23 +225,24 @@ func PostPluginInvoice(ctx context.Context, tx pgx.Tx, in PluginInvoice) (Posted
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
-		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+		       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by,
+		       tax_treatment, reverse_charge)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13::numeric, $14::numeric,
-		        $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19, $20)`,
+		        $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19, $20, $21, $22)`,
 		id, in.Company, in.Branch, typeID, day, due, in.Customer, snapshot, pos, supply, in.Reference, in.Notes,
 		tax.Money(totals.Subtotal), tax.Money(totals.CGST), tax.Money(totals.SGST), tax.Money(totals.IGST), tax.Money(totals.RoundOff), tax.Money(totals.Total),
-		in.IdempotencyKey, in.User); err != nil {
+		in.IdempotencyKey, in.User, treatment, reverse); err != nil {
 		return PostedInvoice{}, err
 	}
 	for i, l := range lines {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
-			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total, tax_treatment)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, 0, $10::numeric, $11::numeric,
-			        $12::numeric, $13::numeric, $14::numeric, $15::numeric)`,
+			        $12::numeric, $13::numeric, $14::numeric, $15::numeric, $16)`,
 			id, i+1, in.Company, l.line.ItemID, l.line.Description, l.hsn, tax.FormatFixed(l.line.Qty, tax.ScaleQty), l.unit, tax.Money(l.line.Rate),
 			tax.Money(l.amt.Taxable), tax.FormatFixed(l.gst, tax.ScalePct),
-			tax.Money(l.amt.CGST), tax.Money(l.amt.SGST), tax.Money(l.amt.IGST), tax.Money(l.amt.Total)); err != nil {
+			tax.Money(l.amt.CGST), tax.Money(l.amt.SGST), tax.Money(l.amt.IGST), tax.Money(lineTotal(l.amt, reverse || treatment == "bill_of_supply" || treatment == "exempt")), treatment); err != nil {
 			return PostedInvoice{}, err
 		}
 	}

@@ -66,8 +66,8 @@ func (p *parsedPayment) parseTDS(in *paymentInput, f map[string]string) {
 	if p.tdsSection == "" {
 		return
 	}
-	if p.kind != "payment" {
-		f["tdsSection"] = "Tax is deducted only on payments to suppliers."
+	if p.kind != "payment" && p.kind != "receipt" {
+		f["tdsSection"] = "Tax is deducted only on a payment or a receipt."
 		return
 	}
 	if _, ok := tdsSectionByCode(p.tdsSection); !ok {
@@ -154,7 +154,7 @@ func (h *Handler) tdsRegister(q *req, r *http.Request) (map[string]any, error) {
 			SELECT p.id::text, COALESCE(p.payment_no, ''), to_char(p.payment_date, 'YYYY-MM-DD'), b.code, p.party_name,
 			       CASE WHEN p.party_snapshot IS NULL THEN COALESCE(p.party_pan, s.pan, '') ELSE COALESCE(p.party_pan, '') END, p.tds_section, p.tds_base::text, p.tds_rate::text, p.tds_amount::text,
 			       (p.amount - p.tds_amount)::text, (p.tds_amount * 100)::bigint, (p.tds_base * 100)::bigint
-			  FROM payments p JOIN branches b ON b.id = p.branch_id LEFT JOIN suppliers s ON s.id = p.party_id
+			  FROM payments p JOIN branches b ON b.id = p.branch_id LEFT JOIN suppliers s ON p.party_type = 'supplier' AND s.id = p.party_id
 			 WHERE p.status = 'posted' AND p.deleted_at IS NULL AND p.tds_amount > 0
 			   AND p.payment_date BETWEEN $1 AND $2 AND ($3 OR p.branch_id = ANY($4))
 			   AND ($5 = '' OR p.tds_section = $5)

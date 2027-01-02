@@ -61,6 +61,7 @@ type invoiceInput struct {
 	Notes          string      `json:"notes"`
 	Lines          []lineInput `json:"lines"`
 	Version        int         `json:"version"`
+	TaxTreatment   string      `json:"taxTreatment"`
 }
 
 type parsedLine struct {
@@ -74,21 +75,23 @@ type parsedLine struct {
 }
 
 type parsedInvoice struct {
-	in       invoiceInput
-	date     time.Time
-	due      time.Time
-	lines    []parsedLine
-	pos      string
-	ref      string
-	notes    string
-	typeID   uuid.UUID
-	keepType *uuid.UUID // a draft's stored type: an edit that names none keeps it
-	linked   bool       // made from an order: keeps the order's type
-	intra    bool
-	branch   branchRow
-	cust     json.RawMessage
-	amounts  []tax.Line
-	totals   tax.Totals
+	in        invoiceInput
+	date      time.Time
+	due       time.Time
+	lines     []parsedLine
+	pos       string
+	ref       string
+	notes     string
+	typeID    uuid.UUID
+	keepType  *uuid.UUID // a draft's stored type: an edit that names none keeps it
+	linked    bool       // made from an order: keeps the order's type
+	intra     bool
+	branch    branchRow
+	cust      json.RawMessage
+	amounts   []tax.Line
+	totals    tax.Totals
+	treatment string
+	reverse   bool
 }
 
 // parse checks what can be checked without the database.
@@ -308,7 +311,9 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 	} else if bad != nil {
 		return invalid(bad)
 	}
-	p.totals = tax.ComputeTotals(p.amounts)
+	if err := p.applyTaxTreatment(); err != nil {
+		return err
+	}
 	if err := billingHold(q, tx, p.branch.ID, p.itemIDs()); err != nil {
 		return err
 	}
@@ -321,6 +326,77 @@ func (h *Handler) resolve(q *req, tx pgx.Tx, p *parsedInvoice, action authz.Acti
 			return conflict("party_held", hold)
 		}
 	}
+	return nil
+}
+
+func documentType(treatment string) string {
+	switch treatment {
+	case "bill_of_supply", "exempt":
+		return "bill_of_supply"
+	case "mixed":
+		return "invoice_cum_bill_of_supply"
+	case "reverse_charge":
+		return "tax_invoice_reverse_charge"
+	default:
+		return "tax_invoice"
+	}
+}
+
+func lineTotal(a tax.Line, exTax bool) int64 {
+	if exTax {
+		return a.Taxable
+	}
+	return a.Total
+}
+
+func (p *parsedInvoice) lineTreatment(l parsedLine) string {
+	if p.reverse {
+		return "reverse_charge"
+	}
+	if p.treatment == "bill_of_supply" {
+		return "bill_of_supply"
+	}
+	if l.gstBps == 0 {
+		return "exempt"
+	}
+	return "taxable"
+}
+
+func (p *parsedInvoice) applyTaxTreatment() error {
+	want := strings.TrimSpace(p.in.TaxTreatment)
+	if want == "" {
+		want = "taxable"
+	}
+	switch want {
+	case "taxable", "exempt", "reverse_charge", "bill_of_supply", "mixed":
+	default:
+		return invalid(map[string]string{"taxTreatment": "Choose taxable, exempt, reverse charge, bill of supply or mixed."})
+	}
+	if want == "bill_of_supply" || want == "exempt" {
+		for i := range p.amounts {
+			p.amounts[i].CGST, p.amounts[i].SGST, p.amounts[i].IGST = 0, 0, 0
+			p.amounts[i].Total = p.amounts[i].Taxable
+			p.lines[i].gstBps = 0
+		}
+	}
+	p.reverse = want == "reverse_charge"
+	p.totals = tax.ComputeTotalsRC(p.amounts, p.reverse || want == "bill_of_supply" || want == "exempt")
+	if want == "taxable" {
+		taxable, other := false, false
+		for _, l := range p.lines {
+			if l.gstBps > 0 {
+				taxable = true
+			} else {
+				other = true
+			}
+		}
+		if taxable && other {
+			want = "mixed"
+		} else if other && !taxable {
+			want = "exempt"
+		}
+	}
+	p.treatment = want
 	return nil
 }
 
@@ -351,12 +427,12 @@ func (h *Handler) writeLines(q *req, tx pgx.Tx, id uuid.UUID, p *parsedInvoice) 
 		a := p.amounts[i]
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO sales_invoice_lines (invoice_id, line_no, company_id, item_id, description, hsn_code, quantity, unit, rate,
-			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total)
+			                                 discount_pct, taxable, gst_rate, cgst, sgst, igst, total, tax_treatment)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9::numeric, $10::numeric, $11::numeric, $12::numeric,
-			        $13::numeric, $14::numeric, $15::numeric, $16::numeric)`,
+			        $13::numeric, $14::numeric, $15::numeric, $16::numeric, $17)`,
 			id, i+1, q.company, l.itemID, l.desc, l.hsn, tax.FormatFixed(l.qty, tax.ScaleQty), l.unit, tax.Money(l.rate),
 			tax.FormatFixed(l.disc, tax.ScalePct), tax.Money(a.Taxable), tax.FormatFixed(l.gstBps, tax.ScalePct),
-			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(a.Total)); err != nil {
+			tax.Money(a.CGST), tax.Money(a.SGST), tax.Money(a.IGST), tax.Money(lineTotal(a, p.reverse || p.treatment == "bill_of_supply")), p.lineTreatment(l)); err != nil {
 			return err
 		}
 		if l.challanLine != nil || l.godown != nil {
@@ -444,12 +520,13 @@ func (h *Handler) createInvoice(w http.ResponseWriter, r *http.Request) {
 		t := p.totals
 		if _, err := tx.Exec(q.ctx, `
 			INSERT INTO sales_invoices (id, company_id, branch_id, business_type_id, invoice_date, due_date, customer_id, customer,
-			       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by)
+			       place_of_supply, supply_type, reference, notes, subtotal, cgst, sgst, igst, round_off, total, idempotency_key, created_by,
+			       tax_treatment, reverse_charge)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, ''), $13::numeric, $14::numeric,
-			        $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19, $20)`,
+			        $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19, $20, $21, $22)`,
 			id, q.company, p.branch.ID, p.typeID, p.date, p.due, p.in.CustomerID, p.cust, p.pos, supply(p.intra),
 			p.ref, p.notes, tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total),
-			key, q.p.UserID); err != nil {
+			key, q.p.UserID, p.treatment, p.reverse); err != nil {
 			return err
 		}
 		if err := h.writeLines(q, tx, id, p); err != nil {
@@ -577,10 +654,12 @@ func (h *Handler) updateInvoice(w http.ResponseWriter, r *http.Request) {
 			UPDATE sales_invoices SET branch_id = $2, business_type_id = $3, invoice_date = $4, due_date = $5, customer_id = $6,
 			       customer = $7, place_of_supply = $8, supply_type = $9, reference = NULLIF($10, ''), notes = NULLIF($11, ''),
 			       subtotal = $12::numeric, cgst = $13::numeric, sgst = $14::numeric, igst = $15::numeric,
-			       round_off = $16::numeric, total = $17::numeric, version = version + 1, updated_by = $18, updated_at = now()
+			       round_off = $16::numeric, total = $17::numeric, version = version + 1, updated_by = $18, updated_at = now(),
+			       tax_treatment = $19, reverse_charge = $20
 			 WHERE id = $1`,
 			id, p.branch.ID, p.typeID, p.date, p.due, p.in.CustomerID, p.cust, p.pos, supply(p.intra), p.ref, p.notes,
-			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), q.p.UserID); err != nil {
+			tax.Money(t.Subtotal), tax.Money(t.CGST), tax.Money(t.SGST), tax.Money(t.IGST), tax.Money(t.RoundOff), tax.Money(t.Total), q.p.UserID,
+			p.treatment, p.reverse); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(q.ctx, `DELETE FROM sales_invoice_lines WHERE invoice_id = $1`, id); err != nil {
@@ -942,6 +1021,9 @@ type invoiceView struct {
 	IGST           string              `json:"igst"`
 	RoundOff       string              `json:"roundOff"`
 	Total          string              `json:"total"`
+	TaxTreatment   string              `json:"taxTreatment"`
+	DocumentType   string              `json:"documentType"`
+	ReverseCharge  bool                `json:"reverseCharge"`
 	AmountPaid     string              `json:"amountPaid"`
 	AmountCredited string              `json:"amountCredited"`
 	Balance        string              `json:"balance"`
@@ -971,7 +1053,8 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		       COALESCE(i.reference, ''), COALESCE(i.notes, ''), i.subtotal::text, i.cgst::text, i.sgst::text, i.igst::text,
 		       i.round_off::text, i.total::text, i.amount_paid::text, i.amount_credited::text, (i.total * 100)::bigint, ((i.amount_paid + i.amount_credited) * 100)::bigint,
 		       i.print_count, i.version, cu.full_name, i.created_at, uu.full_name, i.updated_at,
-		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason, i.challan_id
+		       pu.full_name, i.posted_at, xu.full_name, i.cancelled_at, i.cancel_reason, i.challan_id,
+		       i.tax_treatment, i.reverse_charge
 		  FROM sales_invoices i
 		  JOIN branches b        ON b.id = i.branch_id
 		  JOIN business_types t  ON t.id = i.business_type_id
@@ -983,12 +1066,14 @@ func (h *Handler) loadInvoice(q *req, tx pgx.Tx, id uuid.UUID) (*invoiceView, er
 		Scan(&v.ID, &v.Number, &v.Status, &v.Branch.ID, &v.Branch.Code, &v.Branch.Name, &v.BusinessType.ID, &v.BusinessType.Name, &v.Linked,
 			&v.CustomerID, &v.Customer, &v.InvoiceDate, &v.DueDate, &v.PlaceOfSupply, &v.SupplyType, &v.Reference, &v.Notes,
 			&v.Subtotal, &v.CGST, &v.SGST, &v.IGST, &v.RoundOff, &v.Total, &v.AmountPaid, &v.AmountCredited, &total, &paid, &v.PrintCount, &v.Version,
-			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.ChallanID)
+			&v.CreatedBy, &v.CreatedAt, &v.UpdatedBy, &v.UpdatedAt, &v.PostedBy, &v.PostedAt, &v.CancelledBy, &v.CancelledAt, &v.CancelReason, &v.ChallanID,
+			&v.TaxTreatment, &v.ReverseCharge)
 	if err != nil {
 		return nil, err
 	}
 	v.Customer = partysnap.View(v.Customer, q.perms.Can(partysnap.Resource, authz.View))
 	v.PlaceName = tax.StateName(v.PlaceOfSupply)
+	v.DocumentType = documentType(v.TaxTreatment)
 	v.Balance, v.PaymentStatus = tax.Money(max(total-paid, 0)), ledger.PaymentStatus(v.Status, total, paid)
 	v.Payments = []ledger.Settlement{}
 	if v.Status != "draft" && q.perms.CanAt(resPayment, authz.Read, v.Branch.ID) {

@@ -40,6 +40,27 @@ type Journal struct {
 	Lines     []JournalLine
 }
 
+func checkJournalParty(ctx context.Context, tx pgx.Tx, company uuid.UUID, partyType string, partyID *uuid.UUID) error {
+	if partyType == "" && partyID == nil {
+		return nil
+	}
+	if partyID == nil || (partyType != "customer" && partyType != "supplier") {
+		return fmt.Errorf("ledger: a journal party is a customer or a supplier of this company")
+	}
+	table := "customers"
+	if partyType == "supplier" {
+		table = "suppliers"
+	}
+	var ok bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1 AND company_id = $2)`, *partyID, company).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("ledger: that %s is not in this company", partyType)
+	}
+	return nil
+}
+
 // Posted says whether a source and id already carry a live journal.
 func Posted(ctx context.Context, tx pgx.Tx, source string, id uuid.UUID) (bool, error) {
 	var posted bool
@@ -57,6 +78,9 @@ func PostJournal(ctx context.Context, tx pgx.Tx, j Journal, userID uuid.UUID) er
 	}
 	e := entry{company: j.Company, branch: j.Branch, source: j.Source, sourceID: j.SourceID, number: j.Number, date: j.Date, narration: j.Narration}
 	for _, l := range j.Lines {
+		if err := checkJournalParty(ctx, tx, j.Company, l.PartyType, l.PartyID); err != nil {
+			return err
+		}
 		e.lines = append(e.lines, line{key: l.Key, account: l.Account, branch: l.Branch, debit: l.Debit, credit: l.Credit, narration: l.Narration,
 			partyType: l.PartyType, partyID: l.PartyID})
 	}
