@@ -43,7 +43,7 @@ beforeEach(() => {
   server.on("GET", /\/mpump\/stock/, { units: [{ id: "u1", code: "TA", name: "Tanker TA", kind: "tanker", itemId: "hsd", active: true }, { id: "u2", code: "TB", name: "Tanker TB", kind: "tanker", itemId: "hsd", active: true },
     { id: "u3", code: "ST", name: "Storage", kind: "storage", itemId: "hsd", active: true }] });
   server.on("GET", /\/mpump\/people/, { options: [{ id: "dr1", name: "Synthetic driver" }] });
-  server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, { blockers: [], missing: [], unaccounted: "0.00", money: {}, totals: {}, postings: [], corrections: [] });
+  server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, { blockers: [], missing: [], unaccounted: "0.00", money: {}, totals: {}, postings: [], corrections: [], version: 3 });
   server.on("GET", /\/mpump\/money-masters/, { mops: [{ id: "m1", name: "Cash", kind: "cash", active: true, receipt: true, payment: true }, { id: "m2", name: "PhonePe", kind: "upi", active: true, receipt: true, payment: true }],
     expenseItems: [], fleetCards: [], mopKinds: {}, mopSources: {}, accounts: [], postingAccounts: {}, postingLabels: [] });
   server.on("GET", /\/mpump\/shifts\/s1\/entries$/, { entries: [{ id: "e1", kind: "mop", amount: "300.00", mop: "Cash", status: "active", reconciled: "0.00", at: "2026-12-31T05:00:00Z" }],

@@ -46,6 +46,8 @@ type reconciliation struct {
 	Blockers    []string          `json:"blockers"`
 	Postings    []postingRow      `json:"postings"`
 	Corrections []correctionRow   `json:"corrections"`
+	// Version is the shift revision these figures were worked out from (MP-08): a close names it.
+	Version int `json:"version"`
 }
 
 type postingRow struct {
@@ -168,7 +170,16 @@ func (h *Handler) shiftReconciliation(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		// MP-08: hold the shift row (shared) while the figures are read, so no line or entry lands
+		// between the version and the figures, and answer both as one revision.
+		var version int
+		if err := tx.QueryRow(q.ctx, `SELECT version FROM mpump_shifts WHERE id = $1 FOR SHARE`, shift).Scan(&version); err != nil {
+			return err
+		}
 		out, _, err = reconcile(q, tx, shift, branch)
+		if out != nil {
+			out.Version = version
+		}
 		return err
 	})
 	if err != nil {

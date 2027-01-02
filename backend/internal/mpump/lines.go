@@ -374,6 +374,11 @@ func (h *Handler) addLine(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		// MP-08: a line changes the shift's reconciliation, so it moves the shift's version, once, in
+		// the same transaction; a close reviewed before it is refused as stale.
+		if err := bumpShift(q, tx, shift); err != nil {
+			return err
+		}
 		q.audit(tx, "line_added", "mpump_line", id.String(), map[string]any{"shift": shift, "kind": in.Kind, "unit": code, "qty": litres(qty), "to": to,
 			"amount": money("amount"), "billedAmount": money("billedAmount"), "difference": money("difference")})
 		return keepAnswer(q, tx, key, id)
@@ -383,6 +388,13 @@ func (h *Handler) addLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, status, map[string]string{"id": id.String()})
+}
+
+// bumpShift moves a shift's version on by one after a change to what it reconciles. The caller
+// holds the shift row lock (shiftOf with lock), so the change and the new version are one revision.
+func bumpShift(q *req, tx pgx.Tx, shift uuid.UUID) error {
+	_, err := tx.Exec(q.ctx, `UPDATE mpump_shifts SET version = version + 1, updated_by = $2, updated_at = now() WHERE id = $1`, shift, q.p.UserID)
+	return err
 }
 
 func orDay(s string) string {
@@ -471,6 +483,9 @@ func (h *Handler) cancelLine(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if _, err := tx.Exec(q.ctx, `UPDATE mpump_lines SET status = 'cancelled', cancel_reason = $2, cancelled_by = $3, cancelled_at = now() WHERE id = $1`, id, strings.TrimSpace(in.Reason), q.p.UserID); err != nil {
+			return err
+		}
+		if err := bumpShift(q, tx, shift); err != nil {
 			return err
 		}
 		q.audit(tx, "line_cancelled", "mpump_line", id.String(), map[string]any{"shift": shift, "kind": kind, "qty": litres(qty), "reason": in.Reason})

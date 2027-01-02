@@ -31,7 +31,7 @@ beforeEach(() => {
     lines: [{ account: "Receivables: Synthetic site", debit: "11000.00", narration: "" }], missing: ["summary party"] }] });
   server.on("POST", /\/mpump\/shifts\/s1\/entries$/, { id: "e9" });
   server.on("GET", /\/mpump\/shifts\/s1\/reconciliation$/, { blockers: ["₹500.00 of the Net Sale is not accounted for yet."], missing: [], unaccounted: "500.00", money, totals,
-    postings: [], corrections: [] });
+    postings: [], corrections: [], version: 4 });
   server.otherwise({ options: [] });
 });
 

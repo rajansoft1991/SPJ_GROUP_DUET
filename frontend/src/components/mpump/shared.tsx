@@ -3,6 +3,7 @@
 import { createContext, useContext, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
+import { toast } from "sonner";
 import { ApiError, api } from "@/lib/api";
 import { useCompany } from "@/components/shell/context";
 import { Select } from "@/components/ui/controls";
@@ -23,6 +24,8 @@ export function useMpCall() {
   return {
     call: <T,>(path: string, method: "POST" | "PUT", body?: unknown, headers?: Record<string, string>) => api<T>(`/c/${companyId}/mpump/${path}`, { method, body, headers }),
     refresh: () => qc.invalidateQueries({ queryKey: ["mpump", companyId] }),
+    /** Reads straight from the server, never from the cache (MP-09). */
+    read: <T,>(path: string) => api<T>(`/c/${companyId}/mpump/${path}`),
   };
 }
 
@@ -60,7 +63,9 @@ export const ROLE_LABELS: Record<string, string> = { day_manager: "Day Manager",
  */
 export type MpDraft = { label: string; value: Record<string, string> };
 /** A submission sent and not yet answered (or answered with no proof it was saved): its values and its one request key. */
-export type MpPending = { label: string; sent: Record<string, string>; key: string; unconfirmed?: boolean };
+export type MpPending = { label: string; sent: Record<string, string>; key: string; unconfirmed?: boolean; attempt: string };
+/** One send of a submission (MP-09): its request key and this send's own identity. */
+export type MpAttempt = { key: string; attempt: string };
 export type MpStore = { drafts: Record<string, MpDraft>; bases: Record<string, Record<string, string>>; pending: Record<string, MpPending>; cancelling: Record<string, string> };
 export type MpDrafts = {
   store: MpStore;
@@ -68,11 +73,13 @@ export type MpDrafts = {
   put: (key: string, d: MpDraft | null) => void;
   update: (fn: (s: MpStore) => MpStore) => void;
   open?: (key: string) => void;
+  /** Forms with a send on its way, claimed synchronously so two presses in one render send once. */
+  inflight: Set<string>;
   /** The context's default, when no shift screen holds the store. */
   none?: boolean;
 };
 export const emptyStore: MpStore = { drafts: {}, bases: {}, pending: {}, cancelling: {} };
-export const MpDraftContext = createContext<MpDrafts>({ store: emptyStore, get: () => undefined, put: () => {}, update: () => {}, none: true });
+export const MpDraftContext = createContext<MpDrafts>({ store: emptyStore, get: () => undefined, put: () => {}, update: () => {}, inflight: new Set(), none: true });
 
 /** The shift screen's store, or a store of its own for a part shown without one. */
 export function useMpDrafts(): MpDrafts {
@@ -86,6 +93,7 @@ const same = (a: Record<string, string>, b: Record<string, string>) => JSON.stri
 /** The shift screen's draft store. */
 export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
   const [store, setStore] = useState<MpStore>(emptyStore);
+  const [inflight] = useState(() => new Set<string>());
   return useMemo<MpDrafts>(() => ({
     store,
     get: (k) => store.drafts[k]?.value,
@@ -97,7 +105,8 @@ export function useMpDraftStore(open?: (key: string) => void): MpDrafts {
     }),
     update: (fn) => setStore(fn),
     open,
-  }), [store, open]);
+    inflight,
+  }), [store, open, inflight]);
 }
 
 /** What holds the shift's close: each open draft and each unanswered submission or cancel, with its key. */
@@ -107,6 +116,20 @@ export function unsavedOf(s: MpStore): { key: string; label: string; what: strin
     ...Object.entries(s.pending).map(([key, p]) => ({ key, label: p.label, what: p.unconfirmed ? "not confirmed" : "being added" })),
     ...Object.entries(s.cancelling).map(([key, label]) => ({ key, label, what: "being cancelled" })),
   ];
+}
+
+/**
+ * MP-09: after a cancel whose answer is unknown, the cancel stays held (the close waits) while the
+ * saved status is read back; the answer says what the server holds, never a guess.
+ */
+export async function settleCancel(readStatus: () => Promise<string | undefined>, what: string): Promise<"cancelled" | "active" | "unknown"> {
+  try {
+    const st = await readStatus();
+    if (st === "cancelled") { toast.success(`The ${what} was cancelled; nothing more to do.`); return "cancelled"; }
+    if (st === "active") { toast.error(`The cancel got no answer and the ${what} is still active; cancel it again if it is wrong.`); return "active"; }
+  } catch { /* fall through */ }
+  toast.error(`The cancel got no answer and the ${what} could not be read back; open the shift again before closing.`);
+  return "unknown";
 }
 
 /** A network failure or a server error leaves it unknown whether the request was saved. */
@@ -127,13 +150,24 @@ export function useDraft(key: string, label: string, initial: Record<string, str
   const base = ctx.store.bases[key] ?? defaults;
   const f = ctx.store.drafts[key]?.value ?? base;
   const pending = ctx.store.pending[key];
+  const inflight = ctx.inflight;
   const set = (next: Record<string, string>) => ctx.put(key, same(next, base) ? null : { label, value: next });
-  const submit = (sent: Record<string, string>) => {
+  // MP-09: one send at a time per form. A claim is taken at once (not on the next render), so a
+  // double press sends once; each send carries its own attempt id, and an answer updates the form
+  // only while that send is still the latest one.
+  const submit = (sent: Record<string, string>): MpAttempt | null => {
+    if (inflight.has(key) || (pending && !pending.unconfirmed)) return null;
+    inflight.add(key);
     const reuse = pending && same(pending.sent, sent) ? pending.key : newKey();
-    ctx.update((s) => ({ ...s, pending: { ...s.pending, [key]: { label, sent, key: reuse } } }));
-    return reuse;
+    const attempt = newKey();
+    ctx.update((s) => ({ ...s, pending: { ...s.pending, [key]: { label, sent, key: reuse, attempt } } }));
+    return { key: reuse, attempt };
   };
-  const confirm = (sent: Record<string, string>, cleared: Record<string, string>) => ctx.update((s) => {
+  /** Resends an unconfirmed submission with its own key, as a new attempt. */
+  const retry = (): MpAttempt | null => (pending?.unconfirmed ? submit(pending.sent) : null);
+  const confirm = (at: MpAttempt, sent: Record<string, string>, cleared: Record<string, string>) => ctx.update((s) => {
+    if (s.pending[key]?.attempt !== at.attempt) return s;
+    inflight.delete(key);
     const cur = s.drafts[key]?.value ?? s.bases[key] ?? defaults;
     const next = { ...cur };
     for (const [k, v] of Object.entries(cleared)) if (cur[k] === sent[k]) next[k] = v;
@@ -144,18 +178,20 @@ export function useDraft(key: string, label: string, initial: Record<string, str
     delete pend[key];
     return { ...s, drafts, bases: { ...s.bases, [key]: baseline }, pending: pend };
   });
-  const fail = (e: unknown) => ctx.update((s) => {
+  const fail = (at: MpAttempt, e: unknown) => ctx.update((s) => {
     const p = s.pending[key];
-    if (!p) return s;
+    if (!p || p.attempt !== at.attempt) return s;
+    inflight.delete(key);
     const pend = { ...s.pending };
     if (unconfirmedError(e)) pend[key] = { ...p, unconfirmed: true }; else delete pend[key];
     return { ...s, pending: pend };
   });
   const discard = () => ctx.put(key, null);
-  return { f, set, submit, confirm, fail, discard, pending, dirty: !same(f, base) };
+  return { f, set, submit, retry, confirm, fail, discard, pending, dirty: !same(f, base) };
 }
 
 const newKey = () => crypto.randomUUID();
+
 
 /**
  * A draft form's buttons (MP-06, MP-07): Add, disabled while the same submission is on its way; after
