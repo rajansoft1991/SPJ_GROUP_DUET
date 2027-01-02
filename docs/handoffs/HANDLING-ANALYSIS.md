@@ -356,3 +356,26 @@ identity and revision check inside the approval transaction needs Finance to ref
 locked bills, so two operators cannot both pay one bill (`handling_flows_db_test`, exactly one posted).
 
 Browser: NOT RUN.
+
+## 22. Round 8 review (2 Jan 2027, HT-19 and HT-20, reviewed head ba201013)
+
+Refs read first: this branch `ba201013` (no commits since), `duet-d3` `4991b4ae` (merged in), #140
+`25ab1d47`. Labels: ON PR, COMBINED ONLY, BLOCKED, NOT RUN.
+
+| Item | Label | Change | Evidence |
+|---|---|---|---|
+| HT-19 approve only the reviewed version | ON PR (screen); BLOCKED (Finance, owner Cursor) | `handling.tsx` `finalApprove(id, body, reviewed)`: every Pay, Resume and Approve path passes the version the operator reviewed (the shown draft's, or the version Finance answered for the payment just made, resumed or found by its key) and any other version is refused, even with the same amounts. An already posted payment counts as done only when it is exactly the one checked: identity, branch, supplier, account, date, mode, instrument, allocations and no tax withheld (a gang payment withholds nothing in Finance; the bills' TDS is already in what they owe). The approved copy must read back as posted and the same; cancelled, changed and unknown are reported as such, and nothing is made after an uncertain approval. | `ht19.test.tsx` (HT-19, 4): shown v7, read v7, then two matching reads of v8 → no approval; a posted copy with ₹650 against ₹600 → "differs", not done; read back cancelled → not reported approved; the approval body is `{version: 7}`. 3 of the 4 fail on `ba201013`. |
+| HT-20 a set-aside payment stays set aside | ON PR | The intent store separates the initial reservation (an empty slot, or this very intent with the same key, actor and signature) from a continuation (recording the payment it made), which needs the live intent with the same actor, key and signature. After Forget, in this tab or another, the slot is never filled again by a late create: nothing is approved and the draft made is named for review under Draft payments. A replacement B is never overwritten; a known payment id is kept by a later write without one. The due and TDS working is unchanged. | `ht19.test.tsx` (HT-20, 4): Forget in another tab during a slow create → slot stays empty, no approval, the message names Draft payments; a replacement B with its payment id survives A's late answer; with storage denied a page-memory Forget is final; a live intent still pays ₹600 on LB-1 and approves once. 2 of the 4 fail on `ba201013`. |
+
+### Common dependency (release blocker, owner Cursor)
+
+`backend/internal/finance/payments.go` `approvePayment` locks the draft but does not compare the
+version it is given (on this branch and on #140 `25ab1d47`). Requested: after the lock and before
+anything posts, refuse a version other than the draft's with 409 `stale` and no side effects. The
+contract test `TestFinanceApproveChecksVersion` (`cmd/api/handling_finance_contract_db_test.go`,
+skipped unless `SPJ_FINANCE_APPROVE_CONTRACT=1`) makes a draft, edits it to version 2, and approves
+at version 1: today Finance answers 200 and posts `DIBRPY2627000001`; it must answer 409 with nothing
+posted. Once Common carries the check, the variable can go and the test joins the suite unchanged.
+Screen rereads narrow the window but cannot close this race.
+
+Browser with two tabs and branch rights: NOT RUN (the remote browser cannot reach a local app here).
